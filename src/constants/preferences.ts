@@ -296,6 +296,12 @@ export interface HolySicPreferences {
   motionTabLevel: 'low' | 'medium' | 'high';
   /** lyrics page: the sung line floats in front of the others */
   motionLyrics: boolean;
+  /** how fast a held tilt eases back to centre (fast = like iOS; slow = stays with the angle) */
+  motionRecenter: 'fast' | 'normal' | 'slow';
+  /** music video timing, ms the picture is moved against the music, per song (+ = earlier) */
+  mvOffsets: Record<string, number>;
+  /** the same for every video (e.g. a Bluetooth headset's delay) */
+  mvOffsetAll: number;
   /** backgrounds drift with the tilt (player backdrop, your photo / GIF / video background) */
   motionBackdrop: boolean;
   /** vinyl depth: the Turntable deck tilts and its grooves catch a light that follows the angle */
@@ -442,6 +448,9 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   motionTabScenes: { home: true, search: true, library: true, settings: true },
   motionTabLevel: 'medium',
   motionLyrics: true,
+  motionRecenter: 'normal',
+  mvOffsets: {},
+  mvOffsetAll: 0,
   motionBackdrop: true,
   motionVinyl: true,
   motionDust: true,

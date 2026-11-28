@@ -4,21 +4,19 @@
 //
 //  • TiltCard     — a surface that turns in 3D to face the eye (world-stable, like a card held
 //                   under glass), floats a few points in front of the page, and — with `depth` —
-//                   is a real slab: its edge shows on the side you lean toward, and it hovers
-//                   over a soft shadow cast on the page behind it.
+//                   is a slab of crystal: a clear edge in the song's colours shows on the side
+//                   you lean toward (one continuous layer, no steps; no dark cast shadow).
 //  (backgrounds drift through their own `drift` / `parallax` props: AmbientLight, MediaBackdrop;
 //   the tabs' depth scenes are in TabDepthScene)
 //
 // No specular "sheen" on the surface any more (Phase 26): depth now comes from geometry — the
-// turn, the thickness, the cast shadow and the layers moving at different speeds.
+// turn, the thickness and the layers moving at different speeds.
 
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, StyleSheet, View, ViewStyle } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import Svg, { Defs, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { useHolySic } from '../../context/HolySicContext';
 import { Tilt, TILT_GAIN } from '../../services/motion/tilt';
-import { LowRes } from '../ui/LowRes';
 
 // ---------------------------------------------------------------- gating
 
@@ -36,10 +34,14 @@ export function useMotionGain(): number {
  */
 export function useTilt(active: boolean): { on: boolean; x: Animated.Value; y: Animated.Value } {
   const gain = useMotionGain();
+  const recenter = useHolySic().prefs.motionRecenter;
   const on = active && gain > 0;
   useEffect(() => {
     if (gain > 0) Tilt.setGain(gain);
   }, [gain]);
+  useEffect(() => {
+    Tilt.setRecenter(recenter);
+  }, [recenter]);
   useEffect(() => (on ? Tilt.acquire() : undefined), [on]);
   return { on, x: Tilt.x, y: Tilt.y };
 }
@@ -66,22 +68,24 @@ export function useSvgId(prefix: string) {
 
 // ---------------------------------------------------------------- TiltCard
 
-/** slabs drawn for the card's edge (more = smoother edge, each is one small layer) */
-const EDGE_SLICES = 4;
-
-/** '#rrggbb' + alpha → rgba() (anything else is returned as is) */
-function withAlpha(c: string, a: number) {
+/**
+ * '#rrggbb' / '#rgb' / 'rgb()' → a light, glassy version as rgba(): crystal is bright, so the
+ * song's colour is mixed toward white (a dark cover must not give a dark rim).
+ */
+function glassTone(c: string, a: number) {
   const t = String(c || '').trim();
+  let rgb: number[] | null = null;
   let m = /^#?([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(t);
   if (m) {
     const n = parseInt(m[1], 16);
-    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+    rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  } else if ((m = /^#?([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(t))) {
+    rgb = [m[1], m[2], m[3]].map((h) => parseInt(h + h, 16));
+  } else if ((m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(t))) {
+    rgb = [+m[1], +m[2], +m[3]];
   }
-  m = /^#?([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(t);
-  if (m) return `rgba(${[m[1], m[2], m[3]].map((h) => parseInt(h + h, 16)).join(',')},${a})`;
-  m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(t);
-  if (m) return `rgba(${m[1]},${m[2]},${m[3]},${a})`;
-  return `rgba(160,166,186,${a})`;
+  const [r, g, b] = (rgb ?? [170, 176, 196]).map((v) => Math.round(v + (255 - v) * 0.5));
+  return `rgba(${r},${g},${b},${a})`;
 }
 
 export const TiltCard: React.FC<{
@@ -90,7 +94,7 @@ export const TiltCard: React.FC<{
   maxDeg?: number;
   /** points the card floats against the eye (it sits in front of the page) */
   float?: number;
-  /** thickness in points (0 = a flat surface): the edge + the cast shadow */
+  /** thickness in points (0 = a flat surface): a glass edge shows on the side you lean toward */
   depth?: number;
   /** corner radius of the card (its edge follows it) */
   radius?: number;
@@ -100,10 +104,8 @@ export const TiltCard: React.FC<{
   /** the song's colours (top-left, top-right, bottom-right, bottom-left): the glass edge
    *  carries them, like crystal catching the cover and the light around it */
   glass?: [string, string, string, string];
-  /** colour of the shadow cast on the page (the song's darkest tone; black when absent) */
-  shadowTint?: string;
-  /** transforms the card's content has of its own (a swipe, a pause scale…): the edge and the
-   *  shadow follow them, so they never peek out from behind a moving card */
+  /** transforms the card's content has of its own (a swipe, a pause scale…): the edge follows
+   *  them, so it never peeks out from behind a moving card */
   follow?: any[];
   style?: ViewStyle | ViewStyle[];
   children: React.ReactNode;
@@ -115,7 +117,6 @@ export const TiltCard: React.FC<{
   radius = 20,
   crisp = false,
   glass,
-  shadowTint,
   follow,
   style,
   children,
@@ -143,44 +144,26 @@ export const TiltCard: React.FC<{
     ],
     [maxDeg, float]
   );
-  // the edge: slabs behind the face, each a little further back. Lean right and the back of a
-  // slab shifts right of its face (nearer points move more), so the right edge shows.
-  const slices = useMemo(
-    () =>
-      depth > 0
-        ? Array.from({ length: EDGE_SLICES }, (_, i) => {
-            const k = (depth * (EDGE_SLICES - i)) / EDGE_SLICES;
-            return {
-              key: i,
-              // the far slab is the most see-through; nearer ones carry more of the colour
-              alpha: 0.2 + (0.26 * (i + 1)) / EDGE_SLICES,
-              // a bright rim on every slab: the stacked rims read as layers of cut glass
-              rim: 0.22 + (0.4 * (i + 1)) / EDGE_SLICES,
-              transform: [
-                ...(follow || []),
-                { translateX: Animated.multiply(Tilt.x, k) },
-                { translateY: Animated.multiply(Tilt.y, k) },
-              ],
-            };
-          })
-        : [],
-    [depth, follow]
-  );
-  // the cast shadow on the page: far behind the card, so it slides with the eye, further
-  const shadowStyle = useMemo(
-    () =>
-      depth > 0
-        ? {
-            transform: [
-              ...(follow || []),
-              { translateX: Animated.multiply(Tilt.x, depth * 2.2) },
-              { translateY: Animated.add(Animated.multiply(Tilt.y, depth * 1.6), depth * 1.4) },
-            ],
-          }
-        : null,
-    [depth, follow]
-  );
-  const showDepth = on && depth > 0;
+  // the face's size (the edge is sized from it)
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  // The edge, as ONE continuous layer: the space a rounded card sweeps when pushed back by
+  // (dx, dy) is (to within a sliver at two corners) a rounded card stretched by |dx| × |dy|
+  // and shifted by half of it. So a single view, moved half-way and stretched by |tilt| — no
+  // stack of slabs, no steps (four slabs read as visible "nấc" on the phone).
+  const sweep = useMemo(() => {
+    if (depth <= 0 || box.w <= 0 || box.h <= 0) return null;
+    const sx = 1 + depth / box.w;
+    const sy = 1 + depth / box.h;
+    return [
+      ...(follow || []),
+      { translateX: Animated.multiply(Tilt.x, depth / 2) },
+      { translateY: Animated.multiply(Tilt.y, depth / 2) },
+      // |tilt| (extends linearly past 1 for the strong setting)
+      { scaleX: Tilt.x.interpolate({ inputRange: [-1, 0, 1], outputRange: [sx, 1, sx] }) },
+      { scaleY: Tilt.y.interpolate({ inputRange: [-1, 0, 1], outputRange: [sy, 1, sy] }) },
+    ];
+  }, [depth, box.w, box.h, follow]);
+  const showDepth = on && depth > 0 && !!sweep;
   // The turning layer gets a wrapper of its own (`collapsable={false}`: a real native view, never
   // flattened away). On iOS, Core Animation depth-sorts sibling layers in one shared 3D space:
   // half of a turned card sits behind z = 0, so the glow drawn next to it (CoverGlow) cut across
@@ -190,28 +173,27 @@ export const TiltCard: React.FC<{
   // the cover underneath — a music video in it would restart.
   return (
     <View collapsable={false} style={style}>
-      {showDepth && shadowStyle && (
-        <Animated.View pointerEvents="none" style={[styles.castShadow, shadowStyle]}>
-          <CastShadow radius={radius} tint={shadowTint} />
-        </Animated.View>
-      )}
       <Animated.View style={on ? { transform } : null}>
-        {showDepth &&
-          slices.map((sl) => (
-            // each slab is cached as a bitmap with a transparent margin (its own movement doesn't
-            // invalidate the cache), so its rim is smooth when turned
-            <Animated.View
-              key={sl.key}
-              pointerEvents="none"
-              shouldRasterizeIOS
-              style={[styles.slabWrap, { transform: sl.transform }]}
-            >
-              <GlassSlab radius={radius} colors={glass} alpha={sl.alpha} rim={sl.rim} />
-            </Animated.View>
-          ))}
+        {showDepth && (
+          // cached as a bitmap with a transparent margin (its own movement doesn't invalidate
+          // the cache), so its rim stays smooth when the card turns
+          <Animated.View
+            pointerEvents="none"
+            shouldRasterizeIOS
+            style={[styles.slabWrap, { transform: sweep! }]}
+          >
+            <GlassEdge radius={radius} colors={glass} />
+          </Animated.View>
+        )}
         <View
           collapsable={false}
           shouldRasterizeIOS={on && crisp}
+          onLayout={(e) => {
+            const { width, height } = e.nativeEvent.layout;
+            const w = Math.round(width - (crisp ? 4 : 0));
+            const h = Math.round(height - (crisp ? 4 : 0));
+            if (w !== box.w || h !== box.h) setBox({ w, h });
+          }}
           // a transparent margin around the face: the cached bitmap's own edge is clear, the
           // card's edge sits inside it and is filtered smooth as it turns
           style={crisp ? styles.crispPad : null}
@@ -223,71 +205,45 @@ export const TiltCard: React.FC<{
   );
 };
 
-/** One slab of the card's edge: clear glass tinted with the song's colours (a diagonal blend of
- *  its four corners, so each side of the edge carries the colour of the cover beside it), with a
- *  bright rim. Translucent: the backdrop shows through, so it sits in the scene instead of
- *  framing the cover in black. */
-const GlassSlab: React.FC<{
-  radius: number;
-  colors?: [string, string, string, string];
-  alpha: number;
-  rim: number;
-}> = ({ radius, colors, alpha, rim }) => {
-  const c = colors ?? ['#9AA0B4', '#C9CDD9', '#7C8296', '#B4B9C8'];
-  const grad = useMemo(
-    () =>
-      [
-        withAlpha(c[0], alpha),
-        withAlpha(c[1], alpha * 0.8),
-        withAlpha(c[2], alpha),
-        withAlpha(c[3], alpha * 0.8),
-      ] as const,
+/** The card's edge: clear crystal. The song's four corner colours (lightened — crystal is
+ *  bright) in a diagonal blend, so each side carries the colour of the cover beside it; a soft
+ *  white gloss across it; a bright hairline rim. See-through: the backdrop shows in it. */
+const GlassEdge: React.FC<{ radius: number; colors?: [string, string, string, string] }> = ({
+  radius,
+  colors,
+}) => {
+  const key = (colors ?? []).join();
+  const tint = useMemo(() => {
+    const c = colors ?? ['#9AA0B4', '#C9CDD9', '#7C8296', '#B4B9C8'];
+    return [
+      glassTone(c[0], 0.5),
+      glassTone(c[1], 0.38),
+      glassTone(c[2], 0.5),
+      glassTone(c[3], 0.38),
+    ] as const;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [c.join(), alpha]
-  );
+  }, [key]);
   return (
-    <View
-      style={[
-        styles.slab,
-        {
-          borderRadius: radius,
-          borderColor: `rgba(255,255,255,${rim})`,
-          backgroundColor: 'rgba(255,255,255,0.06)',
-        },
-      ]}
-    >
+    <View style={[styles.slab, { borderRadius: radius }]}>
       <LinearGradient
-        colors={grad}
+        colors={tint}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
-        style={[StyleSheet.absoluteFill, { borderRadius: radius }]}
+        style={StyleSheet.absoluteFill}
+      />
+      {/* the gloss: light from the top-left, a quieter catch at the far corner */}
+      <LinearGradient
+        colors={['rgba(255,255,255,0.42)', 'rgba(255,255,255,0.04)', 'rgba(255,255,255,0.16)']}
+        locations={[0, 0.55, 1]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={StyleSheet.absoluteFill}
       />
     </View>
   );
 };
 
-/** soft blob under a floating card, in the song's darkest tone (a low-res gradient: cheap) */
-const CastShadow: React.FC<{ radius: number; tint?: string }> = ({ radius, tint }) => {
-  const id = useSvgId('hs-cast-');
-  const col = tint && /^#?[0-9a-f]{6}$/i.test(tint.trim()) ? tint : '#000000';
-  return (
-    <LowRes>
-      <Svg width="100%" height="100%">
-        <Defs>
-          <RadialGradient id={id} cx="50%" cy="50%" rx="50%" ry="50%">
-            <Stop offset="0" stopColor={col} stopOpacity={0.5} />
-            <Stop offset={radius > 40 ? '0.6' : '0.5'} stopColor={col} stopOpacity={0.26} />
-            <Stop offset="1" stopColor={col} stopOpacity={0} />
-          </RadialGradient>
-        </Defs>
-        <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${id})`} />
-      </Svg>
-    </LowRes>
-  );
-};
-
 const styles = StyleSheet.create({
-  castShadow: { position: 'absolute', left: '-12%', right: '-12%', top: '-6%', bottom: '-18%' },
   slabWrap: { position: 'absolute', left: -2, top: -2, right: -2, bottom: -2 },
   slab: {
     position: 'absolute',
@@ -297,6 +253,7 @@ const styles = StyleSheet.create({
     bottom: 2,
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.6)',
   },
   crispPad: { padding: 2, margin: -2 },
 });

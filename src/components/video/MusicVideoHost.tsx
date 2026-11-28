@@ -31,6 +31,15 @@ import {
 } from '../../services/video/videoService';
 import { useAppActive } from '../../services/appActivity';
 
+/** seconds the picture runs ahead of the music (MV options › Timing): every video + this song */
+export function mvShift(
+  p: { mvOffsetAll?: number; mvOffsets?: Record<string, number> },
+  trackId: string | null | undefined
+): number {
+  const ms = (p.mvOffsetAll || 0) + ((trackId && p.mvOffsets?.[trackId]) || 0);
+  return Math.max(-10, Math.min(10, ms / 1000));
+}
+
 export const MusicVideoHost: React.FC = () => {
   const {
     currentTrack,
@@ -77,6 +86,7 @@ export const MusicVideoHost: React.FC = () => {
     audioRate,
   });
   live.current = { isPlaying, isBuffering, resolvedStream, switchToVideoAudio, prefs, audioRate };
+
   const switched = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -134,7 +144,7 @@ export const MusicVideoHost: React.FC = () => {
       if (cancelled) return false;
       VideoStore.set({ label: meta.label, height: meta.height, local: meta.local });
       try {
-        player.currentTime = PlaybackClock.get();
+        player.currentTime = Math.max(0, PlaybackClock.get() + mvShift(live.current.prefs, tr.id));
       } catch {
         // not ready yet; the sync loop catches up
       }
@@ -293,6 +303,8 @@ export const MusicVideoHost: React.FC = () => {
     // isn't flipped back and forth (each change re-applies AVPlayer.rate)
     let level = 0;
     let dir = 0;
+    // the timing the user set (MV options): a change seeks at once instead of being eased in
+    let lastShift = Number.NaN;
     const setRate = (r: number) => {
       if (Math.abs(player.playbackRate - r) > 0.001) player.playbackRate = r;
     };
@@ -314,10 +326,22 @@ export const MusicVideoHost: React.FC = () => {
         return;
       }
       const moving = playing && !buffering;
+      const shift = mvShift(live.current.prefs, st.trackId);
+      const shiftChanged = !Number.isNaN(lastShift) && shift !== lastShift;
+      lastShift = shift;
       // the clock reports 4×/s; between reports the music moves on (≤ 1 s: a stalled report
       // never runs the picture ahead)
       const target =
-        lastClock + (moving ? Math.min(1, (Date.now() - lastClockAt) / 1000) * rate : 0);
+        lastClock + shift + (moving ? Math.min(1, (Date.now() - lastClockAt) / 1000) * rate : 0);
+      if (shiftChanged) {
+        try {
+          seekTo(target, moving, rate);
+          setRate(rate);
+        } catch {
+          // player busy
+        }
+        return;
+      }
       try {
         if (!moving) {
           stallT = -1;

@@ -372,17 +372,19 @@ const Plane: React.FC<{ depth: number; children: React.ReactNode }> = ({ depth, 
   );
 };
 
-const Scene: React.FC<{
+// memo: the app's state changes often (playback, toasts…); the scene only re-renders when
+// its own inputs do — never while it is just moving with the tilt
+const Scene = React.memo<{
   tab: MainTab;
-  colors: [string, string, string];
+  /** three colours joined with '|' (a string: stable across renders) */
+  colorsKey: string;
   light: boolean;
   level: number;
-}> = ({ tab, colors, light, level }) => {
+}>(({ tab, colorsKey, light, level }) => {
   const { width: W, height: H } = useWindowDimensions();
   const planes = useMemo(
-    () => buildScene(tab, W, H, colors, light),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tab, W, H, colors.join(), light]
+    () => buildScene(tab, W, H, colorsKey.split('|') as [string, string, string], light),
+    [tab, W, H, colorsKey, light]
   );
   const fade = useMemo(() => new Animated.Value(0), []);
   useEffect(() => {
@@ -400,7 +402,7 @@ const Scene: React.FC<{
       ))}
     </Animated.View>
   );
-};
+});
 
 /** The scene of the tab on screen (one layer under the tabs, above the app background). */
 export const TabDepthScene: React.FC<{ hidden?: boolean }> = ({ hidden }) => {
@@ -418,16 +420,16 @@ export const TabDepthScene: React.FC<{ hidden?: boolean }> = ({ hidden }) => {
     !ambient.reduceMotion;
   const tilt = useTilt(wanted);
   if (!tilt.on) return null;
-  const colors: [string, string, string] = [
+  const colorsKey = [
     palette.accent,
     amb.corners?.[1] || amb.secondary || palette.accent,
     amb.corners?.[2] || amb.primary || palette.accent,
-  ];
+  ].join('|');
   return (
     <Scene
       key={activeTab}
       tab={activeTab}
-      colors={colors}
+      colorsKey={colorsKey}
       light={ui.scheme === 'light'}
       level={LEVEL[prefs.motionTabLevel] ?? 1}
     />

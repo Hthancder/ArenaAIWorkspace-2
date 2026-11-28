@@ -35,7 +35,6 @@ export const MotionPreview: React.FC<{ cover: boolean; edge?: boolean }> = ({
         radius={18}
         crisp
         glass={amb.corners}
-        shadowTint={amb.dark}
       >
         <View style={styles.card}>
           {currentTrack?.artworkUrl ? (

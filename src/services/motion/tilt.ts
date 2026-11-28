@@ -25,6 +25,10 @@
 //    pushed when it moved by more than ~a quarter of a point on the largest layer; once it has
 //    settled near the centre it snaps to 0 and stays quiet.
 //
+//  • The axes follow the screen, not the phone's body: when the interface turns (the landscape
+//    player, the full-screen video), "right" and "down" are the screen's, so leaning toward
+//    the screen's right edge always moves the scene the same way as in portrait.
+//
 // Web (preview): there is no gyroscope on a desktop, so the pointer position stands in for
 // the eye, eased toward on each animation frame.
 
@@ -33,8 +37,43 @@ import { perfCount } from '../perfProbe';
 
 const NATIVE = Platform.OS !== 'web';
 
-/** seconds for a held tilt to fade back to centre (iOS parallax re-centres similarly) */
-const LEAK_TAU = 3.2;
+/** seconds for a held tilt to fade back to centre (iOS parallax re-centres similarly);
+ *  Settings › Motion effects › Re-centre picks it */
+let LEAK_TAU = 3.2;
+export const RECENTER_TAU = { fast: 1.8, normal: 3.2, slow: 7 } as const;
+export type RecenterSpeed = keyof typeof RECENTER_TAU;
+
+/** the interface's rotation: 0 portrait, 1 landscape with the top on the right (home side
+ *  left), 2 upside down, 3 landscape with the top on the left */
+let quarter = 0;
+let orientSub: { remove: () => void } | null = null;
+function setQuarterFrom(o: number) {
+  // expo-screen-orientation: 1 PORTRAIT_UP · 2 PORTRAIT_DOWN · 3 LANDSCAPE_LEFT · 4 LANDSCAPE_RIGHT
+  // (UIInterfaceOrientation: LandscapeLeft = the home side on the left, the top on the right)
+  const q = o === 3 ? 1 : o === 2 ? 2 : o === 4 ? 3 : 0;
+  if (q !== quarter) {
+    quarter = q;
+    angX = angY = 0; // a new frame of reference: start from the centre
+  }
+}
+function watchOrientation() {
+  if (!NATIVE || orientSub) return;
+  try {
+    const SO = require('expo-screen-orientation');
+    SO.getOrientationAsync()
+      .then((o: number) => setQuarterFrom(o))
+      .catch(() => undefined);
+    orientSub = SO.addOrientationChangeListener((e: any) =>
+      setQuarterFrom(Number(e?.orientationInfo?.orientation) || 1)
+    );
+  } catch {
+    // no module: portrait axes
+  }
+}
+function unwatchOrientation() {
+  orientSub?.remove();
+  orientSub = null;
+}
 /** degrees of tilt that read as ~76 % of the full effect (tanh(1)) */
 const RANGE_DEG = 10;
 /** hard limit on the integrated angle (degrees), so a fast spin can't wind it up */
@@ -131,10 +170,25 @@ function onMotion(m: any) {
       // a still phone: noise, not motion (keeps the angle from wandering)
       if (Math.abs(rateX) < NOISE_DPS) rateX = 0;
       if (Math.abs(rateY) < NOISE_DPS) rateY = 0;
-      // right-hand rule: +Y turns the right edge away → the eye moves left of the normal;
-      // +X brings the top edge toward you → the eye moves below it
-      angX -= rateY * dt;
-      angY += rateX * dt;
+      // into the screen's axes: rates around the screen's "up" and "right" directions
+      let up = rateY;
+      let right = rateX;
+      if (quarter === 1) {
+        // top of the phone on the right: screen up = −device X, screen right = +device Y
+        up = -rateX;
+        right = rateY;
+      } else if (quarter === 2) {
+        up = -rateY;
+        right = -rateX;
+      } else if (quarter === 3) {
+        // top of the phone on the left: screen up = +device X, screen right = −device Y
+        up = rateX;
+        right = -rateY;
+      }
+      // right-hand rule: turning about "up" swings the right edge away → the eye moves left of
+      // the normal; turning about "right" brings the top edge toward you → the eye moves below
+      angX -= up * dt;
+      angY += right * dt;
       const k = Math.exp(-dt / LEAK_TAU);
       angX = Math.max(-MAX_DEG, Math.min(MAX_DEG, angX * k));
       angY = Math.max(-MAX_DEG, Math.min(MAX_DEG, angY * k));
@@ -264,6 +318,7 @@ function retain() {
   if (refs === 1) {
     appSub = AppState.addEventListener('change', onAppState) as unknown as Sub;
     appActive = isFront(AppState.currentState);
+    watchOrientation();
     startSensor();
   }
 }
@@ -273,6 +328,7 @@ function release() {
   if (refs === 0) {
     appSub?.remove();
     appSub = null;
+    unwatchOrientation();
     stopSensor();
   }
 }
@@ -309,6 +365,10 @@ export const Tilt = {
   /** strength multiplier from Settings (0.6 subtle · 1 medium · 1.45 strong) */
   setGain(g: number) {
     gain = Math.max(0, Math.min(2, g));
+  },
+  /** how fast a held tilt eases back to centre (Settings › Motion effects) */
+  setRecenter(speed: RecenterSpeed | undefined) {
+    LEAK_TAU = RECENTER_TAU[speed ?? 'normal'] ?? 3.2;
   },
   /** listen to raw samples while the sensor runs (does not keep it running by itself) */
   onSample(fn: SampleListener): () => void {

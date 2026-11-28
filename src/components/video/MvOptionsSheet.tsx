@@ -5,7 +5,16 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, Modal, Platform, Pressable, Switch, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  Switch,
+  Text,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { HolySicPreferences } from '../../constants/preferences';
 import { useHolySic } from '../../context/HolySicContext';
@@ -78,6 +87,23 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
   const saving = MvCache.isSaving(track.id);
   const close = () => openMvOptions(null);
   const isThis = video.trackId === track.id;
+  const songMs = prefs.mvOffsets?.[track.id] ?? 0;
+  const allMs = prefs.mvOffsetAll ?? 0;
+  const clampMs = (v: number) => Math.max(-10000, Math.min(10000, Math.round(v / 50) * 50));
+  const setSong = (v: number) => {
+    haptic('selection');
+    const map = { ...(prefs.mvOffsets || {}) };
+    delete map[track.id];
+    const next = clampMs(v);
+    if (next !== 0) map[track.id] = next;
+    const keys = Object.keys(map);
+    if (keys.length > 300) for (const k of keys.slice(0, keys.length - 300)) delete map[k];
+    updatePrefs({ mvOffsets: map });
+  };
+  const setAll = (v: number) => {
+    haptic('selection');
+    updatePrefs({ mvOffsetAll: clampMs(v) });
+  };
 
   const status =
     !prefs.musicVideo && !track.id.startsWith('ytv-')
@@ -162,200 +188,323 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
               <Text style={[s.done, { color: palette.accent }]}>{vi ? 'Xong' : 'Done'}</Text>
             </Tap>
           </View>
-          {!!status && (
-            <View style={s.statusRow}>
-              <View
-                style={[
-                  s.statusDot,
-                  {
-                    backgroundColor: isThis && video.status === 'ready' ? palette.accent : c.text3,
-                  },
-                ]}
-              />
-              <Text style={s.statusText} numberOfLines={2}>
-                {status}
-              </Text>
-            </View>
-          )}
+          <ScrollView
+            style={s.scroll}
+            bounces={false}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
+            {!!status && (
+              <View style={s.statusRow}>
+                <View
+                  style={[
+                    s.statusDot,
+                    {
+                      backgroundColor:
+                        isThis && video.status === 'ready' ? palette.accent : c.text3,
+                    },
+                  ]}
+                />
+                <Text style={s.statusText} numberOfLines={2}>
+                  {status}
+                </Text>
+              </View>
+            )}
 
-          <Text style={s.label}>{vi ? 'Chất lượng tối đa' : 'Max quality'}</Text>
-          <View style={s.segments} accessibilityRole="radiogroup">
-            {QUALITIES.map((q) => {
-              const sel = q === quality;
-              return (
-                <Tap
-                  key={q}
-                  onPress={() => {
-                    haptic('selection');
-                    updatePrefs({ videoQuality: q });
-                  }}
-                  style={[s.segment, sel && { backgroundColor: palette.accent }]}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected: sel }}
-                >
-                  <Text style={[s.segText, { color: sel ? palette.onAccent : c.text }]}>{q}p</Text>
-                </Tap>
-              );
-            })}
-          </View>
-          <Text style={s.hint}>
-            {vi
-              ? 'Cao hơn nét hơn nhưng tốn dữ liệu, pin hơn. Áp dụng ngay cho video đang phát.'
-              : 'Higher is sharper but uses more data and battery. Applies to the playing video now.'}
-          </Text>
+            <Text style={s.label}>{vi ? 'Chất lượng tối đa' : 'Max quality'}</Text>
+            <View style={s.segments} accessibilityRole="radiogroup">
+              {QUALITIES.map((q) => {
+                const sel = q === quality;
+                return (
+                  <Tap
+                    key={q}
+                    onPress={() => {
+                      haptic('selection');
+                      updatePrefs({ videoQuality: q });
+                    }}
+                    style={[s.segment, sel && { backgroundColor: palette.accent }]}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: sel }}
+                  >
+                    <Text style={[s.segText, { color: sel ? palette.onAccent : c.text }]}>
+                      {q}p
+                    </Text>
+                  </Tap>
+                );
+              })}
+            </View>
+            <Text style={s.hint}>
+              {vi
+                ? 'Cao hơn nét hơn nhưng tốn dữ liệu, pin hơn. Áp dụng ngay cho video đang phát.'
+                : 'Higher is sharper but uses more data and battery. Applies to the playing video now.'}
+            </Text>
 
-          <View style={s.card}>
-            <View style={s.row}>
-              <View style={[s.icon, { backgroundColor: '#A3E63526' }]}>
-                <Ionicons name="arrow-down-circle" size={17} color="#A3E635" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={s.rowTitle}>
-                  {saved
-                    ? vi
-                      ? 'Đã lưu để xem offline'
-                      : 'Saved for offline'
-                    : vi
-                      ? 'Lưu để xem offline'
-                      : 'Save for offline'}
-                </Text>
-                <Text style={s.rowDesc}>
-                  {saved
-                    ? `${saved.label.split(' · ')[0] || `${saved.height}p`} · ${fmtMB(saved.bytes)}${
-                        saved.height < quality
-                          ? vi
-                            ? ' · thấp hơn mức đang chọn: khi có mạng sẽ phát trực tuyến'
-                            : ' · below the chosen quality: streams when online'
-                          : ''
-                      }`
-                    : saving
-                      ? vi
-                        ? 'Đang lưu… (một video mỗi lần, nhạc vẫn phát bình thường)'
-                        : 'Saving… (one video at a time, the music keeps playing)'
-                      : vi
-                        ? `Tải MV ${quality}p về máy: xem khi mất mạng, mở tức thì`
-                        : `Keep the ${quality}p video on this device: plays offline, opens at once`}
-                  {Platform.OS === 'web' && !saved
-                    ? vi
-                      ? ' · trên web chỉ lưu được khi nguồn video cho phép'
-                      : ' · on the web only when the video host allows it'
-                    : ''}
-                </Text>
-              </View>
-              {saved ? (
-                <Tap
-                  onPress={remove}
-                  style={[s.smallBtn, { backgroundColor: c.danger + '22' }]}
-                  accessibilityRole="button"
-                  accessibilityLabel={vi ? 'Xoá MV đã lưu' : 'Delete the saved video'}
-                >
-                  <Text style={[s.smallBtnText, { color: c.danger }]}>{vi ? 'Xoá' : 'Delete'}</Text>
-                </Tap>
-              ) : saving ? (
-                <ActivityIndicator color={palette.accent} />
-              ) : (
-                <Tap
-                  onPress={save}
-                  style={[s.smallBtn, { backgroundColor: palette.accent }]}
-                  accessibilityRole="button"
-                >
-                  <Text style={[s.smallBtnText, { color: palette.onAccent }]}>
-                    {vi ? 'Lưu' : 'Save'}
-                  </Text>
-                </Tap>
-              )}
-            </View>
-            <View style={[s.row, s.divider]}>
-              <View style={[s.icon, { backgroundColor: palette.accent + '22' }]}>
-                <Ionicons name="play-circle" size={17} color={palette.accent} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={s.rowTitle}>{vi ? 'Tự phát MV' : 'Play videos automatically'}</Text>
-                <Text style={s.rowDesc}>
-                  {autoPlay
-                    ? vi
-                      ? 'MV của mỗi bài tự tải và phát'
-                      : 'Each song’s video loads and plays by itself'
-                    : vi
-                      ? 'MV chỉ tải khi bạn bấm nút máy quay'
-                      : 'A video loads only when you tap the camera button'}
-                </Text>
-              </View>
-              <Switch
-                value={autoPlay}
-                onValueChange={(v) => {
-                  haptic('selection');
-                  updatePrefs({ videoAutoPlay: v });
-                }}
-                trackColor={{ false: c.field, true: palette.accent }}
-                accessibilityLabel={vi ? 'Tự phát MV' : 'Play videos automatically'}
-              />
-            </View>
-            <View style={[s.row, s.divider]}>
-              <View style={[s.icon, { backgroundColor: palette.accent + '22' }]}>
-                <Ionicons name="chatbubble-ellipses" size={16} color={palette.accent} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={s.rowTitle}>{vi ? 'Lời dưới MV' : 'Lyrics under the video'}</Text>
-                <Text style={s.rowDesc}>
-                  {vi
-                    ? 'Dòng đang hát theo hiệu ứng lời, ngay dưới khung MV'
-                    : 'The line being sung, in your lyrics effect, under the video'}
-                </Text>
-              </View>
-              <Switch
-                value={prefs.mvLyrics !== false}
-                onValueChange={(v) => {
-                  haptic('selection');
-                  updatePrefs({ mvLyrics: v });
-                }}
-                trackColor={{ false: c.field, true: palette.accent }}
-                accessibilityLabel={vi ? 'Lời dưới MV' : 'Lyrics under the video'}
-              />
-            </View>
-            {prefs.videoAmbient && (
-              <View style={[s.row, s.divider]}>
-                <View style={[s.icon, { backgroundColor: palette.accent + '22' }]}>
-                  <Ionicons name="sunny" size={17} color={palette.accent} />
+            <Text style={s.label}>{vi ? 'Khớp MV với nhạc' : 'Video timing'}</Text>
+            <TimingRow
+              label={vi ? 'Bài này' : 'This song'}
+              value={songMs}
+              onChange={setSong}
+              vi={vi}
+              accent={palette.accent}
+              onAccent={palette.onAccent}
+            />
+            <TimingRow
+              label={vi ? 'Mọi MV' : 'Every video'}
+              value={allMs}
+              onChange={setAll}
+              vi={vi}
+              accent={palette.accent}
+              onAccent={palette.onAccent}
+            />
+            <Text style={s.hint}>
+              {video.synced && isThis
+                ? vi
+                  ? 'Bài này đang phát tiếng từ chính MV nên đã khớp sẵn; chỉ chỉnh nếu vẫn thấy lệch.'
+                  : 'This song plays the video’s own audio, so it is already in step — adjust only if it still looks off.'
+                : vi
+                  ? 'Hình chạy trước tiếng (môi mấp máy sớm): bấm “Trễ”. Hình chạy sau: bấm “Sớm”. “Mọi MV” hợp để bù độ trễ tai nghe Bluetooth.'
+                  : 'Picture ahead of the sound: tap “Later”. Behind it: tap “Earlier”. “Every video” suits a Bluetooth headset’s delay.'}
+            </Text>
+
+            <View style={s.card}>
+              <View style={s.row}>
+                <View style={[s.icon, { backgroundColor: '#A3E63526' }]}>
+                  <Ionicons name="arrow-down-circle" size={17} color="#A3E635" />
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={s.rowTitle}>
-                    {vi ? 'Ánh sáng khi ẩn MV' : 'Light while the video is hidden'}
+                    {saved
+                      ? vi
+                        ? 'Đã lưu để xem offline'
+                        : 'Saved for offline'
+                      : vi
+                        ? 'Lưu để xem offline'
+                        : 'Save for offline'}
                   </Text>
                   <Text style={s.rowDesc}>
-                    {prefs.videoAmbientWhenHidden !== false
+                    {saved
+                      ? `${saved.label.split(' · ')[0] || `${saved.height}p`} · ${fmtMB(saved.bytes)}${
+                          saved.height < quality
+                            ? vi
+                              ? ' · thấp hơn mức đang chọn: khi có mạng sẽ phát trực tuyến'
+                              : ' · below the chosen quality: streams when online'
+                            : ''
+                        }`
+                      : saving
+                        ? vi
+                          ? 'Đang lưu… (một video mỗi lần, nhạc vẫn phát bình thường)'
+                          : 'Saving… (one video at a time, the music keeps playing)'
+                        : vi
+                          ? `Tải MV ${quality}p về máy: xem khi mất mạng, mở tức thì`
+                          : `Keep the ${quality}p video on this device: plays offline, opens at once`}
+                    {Platform.OS === 'web' && !saved
                       ? vi
-                        ? 'Xem ảnh bìa, cảnh MV vẫn chiếu nền phía sau'
-                        : 'On the cover, the video’s scenes still light the background'
+                        ? ' · trên web chỉ lưu được khi nguồn video cho phép'
+                        : ' · on the web only when the video host allows it'
+                      : ''}
+                  </Text>
+                </View>
+                {saved ? (
+                  <Tap
+                    onPress={remove}
+                    style={[s.smallBtn, { backgroundColor: c.danger + '22' }]}
+                    accessibilityRole="button"
+                    accessibilityLabel={vi ? 'Xoá MV đã lưu' : 'Delete the saved video'}
+                  >
+                    <Text style={[s.smallBtnText, { color: c.danger }]}>
+                      {vi ? 'Xoá' : 'Delete'}
+                    </Text>
+                  </Tap>
+                ) : saving ? (
+                  <ActivityIndicator color={palette.accent} />
+                ) : (
+                  <Tap
+                    onPress={save}
+                    style={[s.smallBtn, { backgroundColor: palette.accent }]}
+                    accessibilityRole="button"
+                  >
+                    <Text style={[s.smallBtnText, { color: palette.onAccent }]}>
+                      {vi ? 'Lưu' : 'Save'}
+                    </Text>
+                  </Tap>
+                )}
+              </View>
+              <View style={[s.row, s.divider]}>
+                <View style={[s.icon, { backgroundColor: palette.accent + '22' }]}>
+                  <Ionicons name="play-circle" size={17} color={palette.accent} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.rowTitle}>{vi ? 'Tự phát MV' : 'Play videos automatically'}</Text>
+                  <Text style={s.rowDesc}>
+                    {autoPlay
+                      ? vi
+                        ? 'MV của mỗi bài tự tải và phát'
+                        : 'Each song’s video loads and plays by itself'
                       : vi
-                        ? 'Xem ảnh bìa thì nền về ánh sáng của ảnh bìa'
-                        : 'On the cover, the background takes the cover’s light'}
+                        ? 'MV chỉ tải khi bạn bấm nút máy quay'
+                        : 'A video loads only when you tap the camera button'}
                   </Text>
                 </View>
                 <Switch
-                  value={prefs.videoAmbientWhenHidden !== false}
+                  value={autoPlay}
                   onValueChange={(v) => {
                     haptic('selection');
-                    updatePrefs({ videoAmbientWhenHidden: v });
+                    updatePrefs({ videoAutoPlay: v });
                   }}
                   trackColor={{ false: c.field, true: palette.accent }}
-                  accessibilityLabel={vi ? 'Ánh sáng khi ẩn MV' : 'Light while the video is hidden'}
+                  accessibilityLabel={vi ? 'Tự phát MV' : 'Play videos automatically'}
                 />
               </View>
-            )}
-          </View>
-          <Text style={s.foot}>
-            {vi
-              ? 'Mọi MV đã lưu: Cài đặt › Dung lượng › MV đã lưu.'
-              : 'All saved videos: Settings › Storage › Saved music videos.'}
-          </Text>
+              <View style={[s.row, s.divider]}>
+                <View style={[s.icon, { backgroundColor: palette.accent + '22' }]}>
+                  <Ionicons name="chatbubble-ellipses" size={16} color={palette.accent} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.rowTitle}>{vi ? 'Lời dưới MV' : 'Lyrics under the video'}</Text>
+                  <Text style={s.rowDesc}>
+                    {vi
+                      ? 'Dòng đang hát theo hiệu ứng lời, ngay dưới khung MV'
+                      : 'The line being sung, in your lyrics effect, under the video'}
+                  </Text>
+                </View>
+                <Switch
+                  value={prefs.mvLyrics !== false}
+                  onValueChange={(v) => {
+                    haptic('selection');
+                    updatePrefs({ mvLyrics: v });
+                  }}
+                  trackColor={{ false: c.field, true: palette.accent }}
+                  accessibilityLabel={vi ? 'Lời dưới MV' : 'Lyrics under the video'}
+                />
+              </View>
+              {prefs.videoAmbient && (
+                <View style={[s.row, s.divider]}>
+                  <View style={[s.icon, { backgroundColor: palette.accent + '22' }]}>
+                    <Ionicons name="sunny" size={17} color={palette.accent} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={s.rowTitle}>
+                      {vi ? 'Ánh sáng khi ẩn MV' : 'Light while the video is hidden'}
+                    </Text>
+                    <Text style={s.rowDesc}>
+                      {prefs.videoAmbientWhenHidden !== false
+                        ? vi
+                          ? 'Xem ảnh bìa, cảnh MV vẫn chiếu nền phía sau'
+                          : 'On the cover, the video’s scenes still light the background'
+                        : vi
+                          ? 'Xem ảnh bìa thì nền về ánh sáng của ảnh bìa'
+                          : 'On the cover, the background takes the cover’s light'}
+                    </Text>
+                  </View>
+                  <Switch
+                    value={prefs.videoAmbientWhenHidden !== false}
+                    onValueChange={(v) => {
+                      haptic('selection');
+                      updatePrefs({ videoAmbientWhenHidden: v });
+                    }}
+                    trackColor={{ false: c.field, true: palette.accent }}
+                    accessibilityLabel={
+                      vi ? 'Ánh sáng khi ẩn MV' : 'Light while the video is hidden'
+                    }
+                  />
+                </View>
+              )}
+            </View>
+            <Text style={s.foot}>
+              {vi
+                ? 'Mọi MV đã lưu: Cài đặt › Dung lượng › MV đã lưu.'
+                : 'All saved videos: Settings › Storage › Saved music videos.'}
+            </Text>
+          </ScrollView>
         </View>
       </View>
     </View>
   );
 };
 
+/** − / + steps for the video's timing; the value in the middle resets it when tapped */
+const TimingRow: React.FC<{
+  label: string;
+  value: number;
+  onChange: (ms: number) => void;
+  vi: boolean;
+  accent: string;
+  onAccent: string;
+}> = ({ label, value, onChange, vi, accent, onAccent }) => {
+  const c = useUi();
+  const s = useThemedStyles(makeStyles);
+  const sec = value / 1000;
+  const text =
+    value === 0
+      ? vi
+        ? 'Khớp nhạc'
+        : 'In step'
+      : `${sec > 0 ? '+' : '−'}${Math.abs(sec).toFixed(2).replace(/0$/, '')} s · ${
+          sec > 0 ? (vi ? 'sớm hơn' : 'earlier') : vi ? 'trễ hơn' : 'later'
+        }`;
+  const step = (d: number, t: string, a11y: string) => (
+    <Tap
+      onPress={() => onChange(value + d)}
+      style={[s.stepBtn, { backgroundColor: c.field }]}
+      accessibilityRole="button"
+      accessibilityLabel={a11y}
+    >
+      <Text style={[s.stepText, { color: c.text }]}>{t}</Text>
+    </Tap>
+  );
+  return (
+    <View style={s.timingRow}>
+      <Text style={s.timingLabel}>{label}</Text>
+      {step(-500, '«', vi ? 'Trễ 0,5 giây' : 'Later by 0.5 s')}
+      {step(-50, vi ? 'Trễ' : 'Later', vi ? 'Trễ 0,05 giây' : 'Later by 0.05 s')}
+      <Tap
+        onPress={() => value !== 0 && onChange(0)}
+        style={[s.timingValue, value !== 0 && { backgroundColor: accent }]}
+        accessibilityRole="button"
+        accessibilityLabel={(vi ? 'Đặt lại, hiện tại ' : 'Reset, now ') + text}
+      >
+        <Text
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          style={[s.timingValueText, { color: value !== 0 ? onAccent : c.text2 }]}
+        >
+          {text}
+        </Text>
+      </Tap>
+      {step(50, vi ? 'Sớm' : 'Earlier', vi ? 'Sớm 0,05 giây' : 'Earlier by 0.05 s')}
+      {step(500, '»', vi ? 'Sớm 0,5 giây' : 'Earlier by 0.5 s')}
+    </View>
+  );
+};
+
 const makeStyles = (c: UiColors) => ({
+  timingRow: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 5,
+    marginTop: 8,
+  },
+  timingLabel: { color: c.text2, fontSize: 12.5, fontWeight: '700' as const, width: 58 },
+  stepBtn: {
+    minWidth: 34,
+    height: 34,
+    paddingHorizontal: 8,
+    borderRadius: 10,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
+  stepText: { fontSize: 13, fontWeight: '800' as const },
+  timingValue: {
+    flex: 1,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    paddingHorizontal: 6,
+    borderWidth: 1,
+    borderColor: c.border,
+  },
+  timingValueText: { fontSize: 12.5, fontWeight: '800' as const },
   root: { flex: 1 },
   scrim: {
     position: 'absolute' as const,
@@ -366,7 +515,9 @@ const makeStyles = (c: UiColors) => ({
     backgroundColor: c.scrim,
   },
   wrap: { flex: 1, justifyContent: 'flex-end' as const },
+  scroll: { flexGrow: 0 },
   sheet: {
+    maxHeight: '92%' as const,
     backgroundColor: c.sheet,
     borderTopLeftRadius: 26,
     borderTopRightRadius: 26,

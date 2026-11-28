@@ -562,6 +562,28 @@ export const EffectsSettings: React.FC<{ fontFamily?: string; part?: 'backdrop' 
               (v) => set({ motionFx: v }),
               vi ? 'Cường độ hiệu ứng chuyển động' : 'Motion effect strength'
             )}
+            {motionFx !== 'off' && (
+              <>
+                <Text style={[styles.subLabel, { marginTop: 12 }]}>
+                  {vi ? 'Về giữa khi cầm nghiêng' : 'Re-centre while held at an angle'}
+                </Text>
+                {segments(
+                  prefs.motionRecenter || 'normal',
+                  [
+                    ['fast', vi ? 'Nhanh' : 'Quick'],
+                    ['normal', vi ? 'Vừa' : 'Medium'],
+                    ['slow', vi ? 'Chậm' : 'Slow'],
+                  ] as const,
+                  (v) => set({ motionRecenter: v }),
+                  vi ? 'Tốc độ về giữa' : 'Re-centre speed'
+                )}
+                <Text style={[styles.rowDesc, { marginTop: 8 }]}>
+                  {vi
+                    ? 'Nhanh: như hình nền iPhone, cầm sao cũng nhanh về chính giữa. Chậm: cảnh bám theo góc máy lâu hơn. Hướng nghiêng luôn khớp với màn hình, kể cả khi xoay ngang trình phát.'
+                    : 'Quick: like an iPhone wallpaper, it settles to the centre however you hold it. Slow: the scene keeps your angle longer. Directions always follow the screen, also in the landscape player.'}
+                </Text>
+              </>
+            )}
             {motionBlocked && motionFx !== 'off' && (
               <Text style={styles.note}>
                 {ambient.reduceMotion
@@ -730,6 +752,7 @@ export const EffectsSettings: React.FC<{ fontFamily?: string; part?: 'backdrop' 
                     const d = DEFAULT_PREFERENCES;
                     set({
                       motionFx: d.motionFx,
+                      motionRecenter: d.motionRecenter,
                       motionCover: d.motionCover,
                       motionCoverEdge: d.motionCoverEdge,
                       motionLyrics: d.motionLyrics,
