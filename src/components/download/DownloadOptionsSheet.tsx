@@ -13,6 +13,7 @@ import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { Track } from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
+import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
 // ---------- open / close ----------
 
@@ -74,6 +75,7 @@ export const DownloadOptionsSheet: React.FC = () => {
   if (!shown) return null;
   return (
     <Modal
+      supportedOrientations={ANY_ORIENTATION}
       visible={!!tg}
       transparent
       animationType="slide"

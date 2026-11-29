@@ -29,6 +29,7 @@ import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { Track } from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
+import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
 // ---------- open/close store ----------
 
@@ -85,6 +86,7 @@ export const SongInfoEditor: React.FC = () => {
   if (!shown) return null;
   return (
     <Modal
+      supportedOrientations={ANY_ORIENTATION}
       visible={!!t}
       transparent
       animationType="slide"

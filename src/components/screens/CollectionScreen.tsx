@@ -48,6 +48,7 @@ import { normTag, Tag, TagStore, useTags } from '../../services/library/tags';
 import { openTagSheet } from '../tags/TagSheet';
 import { TagChip } from '../tags/TagChip';
 import { useDownloadRequest } from '../download/DownloadOptionsSheet';
+import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
 export const CollectionModal: React.FC = () => {
   const insets = useSafeAreaInsets();
@@ -590,6 +591,7 @@ export const CollectionModal: React.FC = () => {
 
   return (
     <Modal
+      supportedOrientations={ANY_ORIENTATION}
       visible={Boolean(collectionTarget)}
       animationType="none"
       transparent

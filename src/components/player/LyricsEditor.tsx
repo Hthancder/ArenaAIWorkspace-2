@@ -42,6 +42,7 @@ import { LyricsData, Track } from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
 import { LyricsTimingPane } from './LyricsTimingPane';
+import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
 // ---------- open/close store ----------
 
@@ -100,6 +101,7 @@ export const LyricsEditor: React.FC = () => {
   if (!shown) return null;
   return (
     <Modal
+      supportedOrientations={ANY_ORIENTATION}
       visible={!!tg}
       transparent
       animationType="slide"

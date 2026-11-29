@@ -81,9 +81,67 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     st.status === 'ready' &&
     !!VideoStore.player &&
     (!currentTrack || st.trackId === currentTrack.id);
-  const loading =
-    (st.status === 'searching' || st.status === 'loading') &&
-    (!currentTrack || st.trackId === currentTrack.id);
+  // the store still describes the previous song (the host hasn't started on this one yet):
+  // that is "looking", never "no video"
+  const stale = !!currentTrack && st.trackId !== currentTrack.id && st.status !== 'off';
+  const loading = stale || st.status === 'searching' || st.status === 'loading';
+  const autoPlay = prefs.videoAutoPlay !== false;
+  const mvOn = prefs.musicVideo !== false;
+
+  // ── auto-play off, but a video was being watched here: the next song's video is wanted too
+  // (the full screen is a video screen — it must not fall back to "no video" on a song change) ──
+  const watching = useRef(false);
+  if (ready) watching.current = true;
+  const trackIdNow = currentTrack?.id;
+  const firstTrack = useRef(trackIdNow);
+  useEffect(() => {
+    if (!trackIdNow || trackIdNow === firstTrack.current) return;
+    firstTrack.current = trackIdNow;
+    if (!autoPlay && watching.current) VideoStore.request(trackIdNow);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trackIdNow]);
+
+  // what to say while there is no picture (and the button that goes with it)
+  const note: { text: string; action?: { label: string; go: () => void } } = loading
+    ? {
+        text:
+          st.status === 'loading' && !stale
+            ? vi
+              ? 'Đang tải MV…'
+              : 'Loading the video…'
+            : vi
+              ? 'Đang tìm MV…'
+              : 'Finding the video…',
+      }
+    : st.status === 'idle'
+      ? {
+          text: vi ? 'Tự phát MV đang tắt' : 'Video autoplay is off',
+          action: {
+            label: vi ? 'Phát MV bài này' : 'Play this video',
+            go: () => currentTrack && VideoStore.request(currentTrack.id),
+          },
+        }
+      : st.status === 'error'
+        ? {
+            text: vi ? 'Không tải được MV' : 'Couldn’t load the video',
+            action: {
+              label: vi ? 'Thử lại' : 'Try again',
+              go: () => VideoStore.retry(currentTrack?.id),
+            },
+          }
+        : st.status === 'offline'
+          ? { text: vi ? 'Ngoại tuyến · MV cần mạng' : 'Offline · videos need a connection' }
+          : st.status === 'wifi'
+            ? { text: vi ? 'MV chỉ tải khi có Wi-Fi' : 'Videos load on Wi-Fi only' }
+            : st.status === 'off' || !mvOn
+              ? { text: vi ? 'MV đang tắt' : 'Music video is off' }
+              : {
+                  text: vi ? 'Không tìm thấy MV cho bài này' : 'No video found for this song',
+                  action: {
+                    label: vi ? 'Tìm lại' : 'Search again',
+                    go: () => VideoStore.retry(currentTrack?.id),
+                  },
+                };
   const fit = prefs.mvFullFit === 'cover' ? 'cover' : 'contain';
   const lyricsOn = prefs.mvFullLyrics !== false;
   const wide = (st.aspect || 16 / 9) > 1.05;
@@ -103,7 +161,13 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   }, []);
 
   // ── turn the screen: a wide video goes landscape; the lock button keeps it upright ──
-  const [lock, setLock] = useState<Lock>(wide ? 'landscape' : 'auto');
+  // opened on the cover (no video): the phone decides; a wide video arriving later turns it,
+  // unless the lock button was used
+  const [lock, setLock] = useState<Lock>(ready && wide ? 'landscape' : 'auto');
+  const lockTouched = useRef(false);
+  useEffect(() => {
+    if (ready && wide && !lockTouched.current) setLock((l) => (l === 'auto' ? 'landscape' : l));
+  }, [ready, wide]);
   useEffect(() => {
     Orientation.setTop(lock);
   }, [lock]);
@@ -120,7 +184,7 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       el.requestFullscreen?.()
         .then(() => {
           entered = true;
-          if (wide) Orientation.setTop('landscape');
+          if (wide && VideoStore.get().status === 'ready') Orientation.setTop('landscape');
         })
         .catch(() => undefined);
     } catch {
@@ -182,6 +246,27 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPlaying]);
   const poke = () => showControls(true); // any button press keeps the controls up
+
+  // ── the note under the cover ("no video…"): up for 5 s, then it leaves the room to the
+  // lyrics; it comes back with the controls (a tap) ──
+  const noteKey = `${currentTrack?.id}|${note.text}`;
+  const [noteFresh, setNoteFresh] = useState(true);
+  useEffect(() => {
+    setNoteFresh(true);
+    if (loading) return; // looking / loading: stays until there is an answer
+    const t = setTimeout(() => setNoteFresh(false), 5000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [noteKey]);
+  const noteShown = !ready && !!currentTrack && (noteFresh || controls);
+  const noteOp = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    Animated.timing(noteOp, {
+      toValue: noteShown ? 1 : 0,
+      duration: noteShown ? 180 : 420,
+      useNativeDriver: true,
+    }).start();
+  }, [noteShown, noteOp]);
 
   // ── taps on the picture: single = controls, double on a side = ∓10 s ──
   const lastTap = useRef({ t: 0, x: 0 });
@@ -261,12 +346,15 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     haptic('selection');
     poke();
     // wide video: landscape ⇄ upright; tall video: follow the phone ⇄ upright
+    lockTouched.current = true;
     setLock((l) => (l === 'portrait' ? (wide ? 'landscape' : 'auto') : 'portrait'));
   };
 
   const padL = Math.max(insets.left, 16);
   const padR = Math.max(insets.right, 16);
   const stripW = Math.min(winW - padL - padR - 24, landscape ? 760 : 520);
+  // the cover while there is no picture (a little smaller in landscape: the lyrics fit under it)
+  const coverSide = Math.min(winW, winH) * (landscape ? 0.5 : 0.62);
 
   return (
     <Animated.View
@@ -312,24 +400,8 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           <ArtworkImage
             source={{ uri: currentTrack.artworkUrl }}
             fallbackSeed={currentTrack.title}
-            style={{
-              width: Math.min(winW, winH) * 0.62,
-              height: Math.min(winW, winH) * 0.62,
-              borderRadius: 18,
-            }}
+            style={{ width: coverSide, height: coverSide, borderRadius: 18 }}
           />
-          <View style={styles.waitRow}>
-            {loading && <ActivityIndicator color="#fff" size="small" />}
-            <Text style={styles.waitText}>
-              {loading
-                ? vi
-                  ? 'Đang tải video…'
-                  : 'Loading the video…'
-                : vi
-                  ? 'Bài này chưa có MV'
-                  : 'No video for this song'}
-            </Text>
-          </View>
         </View>
       ) : null}
 
@@ -340,6 +412,36 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         accessibilityRole="button"
         accessibilityLabel={vi ? 'Hiện / ẩn điều khiển' : 'Show or hide the controls'}
       />
+
+      {/* why there is no picture (5 s, then the lyrics have the room) + what to do about it */}
+      {!ready && !!currentTrack && (
+        <Animated.View
+          pointerEvents={noteShown ? 'box-none' : 'none'}
+          style={[styles.noteBox, { top: winH / 2 + coverSide / 2 + 14, opacity: noteOp }]}
+        >
+          <View style={styles.waitRow}>
+            {loading && <ActivityIndicator color="#fff" size="small" />}
+            <Text style={styles.waitText}>{note.text}</Text>
+          </View>
+          {note.action && (
+            <Tap
+              hitSlop={8}
+              onPress={() => {
+                haptic('selection');
+                poke();
+                note.action?.go();
+              }}
+              style={[styles.noteBtn, { backgroundColor: palette.accent }]}
+              accessibilityRole="button"
+            >
+              <Ionicons name="refresh" size={14} color={palette.onAccent} />
+              <Text style={[styles.noteBtnText, { color: palette.onAccent }]}>
+                {note.action.label}
+              </Text>
+            </Tap>
+          )}
+        </Animated.View>
+      )}
 
       {/* double-tap feedback */}
       {jump && (
@@ -633,6 +735,16 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   waitRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  noteBox: { position: 'absolute', left: 0, right: 0, alignItems: 'center', gap: 10 },
+  noteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 99,
+  },
+  noteBtnText: { fontSize: 13, fontWeight: '800' },
   waitText: { color: 'rgba(255,255,255,0.7)', fontSize: 13.5, fontWeight: '600' },
   topShade: { position: 'absolute', left: 0, right: 0, top: 0 },
   bottomShade: { position: 'absolute', left: 0, right: 0, bottom: 0 },

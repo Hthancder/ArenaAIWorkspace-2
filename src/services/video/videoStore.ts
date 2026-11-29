@@ -32,6 +32,8 @@ export interface VideoState {
   requested?: string | null;
   /** the picture's height in lines (720…), for the quality sheet */
   height?: number;
+  /** bumped by "search again / try again": the host looks the song up afresh */
+  attempt?: number;
 }
 
 let state: VideoState = {
@@ -62,6 +64,13 @@ export const VideoStore = {
   /** load this song's video now (auto-play off) */
   request(trackId: string) {
     VideoStore.set({ requested: trackId });
+  },
+  /** look the playing song's video up again (ignores a remembered "no video") */
+  retry(trackId?: string | null) {
+    VideoStore.set({
+      attempt: (state.attempt || 0) + 1,
+      ...(trackId ? { requested: trackId } : null),
+    });
   },
 };
 

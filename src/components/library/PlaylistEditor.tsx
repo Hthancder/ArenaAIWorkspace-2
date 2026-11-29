@@ -25,6 +25,7 @@ import { Playlist, Track } from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
 import { TouchGuardOverlay } from '../ui/TouchGuard';
+import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
 // ---------- open/close store ----------
 
@@ -65,6 +66,7 @@ export const PlaylistEditor: React.FC = () => {
   if (!shown) return null;
   return (
     <Modal
+      supportedOrientations={ANY_ORIENTATION}
       visible={!!tg && !!pl}
       transparent
       animationType="slide"

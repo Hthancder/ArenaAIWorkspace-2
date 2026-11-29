@@ -39,6 +39,7 @@ import { MediaBackdrop } from '../ambient/MediaBackdrop';
 import { useAmbientEnergy } from '../ambient/AmbientLight';
 import { Tap } from '../ui/Tap';
 import { TouchGuardOverlay } from '../ui/TouchGuard';
+import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
 // ---------- open/close store ----------
 
@@ -77,6 +78,7 @@ export const BackdropEditor: React.FC = () => {
   if (!shown) return null;
   return (
     <Modal
+      supportedOrientations={ANY_ORIENTATION}
       visible={!!tg}
       transparent
       animationType="slide"

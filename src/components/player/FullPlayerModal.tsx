@@ -653,6 +653,14 @@ export const FullPlayerModal: React.FC = () => {
       icon: 'quote.bubble',
       section: 3,
     },
+    // full screen also without a video: the cover (or the MV) with the lyrics as subtitles
+    {
+      id: 'p:full',
+      title: vi ? 'Toàn màn hình' : 'Full Screen',
+      subtitle: vi ? 'MV hoặc ảnh bìa, lời làm phụ đề' : 'Video or cover, lyrics as subtitles',
+      icon: 'arrow.up.left.and.arrow.down.right',
+      section: 3,
+    },
     ...(videoMode
       ? [
           {
@@ -701,6 +709,10 @@ export const FullPlayerModal: React.FC = () => {
     if (id === 'p:shuffle') return toggleShuffle();
     if (id === 'p:repeat') return cycleRepeat();
     if (id === 'p:mvToggle') return onMvButton();
+    if (id === 'p:full') {
+      setTimeout(openMvFull, 320); // after the menu has closed
+      return;
+    }
     if (id === 'p:lab') {
       setTimeout(() => setIsAudioLabOpen(true), 380);
       return;
@@ -1074,6 +1086,13 @@ export const FullPlayerModal: React.FC = () => {
                       label: vi ? 'Kiểu' : 'Style',
                       on: false,
                       go: () => setPane('styles'),
+                    },
+                    {
+                      id: 'fullscreen',
+                      icon: 'expand',
+                      label: vi ? 'Toàn màn hình' : 'Full screen',
+                      on: false,
+                      go: openMvFull,
                     },
                     {
                       id: 'song',

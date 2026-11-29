@@ -8,6 +8,7 @@ import { Modal, Platform, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { Tap } from './Tap';
+import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
 export const SheetModal: React.FC<{
   visible: boolean;
@@ -23,6 +24,7 @@ export const SheetModal: React.FC<{
   const insets = useSafeAreaInsets();
   return (
     <Modal
+      supportedOrientations={ANY_ORIENTATION}
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"

@@ -38,7 +38,9 @@ export interface VideoStream {
 }
 
 const CACHE_KEY = '@holysic/mv_ids_v1';
-const NONE_TTL = 3 * 24 * 3600 * 1000;
+// "no video" is remembered only half a day: a search that missed (a flaky mirror, a ranking
+// that didn't match) must not hide a real video for days
+const NONE_TTL = 12 * 3600 * 1000;
 
 type CacheEntry = { id: string | null; at: number };
 let cache: Record<string, CacheEntry> | null = null;
@@ -119,20 +121,31 @@ export function peekMusicVideo(track: Track): string | null | undefined {
 export const warmVideoCache = () => loadCache().then(() => undefined);
 
 /** The video id for a song (null = no music video), cached on the device */
-export async function findMusicVideo(track: Track): Promise<string | null> {
+export async function findMusicVideo(
+  track: Track,
+  opts?: { fresh?: boolean }
+): Promise<string | null> {
   if (track.mvId) return track.mvId;
   if (track.isLive || track.source === 'radio' || track.source === 'synth') return null;
   const c = await loadCache();
   const hit = c[track.id];
-  if (hit && (hit.id || Date.now() - hit.at < NONE_TTL)) return hit.id;
+  // `fresh` (the "search again" button): a remembered "no video" doesn't count
+  if (hit && (hit.id || (!opts?.fresh && Date.now() - hit.at < NONE_TTL))) return hit.id;
   const artist = (track.artists?.[0] || track.artist || '').replace(/Không rõ nghệ sĩ/i, '');
-  const q = `${artist} ${coreTitle(track.title) || track.title} official music video`.trim();
-  const list = await searchYouTubeVideos(q, 12);
-  const ranked = list
-    .map((v) => ({ v, s: scoreVideo(track, v) }))
-    .filter((x) => x.s >= 0.6)
-    .sort((a, b) => b.s - a.s);
-  const id = ranked[0]?.v.videoId ?? null;
+  const title = coreTitle(track.title) || track.title;
+  const best = (hits: YouTubeVideoHit[]) =>
+    hits
+      .map((v) => ({ v, s: scoreVideo(track, v) }))
+      .filter((x) => x.s >= 0.6)
+      .sort((a, b) => b.s - a.s)[0]?.v.videoId ?? null;
+  let list = await searchYouTubeVideos(`${artist} ${title} official music video`.trim(), 12);
+  let id = best(list);
+  if (!id) {
+    // a second wording: many videos (V-Pop, K-Pop) are titled "… | Official MV" / "M/V"
+    const more = await searchYouTubeVideos(`${artist} ${title} MV`.trim(), 12).catch(() => []);
+    id = best(more);
+    list = list.concat(more);
+  }
   // a failed search (offline / blocked) is not remembered as "no video"
   if (id || list.length) {
     c[track.id] = { id, at: Date.now() };

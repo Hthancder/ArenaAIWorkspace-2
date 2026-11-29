@@ -16,6 +16,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { Tap } from '../ui/Tap';
+import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
 export interface PickerItem {
   key: string;
@@ -68,7 +69,13 @@ export const PickerSheet: React.FC<{
     onNew(text.trim());
   };
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal
+      supportedOrientations={ANY_ORIENTATION}
+      visible={visible}
+      transparent
+      animationType="slide"
+      onRequestClose={onClose}
+    >
       <View style={{ flex: 1 }}>
         <Pressable style={s.scrim} onPress={onClose} />
         <KeyboardAvoidingView

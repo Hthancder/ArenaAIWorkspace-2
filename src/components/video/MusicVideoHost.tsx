@@ -75,7 +75,7 @@ export const MusicVideoHost: React.FC = () => {
     }
   });
   VideoStore.player = player;
-  const { videoId, requested } = useVideoState();
+  const { videoId, requested, attempt } = useVideoState();
 
   const live = useRef({
     isPlaying,
@@ -88,6 +88,7 @@ export const MusicVideoHost: React.FC = () => {
   live.current = { isPlaying, isBuffering, resolvedStream, switchToVideoAudio, prefs, audioRate };
 
   const switched = useRef<Set<string>>(new Set());
+  const lastAttempt = useRef(0);
 
   useEffect(() => {
     warmVideoCache();
@@ -143,6 +144,15 @@ export const MusicVideoHost: React.FC = () => {
       }
       if (cancelled) return false;
       VideoStore.set({ label: meta.label, height: meta.height, local: meta.local });
+      // the player may already report "ready" for the new item before (or without) a
+      // statusChange event reaching us — e.g. a song change while the full-screen video shows
+      // the old one: don't leave the views waiting on "loading"
+      try {
+        if (player.status === 'readyToPlay' && VideoStore.get().status === 'loading')
+          VideoStore.set({ status: 'ready' });
+      } catch {
+        // no status on this platform
+      }
       try {
         player.currentTime = Math.max(0, PlaybackClock.get() + mvShift(live.current.prefs, tr.id));
       } catch {
@@ -191,7 +201,10 @@ export const MusicVideoHost: React.FC = () => {
         synced: false,
         local: false,
       });
-      const id = await findMusicVideo(tr).catch(() => null);
+      // a retry (the "search again" button) ignores a remembered "no video"
+      const fresh = (attempt || 0) > 0 && attempt !== lastAttempt.current;
+      lastAttempt.current = attempt || 0;
+      const id = await findMusicVideo(tr, { fresh }).catch(() => null);
       if (cancelled) return;
       if (!id) {
         off({ status: 'none' });
@@ -222,7 +235,7 @@ export const MusicVideoHost: React.FC = () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackId, enabled, asked, isOnline, prefs.videoQuality, prefs.videoWifiOnly]);
+  }, [trackId, enabled, asked, isOnline, prefs.videoQuality, prefs.videoWifiOnly, attempt]);
 
   // ready / failed / picture size
   useEffect(() => {

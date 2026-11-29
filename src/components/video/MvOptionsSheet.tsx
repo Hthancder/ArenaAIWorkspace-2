@@ -24,6 +24,7 @@ import { ToastStore } from '../../services/ui/toastStore';
 import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { Track } from '../../types/music';
 import { Tap } from '../ui/Tap';
+import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
 let target: Track | null = null;
 const subs = new Set<() => void>();
@@ -61,6 +62,7 @@ export const MvOptionsSheet: React.FC = () => {
   if (!shown) return null;
   return (
     <Modal
+      supportedOrientations={ANY_ORIENTATION}
       visible={!!tg}
       transparent
       animationType="slide"
