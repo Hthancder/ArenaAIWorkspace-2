@@ -1,19 +1,11 @@
-// Song Row Component with active equalizer bars, Offline/FLAC badges, Like & Menu
+// Song Row Component with active equalizer bars, Offline/FLAC badges, Like & Menu, iOS swipe actions
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useMemo, useRef, useState } from 'react';
-import {
-  Animated,
-  PanResponder,
-  Platform,
-  Pressable,
-  Text,
-  useWindowDimensions,
-  View,
-} from 'react-native';
+import React, { useMemo, useRef } from 'react';
+import { Pressable, Text, useWindowDimensions, View } from 'react-native';
 import { NowPlayingBars } from './ui/NowPlayingBars';
 import { ArtworkImage } from './ArtworkImage';
-import { HOLYSIC_COLORS, resolveFontFamily } from '../constants/theme';
+import { HOLYSIC_COLORS, resolveFontFamily, SWIPE_COLORS } from '../constants/theme';
 import { useHolySic } from '../context/HolySicContext';
 import { Track } from '../types/music';
 import { formatTimeSec } from './HolySicIcons';
@@ -24,6 +16,7 @@ import { useTrackMenu } from './menu/useTrackMenu';
 import { perfCount } from '../services/perfProbe';
 import { useTrackTagColors } from '../services/library/tags';
 import { TagDots } from './tags/TagChip';
+import { swipedRecently, SwipeAction, SwipeRow } from './ui/SwipeRow';
 
 interface TrackRowProps {
   track: Track;
@@ -33,11 +26,9 @@ interface TrackRowProps {
   onRemove?: () => void;
   /** what the ⊗ button does, for VoiceOver (default: remove from playlist) */
   removeLabel?: string;
-  /** swipe → like · ← play next (off inside horizontal carousels) */
+  /** iOS swipe actions: → like · download, ← play next · play last (off in horizontal carousels) */
   swipeable?: boolean;
 }
-
-const SWIPE_AT = 76;
 
 interface RowActions {
   press: () => void;
@@ -179,59 +170,6 @@ const TrackRowBody = React.memo(function TrackRowBody({
   perfCount('render:TrackRow');
   const haptic = (k: 'light' | 'medium' | 'selection') => actions.current.haptic(k);
 
-  // ── Apple-Music-style swipe actions: → like / unlike, ← play next. The row follows the finger
-  // (with resistance past the trigger point), a haptic tick marks "release now to do it" ──
-  const dragX = useRef(new Animated.Value(0)).current;
-  const [rowW, setRowW] = useState(0);
-  const armed = useRef(0);
-  // a swipe must never also count as a tap on the row (web delivers the click anyway)
-  const swipedAt = useRef(0);
-  const acts = useRef({ like: () => {}, next: () => {}, haptic });
-  acts.current = {
-    like: () => actions.current.like(),
-    next: () => actions.current.next(),
-    haptic,
-  };
-  const pan = useRef(
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (_e, g) =>
-        Math.abs(g.dx) > 14 && Math.abs(g.dx) > Math.abs(g.dy) * 2,
-      onPanResponderGrant: () => {
-        armed.current = 0;
-        swipedAt.current = Date.now();
-      },
-      onPanResponderMove: (_e, g) => {
-        const d = g.dx;
-        const a = Math.abs(d);
-        // rubber band past the trigger point
-        const shown = a <= SWIPE_AT ? d : Math.sign(d) * (SWIPE_AT + (a - SWIPE_AT) * 0.35);
-        dragX.setValue(shown);
-        const now = a >= SWIPE_AT ? Math.sign(d) : 0;
-        if (now !== armed.current) {
-          armed.current = now;
-          if (now !== 0) acts.current.haptic('light');
-        }
-      },
-      onPanResponderRelease: () => {
-        swipedAt.current = Date.now();
-        const dir = armed.current;
-        armed.current = 0;
-        if (dir > 0) acts.current.like();
-        else if (dir < 0) acts.current.next();
-        Animated.spring(dragX, {
-          toValue: 0,
-          useNativeDriver: true,
-          speed: 16,
-          bounciness: 6,
-        }).start();
-      },
-      onPanResponderTerminate: () => {
-        armed.current = 0;
-        Animated.spring(dragX, { toValue: 0, useNativeDriver: true }).start();
-      },
-    })
-  ).current;
-
   const onMenu = (id: string) => actions.current.menu(id);
 
   const { width: winW } = useWindowDimensions();
@@ -239,7 +177,8 @@ const TrackRowBody = React.memo(function TrackRowBody({
   const narrow = winW < 360;
 
   const handlePress = () => {
-    if (Date.now() - swipedAt.current < 400) return;
+    // a swipe must never also count as a tap on the row (web delivers the click anyway)
+    if (swipedRecently()) return;
     actions.current.press();
   };
 
@@ -266,7 +205,7 @@ const TrackRowBody = React.memo(function TrackRowBody({
       onLongPress={() => {
         // the native context menu takes the hold (and keeps the release from counting as a tap)
         if (nativeMenuAvailable) return;
-        if (Date.now() - swipedAt.current < 400) return;
+        if (swipedRecently()) return;
         haptic('medium');
         actions.current.sheet();
       }}
@@ -448,119 +387,72 @@ const TrackRowBody = React.memo(function TrackRowBody({
   );
 
   if (!swipeable) return lifted;
-  const likeOpacity = dragX.interpolate({
-    inputRange: [0, 24, SWIPE_AT],
-    outputRange: [0, 0.6, 1],
-    extrapolate: 'clamp',
-  });
-  const nextOpacity = dragX.interpolate({
-    inputRange: [-SWIPE_AT, -24, 0],
-    outputRange: [1, 0.6, 0],
-    extrapolate: 'clamp',
-  });
-  const likeScale = dragX.interpolate({
-    inputRange: [0, SWIPE_AT, SWIPE_AT + 20],
-    outputRange: [0.6, 1, 1.18],
-    extrapolate: 'clamp',
-  });
-  const nextScale = dragX.interpolate({
-    inputRange: [-SWIPE_AT - 20, -SWIPE_AT, 0],
-    outputRange: [1.18, 1, 0.6],
-    extrapolate: 'clamp',
-  });
+  // iOS list actions: → like · download, ← play next · play last (in a playlist: ← delete first)
+  const canDownload =
+    !isOffline &&
+    !isDownloading &&
+    !track.isLive &&
+    track.source !== 'local' &&
+    track.source !== 'synth' &&
+    track.source !== 'radio' &&
+    !track.synthPreset;
+  const leading: SwipeAction[] = [
+    {
+      key: 'like',
+      icon: liked ? 'heart-dislike' : 'heart',
+      label: liked ? (vi ? 'Bỏ thích' : 'Unlike') : vi ? 'Thích' : 'Love',
+      color: SWIPE_COLORS.pink,
+      onPress: () => actions.current.like(),
+    },
+    ...(canDownload
+      ? [
+          {
+            key: 'download',
+            icon: 'arrow-down' as const,
+            label: vi ? 'Tải về' : 'Download',
+            color: SWIPE_COLORS.green,
+            onPress: () => actions.current.menu('download'),
+          },
+        ]
+      : []),
+  ];
+  const queueActs: SwipeAction[] = [
+    {
+      key: 'next',
+      icon: 'return-down-forward',
+      label: vi ? 'Phát tiếp' : 'Play Next',
+      color: SWIPE_COLORS.indigo,
+      onPress: () => actions.current.next(),
+    },
+    {
+      key: 'last',
+      icon: 'list',
+      label: vi ? 'Cuối hàng' : 'Play Last',
+      color: SWIPE_COLORS.orange,
+      onPress: () => actions.current.menu('queue'),
+    },
+  ];
+  const trailing: SwipeAction[] = removable
+    ? [
+        {
+          key: 'remove',
+          icon: 'trash',
+          label: vi ? 'Xoá' : 'Delete',
+          color: SWIPE_COLORS.red,
+          destructive: true,
+          onPress: () => actions.current.remove(),
+        },
+        queueActs[0],
+      ]
+    : queueActs;
   return (
-    <View
-      style={[styles.swipeWrap, Platform.OS === 'web' ? ({ userSelect: 'none' } as object) : null]}
-      onLayout={(e) => setRowW(e.nativeEvent.layout.width)}
-      {...pan.panHandlers}
-      accessibilityActions={[
-        { name: 'like', label: liked ? (vi ? 'Bỏ thích' : 'Unlike') : vi ? 'Thích' : 'Like' },
-        { name: 'next', label: vi ? 'Phát tiếp theo' : 'Play next' },
-      ]}
-      onAccessibilityAction={(e) => {
-        if (e.nativeEvent.actionName === 'like') actions.current.like();
-        if (e.nativeEvent.actionName === 'next') actions.current.next();
-      }}
-    >
-      {/* revealed behind the row */}
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.swipeBg,
-          styles.swipeLike,
-          {
-            width: rowW,
-            opacity: likeOpacity,
-            transform: [{ translateX: Animated.subtract(dragX, rowW) }],
-          },
-        ]}
-      >
-        <Animated.View style={[styles.swipeAct, { transform: [{ scale: likeScale }] }]}>
-          <Ionicons name={liked ? 'heart-dislike' : 'heart'} size={20} color="#fff" />
-          <Text style={styles.swipeText}>
-            {liked ? (vi ? 'Bỏ thích' : 'Unlike') : vi ? 'Thích' : 'Like'}
-          </Text>
-        </Animated.View>
-      </Animated.View>
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.swipeBg,
-          styles.swipeNext,
-          {
-            width: rowW,
-            backgroundColor: accent,
-            opacity: nextOpacity,
-            transform: [{ translateX: Animated.add(dragX, rowW) }],
-          },
-        ]}
-      >
-        <Animated.View style={[styles.swipeAct, { transform: [{ scale: nextScale }] }]}>
-          <Text style={[styles.swipeText, { color: UI.inv }]}>
-            {vi ? 'Phát tiếp' : 'Play next'}
-          </Text>
-          <Ionicons name="return-down-forward" size={20} color={UI.inv} />
-        </Animated.View>
-      </Animated.View>
-      <Animated.View style={{ transform: [{ translateX: dragX }] }}>{lifted}</Animated.View>
-    </View>
+    <SwipeRow leading={leading} trailing={trailing} haptic={haptic} radius={14} inset={2}>
+      {lifted}
+    </SwipeRow>
   );
 });
 
 const styles = themedSheet(() => ({
-  swipeWrap: {
-    position: 'relative',
-    overflow: 'hidden',
-    borderRadius: 14,
-  },
-  swipeBg: {
-    position: 'absolute',
-    left: 0,
-    top: 2,
-    bottom: 2,
-    borderRadius: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-  },
-  // the icon rides the row's edge as it slides
-  swipeLike: {
-    backgroundColor: HOLYSIC_COLORS.roseLike,
-    justifyContent: 'flex-end',
-  },
-  swipeNext: {
-    justifyContent: 'flex-start',
-  },
-  swipeAct: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
-  swipeText: {
-    color: '#fff',
-    fontSize: 13,
-    fontWeight: '800',
-  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',

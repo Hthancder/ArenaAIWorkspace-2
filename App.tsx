@@ -68,6 +68,7 @@ import {
   T as UI,
   themedSheet,
 } from './src/theme/ui';
+import { swipeTouchOutside } from './src/components/ui/SwipeRow';
 
 const HolySicShell: React.FC = () => {
   const insets = useSafeAreaInsets();
@@ -172,7 +173,12 @@ const HolySicShell: React.FC = () => {
 
   return (
     // keyed by scheme: the UI re-mounts with the new colours (playback & app state live above it)
-    <View key={scheme} style={[styles.outerFrame, { backgroundColor: stacked ? '#000000' : bg }]}>
+    <View
+      key={scheme}
+      style={[styles.outerFrame, { backgroundColor: stacked ? '#000000' : bg }]}
+      // like UITableView: touching anything but the open swipe row closes it
+      onTouchStart={swipeTouchOutside}
+    >
       <StatusBar style={scheme === 'light' ? 'dark' : 'light'} />
       {/* Centered responsive container on wide iPad/desktop web while full-bleed on iPhone */}
       <Animated.View

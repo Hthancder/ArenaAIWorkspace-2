@@ -26,6 +26,7 @@ import { LocalLibrary } from '../../services/local/localLibrary';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { useTabScrollToTop } from '../../services/ui/tabBus';
 import { Tap } from '../ui/Tap';
+import { NativeMenu, nativeMenuAvailable } from '../ui/NativeMenu';
 import { Rise } from '../ui/Rise';
 import { ScrollEdgeHairline } from '../ui/ScrollEdgeBar';
 import { perfCount } from '../../services/perfProbe';
@@ -71,6 +72,7 @@ export const SearchScreen: React.FC = () => {
     searchHistory,
     addSearchHistory,
     clearSearchHistory,
+    removeSearchHistory,
     featuredAlbums,
     openCollection,
     openMusicLink,
@@ -560,10 +562,46 @@ export const SearchScreen: React.FC = () => {
                 </View>
                 <View style={styles.historyChips}>
                   {searchHistory.map((item) => (
-                    <Tap key={item} onPress={() => submitQuery(item)} style={styles.historyChip}>
-                      <Ionicons name="time-outline" size={14} color={UI.text2} />
-                      <Text style={styles.historyChipText}>{item}</Text>
-                    </Tap>
+                    // touch and hold: the iOS context menu — search again, or forget this one
+                    <NativeMenu
+                      key={item}
+                      trigger="longPress"
+                      previewRadius={16}
+                      previewBackground={UI.surface('#14141B')}
+                      items={[
+                        {
+                          id: 'go',
+                          title: vi ? 'Tìm lại' : 'Search Again',
+                          icon: 'magnifyingglass',
+                        },
+                        {
+                          id: 'forget',
+                          title: vi ? 'Xoá khỏi lịch sử' : 'Remove from History',
+                          icon: 'trash',
+                          destructive: true,
+                        },
+                      ]}
+                      onSelect={(id) =>
+                        id === 'go' ? submitQuery(item) : removeSearchHistory(item)
+                      }
+                    >
+                      <Tap
+                        onPress={() => submitQuery(item)}
+                        // without the native menu a hold simply forgets the search
+                        onLongPress={
+                          nativeMenuAvailable ? () => {} : () => removeSearchHistory(item)
+                        }
+                        style={styles.historyChip}
+                        accessibilityLabel={item}
+                        accessibilityActions={[
+                          { name: 'forget', label: vi ? 'Xoá khỏi lịch sử' : 'Remove' },
+                        ]}
+                        onAccessibilityAction={() => removeSearchHistory(item)}
+                      >
+                        <Ionicons name="time-outline" size={14} color={UI.text2} />
+                        <Text style={styles.historyChipText}>{item}</Text>
+                      </Tap>
+                    </NativeMenu>
                   ))}
                 </View>
               </View>

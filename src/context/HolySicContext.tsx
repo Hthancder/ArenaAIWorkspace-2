@@ -296,6 +296,7 @@ interface HolySicContextValue extends HolySicExtras {
   searchHistory: string[];
   addSearchHistory: (q: string) => void;
   clearSearchHistory: () => void;
+  removeSearchHistory: (q: string) => void;
 
   // Playback & Queue
   currentTrack: Track | null;
@@ -2061,6 +2062,14 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     StorageService.saveSearchHistory([]);
   }, []);
 
+  const removeSearchHistory = useCallback((q: string) => {
+    setSearchHistory((prev) => {
+      const next = prev.filter((item) => item !== q);
+      StorageService.saveSearchHistory(next);
+      return next;
+    });
+  }, []);
+
   const setSleepTimer = useCallback(
     (val: number | 'end_of_track' | null) => {
       triggerHaptic('selection');
@@ -3350,6 +3359,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       searchHistory,
       addSearchHistory,
       clearSearchHistory,
+      removeSearchHistory,
       currentTrack,
       resolvedStream,
       isPlaying,
@@ -3434,6 +3444,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       searchHistory,
       addSearchHistory,
       clearSearchHistory,
+      removeSearchHistory,
       currentTrack,
       resolvedStream,
       isPlaying,

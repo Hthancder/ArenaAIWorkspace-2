@@ -15,6 +15,17 @@ export interface ArtworkPalette {
   appleMesh: [string, string, string, string];
 }
 
+/** iOS system colours (dark variants) for list swipe actions — the colours people know from Mail */
+export const SWIPE_COLORS = {
+  red: '#FF453A',
+  orange: '#FF9F0A',
+  green: '#30D158',
+  indigo: '#5E5CE6',
+  pink: '#FF375F',
+  blue: '#0A84FF',
+  gray: '#636366',
+} as const;
+
 export const HOLYSIC_COLORS = {
   pureBlack: '#000000',
   obsidian: '#0A0A0E',

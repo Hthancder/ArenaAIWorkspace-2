@@ -7,7 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { memo, useMemo, useState } from 'react';
 import { Alert, Platform, ScrollView, Text, View } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
-import { HOLYSIC_COLORS } from '../../constants/theme';
+import { HOLYSIC_COLORS, SWIPE_COLORS } from '../../constants/theme';
 import { LocalLibrary } from '../../services/local/localLibrary';
 import { useLocalLibrary } from '../local/LocalLibraryScreen';
 import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
@@ -16,6 +16,7 @@ import { ArtworkImage } from '../ArtworkImage';
 import { EmptyState } from '../ui/EmptyState';
 import { NativeMenu, nativeMenuAvailable } from '../ui/NativeMenu';
 import { Tap } from '../ui/Tap';
+import { swipedRecently, SwipeRow } from '../ui/SwipeRow';
 import { PickerItem, PickerSheet } from './PickerSheet';
 
 type SortKey = 'recent' | 'title' | 'artist' | 'size';
@@ -70,6 +71,7 @@ export const DownloadsManager: React.FC = () => {
     showToast,
     haptic,
     setActiveTab,
+    addToQueue,
   } = useHolySic();
   const vi = prefs.language === 'vi';
   const local = useLocalLibrary();
@@ -651,26 +653,64 @@ export const DownloadsManager: React.FC = () => {
             )}
             {!isCollapsed &&
               sec.items.map((d) => (
-                <DownloadRow
+                // iOS list swipe: → play next · ← delete (asks first) · move to a folder
+                <SwipeRow
                   key={d.track.id}
-                  meta={d}
-                  showFolder={group !== 'folder'}
-                  selecting={selecting}
-                  checked={!!selected[d.track.id]}
-                  accent={palette.accent}
-                  vi={vi}
-                  onPress={() => {
-                    if (selecting) toggle(d.track.id);
-                    else playTrack(d.track, queue);
-                  }}
-                  onLongPress={() => {
-                    haptic('medium');
-                    setSelecting(true);
-                    setSelected((p) => ({ ...p, [d.track.id]: true }));
-                  }}
-                  onMore={() => setActionTrack(d.track)}
-                  onFolder={() => setSheet({ kind: 'group', ids: [d.track.id] })}
-                />
+                  disabled={selecting}
+                  haptic={haptic}
+                  radius={12}
+                  inset={0}
+                  style={{ marginHorizontal: 4 }}
+                  leading={[
+                    {
+                      key: 'next',
+                      icon: 'return-down-forward',
+                      label: vi ? 'Phát tiếp' : 'Play Next',
+                      color: SWIPE_COLORS.indigo,
+                      onPress: () => addToQueue(d.track, true),
+                    },
+                  ]}
+                  trailing={[
+                    {
+                      key: 'delete',
+                      icon: 'trash',
+                      label: vi ? 'Xoá' : 'Delete',
+                      color: SWIPE_COLORS.red,
+                      onPress: () =>
+                        askDelete(
+                          [d.track.id],
+                          vi ? `Xoá “${d.track.title}”?` : `Delete “${d.track.title}”?`
+                        ),
+                    },
+                    {
+                      key: 'folder',
+                      icon: 'folder',
+                      label: vi ? 'Thư mục' : 'Folder',
+                      color: SWIPE_COLORS.blue,
+                      onPress: () => setSheet({ kind: 'group', ids: [d.track.id] }),
+                    },
+                  ]}
+                >
+                  <DownloadRow
+                    meta={d}
+                    showFolder={group !== 'folder'}
+                    selecting={selecting}
+                    checked={!!selected[d.track.id]}
+                    accent={palette.accent}
+                    vi={vi}
+                    onPress={() => {
+                      if (selecting) toggle(d.track.id);
+                      else if (!swipedRecently()) playTrack(d.track, queue);
+                    }}
+                    onLongPress={() => {
+                      haptic('medium');
+                      setSelecting(true);
+                      setSelected((p) => ({ ...p, [d.track.id]: true }));
+                    }}
+                    onMore={() => setActionTrack(d.track)}
+                    onFolder={() => setSheet({ kind: 'group', ids: [d.track.id] })}
+                  />
+                </SwipeRow>
               ))}
           </View>
         );
@@ -969,7 +1009,6 @@ const makeStyles = (c: UiColors) => ({
     paddingHorizontal: 14,
     paddingVertical: 7,
     borderRadius: 12,
-    marginHorizontal: 4,
   },
   art: { width: 46, height: 46, borderRadius: 9 },
   title: { color: c.text, fontSize: 14.5, fontWeight: '700' as const },

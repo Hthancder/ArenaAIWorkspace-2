@@ -13,11 +13,12 @@ import {
   Text,
   View,
 } from 'react-native';
-import { HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
+import { HOLYSIC_COLORS, resolveFontFamily, SWIPE_COLORS } from '../../constants/theme';
 import { isLocalTrack } from '../../services/local/localLibrary';
 import { useHolySic } from '../../context/HolySicContext';
 import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
+import { swipedRecently, SwipeRow } from '../ui/SwipeRow';
 
 const ROW_H = 60;
 
@@ -254,93 +255,129 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
                 },
               ]}
             >
-              <Tap
-                onPress={() => !current && jumpToQueueIndex(idx)}
-                disabled={dragFrom !== null}
-                style={[
-                  styles.row,
-                  current && { backgroundColor: palette.container + '66' },
-                  lifted && { backgroundColor: '#24242F' },
-                  past && !lifted && { opacity: 0.5 },
-                  unavailable && !lifted && { opacity: 0.32 },
+              {/* iOS list swipe: ← remove · → play this one next */}
+              <SwipeRow
+                disabled={dragFrom !== null || current}
+                haptic={haptic}
+                radius={12}
+                inset={0}
+                leading={
+                  idx === queueIndex + 1
+                    ? []
+                    : [
+                        {
+                          key: 'next',
+                          icon: 'return-down-forward',
+                          label: vi ? 'Phát tiếp' : 'Play Next',
+                          color: SWIPE_COLORS.indigo,
+                          onPress: () =>
+                            moveInQueue(idx, idx < queueIndex ? queueIndex : queueIndex + 1),
+                        },
+                      ]
+                }
+                trailing={[
+                  {
+                    key: 'remove',
+                    icon: 'trash',
+                    label: vi ? 'Xoá' : 'Remove',
+                    color: SWIPE_COLORS.red,
+                    destructive: true,
+                    onPress: () => removeFromQueue(idx),
+                  },
                 ]}
               >
-                <View>
-                  <ArtworkImage
-                    source={{ uri: item.artworkUrl }}
-                    fallbackSeed={item.title}
-                    style={styles.art}
-                  />
-                  {current && (
-                    <View style={styles.nowOverlay}>
-                      <Ionicons
-                        name={isPlaying ? 'stats-chart' : 'pause'}
-                        size={14}
-                        color={palette.accent}
-                      />
-                    </View>
-                  )}
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.rowTitle, { fontFamily }, current && { color: palette.accent }]}
-                  >
-                    {item.title}
-                  </Text>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                    {saved || unavailable ? (
-                      <Ionicons
-                        name={
-                          unavailable
-                            ? 'cloud-offline-outline'
-                            : local
-                              ? 'phone-portrait-outline'
-                              : 'arrow-down-circle'
-                        }
-                        size={12}
-                        color={
-                          unavailable ? HOLYSIC_COLORS.textSecondary : HOLYSIC_COLORS.flacEmerald
-                        }
-                      />
-                    ) : null}
-                    <Text numberOfLines={1} style={[styles.rowArtist, { flexShrink: 1 }]}>
-                      {item.artist}
-                    </Text>
-                  </View>
-                </View>
-
                 <Tap
-                  feedback="opacity"
-                  hitSlop={6}
-                  disabled={current}
-                  onPress={() => removeFromQueue(idx)}
-                  style={[styles.iconBtn, current && { opacity: 0.25 }]}
-                  accessibilityLabel={vi ? 'Xoá khỏi hàng chờ' : 'Remove'}
+                  onPress={() => !current && !swipedRecently() && jumpToQueueIndex(idx)}
+                  disabled={dragFrom !== null}
+                  style={[
+                    styles.row,
+                    current && { backgroundColor: palette.container + '66' },
+                    lifted && { backgroundColor: '#24242F' },
+                    past && !lifted && { opacity: 0.5 },
+                    unavailable && !lifted && { opacity: 0.32 },
+                  ]}
                 >
-                  <Ionicons name="close" size={17} color={HOLYSIC_COLORS.textSecondary} />
+                  <View>
+                    <ArtworkImage
+                      source={{ uri: item.artworkUrl }}
+                      fallbackSeed={item.title}
+                      style={styles.art}
+                    />
+                    {current && (
+                      <View style={styles.nowOverlay}>
+                        <Ionicons
+                          name={isPlaying ? 'stats-chart' : 'pause'}
+                          size={14}
+                          color={palette.accent}
+                        />
+                      </View>
+                    )}
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.rowTitle,
+                        { fontFamily },
+                        current && { color: palette.accent },
+                      ]}
+                    >
+                      {item.title}
+                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      {saved || unavailable ? (
+                        <Ionicons
+                          name={
+                            unavailable
+                              ? 'cloud-offline-outline'
+                              : local
+                                ? 'phone-portrait-outline'
+                                : 'arrow-down-circle'
+                          }
+                          size={12}
+                          color={
+                            unavailable ? HOLYSIC_COLORS.textSecondary : HOLYSIC_COLORS.flacEmerald
+                          }
+                        />
+                      ) : null}
+                      <Text numberOfLines={1} style={[styles.rowArtist, { flexShrink: 1 }]}>
+                        {item.artist}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <Tap
+                    feedback="opacity"
+                    hitSlop={6}
+                    disabled={current}
+                    onPress={() => removeFromQueue(idx)}
+                    style={[styles.iconBtn, current && { opacity: 0.25 }]}
+                    accessibilityLabel={vi ? 'Xoá khỏi hàng chờ' : 'Remove'}
+                  >
+                    <Ionicons name="close" size={17} color={HOLYSIC_COLORS.textSecondary} />
+                  </Tap>
+                  {/* the grip: press and drag to move the song; VoiceOver gets up / down actions */}
+                  <View
+                    {...grip(idx)}
+                    style={styles.grip}
+                    accessible
+                    accessibilityRole="adjustable"
+                    accessibilityLabel={vi ? 'Kéo để sắp xếp' : 'Drag to reorder'}
+                    accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+                    onAccessibilityAction={(e) =>
+                      e.nativeEvent.actionName === 'increment'
+                        ? moveInQueue(idx, idx - 1)
+                        : moveInQueue(idx, idx + 1)
+                    }
+                  >
+                    <Ionicons
+                      name="reorder-three"
+                      size={22}
+                      color={lifted ? palette.accent : HOLYSIC_COLORS.textMuted}
+                    />
+                  </View>
                 </Tap>
-                {/* the grip: press and drag to move the song; VoiceOver gets up / down actions */}
-                <View
-                  {...grip(idx)}
-                  style={styles.grip}
-                  accessible
-                  accessibilityRole="adjustable"
-                  accessibilityLabel={vi ? 'Kéo để sắp xếp' : 'Drag to reorder'}
-                  accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-                  onAccessibilityAction={(e) =>
-                    e.nativeEvent.actionName === 'increment'
-                      ? moveInQueue(idx, idx - 1)
-                      : moveInQueue(idx, idx + 1)
-                  }
-                >
-                  <Ionicons
-                    name="reorder-three"
-                    size={22}
-                    color={lifted ? palette.accent : HOLYSIC_COLORS.textMuted}
-                  />
-                </View>
-              </Tap>
+              </SwipeRow>
             </Animated.View>
           );
         })}

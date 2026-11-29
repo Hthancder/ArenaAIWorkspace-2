@@ -6,13 +6,14 @@ import React, { useMemo, useState } from 'react';
 import { Alert, LayoutAnimation, Platform, Text, useWindowDimensions, View } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
 import { PlaylistSort, PlaylistView } from '../../constants/preferences';
-import { resolveFontFamily } from '../../constants/theme';
+import { resolveFontFamily, SWIPE_COLORS } from '../../constants/theme';
 import { compareNames, isLocalTrack, playlistCoverOf } from '../../services/local/localLibrary';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { ListeningEvent, Playlist, Track } from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
 import { NativeMenu, nativeMenuAvailable, MenuItem } from '../ui/NativeMenu';
 import { Tap } from '../ui/Tap';
+import { swipedRecently, SwipeRow } from '../ui/SwipeRow';
 import { openPlaylistEditor } from './PlaylistEditor';
 import { TagStore, useTags } from '../../services/library/tags';
 import { openTagSheet } from '../tags/TagSheet';
@@ -127,6 +128,7 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
     openCollection,
     deletePlaylist,
     togglePinPlaylist,
+    haptic,
   } = useHolySic();
   const vi = prefs.language === 'vi';
   // sub-lines show each playlist's tags
@@ -311,7 +313,7 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
   const row = (pl: Playlist) => {
     const compact = view === 'compact';
     const grid = view === 'grid';
-    const open = () => openCollection({ kind: 'playlist', playlistId: pl.id });
+    const open = () => !swipedRecently() && openCollection({ kind: 'playlist', playlistId: pl.id });
     const a11y = `${pl.name}${pl.pinnedAt ? (vi ? ', đã ghim' : ', pinned') : ''}, ${subLine(pl)}`;
     const body = grid ? (
       <Tap
@@ -413,7 +415,7 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
         {!compact && <Ionicons name="chevron-forward" size={18} color={UI.text3} />}
       </Tap>
     );
-    return (
+    const menu = (
       <NativeMenu
         key={pl.id}
         trigger="longPress"
@@ -424,6 +426,50 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
       >
         {body}
       </NativeMenu>
+    );
+    if (grid) return menu;
+    // iOS list swipe: → pin · ← delete (asks first) · edit
+    return (
+      <SwipeRow
+        key={pl.id}
+        haptic={haptic}
+        radius={compact ? 12 : 18}
+        inset={0}
+        leading={[
+          {
+            key: 'pin',
+            icon: pl.pinnedAt ? 'remove-circle' : 'pin',
+            label: pl.pinnedAt ? (vi ? 'Bỏ ghim' : 'Unpin') : vi ? 'Ghim' : 'Pin',
+            color: SWIPE_COLORS.orange,
+            onPress: () => {
+              animate();
+              togglePinPlaylist(pl.id);
+            },
+          },
+        ]}
+        trailing={
+          pl.isSystem
+            ? []
+            : [
+                {
+                  key: 'delete',
+                  icon: 'trash',
+                  label: vi ? 'Xoá' : 'Delete',
+                  color: SWIPE_COLORS.red,
+                  onPress: () => onMenu(pl, 'delete'),
+                },
+                {
+                  key: 'edit',
+                  icon: 'pencil',
+                  label: vi ? 'Sửa' : 'Edit',
+                  color: SWIPE_COLORS.gray,
+                  onPress: () => openPlaylistEditor(pl.id),
+                },
+              ]
+        }
+      >
+        {menu}
+      </SwipeRow>
     );
   };
 

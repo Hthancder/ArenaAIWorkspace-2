@@ -1,6 +1,7 @@
 // iOS ChromeGlass & Blur Surface Wrapper — respects HolySic's enableBlur & pureBlack switches
 
 import { BlurView } from 'expo-blur';
+import { LinearGradient } from 'expo-linear-gradient';
 import React from 'react';
 import { Platform, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 import { useHolySic } from '../context/HolySicContext';
@@ -38,6 +39,20 @@ export const GlassSurface: React.FC<GlassSurfaceProps> = ({
   // light glass only when the tint is light (screens that stay dark, like the player, pass dark tints)
   const light = tintColor ? isLightColor(tintColor) : ui.scheme === 'light';
   const border = light ? 'rgba(20,16,40,0.10)' : 'rgba(255,255,255,0.10)';
+  // real glass catches the light along its top edge, and a soft sheen across its upper half
+  const rimTop = light ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.22)';
+  const sheen = (
+    <LinearGradient
+      pointerEvents="none"
+      colors={
+        light
+          ? ['rgba(255,255,255,0.55)', 'rgba(255,255,255,0)']
+          : ['rgba(255,255,255,0.09)', 'rgba(255,255,255,0)']
+      }
+      locations={[0, 0.55]}
+      style={StyleSheet.absoluteFill}
+    />
+  );
 
   if (!prefs.enableBlur) {
     return (
@@ -51,6 +66,7 @@ export const GlassSurface: React.FC<GlassSurfaceProps> = ({
                 ? '#09090D'
                 : tintColor || '#1B1B24',
             borderColor: border,
+            borderTopColor: rimTop,
           },
           style,
         ]}
@@ -69,10 +85,12 @@ export const GlassSurface: React.FC<GlassSurfaceProps> = ({
             backgroundColor:
               tintColor || (light ? 'rgba(250,249,253,0.80)' : 'rgba(20, 20, 28, 0.76)'),
             borderColor: border,
+            borderTopColor: rimTop,
           },
           style,
         ]}
       >
+        {sheen}
         {children}
       </View>
     );
@@ -81,8 +99,9 @@ export const GlassSurface: React.FC<GlassSurfaceProps> = ({
   return (
     <BlurView
       intensity={intensity}
-      tint={light ? 'light' : 'dark'}
-      style={[styles.nativeBlur, { borderColor: border }, style]}
+      // the system's own materials (what Music, Control Centre and the tab bars sit on)
+      tint={light ? 'systemThinMaterialLight' : 'systemThinMaterialDark'}
+      style={[styles.nativeBlur, { borderColor: border, borderTopColor: rimTop }, style]}
     >
       <View
         style={[
@@ -93,6 +112,7 @@ export const GlassSurface: React.FC<GlassSurfaceProps> = ({
           },
         ]}
       />
+      {sheen}
       {children}
     </BlurView>
   );
