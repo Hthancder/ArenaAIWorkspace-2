@@ -1433,7 +1433,7 @@ export const FullPlayerModal: React.FC = () => {
               transform: [{ translateX: Animated.multiply(coverX, 0.5) }],
             }}
           >
-            <BedsideClockView wide={landscape} />
+            <BedsideClockView wide={landscape} minimal={minimal} />
           </Animated.View>
         ) : prefs.playerStyle === 'TURNTABLE' ? (
           <FitStage>

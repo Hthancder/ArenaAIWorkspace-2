@@ -13,7 +13,15 @@ import { useActiveLyricIndex } from '../../services/lyrics/lyricClock';
 import { useAppActive } from '../../services/appActivity';
 
 /** `wide`: the phone lies sideways (StandBy-like) — the clock and the music side by side */
-export const BedsideClockView: React.FC<{ wide?: boolean }> = ({ wide = false }) => {
+/**
+ * `minimal` (the player's ◐): the nightstand goes quieter still — the tiles lose their cards,
+ * the date drops its tag, the cover thumbnail steps out and the tint switch becomes a lone moon.
+ * Clock, song, the running lyric line and the three buttons all stay.
+ */
+export const BedsideClockView: React.FC<{ wide?: boolean; minimal?: boolean }> = ({
+  wide = false,
+  minimal = false,
+}) => {
   // the nightstand clock keeps the screen on (released when the style or player closes)
   useEffect(() => {
     activateKeepAwakeAsync('holysic-bedside').catch(() => {});
@@ -93,7 +101,12 @@ export const BedsideClockView: React.FC<{ wide?: boolean }> = ({ wide = false })
   return (
     <View style={[styles.container, wide && styles.containerWide]}>
       {/* Clock Tile */}
-      <Tap onPress={cycleFace} style={[styles.clockTile, wide && styles.clockTileWide]}>
+      <Tap
+        onPress={cycleFace}
+        accessibilityRole="button"
+        accessibilityLabel={vi ? 'Đổi mặt đồng hồ' : 'Change clock face'}
+        style={[styles.clockTile, wide && styles.clockTileWide, minimal && styles.tileBare]}
+      >
         {prefs.bedsideClockFace === 'STACKED' ? (
           <View style={{ alignItems: 'center' }}>
             <Text style={[styles.stackedDigits, { color: tintColor }]}>{hh}</Text>
@@ -120,31 +133,51 @@ export const BedsideClockView: React.FC<{ wide?: boolean }> = ({ wide = false })
           </Text>
         )}
         <Text style={[styles.dateSub, { color: tintColor + 'AA' }]}>
-          {dateLabel.toUpperCase()} · NIGHTSTAND OLED
+          {dateLabel.toUpperCase()}
+          {minimal ? '' : ' · NIGHTSTAND OLED'}
         </Text>
       </Tap>
 
       {/* Quiet Music Tile */}
       <View
-        style={[styles.musicTile, wide && styles.musicTileWide, { borderColor: tintColor + '28' }]}
+        style={[
+          styles.musicTile,
+          wide && styles.musicTileWide,
+          { borderColor: tintColor + '28' },
+          minimal && styles.tileBare,
+        ]}
       >
-        <View style={styles.musicHeader}>
-          <ArtworkImage
-            source={{ uri: currentTrack.artworkUrl }}
-            fallbackSeed={currentTrack.title}
-            style={styles.miniArt}
-          />
-          <View style={{ flex: 1 }}>
-            <Text numberOfLines={1} style={[styles.songTitle, { color: tintColor }]}>
+        <View style={[styles.musicHeader, minimal && styles.musicHeaderBare]}>
+          {!minimal && (
+            <ArtworkImage
+              source={{ uri: currentTrack.artworkUrl }}
+              fallbackSeed={currentTrack.title}
+              style={styles.miniArt}
+            />
+          )}
+          <View style={[{ flex: 1 }, minimal && { paddingHorizontal: 36 }]}>
+            <Text
+              numberOfLines={1}
+              style={[styles.songTitle, minimal && styles.centered, { color: tintColor }]}
+            >
               {currentTrack.title}
             </Text>
-            <Text numberOfLines={1} style={styles.songArtist}>
+            <Text numberOfLines={1} style={[styles.songArtist, minimal && styles.centered]}>
               {currentTrack.artist}
             </Text>
           </View>
-          <Tap onPress={cycleTint} style={styles.tintPill}>
+          <Tap
+            onPress={cycleTint}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={vi ? 'Đổi màu đèn ngủ' : 'Change night tint'}
+            style={[styles.tintPill, minimal && styles.tintPillBare]}
+            // minimal: the title sits centred under the clock; the moon keeps to the edge
+          >
             <Ionicons name="moon" size={13} color={tintColor} />
-            <Text style={[styles.tintText, { color: tintColor }]}>{prefs.bedsideNightTint}</Text>
+            {!minimal && (
+              <Text style={[styles.tintText, { color: tintColor }]}>{prefs.bedsideNightTint}</Text>
+            )}
           </Tap>
         </View>
 
@@ -210,6 +243,16 @@ const styles = StyleSheet.create({
     gap: 14,
     paddingVertical: 4,
   },
+  // ◐ minimal: no card behind the clock or the song, just the light on black
+  tileBare: { backgroundColor: 'transparent', borderColor: 'transparent' },
+  tintPillBare: {
+    backgroundColor: 'transparent',
+    paddingHorizontal: 6,
+    position: 'absolute',
+    right: 0,
+  },
+  musicHeaderBare: { justifyContent: 'center' },
+  centered: { textAlign: 'center' },
   clockTileWide: { flex: 1.25, paddingHorizontal: 12 },
   bigDigitsWide: { fontSize: 112, letterSpacing: -3 },
   musicTileWide: { flex: 1, justifyContent: 'center' },

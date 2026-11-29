@@ -1816,9 +1816,19 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const secs = Math.ceil(left);
       SleepClock.set(secs);
     };
-    tick();
-    const timer = setInterval(tick, 250);
-    return () => clearInterval(timer);
+    // once a second (on the second boundary) for the countdown; 4× a second only inside the
+    // fade, where the volume ramp needs the finer steps
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const loop = () => {
+      tick();
+      const end = sleepEndAtRef.current;
+      if (!end) return;
+      const left = end - Date.now();
+      const inFade = left <= (FADE_SEC + 1) * 1000;
+      timer = setTimeout(loop, inFade ? 250 : Math.max(50, (left % 1000 || 1000) + 5));
+    };
+    loop();
+    return () => clearTimeout(timer);
   }, [sleepActive, showToast]);
 
   const togglePlay = useCallback(() => {

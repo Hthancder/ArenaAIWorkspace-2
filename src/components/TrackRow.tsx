@@ -295,10 +295,18 @@ const TrackRowBody = React.memo(function TrackRowBody({
             {track.artist}
             {track.album ? ` · ${track.album}` : ''}
           </Text>
+          {/* compact (shelves, grids): the length rides on the artist line, like Music's grids,
+              so the title gets the column the duration used to take */}
+          {compact && !track.isLive && !narrow && track.durationSec > 0 && (
+            <Text style={[styles.subDuration, { fontFamily }]}>
+              {' · '}
+              {formatTimeSec(track.durationSec)}
+            </Text>
+          )}
         </View>
       </View>
 
-      {!(narrow && compact && !track.isLive) && (
+      {(!compact || track.isLive) && (
         <Text
           style={[
             styles.duration,
@@ -544,6 +552,12 @@ const styles = themedSheet(() => ({
     fontSize: 8.5,
     fontWeight: '700',
     letterSpacing: 0.4,
+  },
+  subDuration: {
+    fontSize: 12,
+    color: UI.text3,
+    flexShrink: 0,
+    fontVariant: ['tabular-nums'],
   },
   duration: {
     fontSize: 12,
