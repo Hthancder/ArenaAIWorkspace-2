@@ -74,7 +74,7 @@ class HolySicAudioEngine {
   private nativePlayer: AudioPlayer | null = null;
   /** the song on the Lock Screen card (its own title / artist / cover), for the lyric line */
   private lockTrack: Track | null = null;
-  private lockText: { title: string; artist: string } | null = null;
+  private lockText: { title: string; artist: string; album?: string } | null = null;
   private webAudio: HTMLAudioElement | null = null;
   private webPollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -666,11 +666,15 @@ class HolySicAudioEngine {
     }
   }
 
-  private lockMetadata(track: Track, text?: { title: string; artist: string } | null) {
+  private lockMetadata(
+    track: Track,
+    text?: { title: string; artist: string; album?: string } | null
+  ) {
     return {
       title: text ? text.title : track.title,
       artist: text ? text.artist : track.artist,
-      albumTitle: track.album || 'HolySic',
+      // '' = no album after the small line (iOS shows "artist — album")
+      albumTitle: text && text.album !== undefined ? text.album : track.album || 'HolySic',
       // http covers + on-device ones (Local Files art, folder covers): MediaController loads
       // them with URLSession, which reads file:// URLs too
       artworkUrl: /^(https?|file):/.test(track.artworkUrl) ? track.artworkUrl : undefined,
@@ -682,7 +686,10 @@ class HolySicAudioEngine {
    * title and artist. Only for the song still playing — a late line never lands on the next one.
    * Returns false when there is no card to write to.
    */
-  setLockScreenText(trackId: string, text: { title: string; artist: string } | null): boolean {
+  setLockScreenText(
+    trackId: string,
+    text: { title: string; artist: string; album?: string } | null
+  ): boolean {
     const track = this.lockTrack;
     if (!track || track.id !== trackId) return false;
     const same =
@@ -690,7 +697,8 @@ class HolySicAudioEngine {
       (!!text &&
         !!this.lockText &&
         text.title === this.lockText.title &&
-        text.artist === this.lockText.artist);
+        text.artist === this.lockText.artist &&
+        text.album === this.lockText.album);
     if (same) return true;
     if (Platform.OS === 'web') {
       this.lockText = text;
@@ -709,7 +717,10 @@ class HolySicAudioEngine {
     }
   }
 
-  private webLockText(track: Track, text: { title: string; artist: string } | null): boolean {
+  private webLockText(
+    track: Track,
+    text: { title: string; artist: string; album?: string } | null
+  ): boolean {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return false;
     const MM = (globalThis as any).MediaMetadata;
     if (!MM) return false;
@@ -718,7 +729,7 @@ class HolySicAudioEngine {
       navigator.mediaSession.metadata = new MM({
         title: text ? text.title : track.title,
         artist: text ? text.artist : track.artist,
-        album: track.album || 'HolySic',
+        album: text && text.album !== undefined ? text.album : track.album || 'HolySic',
         artwork: cur ? [...cur.artwork] : [],
       });
       return true;

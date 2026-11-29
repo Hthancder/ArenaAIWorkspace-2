@@ -1,20 +1,23 @@
 // Settings › Lyrics › Lock Screen: keeps the Now Playing card's text on the sung line.
-// Headless; listens to the lyric clock directly (not the "visible only" hook), so the card
-// keeps following the song while the phone is locked or HolySic is in the background.
+// Headless; listens to the lyric clock and the playback clock directly (not the "visible only"
+// hooks), so the card keeps following the song while the phone is locked or HolySic is in the
+// background. Work per tick is a few comparisons: the engine only writes when the text changes.
 
 import { useEffect, useRef } from 'react';
 import { useHolySic } from '../../context/HolySicContext';
+import { PlaybackClock } from '../../services/audio/playbackClock';
 import { LyricClock } from '../../services/lyrics/lyricClock';
 import {
   cleanLine,
+  lockCardFor,
   LockLyricsMode,
-  setLockLine,
+  setLockCard,
   setLockStatus,
 } from '../../services/nowPlaying/lockLine';
 
 export const LockScreenLyrics: React.FC = () => {
-  const { prefs, currentTrack, lyrics } = useHolySic();
-  const mode: LockLyricsMode = prefs.lockLyrics ?? 'sub';
+  const { prefs, currentTrack, lyrics, lyricsOffsetSec } = useHolySic();
+  const mode: LockLyricsMode = prefs.lockMode ?? 'karaoke';
   const track = currentTrack;
   // lyrics for another song (still loading the new ones) must not drive this song's card
   const own = track && lyrics && lyrics.trackId === track.id ? lyrics : null;
@@ -22,6 +25,8 @@ export const LockScreenLyrics: React.FC = () => {
   const hasText = !!own && (own.lines.length > 0 || !!own.plainText);
   const trackRef = useRef(track);
   trackRef.current = track;
+  const offsetRef = useRef(lyricsOffsetSec);
+  offsetRef.current = lyricsOffsetSec;
 
   useEffect(() => {
     const t = trackRef.current;
@@ -35,7 +40,7 @@ export const LockScreenLyrics: React.FC = () => {
       );
       // give the card its own title back (retried: the song may not have reached the player)
       let tries = 0;
-      const back = () => setLockLine(t, '', 'off');
+      const back = () => setLockCard(t, null);
       if (back()) return;
       const iv = setInterval(() => {
         if (back() || ++tries > 20) clearInterval(iv);
@@ -45,21 +50,29 @@ export const LockScreenLyrics: React.FC = () => {
     let ok = true;
     const push = () => {
       const i = LyricClock.get();
-      const line = i >= 0 ? lines[i]?.text || '' : '';
-      ok = setLockLine(t, line, mode);
-      const shown = cleanLine(line);
+      const pos = PlaybackClock.get() - offsetRef.current;
+      const card = lockCardFor(t, lines, i, pos, mode);
+      ok = setLockCard(t, card);
+      const line = i >= 0 ? cleanLine(lines[i]?.text) : '';
       setLockStatus(
-        !ok ? { state: 'failed' } : shown ? { state: 'showing', line: shown } : { state: 'between' }
+        !ok
+          ? { state: 'failed' }
+          : line && card
+            ? { state: 'showing', line, card }
+            : { state: 'between', card }
       );
     };
     push();
-    const off = LyricClock.subscribe(push);
+    const offLine = LyricClock.subscribe(push);
+    // the playback clock (4×/s): only matters for the "next line in a moment" preview in breaks
+    const offClock = PlaybackClock.subscribe(push);
     // lyrics often arrive before the stream reaches the player: retry until the card takes it
     const iv = setInterval(() => {
       if (!ok) push();
     }, 1000);
     return () => {
-      off();
+      offLine();
+      offClock();
       clearInterval(iv);
     };
   }, [mode, lines, hasText, track?.id]);

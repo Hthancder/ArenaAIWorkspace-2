@@ -520,9 +520,16 @@ export const FullPlayerModal: React.FC = () => {
   const lastShowVideo = lastShowVideoRef;
   if (lastShowVideo.current !== showVideo) {
     lastShowVideo.current = showVideo;
-    // cover ⇄ video: the card reshapes smoothly instead of jumping
+    // cover ⇄ video: what is around the card (title, lyrics strip, Poster bars) moves smoothly.
+    // Update-only on purpose: a fade-in for new views ('create: opacity') could leave the new
+    // card stuck invisible on iOS when the video's states follow each other inside the 320 ms
+    // (tap ▶ MV with auto-play off: idle → searching → loading → ready) — the card vanished
+    // until the pane was left and opened again
     if (Platform.OS !== 'web')
-      LayoutAnimation.configureNext(LayoutAnimation.create(320, 'easeInEaseOut', 'opacity'));
+      LayoutAnimation.configureNext({
+        duration: 320,
+        update: { type: LayoutAnimation.Types.easeInEaseOut },
+      });
   }
   // Short on purpose: the song's own actions, then two doors to dedicated pages (lyrics editor,
   // player look). Lyrics / queue / sleep timer already have their buttons under the controls.
@@ -1474,7 +1481,10 @@ export const FullPlayerModal: React.FC = () => {
                 {/* a playing video doesn't turn: a layer in 3D is resampled every frame (soft
                     picture and buttons) and its straight edges stair-step on iOS, which doesn't
                     antialias them — the depth comes from the light and the page behind it */}
+                {/* a fresh card for the cover and for the video (keyed): the switch never reuses
+                    the cover's rasterized 3D layer for the video, which could stay blank */}
                 <TiltCard
+                  key={showVideo ? 'mv' : 'cover'}
                   on={coverTilt.on && !showVideo}
                   maxDeg={(prefs.playerStyle === 'POSTER' ? 8 : 9) * coverTurn}
                   depth={prefs.motionCoverEdge !== false ? 7 : 0}
