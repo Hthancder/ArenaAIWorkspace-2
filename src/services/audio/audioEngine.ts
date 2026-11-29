@@ -72,6 +72,9 @@ type RemoteActionCallback = (action: 'next' | 'prev' | 'toggle') => void;
 
 class HolySicAudioEngine {
   private nativePlayer: AudioPlayer | null = null;
+  /** the song on the Lock Screen card (its own title / artist / cover), for the lyric line */
+  private lockTrack: Track | null = null;
+  private lockText: { title: string; artist: string } | null = null;
   private webAudio: HTMLAudioElement | null = null;
   private webPollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -638,21 +641,12 @@ class HolySicAudioEngine {
       }
 
       try {
-        player.setActiveForLockScreen(
-          true,
-          {
-            title: track.title,
-            artist: track.artist,
-            albumTitle: track.album || 'HolySic',
-            // http covers + on-device ones (Local Files art, folder covers): MediaController loads
-            // them with URLSession, which reads file:// URLs too
-            artworkUrl: /^(https?|file):/.test(track.artworkUrl) ? track.artworkUrl : undefined,
-          },
-          {
-            showSeekForward: true,
-            showSeekBackward: true,
-          }
-        );
+        this.lockTrack = track;
+        this.lockText = null;
+        player.setActiveForLockScreen(true, this.lockMetadata(track), {
+          showSeekForward: true,
+          showSeekBackward: true,
+        });
       } catch {
         // Lock screen metadata is best-effort
       }
@@ -669,6 +663,67 @@ class HolySicAudioEngine {
         didJustFinish: false,
         error: err?.message || 'Playback error on iOS',
       });
+    }
+  }
+
+  private lockMetadata(track: Track, text?: { title: string; artist: string } | null) {
+    return {
+      title: text ? text.title : track.title,
+      artist: text ? text.artist : track.artist,
+      albumTitle: track.album || 'HolySic',
+      // http covers + on-device ones (Local Files art, folder covers): MediaController loads
+      // them with URLSession, which reads file:// URLs too
+      artworkUrl: /^(https?|file):/.test(track.artworkUrl) ? track.artworkUrl : undefined,
+    };
+  }
+
+  /**
+   * The Lock Screen / Control Center card's text: the sung lyric line, or (null) the song's own
+   * title and artist. Only for the song still playing — a late line never lands on the next one.
+   * Returns false when there is no card to write to.
+   */
+  setLockScreenText(trackId: string, text: { title: string; artist: string } | null): boolean {
+    const track = this.lockTrack;
+    if (!track || track.id !== trackId) return false;
+    const same =
+      (text === null && this.lockText === null) ||
+      (!!text &&
+        !!this.lockText &&
+        text.title === this.lockText.title &&
+        text.artist === this.lockText.artist);
+    if (same) return true;
+    if (Platform.OS === 'web') {
+      this.lockText = text;
+      return this.webLockText(track, text);
+    }
+    const player = this.nativePlayer;
+    if (!player) return false;
+    try {
+      // the official path: the metadata stays with the player, so every later status tick
+      // (4×/s) keeps showing it; the cover is reused (patched MediaController)
+      player.updateLockScreenMetadata(this.lockMetadata(track, text));
+      this.lockText = text;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private webLockText(track: Track, text: { title: string; artist: string } | null): boolean {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return false;
+    const MM = (globalThis as any).MediaMetadata;
+    if (!MM) return false;
+    try {
+      const cur = navigator.mediaSession.metadata;
+      navigator.mediaSession.metadata = new MM({
+        title: text ? text.title : track.title,
+        artist: text ? text.artist : track.artist,
+        album: track.album || 'HolySic',
+        artwork: cur ? [...cur.artwork] : [],
+      });
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -834,6 +889,8 @@ class HolySicAudioEngine {
     }
 
     this.webAudio = el;
+    this.lockTrack = track;
+    this.lockText = null;
     this.setupWebMediaSession(track);
 
     if (canUseCorsDsp) {

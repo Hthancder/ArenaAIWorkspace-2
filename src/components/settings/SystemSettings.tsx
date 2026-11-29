@@ -6,6 +6,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { Platform, StyleSheet, Switch, Text, View } from 'react-native';
 import { HolySicPreferences } from '../../constants/preferences';
+import { useLockLineStatus } from '../../services/nowPlaying/lockLine';
 import { useHolySic } from '../../context/HolySicContext';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { Tap } from '../ui/Tap';
@@ -23,8 +24,44 @@ export const LockLyricsCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }
   ];
   const title = currentTrack?.title || (vi ? 'Tên bài hát' : 'Song title');
   const artist = currentTrack?.artist || (vi ? 'Nghệ sĩ' : 'Artist');
-  const line = vi ? 'Dòng lời đang hát…' : 'The line being sung…';
   // a small Lock Screen card preview: what the chosen mode looks like
+  const st = useLockLineStatus();
+  // what is happening right now — tells "this song has no timed lyrics" from "not working"
+  const live: { text: string; color: string } =
+    st.state === 'showing'
+      ? { text: (vi ? 'Đang hiện: “' : 'Showing: “') + st.line + '”', color: '#34D399' }
+      : st.state === 'between'
+        ? {
+            text: vi
+              ? 'Đang chờ câu hát tiếp theo (đoạn nhạc dạo / nghỉ)'
+              : 'Waiting for the next sung line (intro / break)',
+            color: UI.text2,
+          }
+        : st.state === 'untimed'
+          ? {
+              text: vi
+                ? 'Bài này chỉ có lời tĩnh (không có thời gian) — khung hiện tên nghệ sĩ'
+                : 'This song only has untimed lyrics — the card shows the artist',
+              color: '#FBBF24',
+            }
+          : st.state === 'noLyrics'
+            ? {
+                text: vi ? 'Bài này chưa có lời' : 'No lyrics for this song',
+                color: '#FBBF24',
+              }
+            : st.state === 'failed'
+              ? {
+                  text: vi
+                    ? 'Đang chờ bài hát vào trình phát…'
+                    : 'Waiting for the song to reach the player…',
+                  color: '#FBBF24',
+                }
+              : st.state === 'off'
+                ? { text: vi ? 'Đang tắt' : 'Off', color: UI.text2 }
+                : { text: vi ? 'Chưa phát bài nào' : 'Nothing playing', color: UI.text2 };
+  // the preview follows the real line while one is being sung
+  const line =
+    st.state === 'showing' ? st.line : vi ? 'Dòng lời đang hát…' : 'The line being sung…';
   const big = mode === 'title' ? line : title;
   const small = mode === 'off' ? artist : mode === 'title' ? `${title} · ${artist}` : line;
   return (
@@ -49,6 +86,12 @@ export const LockLyricsCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }
             </Text>
           </View>
           <Ionicons name="play" size={18} color="#FFFFFF" />
+        </View>
+        <View style={styles.liveRow}>
+          <View style={[styles.liveDot, { backgroundColor: live.color }]} />
+          <Text style={[styles.liveText, { color: live.color }]} numberOfLines={2}>
+            {live.text}
+          </Text>
         </View>
         <View style={styles.segments} accessibilityRole="radiogroup">
           {opts.map(([id, text]) => {
@@ -182,6 +225,9 @@ const styles = themedSheet(() => ({
     justifyContent: 'center',
   },
   previewBig: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '700' },
+  liveRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 10 },
+  liveDot: { width: 7, height: 7, borderRadius: 4 },
+  liveText: { flex: 1, fontSize: 12, fontWeight: '600' },
   previewSmall: { color: 'rgba(255,255,255,0.6)', fontSize: 12, marginTop: 2 },
   segments: {
     flexDirection: 'row',

@@ -1,28 +1,48 @@
 // The sung lyric line on the Lock Screen / Control Center "Now Playing" card (and on whatever
 // else reads it: a car's screen, a Bluetooth headset with a display, the web's media controls).
 //
-// iOS: the HolySicAudioSession module posts the line; expo-audio's MediaController (patched at
-// build time by scripts/ios/patch-expo-audio.js) shows it as long as the song it was sent for
-// is still the one playing, so a late line can never land on the next song.
-// Web: navigator.mediaSession.metadata gets the same title / artist (artwork kept).
+// Written through the audio engine with expo-audio's own `updateLockScreenMetadata`: the line
+// becomes the player's metadata, so every later status tick keeps showing it, and it is only
+// accepted for the song still playing (a late line can never land on the next song). The cover
+// is loaded once per song (scripts/ios/patch-expo-audio.js), so a new line costs no download.
 
-import { Platform } from 'react-native';
-import type { HolySicAudioSessionNative } from '../../../modules/holysic-audio-session';
+import { useSyncExternalStore } from 'react';
+import { audioEngine } from '../audio/audioEngine';
 import type { Track } from '../../types/music';
 
 export type LockLyricsMode = 'off' | 'sub' | 'title';
 
-let native: HolySicAudioSessionNative | null | undefined;
-function mod(): HolySicAudioSessionNative | null {
-  if (native !== undefined) return native;
-  native = null;
-  if (Platform.OS !== 'ios') return null;
-  try {
-    native = require('../../../modules/holysic-audio-session').HolySicAudioSessionModule ?? null;
-  } catch {
-    native = null;
-  }
-  return native ?? null;
+/** what the feature is doing right now (shown in Settings, to tell "no lyrics" from "broken") */
+export type LockLineStatus =
+  | { state: 'off' }
+  | { state: 'idle' } // nothing playing
+  | { state: 'noLyrics' }
+  | { state: 'untimed' }
+  | { state: 'between' } // timed lyrics, but no line is being sung (intro, gap, outro)
+  | { state: 'showing'; line: string }
+  | { state: 'failed' };
+
+let status: LockLineStatus = { state: 'idle' };
+const subs = new Set<() => void>();
+export function setLockStatus(next: LockLineStatus): void {
+  const same =
+    next.state === status.state &&
+    (next.state !== 'showing' || (status.state === 'showing' && status.line === next.line));
+  if (same) return;
+  status = next;
+  subs.forEach((f) => f());
+}
+export function useLockLineStatus(): LockLineStatus {
+  return useSyncExternalStore(
+    (f) => {
+      subs.add(f);
+      return () => {
+        subs.delete(f);
+      };
+    },
+    () => status,
+    () => status
+  );
 }
 
 /** a line worth showing: has letters or digits (not just "♪", "…", "(instrumental)" dashes) */
@@ -45,55 +65,10 @@ export function cardFor(
   return { title: track.title, artist: text };
 }
 
-let lastKey = '';
-
-/** show `line` for `track` on the card (empty line / 'off' = the song's own title back) */
-export function setLockLine(
-  track: Pick<Track, 'title' | 'artist' | 'album'>,
-  line: string,
-  mode: LockLyricsMode
-): void {
-  const card = cardFor(track, line, mode);
-  const key = card ? `${track.title}\u0000${card.title}\u0000${card.artist}` : `-${track.title}`;
-  if (key === lastKey) return;
-  lastKey = key;
-  if (Platform.OS === 'ios') {
-    const m = mod();
-    if (!m?.setNowPlayingLine) return;
-    try {
-      if (card) m.setNowPlayingLine(track.title, card.title, card.artist);
-      else m.setNowPlayingLine(null, null, null);
-    } catch {
-      // best-effort, like the rest of the Now Playing card
-    }
-    return;
-  }
-  if (Platform.OS === 'web') webLine(track, card);
-}
-
-function webLine(
-  track: Pick<Track, 'title' | 'artist' | 'album'>,
-  card: { title: string; artist: string } | null
-): void {
-  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
-  const MM = (globalThis as any).MediaMetadata;
-  if (!MM) return;
-  try {
-    const cur = navigator.mediaSession.metadata;
-    // only touch the card while it still describes this song (the engine resets it per song)
-    if (cur && cur.album !== (track.album || 'HolySic')) return;
-    navigator.mediaSession.metadata = new MM({
-      title: card ? card.title : track.title,
-      artist: card ? card.artist : track.artist,
-      album: track.album || 'HolySic',
-      artwork: cur ? [...cur.artwork] : [],
-    });
-  } catch {
-    // ignore
-  }
-}
-
-/** forget what was sent (the next line is always pushed) — e.g. after the card was rebuilt */
-export function resetLockLine(): void {
-  lastKey = '';
+/**
+ * Show `line` for `track` on the card (empty line / 'off' = the song's own title back).
+ * Returns false when the card couldn't be written (the song hasn't reached the player yet).
+ */
+export function setLockLine(track: Track, line: string, mode: LockLyricsMode): boolean {
+  return audioEngine.setLockScreenText(track.id, cardFor(track, line, mode));
 }

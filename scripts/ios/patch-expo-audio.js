@@ -6,10 +6,9 @@
 //    (4×/s while playing) and each time re-downloads and re-decodes the cover from its URL.
 //    Now it is loaded once per URL and reused. The stale-snapshot race is also gone: a late
 //    download used to write back an old copy of the info (old title, old position).
-// 2. The sung lyric line on the Lock Screen. HolySicAudioSession posts the
-//    "HolySicNowPlayingLine" notification (the line plus the song title it belongs to). The
-//    card shows it as long as that song is still playing; when the song changes or the line
-//    is cleared, the song's own title / artist come back.
+// 2. The lyric line on the Lock Screen (src/services/nowPlaying/lockLine.ts) goes through
+//    expo-audio's own updateLockScreenMetadata; with (1) a new line no longer re-downloads the
+//    cover, and the late write-back can no longer put an old line (or old title) back.
 //
 // Idempotent: a file that is already patched is left alone. If expo-audio changes the code
 // this patch expects, the build fails loudly here instead of shipping without the patch.
@@ -23,7 +22,7 @@ if (!fs.existsSync(file)) {
   process.exit(0);
 }
 let src = fs.readFileSync(file, 'utf8');
-const MARK = '// HOLYSIC-PATCH v1';
+const MARK = '// HOLYSIC-PATCH v2';
 if (src.includes(MARK)) {
   console.log('patch-expo-audio: already patched');
   process.exit(0);
@@ -33,7 +32,11 @@ const edits = [
   {
     name: 'init',
     from: `  private var cachedArtwork: MPMediaItemArtwork?\n`,
-    to: `  private var cachedArtwork: MPMediaItemArtwork?\n\n  ${MARK}\n  private var artworkTriedAt = Date.distantPast\n\n  init() {\n    HolySicLine.start()\n  }\n`,
+    to: `  private var cachedArtwork: MPMediaItemArtwork?
+
+  ${MARK}
+  private var artworkTriedAt = Date.distantPast
+`,
   },
   {
     name: 'artwork once per URL',
@@ -80,18 +83,6 @@ const edits = [
         }
       }`,
   },
-  {
-    name: 'apply the lyric line',
-    from: `    nowPlayingInfoCenter.nowPlayingInfo = nowPlayingInfo
-  }
-
-  func clearNowPlayingInfo() {`,
-    to: `    applyHolySicLine(to: &nowPlayingInfo, player: player)
-    nowPlayingInfoCenter.nowPlayingInfo = nowPlayingInfo
-  }
-
-  func clearNowPlayingInfo() {`,
-  },
 ];
 
 for (const e of edits) {
@@ -103,69 +94,5 @@ for (const e of edits) {
   src = src.replace(e.from, e.to);
 }
 
-src += `
-${MARK}
-// MARK: - HolySic: the sung lyric line on the Lock Screen / Control Center
-// HolySicAudioSession posts the line with the song title it belongs to; it applies only while
-// that song is still the one playing (a late line can't land on the next song).
-final class HolySicLine {
-  static var forTitle: String?
-  static var title: String?
-  static var artist: String?
-  private static var observer: NSObjectProtocol?
-
-  static func start() {
-    guard observer == nil else {
-      return
-    }
-    observer = NotificationCenter.default.addObserver(
-      forName: Notification.Name("HolySicNowPlayingLine"), object: nil, queue: .main
-    ) { note in
-      let info = note.userInfo ?? [:]
-      HolySicLine.forTitle = info["for"] as? String
-      HolySicLine.title = info["title"] as? String
-      HolySicLine.artist = info["artist"] as? String
-      MediaController.shared.refreshHolySicLine()
-    }
-  }
-}
-
-extension MediaController {
-  func applyHolySicLine(to info: inout [String: Any], player: AudioPlayer) {
-    guard let base = player.metadata else {
-      return
-    }
-    if let wanted = HolySicLine.forTitle, wanted == base.title {
-      if let t = HolySicLine.title {
-        info[MPMediaItemPropertyTitle] = t
-      }
-      if let a = HolySicLine.artist {
-        info[MPMediaItemPropertyArtist] = a
-      }
-    } else {
-      if let t = base.title {
-        info[MPMediaItemPropertyTitle] = t
-      }
-      if let a = base.artist {
-        info[MPMediaItemPropertyArtist] = a
-      }
-    }
-  }
-
-  /// re-apply right away when a new line arrives (between the 250 ms status ticks)
-  func refreshHolySicLine() {
-    guard let player = activePlayer else {
-      return
-    }
-    let center = MPNowPlayingInfoCenter.default()
-    guard var info = center.nowPlayingInfo else {
-      return
-    }
-    applyHolySicLine(to: &info, player: player)
-    center.nowPlayingInfo = info
-  }
-}
-`;
-
 fs.writeFileSync(file, src);
-console.log('patch-expo-audio: MediaController patched (artwork once per song, lyric line)');
+console.log('patch-expo-audio: MediaController patched (artwork once per song)');

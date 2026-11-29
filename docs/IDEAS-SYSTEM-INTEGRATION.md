@@ -7,7 +7,7 @@ Ghi lại các tính năng "kiểu SpringBoard" đã bàn, để quyết định
 
 | Tính năng | Ở đâu | Ghi chú |
 |---|---|---|
-| **Lời trên màn hình khoá** | Cài đặt › Lời bài hát › Lời trên màn hình khoá (Tắt · Dòng phụ · Dòng chính) | Câu đang hát hiện trên khung Now Playing (màn hình khoá, Trung tâm điều khiển, màn hình ô tô, tai nghe có màn hình). Cần lời có thời gian. Native: `HolySicAudioSession.setNowPlayingLine` cùng bản vá `scripts/ios/patch-expo-audio.js`. |
+| **Lời trên màn hình khoá** | Cài đặt › Lời bài hát › Lời trên màn hình khoá (Tắt · Dòng phụ · Dòng chính) | Câu đang hát hiện trên khung Now Playing (màn hình khoá, Trung tâm điều khiển, màn hình ô tô, tai nghe có màn hình). Cần lời có thời gian. Ghi qua `updateLockScreenMetadata` của expo-audio (`audioEngine.setLockScreenText`). Trong Cài đặt có dòng trạng thái để biết đang hiện gì. |
 | **Ảnh bìa Now Playing tải 1 lần/bài** | bản vá expo-audio | Trước đây expo-audio tải lại và giải mã ảnh bìa 4 lần/giây khi đang phát. |
 | **StandBy trong app** | Cài đặt › Trình phát › StandBy | Đang mở app, cắm sạc, máy nằm ngang yên khoảng 3 giây thì mở kiểu Đầu giường, xoay ngang. 22h–6h dịu hơn, ngả màu ấm. Dựng máy, rút sạc, đóng trình phát hoặc đổi kiểu là thoát, kiểu cũ trở lại. `src/components/system/StandbyMode.tsx`. |
 
