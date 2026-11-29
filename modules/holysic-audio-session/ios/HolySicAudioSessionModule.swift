@@ -74,6 +74,21 @@ public class HolySicAudioSessionModule: Module {
       return false
     }.runOnQueue(.main)
 
+    /// The sung lyric line on the Lock Screen / Control Center card. expo-audio's MediaController
+    /// (patched by scripts/ios/patch-expo-audio.js) listens for this and shows the line while
+    /// the song titled `forTitle` plays; nil `forTitle` = give the card its own title back.
+    Function("setNowPlayingLine") { (forTitle: String?, title: String?, artist: String?) in
+      var info: [String: Any] = [:]
+      if let forTitle { info["for"] = forTitle }
+      if let title { info["title"] = title }
+      if let artist { info["artist"] = artist }
+      DispatchQueue.main.async {
+        NotificationCenter.default.post(
+          name: Notification.Name("HolySicNowPlayingLine"), object: nil, userInfo: info
+        )
+      }
+    }
+
     Function("getRoute") { () -> [String: Any] in
       return HolySicAudioSessionModule.routeInfo()
     }

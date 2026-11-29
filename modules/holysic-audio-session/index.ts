@@ -27,6 +27,9 @@ export interface HolySicAudioSessionNative {
   getSystemVolume(): number;
   /** move the real system volume; false when no window / slider is available */
   setSystemVolume(value: number): Promise<boolean>;
+  /** the sung lyric line on the Lock Screen card, for the song titled `forTitle` (null = off).
+   *  Needs the expo-audio patch (scripts/ios/patch-expo-audio.js); a no-op without it. */
+  setNowPlayingLine?(forTitle: string | null, title: string | null, artist: string | null): void;
   /** open the native AirPlay / Bluetooth output picker */
   showRoutePicker(): Promise<boolean>;
   addListener(event: 'onRouteChange', cb: (r: NativeRouteInfo) => void): { remove(): void };

@@ -73,6 +73,11 @@ export const pageTitle = (id: SettingsPageId, vi: boolean) => (vi ? PAGES[id].vi
 // What lives on each page, so the search finds a setting by what it does, not only by page name.
 const KEYWORDS: Record<SettingsPageId, string[]> = {
   player: [
+    'standby',
+    'sạc',
+    'charging',
+    'nằm ngang',
+    'đồng hồ',
     'tối giản',
     'minimal',
     'gọn',
@@ -151,6 +156,9 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'blur',
   ],
   lyrics: [
+    'màn hình khoá',
+    'màn hình khóa',
+    'lock screen',
     'lời',
     'lyrics',
     'karaoke',

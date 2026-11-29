@@ -40,6 +40,7 @@ import { EffectsSettings } from '../settings/EffectsSettings';
 import { LyricsIconSettings } from '../settings/LyricsIconSettings';
 import { VideoSettings } from '../settings/VideoSettings';
 import { MinimalSettings } from '../settings/MinimalSettings';
+import { LockLyricsCard, StandbyCard } from '../settings/SystemSettings';
 import { StorageSettings } from '../settings/StorageSettings';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { TabBus, useTabScrollToTop } from '../../services/ui/tabBus';
@@ -267,6 +268,7 @@ export const SettingsScreen: React.FC = () => {
           {page === 'player' && (
             <>
               <MinimalSettings fontFamily={fontFamily} />
+              <StandbyCard fontFamily={fontFamily} />
               {/* Player Style Selector */}
               <Text style={[styles.sectionTitle, { fontFamily }]}>
                 {t(prefs.language, 'playerStyleTitle')}
@@ -585,7 +587,12 @@ export const SettingsScreen: React.FC = () => {
           )}
           {page === 'backdrop' && <EffectsSettings fontFamily={fontFamily} part="backdrop" />}
           {page === 'motion' && <EffectsSettings fontFamily={fontFamily} part="motion" />}
-          {page === 'lyrics' && <LyricsIconSettings fontFamily={fontFamily} part="lyrics" />}
+          {page === 'lyrics' && (
+            <>
+              <LyricsIconSettings fontFamily={fontFamily} part="lyrics" />
+              <LockLyricsCard fontFamily={fontFamily} />
+            </>
+          )}
           {page === 'video' && <VideoSettings fontFamily={fontFamily} />}
           {page === 'icon' && <LyricsIconSettings fontFamily={fontFamily} part="icon" />}
           {page === 'playback' && <MergedSettings part="playback" />}

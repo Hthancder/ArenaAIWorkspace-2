@@ -75,8 +75,11 @@ export const BedsideClockView: React.FC<{ wide?: boolean; minimal?: boolean }> =
     day: 'numeric',
   });
 
+  // StandBy at night (22:00–6:00): softer, and a white clock turns warm so it doesn't glare
+  const hour = now.getHours();
+  const standbyNight = !!prefs.standbyPrevStyle && (hour >= 22 || hour < 6);
   const tintColor =
-    prefs.bedsideNightTint === 'ORANGE'
+    prefs.bedsideNightTint === 'ORANGE' || (standbyNight && prefs.bedsideNightTint === 'OFF')
       ? '#FF8A3D'
       : prefs.bedsideNightTint === 'COVER'
         ? palette.accent
@@ -99,7 +102,9 @@ export const BedsideClockView: React.FC<{ wide?: boolean; minimal?: boolean }> =
   const activeLyric = lyrics && activeLyricIndex >= 0 ? lyrics.lines[activeLyricIndex]?.text : null;
 
   return (
-    <View style={[styles.container, wide && styles.containerWide]}>
+    <View
+      style={[styles.container, wide && styles.containerWide, standbyNight && { opacity: 0.72 }]}
+    >
       {/* Clock Tile */}
       <Tap
         onPress={cycleFace}

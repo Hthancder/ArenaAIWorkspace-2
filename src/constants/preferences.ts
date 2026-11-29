@@ -358,6 +358,13 @@ export interface HolySicPreferences {
   minimalHintSeen: boolean;
   /** shake the phone (a quick back-and-forth) to skip to the next song */
   shakeSkip: boolean;
+  /** the sung lyric line on the Lock Screen / Control Center card: off · in the artist line ·
+   *  as the big title line (the song moves to the small line) */
+  lockLyrics: 'off' | 'sub' | 'title';
+  /** StandBy: the app open, charging and lying still on its side → the Bedside clock */
+  standbyAuto: boolean;
+  /** the player style to return to when StandBy ends ('' = StandBy not active) */
+  standbyPrevStyle: string;
 
   // ── Library ──
   /** how the playlists list is ordered (pinned ones always stay on top) */
@@ -509,6 +516,9 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   minimalShow: {},
   minimalHintSeen: false,
   shakeSkip: false,
+  lockLyrics: 'sub',
+  standbyAuto: true,
+  standbyPrevStyle: '',
   playlistSort: 'custom',
   playlistView: 'list',
   playlistCreator: '',

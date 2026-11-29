@@ -49,6 +49,9 @@ jobs:
       - name: Harden the widget target for iOS 15 (weak-link iOS 16+ frameworks, no asset symbols)
         run: node scripts/ios/harden-widget-target.js ios HolySicWidget
 
+      - name: Patch expo-audio Now Playing (artwork once per song, lyric line on the Lock Screen)
+        run: node scripts/ios/patch-expo-audio.js
+
       - name: Install CocoaPods
         working-directory: ios
         run: pod install
