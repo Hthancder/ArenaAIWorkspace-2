@@ -185,13 +185,20 @@ const DustFieldImpl: React.FC<{
   colors: string[];
   /** bass energy (0…1, native driver) — specks glint on the beat */
   energy: Animated.Value;
-}> = ({ on, colors, energy }) => {
+  /** half the specks (the minimal look: quieter, still alive) */
+  sparse?: boolean;
+}> = ({ on, colors, energy, sparse }) => {
   const { width, height } = useWindowDimensions();
   // a wide tilt range: the depths separate further
   const travel = useMotionReach();
   const layers = useMemo(
-    () => LAYERS.map((l) => ({ ...l, depth: Math.round(l.depth * travel) })),
-    [travel]
+    () =>
+      LAYERS.map((l) => ({
+        ...l,
+        depth: Math.round(l.depth * travel),
+        count: sparse ? Math.max(2, Math.ceil(l.count / 2)) : l.count,
+      })),
+    [travel, sparse]
   );
   const key = colors.slice(0, 4).join('|');
   // eslint-disable-next-line react-hooks/exhaustive-deps

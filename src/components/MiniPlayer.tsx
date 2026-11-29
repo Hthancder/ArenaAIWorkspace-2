@@ -15,6 +15,8 @@ import { Tap } from './ui/Tap';
 import { MorphIcon, NudgeIcon } from './ui/MorphIcon';
 import { perfCount } from '../services/perfProbe';
 import { useActiveLyricIndex } from '../services/lyrics/lyricClock';
+import { NativeMenu, nativeMenuAvailable } from './ui/NativeMenu';
+import { useTrackMenu } from './menu/useTrackMenu';
 
 export const MiniPlayer: React.FC = () => {
   perfCount('render:MiniPlayer');
@@ -35,7 +37,10 @@ export const MiniPlayer: React.FC = () => {
     prefs,
     seekBy,
     ambient,
+    setActionTrack,
   } = useHolySic();
+  // touch and hold: the song's menu, lifted out of the bar (like Music's mini player)
+  const trackMenu = useTrackMenu();
   const activeLyricIndex = useActiveLyricIndex();
   const ff = useHoldSeek(seekBy, 1);
 
@@ -157,129 +162,165 @@ export const MiniPlayer: React.FC = () => {
         }),
       }}
     >
-      <Tap onPress={() => tapOk() && setIsPlayerOpen(true)} style={styles.outer}>
-        {ambient.spill && !prefs.pureBlack && (
-          <AmbientSpill
-            colors={ambientColors}
-            level={ambient.level * (isPlaying ? 1 : 0.55)}
-            style={capsule ? styles.spillCapsule : styles.spill}
-          />
-        )}
-        <GlassSurface
-          intensity={68}
-          tintColor={palette.surface + 'D8'}
-          style={[
-            styles.card,
-            capsule && styles.capsuleCard,
-            { borderColor: palette.accent + '2E' },
-          ]}
+      <NativeMenu
+        trigger="longPress"
+        previewRadius={capsule ? 99 : 20}
+        previewBackground={palette.surface}
+        items={trackMenu
+          .itemsFor(currentTrack)
+          // it is already playing: "play next / last" would only queue it twice
+          .filter((it) => it.id !== 'next' && it.id !== 'queue')}
+        onSelect={(id) => trackMenu.select(currentTrack, id)}
+      >
+        <Tap
+          onPress={() => tapOk() && setIsPlayerOpen(true)}
+          // a hold belongs to the native menu; without one it opens the song sheet
+          onLongPress={
+            nativeMenuAvailable
+              ? () => {}
+              : () => {
+                  if (!tapOk()) return;
+                  haptic('medium');
+                  setActionTrack(currentTrack);
+                }
+          }
+          delayLongPress={420}
+          style={styles.outer}
+          accessibilityHint={
+            prefs.language === 'vi'
+              ? 'Chạm để mở trình phát, giữ để xem tuỳ chọn bài hát'
+              : 'Tap to open the player, hold for song options'
+          }
         >
-          {capsule && (
-            <MiniProgress
-              live={!!currentTrack.isLive}
-              durationSec={durationSec}
-              style={styles.capsuleFill}
-              color={palette.accent + '22'}
+          {ambient.spill && !prefs.pureBlack && (
+            <AmbientSpill
+              colors={ambientColors}
+              level={ambient.level * (isPlaying ? 1 : 0.55)}
+              style={capsule ? styles.spillCapsule : styles.spill}
             />
           )}
-          <View style={[styles.row, capsule && { paddingVertical: 7 }]}>
-            <ArtworkImage
-              source={{ uri: currentTrack.artworkUrl }}
-              fallbackSeed={currentTrack.title}
-              style={[styles.cover, capsule && styles.capsuleCover]}
-            />
+          <GlassSurface
+            intensity={68}
+            tintColor={palette.surface + 'D8'}
+            style={[
+              styles.card,
+              capsule && styles.capsuleCard,
+              { borderColor: palette.accent + '2E' },
+            ]}
+          >
+            {capsule && (
+              <MiniProgress
+                live={!!currentTrack.isLive}
+                durationSec={durationSec}
+                style={styles.capsuleFill}
+                color={palette.accent + '22'}
+              />
+            )}
+            <View style={[styles.row, capsule && { paddingVertical: 7 }]}>
+              <ArtworkImage
+                source={{ uri: currentTrack.artworkUrl }}
+                fallbackSeed={currentTrack.title}
+                style={[styles.cover, capsule && styles.capsuleCover]}
+              />
 
-            <View style={styles.meta}>
-              <Text numberOfLines={1} style={[styles.title, { fontFamily }]}>
-                {currentTrack.title}
-              </Text>
-              {activeLine ? (
-                <Text
-                  numberOfLines={1}
-                  style={[styles.lyricTicker, { color: palette.accent, fontFamily }]}
-                >
-                  ♪ {activeLine}
+              <View style={styles.meta}>
+                <Text numberOfLines={1} style={[styles.title, { fontFamily }]}>
+                  {currentTrack.title}
                 </Text>
-              ) : (
-                <Text numberOfLines={1} style={[styles.artist, { fontFamily }]}>
-                  {currentTrack.isLive ? '● LIVE · ' : ''}
-                  {currentTrack.artist}
-                </Text>
-              )}
+                {activeLine ? (
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.lyricTicker, { color: palette.accent, fontFamily }]}
+                  >
+                    ♪ {activeLine}
+                  </Text>
+                ) : (
+                  <Text numberOfLines={1} style={[styles.artist, { fontFamily }]}>
+                    {currentTrack.isLive ? '● LIVE · ' : ''}
+                    {currentTrack.artist}
+                  </Text>
+                )}
+              </View>
+
+              <Tap
+                hitSlop={8}
+                onPress={(e) => {
+                  e.stopPropagation?.();
+                  if (tapOk()) toggleLike(currentTrack);
+                }}
+                style={styles.ctrlBtn}
+                accessibilityRole="button"
+                accessibilityState={{ selected: liked }}
+                accessibilityLabel={prefs.language === 'vi' ? 'Thích' : 'Love'}
+              >
+                <LikeHeart
+                  key={currentTrack.id}
+                  liked={liked}
+                  size={21}
+                  likedColor={HOLYSIC_COLORS.roseLike}
+                  color={UI.fg(1)}
+                />
+              </Tap>
+
+              <Tap
+                hitSlop={8}
+                onPress={(e) => {
+                  e.stopPropagation?.();
+                  if (tapOk()) togglePlay();
+                }}
+                style={[styles.playPill, { backgroundColor: palette.accent }]}
+              >
+                {isBuffering ? (
+                  <ActivityIndicator size="small" color={palette.onAccent} />
+                ) : (
+                  <MorphIcon
+                    on={isPlaying}
+                    onIcon="pause"
+                    offIcon="play"
+                    size={19}
+                    color={palette.onAccent}
+                    offShiftX={2}
+                  />
+                )}
+              </Tap>
+
+              <Tap
+                hitSlop={8}
+                onPress={(e) => {
+                  e.stopPropagation?.();
+                  if (tapOk())
+                    ff.guard(() => {
+                      setNudge((n) => n + 1);
+                      playNext();
+                    })();
+                }}
+                onLongPress={ff.onLongPress}
+                onPressOut={ff.onPressOut}
+                delayLongPress={ff.delayLongPress}
+                style={styles.ctrlBtn}
+              >
+                <NudgeIcon
+                  name="play-skip-forward"
+                  size={20}
+                  color={UI.text}
+                  dir={1}
+                  pulse={nudge}
+                />
+              </Tap>
             </View>
 
-            <Tap
-              hitSlop={8}
-              onPress={(e) => {
-                e.stopPropagation?.();
-                if (tapOk()) toggleLike(currentTrack);
-              }}
-              style={styles.ctrlBtn}
-              accessibilityRole="button"
-              accessibilityState={{ selected: liked }}
-              accessibilityLabel={prefs.language === 'vi' ? 'Thích' : 'Love'}
-            >
-              <LikeHeart
-                key={currentTrack.id}
-                liked={liked}
-                size={21}
-                likedColor={HOLYSIC_COLORS.roseLike}
-                color={UI.fg(1)}
+            {/* Bottom hairline progress bar */}
+            <View style={[styles.progressTrack, capsule && { display: 'none' }]}>
+              <MiniProgress
+                live={!!currentTrack.isLive}
+                durationSec={durationSec}
+                style={styles.progressFill}
+                color={palette.accent}
               />
-            </Tap>
-
-            <Tap
-              hitSlop={8}
-              onPress={(e) => {
-                e.stopPropagation?.();
-                if (tapOk()) togglePlay();
-              }}
-              style={[styles.playPill, { backgroundColor: palette.accent }]}
-            >
-              {isBuffering ? (
-                <ActivityIndicator size="small" color={palette.onAccent} />
-              ) : (
-                <MorphIcon
-                  on={isPlaying}
-                  onIcon="pause"
-                  offIcon="play"
-                  size={19}
-                  color={palette.onAccent}
-                  offShiftX={2}
-                />
-              )}
-            </Tap>
-
-            <Tap
-              hitSlop={8}
-              onPress={(e) => {
-                e.stopPropagation?.();
-                if (tapOk())
-                  ff.guard(() => {
-                    setNudge((n) => n + 1);
-                    playNext();
-                  })();
-              }}
-              onLongPress={ff.onLongPress}
-              onPressOut={ff.onPressOut}
-              delayLongPress={ff.delayLongPress}
-              style={styles.ctrlBtn}
-            >
-              <NudgeIcon name="play-skip-forward" size={20} color={UI.text} dir={1} pulse={nudge} />
-            </Tap>
-          </View>
-
-          {/* Bottom hairline progress bar */}
-          <View style={[styles.progressTrack, capsule && { display: 'none' }]}>
-            <MiniProgress
-              live={!!currentTrack.isLive}
-              durationSec={durationSec}
-              style={styles.progressFill}
-              color={palette.accent}
-            />
-          </View>
-        </GlassSurface>
-      </Tap>
+            </View>
+          </GlassSurface>
+        </Tap>
+      </NativeMenu>
     </Animated.View>
   );
 };

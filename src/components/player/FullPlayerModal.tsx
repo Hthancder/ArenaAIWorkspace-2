@@ -1458,7 +1458,9 @@ export const FullPlayerModal: React.FC = () => {
           </FitStage>
         ) : (
           /* Flagship & Poster Cover Stage — wrapped in the ambient glow */
-          <FitStage onMeasure={onStageMeasure}>
+          // 12 pt of air at the stage's edges: the cover / the Poster bars never sit flush
+          // against the song title on a short screen (FitStage scales them to leave it)
+          <FitStage onMeasure={onStageMeasure} padding={12}>
             <View style={styles.flagshipCoverCenter}>
               <CoverGlow
                 colors={ambientColors}
@@ -1539,12 +1541,21 @@ export const FullPlayerModal: React.FC = () => {
               )}
               {/* Poster: a real 32-band spectrum of what's playing (FFT of the actual PCM) */}
               {prefs.playerStyle === 'POSTER' && (
-                <View style={styles.posterVisualizer}>
+                // as wide as the cover above it; slimmer in the minimal look
+                <View
+                  style={[
+                    styles.posterVisualizer,
+                    { width: showVideo ? videoW : coverSize },
+                    minimal && styles.posterVisualizerMin,
+                    // paused: the resting bars step back (an empty lit box read as a hole)
+                    !isPlaying && { opacity: 0.55 },
+                  ]}
+                >
                   <SpectrumBars
                     isPlaying={isPlaying}
                     color={palette.accent}
                     colorHigh={ambientColors.corners[1]}
-                    height={64}
+                    height={minimal ? 40 : 56}
                     bars={32}
                     peaks
                     showStatus
@@ -2158,7 +2169,13 @@ export const FullPlayerModal: React.FC = () => {
               Motion and while the camera button hides the picture: the video is content, not a
               decorative animation) */}
           {videoAmbientOn && !mvFull && <VideoAmbient live level={prefs.videoAmbientLevel} />}
-          <DustField on={dustTilt.on && !mvFull} colors={ambientColors.corners} energy={energy} />
+          {/* minimal: half the specks (quieter, still alive) */}
+          <DustField
+            on={dustTilt.on && !mvFull}
+            colors={ambientColors.corners}
+            energy={energy}
+            sparse={minimal}
+          />
           {twoCol ? (
             // landscape: the picture (or the open pane) on the left, everything you press on the
             // right — top bar at the top, deck at the bottom, the controls centred between
@@ -2342,6 +2359,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  posterVisualizerMin: {
+    marginTop: 14,
+    paddingTop: 8,
+    paddingBottom: 6,
+    backgroundColor: 'rgba(0,0,0,0.18)',
+    borderColor: 'rgba(255,255,255,0.06)',
+  },
   coverShadowWrap: {
     width: 300,
     height: 300,
@@ -2373,12 +2397,13 @@ const styles = StyleSheet.create({
     borderRadius: 0,
   },
   posterVisualizer: {
-    width: 310,
-    marginTop: 18,
-    paddingHorizontal: 10,
+    width: 270,
+    marginTop: 16,
+    paddingHorizontal: 12,
     paddingTop: 10,
     paddingBottom: 8,
-    borderRadius: 18,
+    borderRadius: 20,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(0,0,0,0.28)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
