@@ -35,10 +35,10 @@ import { resolveBgUri, styleMeta, sweepBackdropFiles } from '../../services/back
 
 type Opt<T> = readonly (readonly [T, string])[];
 
-export const EffectsSettings: React.FC<{ fontFamily?: string; part?: 'backdrop' | 'controls' }> = ({
-  fontFamily,
-  part,
-}) => {
+export const EffectsSettings: React.FC<{
+  fontFamily?: string;
+  part?: 'backdrop' | 'motion' | 'controls';
+}> = ({ fontFamily, part }) => {
   const show = (k: string) => !part || part === k;
   const { prefs, updatePrefs, palette, haptic, showToast, ambient } = useHolySic();
   const ui = useUi();
@@ -526,16 +526,19 @@ export const EffectsSettings: React.FC<{ fontFamily?: string; part?: 'backdrop' 
               vi ? 'Visualizer trên thanh tab' : 'Tab bar visualizer'
             )}
           </View>
-
-          {/* ───────── Motion effects (gyroscope) ───────── */}
+        </>
+      )}
+      {show('motion') && (
+        <>
+          {/* ───────── Depth & motion (gyroscope) — its own page since Phase 27 ───────── */}
           <Text style={[styles.sectionTitle, { fontFamily }]}>
-            {vi ? 'Hiệu ứng chuyển động' : 'Motion effects'}
+            {vi ? 'Chiều sâu & chuyển động' : 'Depth & motion'}
           </Text>
           <View style={styles.card}>
             <Text style={styles.rowDesc}>
               {vi
-                ? 'Dùng con quay hồi chuyển: bìa và nền có chiều sâu 3D khi bạn nghiêng máy.'
-                : 'Uses the gyroscope: the cover and backgrounds gain 3D depth as you tilt your phone.'}
+                ? 'Dùng con quay hồi chuyển: bìa, nền và lời có chiều sâu 3D khi bạn nghiêng máy.'
+                : 'Uses the gyroscope: the cover, backgrounds and lyrics gain 3D depth as you tilt your phone.'}
             </Text>
             {motionFx !== 'off' && !motionBlocked && (
               <MotionPreview
@@ -562,28 +565,6 @@ export const EffectsSettings: React.FC<{ fontFamily?: string; part?: 'backdrop' 
               (v) => set({ motionFx: v }),
               vi ? 'Cường độ hiệu ứng chuyển động' : 'Motion effect strength'
             )}
-            {motionFx !== 'off' && (
-              <>
-                <Text style={[styles.subLabel, { marginTop: 12 }]}>
-                  {vi ? 'Về giữa khi cầm nghiêng' : 'Re-centre while held at an angle'}
-                </Text>
-                {segments(
-                  prefs.motionRecenter || 'normal',
-                  [
-                    ['fast', vi ? 'Nhanh' : 'Quick'],
-                    ['normal', vi ? 'Vừa' : 'Medium'],
-                    ['slow', vi ? 'Chậm' : 'Slow'],
-                  ] as const,
-                  (v) => set({ motionRecenter: v }),
-                  vi ? 'Tốc độ về giữa' : 'Re-centre speed'
-                )}
-                <Text style={[styles.rowDesc, { marginTop: 8 }]}>
-                  {vi
-                    ? 'Nhanh: như hình nền iPhone, cầm sao cũng nhanh về chính giữa. Chậm: cảnh bám theo góc máy lâu hơn. Hướng nghiêng luôn khớp với màn hình, kể cả khi xoay ngang trình phát.'
-                    : 'Quick: like an iPhone wallpaper, it settles to the centre however you hold it. Slow: the scene keeps your angle longer. Directions always follow the screen, also in the landscape player.'}
-                </Text>
-              </>
-            )}
             {motionBlocked && motionFx !== 'off' && (
               <Text style={styles.note}>
                 {ambient.reduceMotion
@@ -595,13 +576,25 @@ export const EffectsSettings: React.FC<{ fontFamily?: string; part?: 'backdrop' 
                     : '⚡ Paused in Low Power Mode to save battery.'}
               </Text>
             )}
-            {motionFx !== 'off' && (
-              <>
-                <View style={{ height: 8 }} />
+            {Platform.OS === 'web' && (
+              <Text style={[styles.rowDesc, { marginTop: 8 }]}>
+                {vi
+                  ? 'Bản web: di chuột để xem trước (không có con quay).'
+                  : 'Web preview: move the mouse (there is no gyroscope).'}
+              </Text>
+            )}
+          </View>
+
+          {motionFx !== 'off' && (
+            <>
+              <Text style={[styles.groupTitle, { fontFamily }]}>
+                {vi ? 'Trình phát' : 'Player'}
+              </Text>
+              <View style={styles.card}>
                 {row(
                   vi ? 'Bìa nghiêng 3D' : '3D cover',
                   vi
-                    ? 'Bìa xoay theo tay cầm (kiểu Flagship & Poster). MV đang phát thì đứng yên cho nét.'
+                    ? 'Bìa xoay theo tay cầm (Flagship & Poster). MV đang phát thì đứng yên cho nét.'
                     : 'The cover turns with your hand (Flagship & Poster). A playing video holds still, so it stays sharp.',
                   sw(
                     prefs.motionCover !== false,
@@ -611,40 +604,68 @@ export const EffectsSettings: React.FC<{ fontFamily?: string; part?: 'backdrop' 
                 )}
                 {prefs.motionCover !== false &&
                   row(
-                    vi ? 'Bìa có độ dày' : 'Cover thickness',
+                    vi ? 'Cạnh pha lê' : 'Crystal edge',
                     vi
-                      ? 'Bìa là một khối thật: nghiêng sang đâu thấy cạnh bên đó, và nổi trên một bóng đổ mềm.'
-                      : 'The cover is a real slab: its edge shows on the side you lean toward, floating over a soft shadow.',
+                      ? 'Bìa là một khối kính: nghiêng sang đâu thấy cạnh trong suốt bên đó, mang màu của ảnh bìa.'
+                      : 'The cover is a slab of glass: a clear edge in the cover’s colours shows on the side you lean toward.',
                     sw(
                       prefs.motionCoverEdge !== false,
                       (v) => set({ motionCoverEdge: v }),
-                      vi ? 'Bìa có độ dày' : 'Cover thickness'
+                      vi ? 'Cạnh pha lê' : 'Crystal edge'
                     )
                   )}
                 {row(
-                  vi ? 'Lời nổi khối' : 'Lyrics depth',
+                  vi ? 'Đĩa than có chiều sâu' : 'Vinyl depth',
                   vi
-                    ? 'Trang lời: câu đang hát nổi lên phía trước, các câu khác lùi ra sau khi nghiêng máy.'
-                    : 'Lyrics page: the sung line floats in front, the others sit further back as you tilt.',
+                    ? 'Kiểu Đĩa than: cả mâm nghiêng theo tay, rãnh đĩa bắt sáng theo góc cầm máy.'
+                    : 'Turntable style: the deck tilts with your hand and its grooves catch the light.',
                   sw(
-                    prefs.motionLyrics !== false,
-                    (v) => set({ motionLyrics: v }),
-                    vi ? 'Lời nổi khối' : 'Lyrics depth'
+                    prefs.motionVinyl !== false,
+                    (v) => set({ motionVinyl: v }),
+                    vi ? 'Đĩa than có chiều sâu' : 'Vinyl depth'
                   )
                 )}
                 {row(
-                  vi ? 'Cảnh nền chiều sâu ở các tab' : 'Tab depth scenes',
+                  vi ? 'Hạt bụi lơ lửng' : 'Floating dust',
                   vi
-                    ? 'Mỗi tab một cảnh ba lớp xa – giữa – gần trôi theo tay: Trang chủ cực quang, Tìm kiếm bầu sao, Thư viện đĩa nhạc, HolySic hình học. Chỉ tab đang mở được tải.'
-                    : 'Each tab gets a three-plane scene that moves with your hand: aurora on Home, stars on Search, records on Library, geometry on HolySic. Only the open tab’s scene loads.',
+                    ? 'Hạt sáng bay chậm ở ba tầng sâu trong trình phát, lấp lánh theo tiếng bass.'
+                    : 'Specks of light drift on three depths in the player, glinting with the bass.',
+                  sw(
+                    prefs.motionDust !== false,
+                    (v) => set({ motionDust: v }),
+                    vi ? 'Hạt bụi lơ lửng' : 'Floating dust'
+                  )
+                )}
+                {row(
+                  vi ? 'Nền có chiều sâu' : 'Background depth',
+                  vi
+                    ? 'Nền trình phát và ảnh / GIF / video nền trôi ngược với bìa, như hình nền iPhone.'
+                    : 'The player backdrop and your photo / GIF / video background drift behind the content, like an iPhone wallpaper.',
+                  sw(
+                    prefs.motionBackdrop !== false,
+                    (v) => set({ motionBackdrop: v }),
+                    vi ? 'Nền có chiều sâu' : 'Background depth'
+                  ),
+                  true
+                )}
+              </View>
+
+              <Text style={[styles.groupTitle, { fontFamily }]}>{vi ? 'Các tab' : 'Tabs'}</Text>
+              <View style={styles.card}>
+                {row(
+                  vi ? 'Cảnh nền chiều sâu' : 'Depth scenes',
+                  vi
+                    ? 'Mỗi tab một cảnh ba lớp xa – giữa – gần: Trang chủ cực quang, Tìm kiếm bầu sao, Thư viện đĩa nhạc, HolySic hình học. Chỉ tab đang mở được tải.'
+                    : 'Each tab gets a three-plane scene: aurora on Home, stars on Search, records on Library, geometry on HolySic. Only the open tab’s scene loads.',
                   sw(
                     prefs.motionTabs !== false,
                     (v) => set({ motionTabs: v }),
                     vi ? 'Cảnh nền chiều sâu ở các tab' : 'Tab depth scenes'
-                  )
+                  ),
+                  prefs.motionTabs === false
                 )}
                 {prefs.motionTabs !== false && (
-                  <View style={{ paddingBottom: 10 }}>
+                  <View style={{ paddingBottom: 12 }}>
                     <Text style={styles.subLabel}>{vi ? 'Tab có cảnh' : 'Tabs with a scene'}</Text>
                     <View style={styles.tabChips}>
                       {(
@@ -704,48 +725,45 @@ export const EffectsSettings: React.FC<{ fontFamily?: string; part?: 'backdrop' 
                     )}
                   </View>
                 )}
+              </View>
+
+              <Text style={[styles.groupTitle, { fontFamily }]}>
+                {vi ? 'Lời bài hát' : 'Lyrics'}
+              </Text>
+              <View style={styles.card}>
                 {row(
-                  vi ? 'Đĩa than có chiều sâu' : 'Vinyl depth',
+                  vi ? 'Lời nổi khối' : 'Lyrics depth',
                   vi
-                    ? 'Kiểu Đĩa than: cả mâm nghiêng theo tay, rãnh đĩa bắt sáng theo góc cầm máy.'
-                    : 'Turntable style: the deck tilts with your hand and its grooves catch the light.',
+                    ? 'Câu đang hát nổi lên phía trước các câu khác khi nghiêng máy.'
+                    : 'The line being sung floats in front of the others as you tilt.',
                   sw(
-                    prefs.motionVinyl !== false,
-                    (v) => set({ motionVinyl: v }),
-                    vi ? 'Đĩa than có chiều sâu' : 'Vinyl depth'
-                  )
-                )}
-                {row(
-                  vi ? 'Hạt bụi lơ lửng' : 'Floating dust',
-                  vi
-                    ? 'Hạt sáng bay chậm ở ba tầng sâu trong trình phát, lấp lánh theo tiếng bass.'
-                    : 'Specks of light drift on three depths in the player, glinting with the bass.',
-                  sw(
-                    prefs.motionDust !== false,
-                    (v) => set({ motionDust: v }),
-                    vi ? 'Hạt bụi lơ lửng' : 'Floating dust'
-                  )
-                )}
-                {row(
-                  vi ? 'Nền có chiều sâu' : 'Background depth',
-                  vi
-                    ? 'Nền trình phát và ảnh / GIF / video nền trôi nhẹ ngược với bìa, như hình nền iPhone.'
-                    : 'The player backdrop and your photo / GIF / video background drift behind the content, like an iPhone wallpaper.',
-                  sw(
-                    prefs.motionBackdrop !== false,
-                    (v) => set({ motionBackdrop: v }),
-                    vi ? 'Nền có chiều sâu' : 'Background depth'
+                    prefs.motionLyrics !== false,
+                    (v) => set({ motionLyrics: v }),
+                    vi ? 'Lời nổi khối' : 'Lyrics depth'
                   ),
                   true
                 )}
-                <Text style={styles.rowDesc}>
-                  {Platform.OS === 'web'
-                    ? vi
-                      ? 'Bản web: di chuột để xem trước (không có con quay).'
-                      : 'Web preview: move the mouse (there is no gyroscope).'
-                    : vi
-                      ? 'Hiệu ứng tự canh tâm theo cách bạn đang cầm máy. Cảm biến chỉ chạy khi hiệu ứng đang hiện và tắt khi app chạy nền.'
-                      : 'It re-centres on however you hold the phone. The sensor runs only while an effect is on screen and stops in the background.'}
+              </View>
+
+              <Text style={[styles.groupTitle, { fontFamily }]}>{vi ? 'Cảm biến' : 'Sensor'}</Text>
+              <View style={styles.card}>
+                <Text style={[styles.subLabel, { marginTop: 12 }]}>
+                  {vi ? 'Về giữa khi cầm nghiêng' : 'Re-centre while held at an angle'}
+                </Text>
+                {segments(
+                  prefs.motionRecenter || 'normal',
+                  [
+                    ['fast', vi ? 'Nhanh' : 'Quick'],
+                    ['normal', vi ? 'Vừa' : 'Medium'],
+                    ['slow', vi ? 'Chậm' : 'Slow'],
+                  ] as const,
+                  (v) => set({ motionRecenter: v }),
+                  vi ? 'Tốc độ về giữa' : 'Re-centre speed'
+                )}
+                <Text style={[styles.rowDesc, { marginTop: 8 }]}>
+                  {vi
+                    ? 'Nhanh: như hình nền iPhone, cầm sao cũng nhanh về chính giữa. Chậm: cảnh bám theo góc máy lâu hơn. Hướng nghiêng luôn khớp với màn hình, kể cả khi xoay ngang. Cảm biến chỉ chạy khi có hiệu ứng trên màn hình và tắt khi app chạy nền.'
+                    : 'Quick: like an iPhone wallpaper, it settles to the centre however you hold it. Slow: the scene keeps your angle longer. Directions always follow the screen, also in landscape. The sensor runs only while an effect is on screen and stops in the background.'}
                 </Text>
                 <Tap
                   onPress={() => {
@@ -763,7 +781,7 @@ export const EffectsSettings: React.FC<{ fontFamily?: string; part?: 'backdrop' 
                       motionDust: d.motionDust,
                       motionBackdrop: d.motionBackdrop,
                     });
-                    showToast(vi ? 'Đã đặt lại hiệu ứng chuyển động' : 'Motion effects reset');
+                    showToast(vi ? 'Đã đặt lại chiều sâu & chuyển động' : 'Depth & motion reset');
                   }}
                   style={styles.resetLink}
                   accessibilityRole="button"
@@ -773,9 +791,9 @@ export const EffectsSettings: React.FC<{ fontFamily?: string; part?: 'backdrop' 
                     {vi ? 'Đặt lại mặc định' : 'Reset to defaults'}
                   </Text>
                 </Tap>
-              </>
-            )}
-          </View>
+              </View>
+            </>
+          )}
         </>
       )}
       {show('controls') && (
@@ -893,6 +911,16 @@ export const EffectsSettings: React.FC<{ fontFamily?: string; part?: 'backdrop' 
 };
 
 const styles = themedSheet(() => ({
+  groupTitle: {
+    color: UI.fg(0.6),
+    fontSize: 12.5,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    marginTop: 20,
+    marginBottom: 8,
+    marginLeft: 4,
+  },
   sectionTitle: {
     color: UI.text,
     fontSize: 17.5,

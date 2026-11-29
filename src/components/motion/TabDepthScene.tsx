@@ -1,8 +1,8 @@
 // Depth scenes behind the tabs (Settings › Effects › Motion effects › Tab scenes).
 //
 // Each tab has a small world of its own on three planes — far, middle, near — that slide at
-// different speeds as the phone tilts (the far plane the most, like looking through a window
-// at things at different distances):
+// different speeds as the phone tilts — the far plane the most, the near one the other way, as
+// if it floated in front of the glass:
 //   Home      aurora    big soft lights far away, bokeh in the middle, sparks up close
 //   Search    stars     a dim starfield, brighter stars, a few four-point glints in front
 //   Library   records   vinyl discs in the distance, album sleeves floating, notes up close
@@ -25,8 +25,10 @@ import { useSvgId, useTilt } from './TiltLayers';
 
 const LEVEL = { low: 0.6, medium: 1, high: 1.45 } as const;
 
-/** points each plane slides at full tilt (far → near) */
-const PLANES = [{ depth: 34 }, { depth: 19 }, { depth: 8 }] as const;
+/** points each plane slides at full tilt (far → near). The far and middle planes sit behind the
+ *  screen (they move with the eye); the near one floats in front of it (against the eye) — the
+ *  layers slide past each other in opposite directions, which is what reads as real depth. */
+const PLANES = [{ depth: 40 }, { depth: 18 }, { depth: -12 }] as const;
 
 type Item =
   | { k: 'orb'; x: number; y: number; s: number; c: string; o: number }
@@ -347,7 +349,7 @@ const ItemView: React.FC<{ it: Item; k: number }> = ({ it, k }) => {
  *  sends nothing, so a still screen costs nothing (an endless drift re-composited the whole
  *  screen — and every blur over it — 60 times a second, for as long as the tab was open). */
 const Plane: React.FC<{ depth: number; children: React.ReactNode }> = ({ depth, children }) => {
-  const pad = depth + 12;
+  const pad = Math.abs(depth) + 12;
   const style = useMemo(
     () => ({
       position: 'absolute' as const,

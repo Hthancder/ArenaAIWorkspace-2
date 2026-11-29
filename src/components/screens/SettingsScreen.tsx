@@ -582,6 +582,7 @@ export const SettingsScreen: React.FC = () => {
             </>
           )}
           {page === 'backdrop' && <EffectsSettings fontFamily={fontFamily} part="backdrop" />}
+          {page === 'motion' && <EffectsSettings fontFamily={fontFamily} part="motion" />}
           {page === 'lyrics' && <LyricsIconSettings fontFamily={fontFamily} part="lyrics" />}
           {page === 'video' && <VideoSettings fontFamily={fontFamily} />}
           {page === 'icon' && <LyricsIconSettings fontFamily={fontFamily} part="icon" />}

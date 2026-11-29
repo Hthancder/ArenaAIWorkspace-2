@@ -138,7 +138,31 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
           </View>
           {sw(on, (v) => set({ musicVideo: v }), vi ? 'Video âm nhạc' : 'Music video')}
         </View>
+        {!!statusText && (
+          <View style={styles.statusRow}>
+            <View
+              style={[
+                styles.statusDot,
+                {
+                  backgroundColor:
+                    video.status === 'ready'
+                      ? palette.accent
+                      : video.status === 'error'
+                        ? HOLYSIC_COLORS.aacAmber
+                        : UI.fg(0.35),
+                },
+              ]}
+            />
+            <Text style={styles.statusText} numberOfLines={2}>
+              {statusText}
+            </Text>
+          </View>
+        )}
+      </View>
 
+      {/* ── Playback ── */}
+      <Text style={[styles.groupTitle, { fontFamily }]}>{vi ? 'Phát' : 'Playback'}</Text>
+      <View style={styles.card}>
         {row(
           vi ? 'Tự phát MV' : 'Play videos automatically',
           vi
@@ -146,6 +170,109 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
             : 'Off: a video loads only when you tap the camera button in the player (saves data and battery). Saved videos wait too.',
           sw(prefs.videoAutoPlay !== false, (v) => set({ videoAutoPlay: v }), 'autoplay', !on)
         )}
+        {row(
+          vi ? 'Chỉ tải qua Wi-Fi' : 'Wi-Fi only',
+          vi ? 'Dùng ảnh bìa khi đang dùng dữ liệu di động.' : 'Show the cover on cellular data.',
+          sw(prefs.videoWifiOnly, (v) => set({ videoWifiOnly: v }), 'wifi', !on),
+          true
+        )}
+        <Text style={[styles.subLabel, { marginTop: 8 }, !on && { opacity: 0.45 }]}>
+          {vi ? 'Chất lượng tối đa' : 'Max quality'}
+        </Text>
+        {segments(
+          prefs.videoQuality,
+          [
+            [360, '360p'],
+            [480, '480p'],
+            [720, '720p'],
+            [1080, '1080p'],
+          ] as Opt<HolySicPreferences['videoQuality']>,
+          (v) => set({ videoQuality: v }),
+          'quality'
+        )}
+        <Text style={styles.rowDesc}>
+          {vi
+            ? 'Video luôn tắt tiếng và giải mã bằng phần cứng (H.264). Cũng là chất lượng khi lưu MV để xem offline; MV đã lưu được dùng khi mất mạng hoặc khi nét bằng mức này.'
+            : 'The picture is muted and hardware-decoded (H.264). Also the quality of saved videos; a saved video plays offline, or whenever it is at least this sharp.'}
+        </Text>
+      </View>
+
+      {/* ── Sound & timing ── */}
+      <Text style={[styles.groupTitle, { fontFamily }]}>
+        {vi ? 'Âm thanh & đồng bộ' : 'Sound & timing'}
+      </Text>
+      <View style={styles.card}>
+        {row(
+          vi ? 'Tiếng từ video' : 'Audio from the video',
+          vi
+            ? 'Phát tiếng của chính MV để hình và tiếng khớp tuyệt đối (bản MV có thể khác bản thu âm).'
+            : 'Plays the video’s own sound so picture and audio match exactly (an MV cut can differ from the album version).',
+          sw(prefs.videoAudio, (v) => set({ videoAudio: v }), 'audio', !on),
+          true
+        )}
+        <Text style={[styles.subLabel, { marginTop: 8 }, !on && { opacity: 0.45 }]}>
+          {vi ? 'Lệch hình — mọi MV' : 'Picture offset — every video'}
+        </Text>
+        <View style={[styles.stepRow, !on && { opacity: 0.45 }]}>
+          {(
+            [
+              [-50, vi ? '− Trễ' : '− Later'],
+              [0, ''],
+              [50, vi ? 'Sớm +' : 'Earlier +'],
+            ] as const
+          ).map(([d, t]) =>
+            d === 0 ? (
+              <Tap
+                key="v"
+                disabled={!on || !prefs.mvOffsetAll}
+                onPress={() => set({ mvOffsetAll: 0 })}
+                style={[
+                  styles.stepValue,
+                  !!prefs.mvOffsetAll && { backgroundColor: palette.accent },
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={vi ? 'Đặt lại độ lệch' : 'Reset the offset'}
+              >
+                <Text
+                  style={[
+                    styles.segmentText,
+                    { color: prefs.mvOffsetAll ? palette.onAccent : UI.fg(0.8) },
+                  ]}
+                >
+                  {prefs.mvOffsetAll
+                    ? `${prefs.mvOffsetAll > 0 ? '+' : '−'}${(Math.abs(prefs.mvOffsetAll) / 1000).toFixed(2)} s`
+                    : vi
+                      ? 'Khớp nhạc'
+                      : 'In step'}
+                </Text>
+              </Tap>
+            ) : (
+              <Tap
+                key={d}
+                disabled={!on}
+                onPress={() =>
+                  set({
+                    mvOffsetAll: Math.max(-10000, Math.min(10000, (prefs.mvOffsetAll || 0) + d)),
+                  })
+                }
+                style={styles.stepBtn}
+                accessibilityRole="button"
+              >
+                <Text style={[styles.segmentText, { color: UI.fg(0.9) }]}>{t}</Text>
+              </Tap>
+            )
+          )}
+        </View>
+        <Text style={styles.rowDesc}>
+          {vi
+            ? 'Bù độ trễ tai nghe Bluetooth cho mọi MV. Chỉnh riêng từng bài: bấm nhãn chất lượng trên MV › Khớp MV với nhạc.'
+            : 'Makes up for a Bluetooth headset’s delay on every video. Per song: tap the quality badge on the video › Video timing.'}
+        </Text>
+      </View>
+
+      {/* ── Lyrics ── */}
+      <Text style={[styles.groupTitle, { fontFamily }]}>{vi ? 'Lời' : 'Lyrics'}</Text>
+      <View style={styles.card}>
         {row(
           vi ? 'Lời dưới MV' : 'Lyrics under the video',
           vi
@@ -156,22 +283,21 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
         {row(
           vi ? 'Phụ đề khi xem toàn màn hình' : 'Subtitles in full screen',
           vi
-            ? 'Bấm nút phóng to ở góc MV để xem toàn màn hình; lời hiện như phụ đề trên hình (đổi nhanh bằng nút chữ ở trên cùng).'
-            : 'The expand button in the video’s corner opens it full screen; the lyrics show as subtitles over the picture (the text button at the top switches them).',
+            ? 'Lời hiện như phụ đề trên hình khi xem toàn màn hình (đổi nhanh bằng nút chữ ở trên cùng).'
+            : 'The lyrics show as subtitles over the picture in full screen (the text button at the top switches them).',
           sw(
             prefs.mvFullLyrics !== false,
             (v) => set({ mvFullLyrics: v }),
             'full screen lyrics',
             !on
-          )
+          ),
+          true
         )}
-        {row(
-          vi ? 'Tiếng từ video' : 'Audio from the video',
-          vi
-            ? 'Phát tiếng của chính MV để hình và tiếng khớp tuyệt đối (bản MV có thể khác bản thu âm).'
-            : 'Plays the video’s own sound so picture and audio match exactly (an MV cut can differ from the album version).',
-          sw(prefs.videoAudio, (v) => set({ videoAudio: v }), 'audio', !on)
-        )}
+      </View>
+
+      {/* ── Light ── */}
+      <Text style={[styles.groupTitle, { fontFamily }]}>{vi ? 'Ánh sáng' : 'Light'}</Text>
+      <View style={styles.card}>
         {row(
           vi ? 'Ánh sáng từ video' : 'Video ambient light',
           vi
@@ -196,66 +322,45 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
           vi
             ? 'Ngoài trình phát, cảnh cuối đứng yên phía sau các menu (không chuyển động).'
             : 'Outside the player the last scene rests, still, behind the menus.',
-          sw(prefs.videoAmbientApp, (v) => set({ videoAmbientApp: v }), 'app ambient', !on)
-        )}
-        {row(
-          vi ? 'Chỉ tải qua Wi-Fi' : 'Wi-Fi only',
-          vi ? 'Dùng ảnh bìa khi đang dùng dữ liệu di động.' : 'Show the cover on cellular data.',
-          sw(prefs.videoWifiOnly, (v) => set({ videoWifiOnly: v }), 'wifi', !on),
+          sw(prefs.videoAmbientApp, (v) => set({ videoAmbientApp: v }), 'app ambient', !on),
           true
         )}
-
-        <View style={styles.divider} />
-        <Text style={[styles.subLabel, !on && { opacity: 0.45 }]}>
+        <Text style={[styles.subLabel, { marginTop: 8 }, !on && { opacity: 0.45 }]}>
           {vi ? 'Độ sáng ambient' : 'Ambient strength'}
         </Text>
         {segments(level, levels, (v) => set({ videoAmbientLevel: v }), 'ambient level')}
-
-        <Text style={[styles.subLabel, { marginTop: 14 }, !on && { opacity: 0.45 }]}>
-          {vi ? 'Chất lượng tối đa' : 'Max quality'}
-        </Text>
-        {segments(
-          prefs.videoQuality,
-          [
-            [360, '360p'],
-            [480, '480p'],
-            [720, '720p'],
-            [1080, '1080p'],
-          ] as Opt<HolySicPreferences['videoQuality']>,
-          (v) => set({ videoQuality: v }),
-          'quality'
-        )}
-        <Text style={styles.rowDesc}>
-          {vi
-            ? 'Video luôn tắt tiếng và giải mã bằng phần cứng (H.264); 720p cân bằng giữa nét và pin. Cũng là chất lượng khi lưu MV để xem offline; MV đã lưu được dùng khi mất mạng hoặc khi nét bằng mức này.'
-            : 'The picture is muted and hardware-decoded (H.264); 720p balances sharpness and battery. Also the quality of saved videos; a saved video plays offline, or whenever it is at least this sharp.'}
-        </Text>
-        {!!statusText && (
-          <View style={styles.statusRow}>
-            <View
-              style={[
-                styles.statusDot,
-                {
-                  backgroundColor:
-                    video.status === 'ready'
-                      ? palette.accent
-                      : video.status === 'error'
-                        ? HOLYSIC_COLORS.aacAmber
-                        : UI.fg(0.35),
-                },
-              ]}
-            />
-            <Text style={styles.statusText} numberOfLines={2}>
-              {statusText}
-            </Text>
-          </View>
-        )}
       </View>
     </>
   );
 };
 
 const styles = themedSheet(() => ({
+  groupTitle: {
+    color: UI.fg(0.6),
+    fontSize: 12.5,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    marginTop: 20,
+    marginBottom: 8,
+    marginLeft: 4,
+  },
+  stepRow: { flexDirection: 'row', gap: 6, marginTop: 8 },
+  stepBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: UI.fg(0.06),
+    alignItems: 'center',
+  },
+  stepValue: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: UI.fg(0.1),
+  },
   sectionTitle: {
     color: UI.text,
     fontSize: 17.5,

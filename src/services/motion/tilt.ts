@@ -53,7 +53,7 @@ function setQuarterFrom(o: number) {
   const q = o === 3 ? 1 : o === 2 ? 2 : o === 4 ? 3 : 0;
   if (q !== quarter) {
     quarter = q;
-    angX = angY = 0; // a new frame of reference: start from the centre
+    angX = angY = 0; // a new frame of reference: start from the centre (smoothly)
   }
 }
 function watchOrientation() {
@@ -84,6 +84,10 @@ const INTERVAL_MS = 16;
 const NOISE_DPS = 0.35;
 /** smallest change worth sending: × ~150 pt (the cover light's travel) ≈ 0.2 pt */
 const EPS = 0.0015;
+/** seconds of smoothing on what is sent: irons out sensor jitter and uneven sample timing (a
+ *  busy JS frame delivers two samples at once) — layers glide instead of stepping. Short
+ *  enough (≈ 3 frames) not to feel late. */
+const OUT_TAU = 0.05;
 
 function makeValue() {
   return new Animated.Value(0, NATIVE ? { useNativeDriver: true } : undefined);
@@ -121,6 +125,9 @@ let lastT = 0;
 /** last values sent to the UI side */
 let sentX = 0;
 let sentY = 0;
+/** smoothed output (before it is sent) */
+let smX = 0;
+let smY = 0;
 let sensorOk: boolean | null = null;
 const sampleListeners = new Set<SampleListener>();
 /** low-passed gravity, only for sources without a gravity-free acceleration */
@@ -167,9 +174,11 @@ function onMotion(m: any) {
     let rateX = Platform.OS === 'ios' ? Number(rr.gamma) : Number(rr.beta);
     let rateY = Platform.OS === 'ios' ? Number(rr.beta) : Number(rr.gamma);
     if (Number.isFinite(rateX) && Number.isFinite(rateY)) {
-      // a still phone: noise, not motion (keeps the angle from wandering)
-      if (Math.abs(rateX) < NOISE_DPS) rateX = 0;
-      if (Math.abs(rateY) < NOISE_DPS) rateY = 0;
+      // a still phone: noise, not motion (keeps the angle from wandering). A soft threshold
+      // (the noise floor is taken off every rate) instead of a hard cut: a slow, steady turn no
+      // longer stutters between "moving" and "still" around the floor
+      rateX = Math.sign(rateX) * Math.max(0, Math.abs(rateX) - NOISE_DPS);
+      rateY = Math.sign(rateY) * Math.max(0, Math.abs(rateY) - NOISE_DPS);
       // into the screen's axes: rates around the screen's "up" and "right" directions
       let up = rateY;
       let right = rateX;
@@ -192,7 +201,12 @@ function onMotion(m: any) {
       const k = Math.exp(-dt / LEAK_TAU);
       angX = Math.max(-MAX_DEG, Math.min(MAX_DEG, angX * k));
       angY = Math.max(-MAX_DEG, Math.min(MAX_DEG, angY * k));
-      if (visualRefs > 0) push(shape(angX), shape(angY));
+      if (visualRefs > 0) {
+        const a = 1 - Math.exp(-dt / OUT_TAU);
+        smX += (shape(angX) - smX) * a;
+        smY += (shape(angY) - smY) * a;
+        push(smX, smY);
+      }
     }
   }
   if (sampleListeners.size) {
@@ -222,6 +236,7 @@ function onMotion(m: any) {
 
 function settle() {
   angX = angY = 0;
+  smX = smY = 0;
   curX = curY = 0;
   sentX = sentY = 0;
   lastT = 0;
@@ -346,7 +361,7 @@ export const Tilt = {
     const visual = opts?.visual !== false;
     if (visual) {
       // first effect on screen: start from the centre, not from an angle wound up unseen
-      if (visualRefs === 0) angX = angY = 0;
+      if (visualRefs === 0) angX = angY = smX = smY = 0;
       visualRefs += 1;
     }
     retain();

@@ -15,6 +15,7 @@ export type SettingsPageId =
   | 'player'
   | 'look'
   | 'backdrop'
+  | 'motion'
   | 'lyrics'
   | 'video'
   | 'icon'
@@ -33,6 +34,7 @@ const PAGES: Record<SettingsPageId, { vi: string; en: string; icon: IconName; ti
   player: { vi: 'Trình phát', en: 'Player', icon: 'disc', tint: '#F472B6' },
   look: { vi: 'Giao diện & màu sắc', en: 'Look & Colours', icon: 'color-palette', tint: '#A78BFA' },
   backdrop: { vi: 'Nền & hiệu ứng', en: 'Background & Effects', icon: 'sparkles', tint: '#60A5FA' },
+  motion: { vi: 'Chiều sâu & chuyển động', en: 'Depth & Motion', icon: 'cube', tint: '#2DD4BF' },
   lyrics: { vi: 'Lời bài hát', en: 'Lyrics', icon: 'chatbubble-ellipses', tint: '#38BDF8' },
   video: { vi: 'Video âm nhạc', en: 'Music Video', icon: 'film', tint: '#FB7185' },
   icon: { vi: 'Biểu tượng ứng dụng', en: 'App Icon', icon: 'apps', tint: '#FBBF24' },
@@ -100,9 +102,7 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'theme',
     'chủ đề',
   ],
-  backdrop: [
-    'nền',
-    'background',
+  motion: [
     'hiệu ứng chuyển động',
     'motion effects',
     'con quay',
@@ -117,9 +117,18 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'cảnh nền',
     'chiều sâu',
     'độ dày',
+    'pha lê',
+    'crystal',
+    'kính',
     'lời nổi khối',
     'tab scenes',
+    'về giữa',
+    're-centre',
     'dust',
+  ],
+  backdrop: [
+    'nền',
+    'background',
     'ảnh nền',
     'wallpaper',
     'hình nền',
@@ -391,9 +400,18 @@ export const SettingsHome: React.FC<{
   const effect = LYRICS_EFFECTS.find((e) => e.id === effectOf(prefs.lyricsEffect));
   const groups: { title: string; rows: { id: SettingsPageId; detail?: string }[] }[] = [
     {
-      title: vi ? 'Cá nhân hoá' : 'Make it yours',
+      // what plays: the player screen and what it shows
+      title: vi ? 'Trình phát' : 'Player',
       rows: [
         { id: 'player', detail: style ? (vi ? style.titleVi : style.titleEn) : undefined },
+        { id: 'lyrics', detail: effect ? (vi ? effect.vi : effect.en) : undefined },
+        { id: 'video', detail: prefs.musicVideo ? (vi ? 'Bật' : 'On') : vi ? 'Tắt' : 'Off' },
+      ],
+    },
+    {
+      // how the app looks everywhere
+      title: vi ? 'Giao diện' : 'Appearance',
+      rows: [
         { id: 'look' },
         {
           id: 'backdrop',
@@ -418,8 +436,21 @@ export const SettingsHome: React.FC<{
                 } as Record<string, string | undefined>
               )[prefs.appBackdrop || 'plain'],
         },
-        { id: 'lyrics', detail: effect ? (vi ? effect.vi : effect.en) : undefined },
-        { id: 'video', detail: prefs.musicVideo ? (vi ? 'Bật' : 'On') : vi ? 'Tắt' : 'Off' },
+        {
+          id: 'motion',
+          detail:
+            prefs.motionFx === 'off'
+              ? vi
+                ? 'Tắt'
+                : 'Off'
+              : (
+                  {
+                    low: vi ? 'Nhẹ' : 'Subtle',
+                    medium: vi ? 'Vừa' : 'Medium',
+                    high: vi ? 'Mạnh' : 'Strong',
+                  } as Record<string, string>
+                )[prefs.motionFx || 'medium'],
+        },
         { id: 'icon' },
       ],
     },

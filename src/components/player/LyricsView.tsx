@@ -2187,6 +2187,10 @@ const LyricRow: React.FC<{
         ]}
       >
         <LineScale
+          // a new origin (Chat sides ↔ the usual alignment) remounts it: iOS keeps the old
+          // transform origin on a natively animated view, so lines stayed pushed to the side
+          // they had in Chat after switching to another effect
+          key={`${textAlign}${bubble ? '-chat' : ''}`}
           scale={look.scale}
           opacity={look.opacity}
           origin={textAlign === 'center' ? 'center' : textAlign === 'right' ? 'right' : 'left'}
