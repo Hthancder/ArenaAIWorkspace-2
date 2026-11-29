@@ -310,7 +310,8 @@ const styles = themedSheet(() => ({
   spillCapsule: { position: 'absolute', left: 8, right: 8, top: -16, bottom: -2 },
   outer: {
     paddingHorizontal: 10,
-    marginBottom: 8,
+    // the same 10 pt as the sides: the mini player and the tab bar sit on an even grid
+    marginBottom: 10,
   },
   card: {
     borderRadius: 20,

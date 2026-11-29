@@ -73,7 +73,7 @@ import { openMvOptions } from '../video/MvOptionsSheet';
 import { MvFullscreen } from '../video/MvFullscreen';
 import { Orientation } from '../../services/ui/orientation';
 import { perfCount } from '../../services/perfProbe';
-import { TiltCard, useTilt } from '../motion/TiltLayers';
+import { TiltCard, useMotionReach, useTilt } from '../motion/TiltLayers';
 import { DustField } from '../motion/DustField';
 import { openLyricsEditor } from './LyricsEditor';
 import { PipButton } from './PipButton';
@@ -236,6 +236,10 @@ export const FullPlayerModal: React.FC = () => {
       prefs.playerStyle !== 'IPOD' &&
       prefs.playerStyle !== 'BEDSIDE'
   );
+  // a wide tilt range (Settings › Motion effects): the light behind the cover and the backdrop
+  // travel further, the cover turns further (the controls and the text never move)
+  const reach = useMotionReach();
+  const coverTurn = 1 + (reach - 1) * 0.75;
   const backTilt = useTilt(
     isPlayerOpen &&
       prefs.motionBackdrop !== false &&
@@ -1420,10 +1424,10 @@ export const FullPlayerModal: React.FC = () => {
               energy={energy}
               still={ambient.reduceMotion}
               size={300}
-              drift={coverTilt.on ? 10 : 0}
+              drift={coverTilt.on ? Math.round(10 * reach) : 0}
             >
               {/* the deck turns with the phone; swipe it ← next · → previous */}
-              <TiltCard on={coverTilt.on} maxDeg={7} float={3}>
+              <TiltCard on={coverTilt.on} maxDeg={7 * coverTurn} float={3}>
                 <Animated.View
                   {...coverPan.panHandlers}
                   style={{ transform: [{ translateX: coverX }] }}
@@ -1443,7 +1447,7 @@ export const FullPlayerModal: React.FC = () => {
                 energy={energy}
                 still={ambient.reduceMotion}
                 size={coverSize}
-                drift={coverTilt.on ? 12 : 0}
+                drift={coverTilt.on ? Math.round(12 * reach) : 0}
               >
                 {/* turns with the phone (outside the swipe view: the two never share a node) */}
                 {/* a playing video doesn't turn: a layer in 3D is resampled every frame (soft
@@ -1451,7 +1455,7 @@ export const FullPlayerModal: React.FC = () => {
                     antialias them — the depth comes from the light and the page behind it */}
                 <TiltCard
                   on={coverTilt.on && !showVideo}
-                  maxDeg={prefs.playerStyle === 'POSTER' ? 8 : 9}
+                  maxDeg={(prefs.playerStyle === 'POSTER' ? 8 : 9) * coverTurn}
                   depth={prefs.motionCoverEdge !== false ? 7 : 0}
                   radius={prefs.playerStyle === 'POSTER' ? 30 : 26}
                   crisp
@@ -2128,7 +2132,7 @@ export const FullPlayerModal: React.FC = () => {
               energy={energy}
               still={ambient.reduceMotion}
               rest={videoAmbientOn}
-              drift={backTilt.on ? 18 : 0}
+              drift={backTilt.on ? Math.round(18 * reach) : 0}
             />
           )}
           {/* the music video's scenes light the player (moves with the picture — also with Reduce

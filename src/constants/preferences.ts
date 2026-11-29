@@ -334,6 +334,8 @@ export interface HolySicPreferences {
   motionLyrics: boolean;
   /** how fast a held tilt eases back to centre (fast = like iOS; slow = stays with the angle) */
   motionRecenter: 'fast' | 'normal' | 'slow';
+  /** how wide a turn of the phone the effects keep following: ~56° · ~150° · 270° */
+  motionReach: 'normal' | 'wide' | 'full';
   /** music video timing, ms the picture is moved against the music, per song (+ = earlier) */
   mvOffsets: Record<string, number>;
   /** the same for every video (e.g. a Bluetooth headset's delay) */
@@ -495,6 +497,7 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   motionTabLevel: 'medium',
   motionLyrics: true,
   motionRecenter: 'normal',
+  motionReach: 'full',
   mvOffsets: {},
   mvOffsetAll: 0,
   motionBackdrop: true,

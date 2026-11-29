@@ -39,7 +39,7 @@ import { GlassSurface } from '../GlassSurface';
 import { NativeMenu, nativeMenuAvailable, MenuItem } from '../ui/NativeMenu';
 import { Progressive } from '../../hooks/useProgressive';
 import { MediaBackdrop } from '../ambient/MediaBackdrop';
-import { useTilt } from '../motion/TiltLayers';
+import { useMotionReach, useTilt } from '../motion/TiltLayers';
 import { openBackdropEditor } from '../backdrop/BackdropEditor';
 import { pageBgKey } from '../../services/backdrop/backdropMedia';
 import { useAppActive } from '../../services/appActivity';
@@ -226,6 +226,7 @@ export const CollectionModal: React.FC = () => {
       !ambient.lowPower &&
       prefs.motionBackdrop !== false
   );
+  const pageTravel = useMotionReach();
 
   if (!collectionTarget) return null;
   const vi = prefs.language === 'vi';
@@ -627,7 +628,7 @@ export const CollectionModal: React.FC = () => {
             accent={palette.accent}
             isPlaying={isPlaying}
             reduceMotion={ambient.reduceMotion}
-            parallax={pageTilt.on ? 14 : 0}
+            parallax={pageTilt.on ? Math.round(14 * pageTravel) : 0}
           />
         )}
         <Animated.ScrollView

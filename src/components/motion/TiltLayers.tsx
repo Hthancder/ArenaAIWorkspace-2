@@ -16,7 +16,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, StyleSheet, View, ViewStyle } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useHolySic } from '../../context/HolySicContext';
-import { Tilt, TILT_GAIN } from '../../services/motion/tilt';
+import { Tilt, TILT_GAIN, TILT_REACH } from '../../services/motion/tilt';
 
 // ---------------------------------------------------------------- gating
 
@@ -34,7 +34,7 @@ export function useMotionGain(): number {
  */
 export function useTilt(active: boolean): { on: boolean; x: Animated.Value; y: Animated.Value } {
   const gain = useMotionGain();
-  const recenter = useHolySic().prefs.motionRecenter;
+  const { motionRecenter: recenter, motionReach: reach } = useHolySic().prefs;
   const on = active && gain > 0;
   useEffect(() => {
     if (gain > 0) Tilt.setGain(gain);
@@ -42,8 +42,21 @@ export function useTilt(active: boolean): { on: boolean; x: Animated.Value; y: A
   useEffect(() => {
     Tilt.setRecenter(recenter);
   }, [recenter]);
+  useEffect(() => {
+    Tilt.setReach(reach);
+  }, [reach]);
   useEffect(() => (on ? Tilt.acquire() : undefined), [on]);
   return { on, x: Tilt.x, y: Tilt.y };
+}
+
+/**
+ * How much further the far layers move with a wide tilt range (1 · 1.3 · 1.6). Only for layers
+ * that have room for it — backgrounds sized for the extra travel, the light behind the cover,
+ * dust, the cover's turn. Text, buttons and the cards you read stay as they are.
+ */
+export function useMotionReach(): number {
+  const r = useHolySic().prefs.motionReach;
+  return (TILT_REACH[r ?? 'full'] ?? TILT_REACH.full).travel;
 }
 
 /** |x| + |y| mapped to 0…1 — how far from centre the phone is tilted */
@@ -84,7 +97,8 @@ function glassTone(c: string, a: number) {
   } else if ((m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(t))) {
     rgb = [+m[1], +m[2], +m[3]];
   }
-  const [r, g, b] = (rgb ?? [170, 176, 196]).map((v) => Math.round(v + (255 - v) * 0.5));
+  // mixed well toward white: clear crystal, the colour only a hint (Phase 33: clearer still)
+  const [r, g, b] = (rgb ?? [170, 176, 196]).map((v) => Math.round(v + (255 - v) * 0.62));
   return `rgba(${r},${g},${b},${a})`;
 }
 
@@ -216,10 +230,11 @@ const GlassEdge: React.FC<{ radius: number; colors?: [string, string, string, st
   const tint = useMemo(() => {
     const c = colors ?? ['#9AA0B4', '#C9CDD9', '#7C8296', '#B4B9C8'];
     return [
-      glassTone(c[0], 0.5),
-      glassTone(c[1], 0.38),
-      glassTone(c[2], 0.5),
-      glassTone(c[3], 0.38),
+      // see-through: the backdrop behind the cover reads clearly through the edge
+      glassTone(c[0], 0.24),
+      glassTone(c[1], 0.15),
+      glassTone(c[2], 0.24),
+      glassTone(c[3], 0.15),
     ] as const;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
@@ -233,7 +248,7 @@ const GlassEdge: React.FC<{ radius: number; colors?: [string, string, string, st
       />
       {/* the gloss: light from the top-left, a quieter catch at the far corner */}
       <LinearGradient
-        colors={['rgba(255,255,255,0.42)', 'rgba(255,255,255,0.04)', 'rgba(255,255,255,0.16)']}
+        colors={['rgba(255,255,255,0.34)', 'rgba(255,255,255,0.02)', 'rgba(255,255,255,0.12)']}
         locations={[0, 0.55, 1]}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
@@ -253,7 +268,8 @@ const styles = StyleSheet.create({
     bottom: 2,
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.6)',
+    // a bright, thin rim: what tells clear glass from nothing at all
+    borderColor: 'rgba(255,255,255,0.72)',
   },
   crispPad: { padding: 2, margin: -2 },
 });

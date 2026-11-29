@@ -190,7 +190,9 @@ const styles = themedSheet(() => ({
     borderRadius: 24,
     overflow: 'hidden',
   },
-  vizBars: { position: 'absolute', left: 14, right: 14, top: 8, bottom: 0 },
+  // the bars rise from the bar's floor and stop well below its top edge: they never reach up to
+  // the mini player's title just above
+  vizBars: { position: 'absolute', left: 18, right: 18, top: 24, bottom: 0 },
   vizEdge: {
     position: 'absolute',
     left: '18%',

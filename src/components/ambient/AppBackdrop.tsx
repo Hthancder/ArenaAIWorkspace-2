@@ -29,7 +29,7 @@ import {
 } from './AmbientLight';
 import { SpectrumBars, useSpectrumBars } from './SpectrumBars';
 import { MediaBackdrop } from './MediaBackdrop';
-import { useTilt } from '../motion/TiltLayers';
+import { useMotionReach, useTilt } from '../motion/TiltLayers';
 import { perfCount } from '../../services/perfProbe';
 import { useAppActive } from '../../services/appActivity';
 
@@ -85,6 +85,8 @@ export const AppBackdrop: React.FC = () => {
   const tilt = useTilt(
     mediaSeen && !ambient.reduceMotion && prefs.motionBackdrop !== false && mode === 'media'
   );
+  // a wide tilt range: the picture travels further (MediaBackdrop sizes itself for it)
+  const travel = useMotionReach();
 
   if (mode === 'plain') return null;
 
@@ -100,7 +102,7 @@ export const AppBackdrop: React.FC = () => {
         energy={energy}
         isPlaying={isPlaying}
         reduceMotion={ambient.reduceMotion}
-        parallax={tilt.on ? 14 : 0}
+        parallax={tilt.on ? Math.round(14 * travel) : 0}
       />
     );
   }

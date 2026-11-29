@@ -21,7 +21,7 @@ import { useAppActive } from '../../services/appActivity';
 import { useUi } from '../../theme/ui';
 import { useAmbientColors } from '../ambient/AmbientLight';
 import { LowRes } from '../ui/LowRes';
-import { useSvgId, useTilt } from './TiltLayers';
+import { useMotionReach, useSvgId, useTilt } from './TiltLayers';
 
 const LEVEL = { low: 0.6, medium: 1, high: 1.45 } as const;
 
@@ -349,7 +349,8 @@ const ItemView: React.FC<{ it: Item; k: number }> = ({ it, k }) => {
  *  sends nothing, so a still screen costs nothing (an endless drift re-composited the whole
  *  screen — and every blur over it — 60 times a second, for as long as the tab was open). */
 const Plane: React.FC<{ depth: number; children: React.ReactNode }> = ({ depth, children }) => {
-  const pad = Math.abs(depth) + 12;
+  // room for the strongest setting (gain 1.45) — a wide tilt range moves the planes further
+  const pad = Math.ceil(Math.abs(depth) * 1.5) + 12;
   const style = useMemo(
     () => ({
       position: 'absolute' as const,
@@ -393,10 +394,12 @@ const Scene = React.memo<{
     Animated.timing(fade, { toValue: 1, duration: 520, useNativeDriver: true }).start();
   }, [fade]);
   const k = level * (light ? 0.75 : 1);
+  // a wide tilt range: the planes travel further (the scene is decoration, it has room)
+  const travel = useMotionReach();
   return (
     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: fade }]}>
       {planes.map((items, i) => (
-        <Plane key={i} depth={PLANES[i].depth}>
+        <Plane key={i} depth={Math.round(PLANES[i].depth * travel)}>
           {items.map((it, j) => (
             <ItemView key={j} it={it} k={k} />
           ))}

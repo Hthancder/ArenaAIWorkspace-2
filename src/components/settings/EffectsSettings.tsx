@@ -748,6 +748,24 @@ export const EffectsSettings: React.FC<{
               <Text style={[styles.groupTitle, { fontFamily }]}>{vi ? 'Cảm biến' : 'Sensor'}</Text>
               <View style={styles.card}>
                 <Text style={[styles.subLabel, { marginTop: 12 }]}>
+                  {vi ? 'Biên độ nghiêng' : 'Tilt range'}
+                </Text>
+                {segments(
+                  prefs.motionReach || 'full',
+                  [
+                    ['normal', vi ? 'Vừa · 56°' : 'Normal · 56°'],
+                    ['wide', vi ? 'Rộng · 150°' : 'Wide · 150°'],
+                    ['full', vi ? 'Trọn · 270°' : 'Full · 270°'],
+                  ] as const,
+                  (v) => set({ motionReach: v }),
+                  vi ? 'Biên độ nghiêng' : 'Tilt range'
+                )}
+                <Text style={[styles.rowDesc, { marginTop: 8 }]}>
+                  {vi
+                    ? 'Cảnh còn chạy theo khi xoay máy rộng tới đâu. Rộng và Trọn: nền, cảnh tab, bụi sáng, quầng sáng sau bìa đi xa hơn và bìa 3D xoay sâu hơn; chữ và nút giữ nguyên vị trí cho dễ đọc, dễ bấm.'
+                    : 'How wide a turn of the phone the scene keeps following. Wide and Full: backgrounds, tab scenes, dust and the light behind the cover travel further and the 3D cover turns deeper; text and buttons stay put, easy to read and tap.'}
+                </Text>
+                <Text style={[styles.subLabel, { marginTop: 14 }]}>
                   {vi ? 'Về giữa khi cầm nghiêng' : 'Re-centre while held at an angle'}
                 </Text>
                 {segments(
@@ -771,6 +789,7 @@ export const EffectsSettings: React.FC<{
                     set({
                       motionFx: d.motionFx,
                       motionRecenter: d.motionRecenter,
+                      motionReach: d.motionReach,
                       motionCover: d.motionCover,
                       motionCoverEdge: d.motionCoverEdge,
                       motionLyrics: d.motionLyrics,

@@ -941,7 +941,8 @@ const styles = themedSheet(() => ({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 18,
+    // one 16 pt margin for the whole page: header, chips, cards, section titles, artwork
+    paddingHorizontal: 16,
     paddingTop: 10,
     paddingBottom: 12,
   },
@@ -1009,8 +1010,8 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
-    paddingHorizontal: 18,
-    marginTop: 20,
+    paddingHorizontal: 16,
+    marginTop: 22,
     marginBottom: 10,
   },
   sectionTitle: {
@@ -1019,7 +1020,8 @@ const styles = themedSheet(() => ({
     fontWeight: '800',
   },
   quickGridScroll: {
-    paddingHorizontal: 12,
+    // + the row's own 10 pt: the artwork lines up on the page's 16 pt margin
+    paddingHorizontal: 6,
     gap: 10,
   },
   quickColumn: {
@@ -1029,7 +1031,7 @@ const styles = themedSheet(() => ({
     flexDirection: 'row',
     gap: 12,
     paddingHorizontal: 16,
-    marginTop: 20,
+    marginTop: 22,
   },
   promoCard: {
     borderRadius: 22,
@@ -1100,7 +1102,7 @@ const styles = themedSheet(() => ({
     marginTop: 2,
   },
   listCard: {
-    marginHorizontal: 10,
+    marginHorizontal: 16,
     borderRadius: 20,
     backgroundColor: UI.fg(0.03),
     borderWidth: 1,

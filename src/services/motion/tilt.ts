@@ -74,10 +74,29 @@ function unwatchOrientation() {
   orientSub?.remove();
   orientSub = null;
 }
-/** degrees of tilt that read as ~76 % of the full effect (tanh(1)) */
+/** degrees of tilt that read as ~76 % of the near part of the effect (tanh(1)) */
 const RANGE_DEG = 10;
+
+/**
+ * Reach (Settings › Motion effects › Tilt range): how wide a turn of the phone the effects
+ * keep following. The response has two parts — a quick one near the centre (so small,
+ * everyday tilts still read at once) and a long one that keeps moving the scene as the
+ * phone turns further, up to ±MAX degrees: ±135° = a 270° sweep for "full".
+ *  • normal: the old curve, done by ~20°, capped at ±28°
+ *  • wide:   keeps going to ±75° (≈ 150°)
+ *  • full:   keeps going to ±135° (270°)
+ * `travel` = how much further the far layers that have room for it (backgrounds, the light
+ * behind the cover, dust, the cover's 3D turn) may move — see useMotionReach().
+ */
+export const TILT_REACH = {
+  normal: { max: 28, near: 1, nearDeg: RANGE_DEG, far: 0, farDeg: 40, travel: 1 },
+  wide: { max: 75, near: 0.66, nearDeg: 8.5, far: 0.34, farDeg: 38, travel: 1.3 },
+  full: { max: 135, near: 0.56, nearDeg: 8, far: 0.44, farDeg: 64, travel: 1.6 },
+} as const;
+export type TiltReach = keyof typeof TILT_REACH;
+let reach: (typeof TILT_REACH)[TiltReach] = TILT_REACH.full;
 /** hard limit on the integrated angle (degrees), so a fast spin can't wind it up */
-const MAX_DEG = 28;
+let MAX_DEG: number = reach.max;
 /** sensor interval (ms) — 60 Hz; CoreMotion fuses at 100 Hz+ anyway */
 const INTERVAL_MS = 16;
 /** deg/s below which the gyroscope is just noise / bias (CoreMotion's is ~0.1–0.3 °/s) */
@@ -145,7 +164,8 @@ const now = () =>
   typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
 
 function shape(deg: number) {
-  return Math.tanh(deg / RANGE_DEG) * gain;
+  const r = reach;
+  return (r.near * Math.tanh(deg / r.nearDeg) + r.far * Math.tanh(deg / r.farDeg)) * gain;
 }
 
 /** send x / y to the UI side only when they moved visibly; snap to rest near the centre */
@@ -380,6 +400,11 @@ export const Tilt = {
   /** strength multiplier from Settings (0.6 subtle · 1 medium · 1.45 strong) */
   setGain(g: number) {
     gain = Math.max(0, Math.min(2, g));
+  },
+  /** how wide a turn the effects follow (Settings › Motion effects › Tilt range) */
+  setReach(r: TiltReach | undefined) {
+    reach = TILT_REACH[r ?? 'full'] ?? TILT_REACH.full;
+    MAX_DEG = reach.max;
   },
   /** how fast a held tilt eases back to centre (Settings › Motion effects) */
   setRecenter(speed: RecenterSpeed | undefined) {

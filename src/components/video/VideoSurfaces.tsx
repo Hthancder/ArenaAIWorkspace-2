@@ -226,6 +226,13 @@ export const MusicVideoStage: React.FC<{
             onPress={() => showChrome(!chrome)}
             accessibilityRole="button"
             accessibilityLabel={vi ? 'Hiện thông tin MV' : 'Show video info'}
+            // VoiceOver: full screen straight from the picture (its button hides with the rest)
+            accessibilityActions={
+              onExpand ? [{ name: 'expand', label: vi ? 'Toàn màn hình' : 'Full screen' }] : []
+            }
+            onAccessibilityAction={(e) => {
+              if (e.nativeEvent.actionName === 'expand') onExpand?.();
+            }}
           />
           <Animated.View
             pointerEvents={chrome ? 'box-none' : 'none'}
@@ -294,14 +301,16 @@ export const MusicVideoStage: React.FC<{
                 </Animated.View>
               )}
               {onExpand && (
+                // like the other buttons: hidden until the picture is tapped (the whole picture
+                // is the clean view; the first tap brings the controls back)
                 <Animated.View
-                  style={{
-                    opacity: chromeOp.interpolate({ inputRange: [0, 1], outputRange: [0.8, 1] }),
-                  }}
+                  pointerEvents={chrome ? 'auto' : 'none'}
+                  style={{ opacity: chromeOp }}
                 >
                   <Tap
                     feedback="opacity"
                     hitSlop={10}
+                    disabled={!chrome}
                     onPress={() => {
                       showChrome(false);
                       onExpand();

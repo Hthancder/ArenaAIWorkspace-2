@@ -18,6 +18,7 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { Animated, Easing, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Tilt } from '../../services/motion/tilt';
+import { useMotionReach } from './TiltLayers';
 
 interface Layer {
   count: number;
@@ -186,13 +187,19 @@ const DustFieldImpl: React.FC<{
   energy: Animated.Value;
 }> = ({ on, colors, energy }) => {
   const { width, height } = useWindowDimensions();
+  // a wide tilt range: the depths separate further
+  const travel = useMotionReach();
+  const layers = useMemo(
+    () => LAYERS.map((l) => ({ ...l, depth: Math.round(l.depth * travel) })),
+    [travel]
+  );
   const key = colors.slice(0, 4).join('|');
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const tint = useMemo(() => colors.slice(0, 4), [key]);
   if (!on || width < 1 || height < 1) return null;
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      {LAYERS.map((l, i) => (
+      {layers.map((l, i) => (
         <DustLayer key={i} layer={l} index={i} w={width} h={height} colors={tint} energy={energy} />
       ))}
     </View>
