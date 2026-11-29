@@ -77,6 +77,7 @@ import { TiltCard, useTilt } from '../motion/TiltLayers';
 import { DustField } from '../motion/DustField';
 import { openLyricsEditor } from './LyricsEditor';
 import { PipButton } from './PipButton';
+import { GlassFill } from '../ui/GlassFill';
 
 // 'tools': the minimal player's ⋯ where there is no native menu (web) — the hidden buttons
 type SubPane = 'artwork' | 'lyrics' | 'queue' | 'sleep' | 'diagnostics' | 'styles' | 'tools';
@@ -477,10 +478,10 @@ export const FullPlayerModal: React.FC = () => {
   // it on short screens)
   const coverSize =
     prefs.playerStyle === 'POSTER'
-      ? minimal
+      ? minimal && !landscape
         ? Math.min(302, winW - 56)
         : 270
-      : minimal
+      : minimal && !landscape
         ? Math.min(336, winW - 40)
         : 300;
   mvFitRef.current.videoH = showVideo ? videoH : 0;
@@ -819,12 +820,19 @@ export const FullPlayerModal: React.FC = () => {
     <>
       {/* Top Bar — also the grab area for swipe-down-to-close */}
       <Animated.View style={[styles.topBar, { opacity: dim.opacity }]} {...dismissPan.panHandlers}>
+        {/* minimal: the sheet's grabber (the whole bar drags the player down) */}
+        {minimal && !keep('quality') && (
+          <View pointerEvents="none" style={styles.grabberWrap}>
+            <View style={styles.grabber} />
+          </View>
+        )}
         <Tap
           hitSlop={10}
           onPress={() => setIsPlayerOpen(false)}
           style={[styles.topIconBtn, minimal && styles.quietBtn]}
           accessibilityLabel={vi ? 'Thu nhỏ trình phát' : 'Close the player'}
         >
+          {!minimal && <GlassFill radius={19} />}
           <Ionicons name="chevron-down" size={24} color="#FFFFFF" />
         </Tap>
 
@@ -834,8 +842,9 @@ export const FullPlayerModal: React.FC = () => {
         ) : (
           <Tap
             onPress={() => setPane((p) => (p === 'diagnostics' ? 'artwork' : 'diagnostics'))}
-            style={[styles.qualityBadgeBtn, { borderColor: palette.accent + '40' }]}
+            style={styles.qualityBadgeBtn}
           >
+            <GlassFill radius={99} />
             <Ionicons
               name={
                 prefs.bitPerfect
@@ -849,7 +858,7 @@ export const FullPlayerModal: React.FC = () => {
               size={12}
               color={palette.accent}
             />
-            <Text numberOfLines={1} style={[styles.qualityBadgeLabel, { color: palette.accent }]}>
+            <Text numberOfLines={1} style={styles.qualityBadgeLabel}>
               {prefs.bitPerfect ? 'Bit-perfect · ' : ''}
               {resolvedStream?.qualityLabel || currentTrack.qualityBadge || 'HolySic Stream'}
               {loudnessLabel ? ` · RG ${loudnessLabel}` : ''}
@@ -887,6 +896,7 @@ export const FullPlayerModal: React.FC = () => {
                 showVideo && pane === 'artwork' && { backgroundColor: palette.accent },
               ]}
             >
+              {!minimal && !(showVideo && pane === 'artwork') && <GlassFill radius={18} />}
               {video.status === 'searching' || video.status === 'loading' ? (
                 <ActivityIndicator
                   size="small"
@@ -929,6 +939,7 @@ export const FullPlayerModal: React.FC = () => {
               pane === 'styles' && { backgroundColor: palette.accent },
             ]}
           >
+            {!minimal && pane !== 'styles' && <GlassFill radius={18} />}
             <Animated.View
               style={{
                 transform: [
@@ -959,6 +970,7 @@ export const FullPlayerModal: React.FC = () => {
               label={vi ? 'Tuỳ chọn bài hát' : 'Song options'}
               style={[styles.topIconBtn, minimal && styles.quietBtn]}
             >
+              {!minimal && <GlassFill radius={19} />}
               <Ionicons name="ellipsis-horizontal" size={21} color="#FFFFFF" />
             </NativeMenu>
           ) : (
@@ -976,6 +988,7 @@ export const FullPlayerModal: React.FC = () => {
               ]}
               accessibilityLabel={vi ? 'Tuỳ chọn bài hát' : 'Song options'}
             >
+              {!minimal && pane !== 'tools' && <GlassFill radius={19} />}
               <Ionicons name="ellipsis-horizontal" size={21} color="#FFFFFF" />
             </Tap>
           )}
@@ -995,6 +1008,7 @@ export const FullPlayerModal: React.FC = () => {
           // minimal ⋯ without a native menu (web): the hidden buttons as one card of tiles
           <View style={styles.centerStage}>
             <View style={styles.sleepCard}>
+              <GlassFill radius={28} strong />
               <View style={styles.paneHeaderRow}>
                 <Text style={[styles.paneTitle, { fontFamily }]}>
                   {vi ? 'Trình phát' : 'Player'}
@@ -1102,6 +1116,7 @@ export const FullPlayerModal: React.FC = () => {
           // sized to its content and centred on the stage (a floating card, not a blank page)
           <View style={styles.centerStage}>
             <View style={styles.sleepCard}>
+              <GlassFill radius={28} strong />
               <View>
                 <View style={styles.paneHeaderRow}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
@@ -1218,6 +1233,7 @@ export const FullPlayerModal: React.FC = () => {
           </View>
         ) : pane === 'diagnostics' ? (
           <View style={styles.overlayCard}>
+            <GlassFill radius={28} strong />
             <View style={styles.paneHeaderRow}>
               <Text style={[styles.paneTitle, { fontFamily }]}>
                 {vi ? 'Chẩn đoán luồng phát' : 'Stream Source Diagnostics'}
@@ -1322,6 +1338,7 @@ export const FullPlayerModal: React.FC = () => {
           </View>
         ) : pane === 'styles' ? (
           <View style={styles.overlayCard}>
+            <GlassFill radius={28} strong />
             <View style={styles.paneHeaderRow}>
               <Text style={[styles.paneTitle, { fontFamily }]}>
                 {vi ? 'Giao diện trình phát' : 'Player style'}
@@ -1533,6 +1550,9 @@ export const FullPlayerModal: React.FC = () => {
             <View style={{ flex: 1, marginRight: 12 }}>
               <Text
                 numberOfLines={1}
+                // long titles step down a little before they ellipsize (as the system does)
+                adjustsFontSizeToFit
+                minimumFontScale={0.78}
                 style={[
                   styles.trackTitle,
                   minimal && styles.trackTitleMin,
@@ -1554,11 +1574,16 @@ export const FullPlayerModal: React.FC = () => {
             <Tap
               hitSlop={10}
               onPress={() => toggleLike(currentTrack)}
-              style={[styles.likeCircle, liked && { backgroundColor: 'rgba(255, 77, 121, 0.18)' }]}
+              style={[
+                styles.likeCircle,
+                minimal && styles.quietBtn,
+                liked && { backgroundColor: 'rgba(255, 77, 121, 0.18)' },
+              ]}
               accessibilityRole="button"
               accessibilityState={{ selected: liked }}
               accessibilityLabel={vi ? 'Thích' : 'Love'}
             >
+              {!minimal && !liked && <GlassFill radius={22} />}
               <LikeHeart
                 key={currentTrack.id}
                 liked={liked}
@@ -1654,20 +1679,35 @@ export const FullPlayerModal: React.FC = () => {
               accessibilityLabel={isPlaying ? (vi ? 'Tạm dừng' : 'Pause') : vi ? 'Phát' : 'Play'}
               style={[
                 styles.bigPlayBtn,
+                minimal && styles.bigPlayMin,
                 landTight && styles.bigPlayTight,
-                { backgroundColor: palette.accent },
+                { backgroundColor: palette.accent, shadowColor: palette.accent },
               ]}
             >
-              {isBuffering ? (
-                <ActivityIndicator size="small" color={palette.onAccent} />
-              ) : (
+              {/* a jewel, not a flat disc: light on its upper half */}
+              <View pointerEvents="none" style={styles.playSheenClip}>
+                <LinearGradient
+                  colors={['rgba(255,255,255,0.30)', 'rgba(255,255,255,0.06)', 'rgba(0,0,0,0.10)']}
+                  locations={[0, 0.5, 1]}
+                  style={StyleSheet.absoluteFill}
+                />
+              </View>
+              {/* loading: the glyph stays (it is still the play button), a spinner over it */}
+              <View style={isBuffering && { opacity: 0.3 }}>
                 <MorphIcon
                   on={isPlaying}
                   onIcon="pause"
                   offIcon="play"
-                  size={32}
+                  size={minimal ? 34 : 32}
                   color={palette.onAccent}
                   offShiftX={3}
+                />
+              </View>
+              {isBuffering && (
+                <ActivityIndicator
+                  size="small"
+                  color={palette.onAccent}
+                  style={StyleSheet.absoluteFill}
                 />
               )}
             </Tap>
@@ -1803,92 +1843,108 @@ export const FullPlayerModal: React.FC = () => {
       : /Bluetooth/i.test(outName?.type || '')
         ? 'bluetooth-audio'
         : 'headset';
+  const deckCount =
+    (['lyrics', 'queue', 'sleep', 'audioLab'] as const).filter(keep).length +
+    (keep('pip') && pipState.supported ? 1 : 0) +
+    (keep('output') && output.supported ? 1 : 0);
   const minimalDeck = (
     <Animated.View style={[styles.deckMin, { opacity: dim.opacity }]}>
-      {keep('lyrics') && (
-        <Tap
-          hitSlop={6}
-          onPress={() => setPane((p) => (p === 'lyrics' ? 'artwork' : 'lyrics'))}
-          style={[styles.deckIcon, pane === 'lyrics' && styles.deckIconOn]}
-          accessibilityRole="button"
-          accessibilityState={{ selected: pane === 'lyrics' }}
-          accessibilityLabel={vi ? 'Lời nhạc' : 'Lyrics'}
-        >
-          <Ionicons
-            name={pane === 'lyrics' ? 'chatbubble-ellipses' : 'chatbubble-ellipses-outline'}
-            size={21}
-            color={pane === 'lyrics' ? palette.accent : '#FFFFFF'}
-          />
-        </Tap>
-      )}
-      {keep('queue') && (
-        <Tap
-          hitSlop={6}
-          onPress={() => setPane((p) => (p === 'queue' ? 'artwork' : 'queue'))}
-          style={[styles.deckIcon, pane === 'queue' && styles.deckIconOn]}
-          accessibilityRole="button"
-          accessibilityState={{ selected: pane === 'queue' }}
-          accessibilityLabel={vi ? 'Hàng chờ' : 'Queue'}
-        >
-          <Ionicons name="list" size={22} color={pane === 'queue' ? palette.accent : '#FFFFFF'} />
-        </Tap>
-      )}
-      {keep('sleep') && (
-        <Tap
-          hitSlop={6}
-          onPress={() => setPane((p) => (p === 'sleep' ? 'artwork' : 'sleep'))}
-          style={[styles.deckIcon, pane === 'sleep' && styles.deckIconOn]}
-          accessibilityRole="button"
-          accessibilityLabel={vi ? 'Hẹn giờ' : 'Sleep timer'}
-        >
-          <Ionicons
-            name={sleepActive || sleepEndOfTrack ? 'moon' : 'moon-outline'}
-            size={20}
-            color={sleepActive || sleepEndOfTrack || pane === 'sleep' ? palette.accent : '#FFFFFF'}
-          />
-          {sleepActive && (
-            <Text numberOfLines={1} style={[styles.deckIconBadge, { color: palette.accent }]}>
-              <SleepCountdown />
-            </Text>
+      {/* one floating glass capsule, as wide as its icons (like an iOS toolbar) */}
+      {deckCount > 0 && (
+        <View style={styles.deckCapsule}>
+          <GlassFill radius={30} />
+          {keep('lyrics') && (
+            <Tap
+              hitSlop={6}
+              onPress={() => setPane((p) => (p === 'lyrics' ? 'artwork' : 'lyrics'))}
+              style={[styles.deckIcon, pane === 'lyrics' && styles.deckIconOn]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: pane === 'lyrics' }}
+              accessibilityLabel={vi ? 'Lời nhạc' : 'Lyrics'}
+            >
+              <Ionicons
+                name={pane === 'lyrics' ? 'chatbubble-ellipses' : 'chatbubble-ellipses-outline'}
+                size={21}
+                color={pane === 'lyrics' ? palette.accent : '#FFFFFF'}
+              />
+            </Tap>
           )}
-        </Tap>
-      )}
-      {keep('audioLab') && (
-        <Tap
-          hitSlop={6}
-          onPress={() => setIsAudioLabOpen(true)}
-          style={styles.deckIcon}
-          accessibilityRole="button"
-          accessibilityLabel="Audio Lab"
-        >
-          <Ionicons
-            name="options-outline"
-            size={21}
-            color={audioLab.enabled ? palette.accent : '#FFFFFF'}
-          />
-        </Tap>
-      )}
-      {keep('pip') && <PipButton size={21} color="#FFFFFF" style={styles.deckIcon} />}
-      {keep('output') && output.supported && (
-        <Tap
-          hitSlop={6}
-          onPress={() => {
-            haptic('light');
-            AudioOutput.showRoutePicker();
-          }}
-          style={styles.deckIcon}
-          accessibilityRole="button"
-          accessibilityLabel={
-            (vi ? 'Chọn thiết bị phát' : 'Output device') +
-            (outIsExternal && outName ? ` · ${outName.name}` : '')
-          }
-        >
-          <MaterialIcons
-            name={outIcon}
-            size={21}
-            color={outIsExternal ? palette.accent : '#FFFFFF'}
-          />
-        </Tap>
+          {keep('queue') && (
+            <Tap
+              hitSlop={6}
+              onPress={() => setPane((p) => (p === 'queue' ? 'artwork' : 'queue'))}
+              style={[styles.deckIcon, pane === 'queue' && styles.deckIconOn]}
+              accessibilityRole="button"
+              accessibilityState={{ selected: pane === 'queue' }}
+              accessibilityLabel={vi ? 'Hàng chờ' : 'Queue'}
+            >
+              <Ionicons
+                name="list"
+                size={22}
+                color={pane === 'queue' ? palette.accent : '#FFFFFF'}
+              />
+            </Tap>
+          )}
+          {keep('sleep') && (
+            <Tap
+              hitSlop={6}
+              onPress={() => setPane((p) => (p === 'sleep' ? 'artwork' : 'sleep'))}
+              style={[styles.deckIcon, pane === 'sleep' && styles.deckIconOn]}
+              accessibilityRole="button"
+              accessibilityLabel={vi ? 'Hẹn giờ' : 'Sleep timer'}
+            >
+              <Ionicons
+                name={sleepActive || sleepEndOfTrack ? 'moon' : 'moon-outline'}
+                size={20}
+                color={
+                  sleepActive || sleepEndOfTrack || pane === 'sleep' ? palette.accent : '#FFFFFF'
+                }
+              />
+              {sleepActive && (
+                <Text numberOfLines={1} style={[styles.deckIconBadge, { color: palette.accent }]}>
+                  <SleepCountdown />
+                </Text>
+              )}
+            </Tap>
+          )}
+          {keep('audioLab') && (
+            <Tap
+              hitSlop={6}
+              onPress={() => setIsAudioLabOpen(true)}
+              style={styles.deckIcon}
+              accessibilityRole="button"
+              accessibilityLabel="Audio Lab"
+            >
+              <Ionicons
+                name="options-outline"
+                size={21}
+                color={audioLab.enabled ? palette.accent : '#FFFFFF'}
+              />
+            </Tap>
+          )}
+          {keep('pip') && <PipButton size={21} color="#FFFFFF" style={styles.deckIcon} />}
+          {keep('output') && output.supported && (
+            <Tap
+              hitSlop={6}
+              onPress={() => {
+                haptic('light');
+                AudioOutput.showRoutePicker();
+              }}
+              style={styles.deckIcon}
+              accessibilityRole="button"
+              accessibilityLabel={
+                (vi ? 'Chọn thiết bị phát' : 'Output device') +
+                (outIsExternal && outName ? ` · ${outName.name}` : '')
+              }
+            >
+              <MaterialIcons
+                name={outIcon}
+                size={21}
+                color={outIsExternal ? palette.accent : '#FFFFFF'}
+              />
+            </Tap>
+          )}
+        </View>
       )}
     </Animated.View>
   );
@@ -1898,6 +1954,7 @@ export const FullPlayerModal: React.FC = () => {
     <>
       {/* Bottom HolySic Action Deck (Lyrics · Queue · Audio Lab · Sleep Timer) */}
       <View style={styles.bottomDeck}>
+        <GlassFill radius={compactDeck ? 22 : 20} />
         <Tap
           onPress={() => setPane((p) => (p === 'lyrics' ? 'artwork' : 'lyrics'))}
           style={[
@@ -2193,7 +2250,7 @@ const SeekSection: React.FC<{
           <Tap onPress={onToggleRemaining}>
             <Text style={styles.timestampText}>
               {showRemaining
-                ? `-${formatTimeSec(Math.max(0, durationSec - shownPos))}`
+                ? `\u2212${formatTimeSec(Math.max(0, durationSec - shownPos))}`
                 : formatTimeSec(durationSec)}
             </Text>
           </Tap>
@@ -2220,7 +2277,6 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 19,
-    backgroundColor: 'rgba(255,255,255,0.08)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -2228,7 +2284,6 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: 'rgba(255,255,255,0.08)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -2237,16 +2292,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 7,
     borderRadius: 99,
-    borderWidth: 1,
-    backgroundColor: 'rgba(0,0,0,0.28)',
     maxWidth: 210,
     flexShrink: 1,
     marginHorizontal: 8,
   },
   qualityBadgeLabel: {
     flexShrink: 1,
+    color: 'rgba(255,255,255,0.86)',
+    letterSpacing: 0.1,
     fontSize: 11,
     fontWeight: '700',
   },
@@ -2313,11 +2368,8 @@ const styles = StyleSheet.create({
   // its own style, not overlayCard + overrides: on iOS (Yoga) `flex: 1` with flexBasis 'auto' still
   // means a 0 basis, so with flexGrow 0 the card collapsed to nothing — the empty sleep pane
   sleepCard: {
-    backgroundColor: 'rgba(12, 12, 18, 0.72)',
-    borderRadius: 26,
+    borderRadius: 28,
     padding: 18,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
   },
   sleepLive: {
     flexDirection: 'row',
@@ -2344,11 +2396,8 @@ const styles = StyleSheet.create({
   },
   overlayCard: {
     flex: 1,
-    backgroundColor: 'rgba(12, 12, 18, 0.72)',
-    borderRadius: 26,
+    borderRadius: 28,
     padding: 18,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
   },
   paneHeaderRow: {
     flexDirection: 'row',
@@ -2465,13 +2514,15 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 14,
   },
+  // display type like the system's: tighter tracking as it grows
   trackTitle: {
     color: '#FFFFFF',
-    fontSize: 22,
+    fontSize: 23,
     fontWeight: '800',
+    letterSpacing: -0.4,
   },
-  trackTitleMin: { fontSize: 26, letterSpacing: -0.3 },
-  trackArtistMin: { color: 'rgba(255,255,255,0.55)', fontSize: 16 },
+  trackTitleMin: { fontSize: 27, letterSpacing: -0.6 },
+  trackArtistMin: { color: 'rgba(255,255,255,0.56)', fontSize: 17 },
   quietBtn: { backgroundColor: 'transparent' },
   statusRow: {
     flexDirection: 'row',
@@ -2499,11 +2550,18 @@ const styles = StyleSheet.create({
   },
   transportMin: { justifyContent: 'center', gap: 34 },
   deckMin: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 56,
+    marginTop: 4,
+  },
+  deckCapsule: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-evenly',
-    minHeight: 50,
-    marginTop: 4,
+    gap: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 30,
   },
   deckIcon: {
     width: 48,
@@ -2525,16 +2583,16 @@ const styles = StyleSheet.create({
   transportTight: { marginVertical: 2 },
   bigPlayTight: { width: 60, height: 60, borderRadius: 30 },
   trackArtist: {
-    color: 'rgba(255,255,255,0.68)',
-    fontSize: 15,
+    color: 'rgba(255,255,255,0.64)',
+    fontSize: 16,
     fontWeight: '500',
+    letterSpacing: -0.1,
     marginTop: 3,
   },
   likeCircle: {
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: 'rgba(255,255,255,0.08)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -2557,9 +2615,10 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   timestampText: {
-    color: 'rgba(255,255,255,0.58)',
-    fontSize: 12,
+    color: 'rgba(255,255,255,0.52)',
+    fontSize: 11.5,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   transportRow: {
     flexDirection: 'row',
@@ -2588,7 +2647,19 @@ const styles = StyleSheet.create({
     borderRadius: 34,
     alignItems: 'center',
     justifyContent: 'center',
+    // a soft glow in the button's own colour (shadowColor is set inline)
+    shadowOpacity: 0.45,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 6 },
   },
+  bigPlayMin: { width: 72, height: 72, borderRadius: 36 },
+  playSheenClip: { ...StyleSheet.absoluteFillObject, borderRadius: 99, overflow: 'hidden' },
+  grabberWrap: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  grabber: { width: 38, height: 5, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.32)' },
   volumeRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2630,12 +2701,15 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     maxWidth: 260,
   },
+  // one glass toolbar, the four doors inside it (active one: a tinted lozenge)
   bottomDeck: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 4,
+    padding: 4,
     marginTop: 4,
+    borderRadius: 20,
   },
   deckPill: {
     flex: 1,
@@ -2644,8 +2718,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 5,
     paddingVertical: 10,
-    borderRadius: 15,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderRadius: 16,
   },
   deckPillCompact: {
     flexDirection: 'column',
