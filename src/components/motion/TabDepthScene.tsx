@@ -397,7 +397,12 @@ const Scene = React.memo<{
   // a wide tilt range: the planes travel further (the scene is decoration, it has room)
   const travel = useMotionReach();
   return (
-    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: fade }]}>
+    // clipped to the screen: the layers are oversized for the parallax travel (on the web they
+    // otherwise widened the page and it could be dragged sideways)
+    <Animated.View
+      pointerEvents="none"
+      style={[StyleSheet.absoluteFill, { opacity: fade, overflow: 'hidden' }]}
+    >
       {planes.map((items, i) => (
         <Plane key={i} depth={Math.round(PLANES[i].depth * travel)}>
           {items.map((it, j) => (

@@ -97,8 +97,10 @@ export type TiltReach = keyof typeof TILT_REACH;
 let reach: (typeof TILT_REACH)[TiltReach] = TILT_REACH.full;
 /** hard limit on the integrated angle (degrees), so a fast spin can't wind it up */
 let MAX_DEG: number = reach.max;
-/** sensor interval (ms) — 60 Hz; CoreMotion fuses at 100 Hz+ anyway */
-const INTERVAL_MS = 16;
+/** sensor interval (ms) — 60 Hz; CoreMotion fuses at 100 Hz+ anyway. Settings › Performance can
+ *  ask for 30 Hz (half the sensor callbacks and bridge traffic; the output smoothing keeps the
+ *  layers gliding) */
+let INTERVAL_MS = 16;
 /** deg/s below which the gyroscope is just noise / bias (CoreMotion's is ~0.1–0.3 °/s) */
 const NOISE_DPS = 0.35;
 /** smallest change worth sending: × ~150 pt (the cover light's travel) ≈ 0.2 pt */
@@ -396,6 +398,19 @@ export const Tilt = {
       }
       release();
     };
+  },
+  /** sensor rate: 'smooth' 60 Hz · 'eco' 30 Hz (Settings › Performance) */
+  setRate(rate: 'smooth' | 'eco' | undefined) {
+    const next = rate === 'eco' ? 33 : 16;
+    if (next === INTERVAL_MS) return;
+    INTERVAL_MS = next;
+    if (sensorSub && NATIVE) {
+      try {
+        require('expo-sensors').DeviceMotion.setUpdateInterval(INTERVAL_MS);
+      } catch {
+        // ignore
+      }
+    }
   },
   /** strength multiplier from Settings (0.6 subtle · 1 medium · 1.45 strong) */
   setGain(g: number) {

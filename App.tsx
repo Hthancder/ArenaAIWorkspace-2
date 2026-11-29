@@ -56,6 +56,7 @@ import { ShakeToSkip } from './src/components/motion/ShakeToSkip';
 import { LockScreenLyrics } from './src/components/system/LockScreenLyrics';
 import { StandbyMode } from './src/components/system/StandbyMode';
 import { TrackBanner } from './src/components/system/TrackBanner';
+import { PerfHud } from './src/components/system/PerfHud';
 
 /** Picture in Picture (lyrics / now playing card): own component for the same reason */
 const PipBridge: React.FC = () => {
@@ -359,6 +360,7 @@ export default function App() {
         <LockScreenLyrics />
         <StandbyMode />
         <TrackBanner />
+        <PerfHud />
       </HolySicProvider>
     </SafeAreaProvider>
   );

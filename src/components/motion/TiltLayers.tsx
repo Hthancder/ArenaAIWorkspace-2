@@ -34,7 +34,7 @@ export function useMotionGain(): number {
  */
 export function useTilt(active: boolean): { on: boolean; x: Animated.Value; y: Animated.Value } {
   const gain = useMotionGain();
-  const { motionRecenter: recenter, motionReach: reach } = useHolySic().prefs;
+  const { motionRecenter: recenter, motionReach: reach, motionRate: rate } = useHolySic().prefs;
   const on = active && gain > 0;
   useEffect(() => {
     if (gain > 0) Tilt.setGain(gain);
@@ -45,6 +45,9 @@ export function useTilt(active: boolean): { on: boolean; x: Animated.Value; y: A
   useEffect(() => {
     Tilt.setReach(reach);
   }, [reach]);
+  useEffect(() => {
+    Tilt.setRate(rate);
+  }, [rate]);
   useEffect(() => (on ? Tilt.acquire() : undefined), [on]);
   return { on, x: Tilt.x, y: Tilt.y };
 }

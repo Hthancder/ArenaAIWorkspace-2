@@ -18,6 +18,7 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { Animated, Easing, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Tilt } from '../../services/motion/tilt';
+import { useAppActive } from '../../services/appActivity';
 import { useMotionReach } from './TiltLayers';
 
 interface Layer {
@@ -61,7 +62,8 @@ const DustLayer: React.FC<{
   h: number;
   colors: string[];
   energy: Animated.Value;
-}> = ({ layer, index, w, h, colors, energy }) => {
+  running: boolean;
+}> = ({ layer, index, w, h, colors, energy, running }) => {
   const specks = useMemo(() => {
     const rand = rng(7919 * (index + 1));
     return Array.from({ length: layer.count }, () => ({
@@ -74,21 +76,44 @@ const DustLayer: React.FC<{
     }));
   }, [layer, index, w, h, colors]);
 
-  // the climb: 0 → −h, looped (the specks are drawn twice, one screen apart)
+  // the climb: 0 → −h, looped (the specks are drawn twice, one screen apart). It pauses where it
+  // is while the app is in the background and carries on from there when you come back — the
+  // native loop otherwise keeps being re-armed for a screen nobody sees.
   const climb = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    climb.setValue(0);
-    const loop = Animated.loop(
-      Animated.timing(climb, {
+    if (!running) return;
+    let cancelled = false;
+    let loop: Animated.CompositeAnimation | null = null;
+    const full = layer.climb * 1000;
+    climb.stopAnimation((v) => {
+      if (cancelled) return;
+      const from = typeof v === 'number' && v >= 0 && v < 1 ? v : 0;
+      climb.setValue(from);
+      loop = Animated.timing(climb, {
         toValue: 1,
-        duration: layer.climb * 1000,
+        duration: Math.max(1, (1 - from) * full),
         easing: Easing.linear,
         useNativeDriver: true,
-      })
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [climb, layer.climb]);
+      });
+      loop.start(({ finished }) => {
+        if (!finished || cancelled) return;
+        climb.setValue(0);
+        loop = Animated.loop(
+          Animated.timing(climb, {
+            toValue: 1,
+            duration: full,
+            easing: Easing.linear,
+            useNativeDriver: true,
+          })
+        );
+        loop.start();
+      });
+    });
+    return () => {
+      cancelled = true;
+      loop?.stop();
+    };
+  }, [climb, layer.climb, running]);
 
   const styles3 = useMemo(
     () => ({
@@ -189,6 +214,7 @@ const DustFieldImpl: React.FC<{
   sparse?: boolean;
 }> = ({ on, colors, energy, sparse }) => {
   const { width, height } = useWindowDimensions();
+  const active = useAppActive();
   // a wide tilt range: the depths separate further
   const travel = useMotionReach();
   const layers = useMemo(
@@ -207,7 +233,16 @@ const DustFieldImpl: React.FC<{
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
       {layers.map((l, i) => (
-        <DustLayer key={i} layer={l} index={i} w={width} h={height} colors={tint} energy={energy} />
+        <DustLayer
+          key={i}
+          layer={l}
+          index={i}
+          w={width}
+          h={height}
+          colors={tint}
+          energy={energy}
+          running={active}
+        />
       ))}
     </View>
   );

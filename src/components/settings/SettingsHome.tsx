@@ -10,6 +10,7 @@ import { T as UI, themedSheet } from '../../theme/ui';
 import { effectOf, LYRICS_EFFECTS } from '../player/LyricsView';
 import { Tap } from '../ui/Tap';
 import { storageDetail } from './StorageSettings';
+import { scoreOf } from '../../services/perf/catalog';
 
 export type SettingsPageId =
   | 'player'
@@ -24,6 +25,7 @@ export type SettingsPageId =
   | 'sources'
   | 'scrobble'
   | 'library'
+  | 'performance'
   | 'storage'
   | 'language'
   | 'credits';
@@ -62,6 +64,12 @@ const PAGES: Record<SettingsPageId, { vi: string; en: string; icon: IconName; ti
     en: 'Backup & Blocked',
     icon: 'archive',
     tint: '#94A3B8',
+  },
+  performance: {
+    vi: 'Hiệu năng & pin',
+    en: 'Performance & Battery',
+    icon: 'speedometer',
+    tint: '#10B981',
   },
   storage: { vi: 'Dung lượng', en: 'Storage', icon: 'pie-chart', tint: '#8E8E93' },
   language: { vi: 'Ngôn ngữ', en: 'Language', icon: 'language', tint: '#818CF8' },
@@ -295,6 +303,43 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'import',
     'xoá dữ liệu',
   ],
+  performance: [
+    'hiệu năng',
+    'performance',
+    'pin',
+    'battery',
+    'tiết kiệm pin',
+    'battery saver',
+    'fps',
+    'khung hình',
+    'frame rate',
+    'giật',
+    'lag',
+    'mượt',
+    'smooth',
+    'nóng',
+    'hot',
+    'nhiệt',
+    'thermal',
+    'cấu hình',
+    'thông số',
+    'specs',
+    'cpu',
+    'ram',
+    'bộ nhớ',
+    'tối ưu',
+    'optimise',
+    'optimize',
+    'chế độ nguồn điện thấp',
+    'low power',
+    'đo',
+    'benchmark',
+    'tần số cảm biến',
+    'sensor rate',
+    'đồng hồ hiệu năng',
+    'meter',
+    'hud',
+  ],
   storage: [
     'dung lượng',
     'storage',
@@ -415,7 +460,20 @@ export const SettingsHome: React.FC<{
   fontFamily?: string;
   open: (id: SettingsPageId) => void;
 }> = ({ vi, fontFamily, open }) => {
-  const { prefs } = useHolySic();
+  const { prefs, perfSaver } = useHolySic();
+  const perfScore = scoreOf(prefs);
+  const perfDetail = perfSaver.active
+    ? vi
+      ? 'Đang tiết kiệm'
+      : 'Saving'
+    : `${
+        {
+          light: vi ? 'Nhẹ' : 'Light',
+          balanced: vi ? 'Cân bằng' : 'Balanced',
+          heavy: vi ? 'Nặng' : 'Heavy',
+          max: vi ? 'Tối đa' : 'Max',
+        }[perfScore.level]
+      } · ${perfScore.score}`;
   const style = PLAYER_STYLE_META.find((m) => m.id === prefs.playerStyle);
   const effect = LYRICS_EFFECTS.find((e) => e.id === effectOf(prefs.lyricsEffect));
   const groups: { title: string; rows: { id: SettingsPageId; detail?: string }[] }[] = [
@@ -497,6 +555,7 @@ export const SettingsHome: React.FC<{
     {
       title: vi ? 'Nâng cao' : 'Advanced',
       rows: [
+        { id: 'performance', detail: perfDetail },
         { id: 'sources' },
         { id: 'scrobble' },
         { id: 'library' },

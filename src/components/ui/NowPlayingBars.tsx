@@ -56,8 +56,12 @@ export const NowPlayingBars: React.FC<{ playing: boolean; color: string; size?: 
         ])
       );
     });
-    loops.forEach((l, i) => setTimeout(() => l.start(), i * 90));
-    return () => loops.forEach((l) => l.stop());
+    // staggered starts; cleared with the loops so none starts after the bars stop
+    const timers = loops.map((l, i) => setTimeout(() => l.start(), i * 90));
+    return () => {
+      timers.forEach(clearTimeout);
+      loops.forEach((l) => l.stop());
+    };
   }, [playing, vals]);
   const w = Math.max(2, Math.round(size / 6));
   return (

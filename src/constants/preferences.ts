@@ -370,6 +370,22 @@ export interface HolySicPreferences {
   trackBannerKeep: boolean;
   /** also while the phone is locked (lights the screen; the Lock Screen shows the song anyway) */
   trackBannerLocked: boolean;
+  // ── Performance (Settings › Performance) ──
+  /** the motion sensor's rate: 60 Hz (smoothest) or 30 Hz (lighter) */
+  motionRate: 'smooth' | 'eco';
+  /** a small meter on screen: real fps · CPU · memory */
+  perfHud: boolean;
+  /** turn the heaviest effects down while iOS Low Power Mode is on */
+  perfAutoLowPower: boolean;
+  /** … while the phone runs hot (thermal state serious / critical) */
+  perfAutoThermal: boolean;
+  /** … while the battery is at or under perfBatteryAt % and not charging */
+  perfAutoBattery: boolean;
+  perfBatteryAt: number;
+  /** how much the automatic saver turns down */
+  perfSaverLevel: 'light' | 'strong';
+  /** what the last one-tap optimisation changed, as it was before — "Undo" puts it back */
+  perfUndo?: Partial<HolySicPreferences> | null;
   /** StandBy: the app open, charging and lying still on its side → the Bedside clock */
   standbyAuto: boolean;
   /** the player style to return to when StandBy ends ('' = StandBy not active) */
@@ -530,6 +546,14 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   trackBannerNext: true,
   trackBannerKeep: false,
   trackBannerLocked: false,
+  motionRate: 'smooth',
+  perfHud: false,
+  perfAutoLowPower: true,
+  perfAutoThermal: true,
+  perfAutoBattery: false,
+  perfBatteryAt: 20,
+  perfSaverLevel: 'light',
+  perfUndo: null,
   standbyAuto: true,
   standbyPrevStyle: '',
   playlistSort: 'custom',

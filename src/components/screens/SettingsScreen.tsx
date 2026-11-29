@@ -32,7 +32,7 @@ import {
   PlayerStyle,
 } from '../../constants/preferences';
 import { HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
-import { useHolySic } from '../../context/HolySicContext';
+import { RawPrefsScope, useHolySic } from '../../context/HolySicContext';
 import { StreamFileCache } from '../../services/audio/streamFileCache';
 import { SourceMemory } from '../../services/providers/sourceMemory';
 import { MergedSettings } from '../merge/MergedSettings';
@@ -42,6 +42,7 @@ import { VideoSettings } from '../settings/VideoSettings';
 import { MinimalSettings } from '../settings/MinimalSettings';
 import { LockLyricsCard, StandbyCard, TrackBannerCard } from '../settings/SystemSettings';
 import { StorageSettings } from '../settings/StorageSettings';
+import { PerformanceSettings } from '../settings/PerformanceSettings';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { TabBus, useTabScrollToTop } from '../../services/ui/tabBus';
 import { Tap } from '../ui/Tap';
@@ -55,7 +56,15 @@ import {
 } from '../settings/SettingsHome';
 import { perfCount } from '../../services/perfProbe';
 
-export const SettingsScreen: React.FC = () => {
+/** Settings shows (and changes) your saved settings — not what the automatic performance saver
+ *  has turned down for the moment */
+export const SettingsScreen: React.FC = () => (
+  <RawPrefsScope>
+    <SettingsScreenInner />
+  </RawPrefsScope>
+);
+
+const SettingsScreenInner: React.FC = () => {
   perfCount('render:Settings');
   const {
     prefs,
@@ -940,6 +949,7 @@ export const SettingsScreen: React.FC = () => {
               <MergedSettings part="blacklist" />
             </>
           )}
+          {page === 'performance' && <PerformanceSettings fontFamily={fontFamily} />}
           {page === 'storage' && (
             <StorageSettings fontFamily={fontFamily} onOpenPage={(id) => openPage(id)} />
           )}

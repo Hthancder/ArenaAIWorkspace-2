@@ -13,6 +13,7 @@ import React, {
 import { AccessibilityInfo, Platform, useColorScheme } from 'react-native';
 import { resolveScheme } from '../theme/ui';
 import * as Battery from 'expo-battery';
+import { usePerfSaver, type SaverState } from '../services/perf/saver';
 import {
   DEFAULT_PREFERENCES,
   MainTab,
@@ -264,7 +265,13 @@ interface HolySicContextValue extends HolySicExtras {
   showToast: (msg: string) => void;
 
   // Preferences & Theme
+  /** the settings in effect: the saved ones, with the automatic performance saver laid over
+   *  them while it is active (Settings › Performance) — what every effect should read */
   prefs: HolySicPreferences;
+  /** the saved settings exactly as the user set them (Settings screens show these) */
+  rawPrefs: HolySicPreferences;
+  /** the automatic performance saver: active, why, and what it turns down */
+  perfSaver: SaverState;
   updatePrefs: (patch: Partial<HolySicPreferences>) => void;
   palette: ArtworkPalette;
   /** the palette tuned for dark surfaces (full player, lyrics, Recap) whatever the UI scheme */
@@ -687,16 +694,28 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       rm?.remove();
     };
   }, []);
+  // Settings › Performance › Automatic saver: laid over the saved settings while it is active
+  const perfSaver = usePerfSaver(prefs);
+  const effPrefs = useMemo<HolySicPreferences>(
+    () => (perfSaver.active ? { ...prefs, ...perfSaver.patch } : prefs),
+    [prefs, perfSaver]
+  );
   const ambient = useMemo(() => {
-    const base = { off: 0, low: 0.5, medium: 0.8, high: 1 }[prefs.ambientLight] ?? 0.8;
+    const base = { off: 0, low: 0.5, medium: 0.8, high: 1 }[effPrefs.ambientLight] ?? 0.8;
     return {
       level: lowPower ? Math.min(base, 0.45) : base,
-      breathing: prefs.ambientBreathing && !lowPower && base > 0,
-      spill: prefs.ambientSpill && base > 0,
+      breathing: effPrefs.ambientBreathing && !lowPower && base > 0,
+      spill: effPrefs.ambientSpill && base > 0,
       lowPower,
       reduceMotion,
     };
-  }, [prefs.ambientLight, prefs.ambientBreathing, prefs.ambientSpill, lowPower, reduceMotion]);
+  }, [
+    effPrefs.ambientLight,
+    effPrefs.ambientBreathing,
+    effPrefs.ambientSpill,
+    lowPower,
+    reduceMotion,
+  ]);
 
   const darkPalette = useMemo(() => {
     const seed = currentTrack ? `${currentTrack.title}-${currentTrack.artist}` : 'holysic-default';
@@ -3353,7 +3372,9 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       actionTrack,
       setActionTrack,
       showToast,
-      prefs,
+      prefs: effPrefs,
+      rawPrefs: prefs,
+      perfSaver,
       updatePrefs,
       palette,
       darkPalette,
@@ -3439,6 +3460,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       actionTrack,
       showToast,
       prefs,
+      effPrefs,
+      perfSaver,
       updatePrefs,
       palette,
       darkPalette,
@@ -3518,6 +3541,19 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [baseValue, extras]
   );
 
+  return <HolySicContext.Provider value={value}>{children}</HolySicContext.Provider>;
+};
+
+/**
+ * Settings screens show (and change) the saved settings, not the ones the automatic performance
+ * saver has turned down for the moment — inside this scope `prefs` is the saved settings.
+ */
+export const RawPrefsScope: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const ctx = useContext(HolySicContext);
+  const value = useMemo(
+    () => (!ctx || ctx.prefs === ctx.rawPrefs ? ctx : { ...ctx, prefs: ctx.rawPrefs }),
+    [ctx]
+  );
   return <HolySicContext.Provider value={value}>{children}</HolySicContext.Provider>;
 };
 
