@@ -7,6 +7,42 @@ export type MainTab = 'home' | 'search' | 'library' | 'settings';
 
 export type PlayerStyle = 'FLAGSHIP' | 'TURNTABLE' | 'IPOD' | 'POSTER' | 'BEDSIDE';
 
+/** what the minimal player may keep besides cover, title, seek bar and ⏮ ⏯ ⏭ */
+export type MinimalItem =
+  | 'mv' // the music video button (top bar)
+  | 'quality' // the stream quality badge (top bar)
+  | 'shuffleRepeat' // shuffle + repeat beside the controls
+  | 'volume' // the volume slider
+  | 'status' // the line of chips for what is on (sleep timer, repeat one, offline…)
+  | 'lyricsTools' // the lyrics page keeps its whole toolbar (sync, effect, alignment)
+  | 'lyrics' // icon row under the controls ↓
+  | 'queue'
+  | 'output'
+  | 'sleep'
+  | 'audioLab'
+  | 'pip';
+
+export const MINIMAL_DEFAULTS: Record<MinimalItem, boolean> = {
+  mv: true,
+  quality: false,
+  shuffleRepeat: false,
+  volume: false,
+  status: true,
+  lyricsTools: false,
+  lyrics: true,
+  queue: true,
+  output: true,
+  sleep: false,
+  audioLab: false,
+  pip: false,
+};
+
+/** is this item shown in the minimal player (the user's choice, else the default) */
+export const minimalHas = (
+  show: Partial<Record<MinimalItem, boolean>> | undefined,
+  item: MinimalItem
+): boolean => show?.[item] ?? MINIMAL_DEFAULTS[item];
+
 export type PlayerBackgroundStyle =
   'APPLE_MUSIC' | 'COVER_GRADIENT' | 'AMBIENT' | 'DARK_GRADIENT' | 'SOLID';
 
@@ -308,6 +344,16 @@ export interface HolySicPreferences {
   motionVinyl: boolean;
   /** floating dust in the player, on three depths, glinting with the bass */
   motionDust: boolean;
+  /** the player's minimal look (◐): only what listening needs; one tap back to the full player */
+  playerMinimal: boolean;
+  /** how the player opens: as it was left, always full, always minimal */
+  minimalOpen: 'last' | 'full' | 'minimal';
+  /** minimal look: the buttons around the cover fade back after this many idle seconds (0 = off) */
+  minimalDimSec: number;
+  /** minimal look: which extra buttons stay (missing keys fall back to MINIMAL_DEFAULTS) */
+  minimalShow: Partial<Record<MinimalItem, boolean>>;
+  /** the one-time "tap ◐ for the minimal player" hint was shown */
+  minimalHintSeen: boolean;
   /** shake the phone (a quick back-and-forth) to skip to the next song */
   shakeSkip: boolean;
 
@@ -454,6 +500,11 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   motionBackdrop: true,
   motionVinyl: true,
   motionDust: true,
+  playerMinimal: false,
+  minimalOpen: 'last',
+  minimalDimSec: 5,
+  minimalShow: {},
+  minimalHintSeen: false,
   shakeSkip: false,
   playlistSort: 'custom',
   playlistView: 'list',

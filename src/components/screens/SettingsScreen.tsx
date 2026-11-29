@@ -39,6 +39,7 @@ import { MergedSettings } from '../merge/MergedSettings';
 import { EffectsSettings } from '../settings/EffectsSettings';
 import { LyricsIconSettings } from '../settings/LyricsIconSettings';
 import { VideoSettings } from '../settings/VideoSettings';
+import { MinimalSettings } from '../settings/MinimalSettings';
 import { StorageSettings } from '../settings/StorageSettings';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { TabBus, useTabScrollToTop } from '../../services/ui/tabBus';
@@ -265,6 +266,7 @@ export const SettingsScreen: React.FC = () => {
           )}
           {page === 'player' && (
             <>
+              <MinimalSettings fontFamily={fontFamily} />
               {/* Player Style Selector */}
               <Text style={[styles.sectionTitle, { fontFamily }]}>
                 {t(prefs.language, 'playerStyleTitle')}

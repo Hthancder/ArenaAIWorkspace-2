@@ -37,6 +37,10 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
     haptic,
     isOnline,
     downloads,
+    shuffle,
+    toggleShuffle,
+    repeatMode,
+    cycleRepeat,
   } = useHolySic();
   const vi = prefs.language === 'vi';
   const fontFamily = resolveFontFamily(prefs.fontStyle);
@@ -151,7 +155,55 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
               : `${queueIndex + 1}/${queue.length} · ${upcoming} left`}
           </Text>
         </View>
-        <Tap feedback="opacity" onPress={onDone} hitSlop={8}>
+        {/* the order of play lives with the list (like Music) — the minimal player hides these two
+            beside the controls, so they are always here */}
+        <Tap
+          onPress={() => {
+            haptic('selection');
+            toggleShuffle();
+          }}
+          style={[styles.headBtn, shuffle && { backgroundColor: palette.accent + '33' }]}
+          accessibilityRole="switch"
+          accessibilityState={{ checked: shuffle }}
+          accessibilityLabel={vi ? 'Trộn bài' : 'Shuffle'}
+        >
+          <Ionicons name="shuffle" size={15} color={shuffle ? palette.accent : '#FFF'} />
+        </Tap>
+        <Tap
+          onPress={() => {
+            haptic('selection');
+            cycleRepeat();
+          }}
+          style={[
+            styles.headBtn,
+            repeatMode !== 'OFF' && { backgroundColor: palette.accent + '33' },
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel={
+            (vi ? 'Lặp lại: ' : 'Repeat: ') +
+            (repeatMode === 'ONE'
+              ? vi
+                ? '1 bài'
+                : 'one'
+              : repeatMode === 'ALL'
+                ? vi
+                  ? 'tất cả'
+                  : 'all'
+                : vi
+                  ? 'tắt'
+                  : 'off')
+          }
+        >
+          <Ionicons
+            name="repeat"
+            size={15}
+            color={repeatMode !== 'OFF' ? palette.accent : '#FFF'}
+          />
+          {repeatMode === 'ONE' && (
+            <Text style={[styles.toolText, { color: palette.accent, fontSize: 11 }]}>1</Text>
+          )}
+        </Tap>
+        <Tap feedback="opacity" onPress={onDone} hitSlop={8} style={{ marginLeft: 6 }}>
           <Text style={{ color: palette.accent, fontWeight: '800' }}>{vi ? 'Xong' : 'Done'}</Text>
         </Tap>
       </View>
@@ -303,6 +355,18 @@ const styles = StyleSheet.create({
   title: { color: '#FFFFFF', fontSize: 18, fontWeight: '800' },
   sub: { color: HOLYSIC_COLORS.textMuted, fontSize: 12, marginTop: 2 },
   tools: { flexDirection: 'row', gap: 8, marginBottom: 10 },
+  headBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    height: 34,
+    minWidth: 34,
+    paddingHorizontal: 9,
+    marginRight: 6,
+    borderRadius: 17,
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.07)',
+  },
   tool: {
     flexShrink: 1,
     flexDirection: 'row',

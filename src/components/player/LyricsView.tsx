@@ -35,6 +35,7 @@ import { perfCount } from '../../services/perfProbe';
 import { useActiveLyricIndex } from '../../services/lyrics/lyricClock';
 import { Tilt } from '../../services/motion/tilt';
 import { useTilt } from '../motion/TiltLayers';
+import { minimalHas } from '../../constants/preferences';
 
 // a fresh key per lyrics object (re-fetched lyrics re-mount the list, so every line re-measures)
 const lyricsKeys = new WeakMap<object, string>();
@@ -101,6 +102,15 @@ export const LyricsView: React.FC = () => {
   const autoScroll = useRef({ from: 0, y: 0, until: 0 });
   const lastY = useRef(0);
   const [detached, setDetached] = useState(false);
+  // minimal player: the toolbar folds into one quiet button; open, it folds again after 6 s idle
+  const compactTools = !!prefs.playerMinimal && !minimalHas(prefs.minimalShow, 'lyricsTools');
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolsTouch, setToolsTouch] = useState(0);
+  useEffect(() => {
+    if (!compactTools || !toolsOpen) return;
+    const t = setTimeout(() => setToolsOpen(false), 6000);
+    return () => clearTimeout(t);
+  }, [compactTools, toolsOpen, toolsTouch]);
   const listKey = useMemo(() => lyricsKey(lyrics), [lyrics]);
   // new lyrics: follow as soon as the active line has measured itself. Decided during render (not
   // in an effect) so it can't run after — and wipe — the first layout events. Positions are stored
@@ -283,9 +293,17 @@ export const LyricsView: React.FC = () => {
         ? 'right'
         : 'left';
 
+  const folded = compactTools && !toolsOpen;
   return (
     <View style={styles.container}>
-      <View style={styles.toolbar}>
+      <View
+        style={styles.toolbar}
+        // any touch on the open toolbar restarts its fold clock
+        onStartShouldSetResponderCapture={() => {
+          if (compactTools && toolsOpen) setToolsTouch((n) => n + 1);
+          return false;
+        }}
+      >
         <Tap
           onPress={() => openEditor()}
           style={styles.providerBadge}
@@ -318,7 +336,30 @@ export const LyricsView: React.FC = () => {
           <Ionicons name="chevron-down" size={11} color={palette.accent} style={{ opacity: 0.8 }} />
         </Tap>
 
-        {lyrics.synced && (
+        {folded && (
+          <Tap
+            hitSlop={8}
+            onPress={() => {
+              haptic('selection');
+              setToolsOpen(true);
+            }}
+            style={[styles.alignBtn, { backgroundColor: 'transparent', opacity: 0.75 }]}
+            accessibilityRole="button"
+            accessibilityLabel={
+              vi
+                ? 'Công cụ lời: đồng bộ, hiệu ứng, căn lề'
+                : 'Lyrics tools: sync, effect, alignment'
+            }
+          >
+            <Ionicons name="options-outline" size={17} color="#FFF" />
+            {/* the lyrics are shifted: a dot says so even while folded */}
+            {lyrics.synced && lyricsOffsetSec !== 0 && (
+              <View style={[styles.toolsDot, { backgroundColor: palette.accent }]} />
+            )}
+          </Tap>
+        )}
+
+        {!folded && lyrics.synced && (
           <View style={styles.offsetGroup}>
             <Tap
               feedback="opacity"
@@ -356,29 +397,47 @@ export const LyricsView: React.FC = () => {
           </View>
         )}
 
-        {lyrics.synced && (
+        {!folded && lyrics.synced && (
           <PipButton size={16} color="#FFF" style={[styles.alignBtn, { marginRight: 6 }]} />
         )}
-        <Tap
-          onPress={cycleEffect}
-          style={[styles.alignBtn, { marginRight: 6 }]}
-          accessibilityLabel={vi ? 'Đổi hiệu ứng lời' : 'Change lyrics effect'}
-        >
-          <Ionicons name="color-wand-outline" size={15} color="#FFF" />
-        </Tap>
-        <Tap onPress={cycleAlign} style={styles.alignBtn}>
-          <Ionicons
-            name={
-              prefs.lyricsPosition === 'CENTER'
-                ? 'Menu' in Ionicons.glyphMap
-                  ? 'reorder-three-outline'
-                  : 'text-outline'
-                : 'reorder-two-outline'
-            }
-            size={16}
-            color="#FFF"
-          />
-        </Tap>
+        {!folded && (
+          <Tap
+            onPress={cycleEffect}
+            style={[styles.alignBtn, { marginRight: 6 }]}
+            accessibilityLabel={vi ? 'Đổi hiệu ứng lời' : 'Change lyrics effect'}
+          >
+            <Ionicons name="color-wand-outline" size={15} color="#FFF" />
+          </Tap>
+        )}
+        {!folded && (
+          <Tap
+            onPress={cycleAlign}
+            style={[styles.alignBtn, compactTools && { marginRight: 6 }]}
+            accessibilityLabel={vi ? 'Căn lề lời' : 'Lyrics alignment'}
+          >
+            <Ionicons
+              name={
+                prefs.lyricsPosition === 'CENTER'
+                  ? 'Menu' in Ionicons.glyphMap
+                    ? 'reorder-three-outline'
+                    : 'text-outline'
+                  : 'reorder-two-outline'
+              }
+              size={16}
+              color="#FFF"
+            />
+          </Tap>
+        )}
+        {compactTools && toolsOpen && (
+          <Tap
+            hitSlop={8}
+            onPress={() => setToolsOpen(false)}
+            style={[styles.alignBtn, { backgroundColor: 'transparent' }]}
+            accessibilityLabel={vi ? 'Thu gọn công cụ lời' : 'Fold the lyrics tools'}
+          >
+            <Ionicons name="chevron-forward" size={15} color="rgba(255,255,255,0.7)" />
+          </Tap>
+        )}
       </View>
 
       <ScrollView
@@ -2402,6 +2461,7 @@ const styles = StyleSheet.create({
     minWidth: 46,
     textAlign: 'center',
   },
+  toolsDot: { position: 'absolute', top: 3, right: 3, width: 6, height: 6, borderRadius: 3 },
   alignBtn: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -73,6 +73,12 @@ export const pageTitle = (id: SettingsPageId, vi: boolean) => (vi ? PAGES[id].vi
 // What lives on each page, so the search finds a setting by what it does, not only by page name.
 const KEYWORDS: Record<SettingsPageId, string[]> = {
   player: [
+    'tối giản',
+    'minimal',
+    'gọn',
+    'tự lắng',
+    'tập trung',
+    'focus',
     'kiểu trình phát',
     'player style',
     'flagship',
@@ -403,7 +409,13 @@ export const SettingsHome: React.FC<{
       // what plays: the player screen and what it shows
       title: vi ? 'Trình phát' : 'Player',
       rows: [
-        { id: 'player', detail: style ? (vi ? style.titleVi : style.titleEn) : undefined },
+        {
+          id: 'player',
+          detail: style
+            ? (vi ? style.titleVi : style.titleEn) +
+              (prefs.playerMinimal ? (vi ? ' · Tối giản' : ' · Minimal') : '')
+            : undefined,
+        },
         { id: 'lyrics', detail: effect ? (vi ? effect.vi : effect.en) : undefined },
         { id: 'video', detail: prefs.musicVideo ? (vi ? 'Bật' : 'On') : vi ? 'Tắt' : 'Off' },
       ],

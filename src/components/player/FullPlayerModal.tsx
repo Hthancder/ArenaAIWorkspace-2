@@ -36,7 +36,14 @@ import {
 } from '../ambient/AmbientLight';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import { PLAYER_STYLE_META, PlayerStyle } from '../../constants/preferences';
+import {
+  MinimalItem,
+  minimalHas,
+  PLAYER_STYLE_META,
+  PlayerStyle,
+} from '../../constants/preferences';
+import { useIdleDim } from '../../hooks/useIdleDim';
+import { Pip, usePipState } from '../../services/pip/pip';
 import { HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
 import { formatTimeSec } from '../HolySicIcons';
@@ -71,7 +78,8 @@ import { DustField } from '../motion/DustField';
 import { openLyricsEditor } from './LyricsEditor';
 import { PipButton } from './PipButton';
 
-type SubPane = 'artwork' | 'lyrics' | 'queue' | 'sleep' | 'diagnostics' | 'styles';
+// 'tools': the minimal player's ⋯ where there is no native menu (web) — the hidden buttons
+type SubPane = 'artwork' | 'lyrics' | 'queue' | 'sleep' | 'diagnostics' | 'styles' | 'tools';
 
 /** gap between the two landscape columns */
 const LAND_GAP = 20;
@@ -345,8 +353,77 @@ export const FullPlayerModal: React.FC = () => {
       bounciness: big ? 7 : 2,
     }).start();
   }, [isPlaying, mvOnCard, coverScale]);
+  // ── minimal look (◐): only what listening needs; one tap back to the full player ──
+  const minimal = !!prefs.playerMinimal;
+  // Settings › Player › open as: always full / always minimal (else as it was left)
+  useEffect(() => {
+    if (!isPlayerOpen) return;
+    const mode = prefs.minimalOpen || 'last';
+    if (mode !== 'last' && !!prefs.playerMinimal !== (mode === 'minimal'))
+      updatePrefs({ playerMinimal: mode === 'minimal' });
+    // only when the player opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlayerOpen]);
+  // one hint, once: where the minimal look lives
+  useEffect(() => {
+    if (!isPlayerOpen || prefs.minimalHintSeen) return;
+    const t = setTimeout(() => {
+      updatePrefs({ minimalHintSeen: true });
+      showToast(
+        prefs.language === 'vi'
+          ? 'Mới: chạm ◐ để chuyển giao diện tối giản · giữ để đổi kiểu trình phát'
+          : 'New: tap ◐ for the minimal player · hold it for player styles'
+      );
+    }, 1400);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlayerOpen]);
+  // the buttons around the cover fade back while you just listen (never when paused, nor while a
+  // pane you work in — queue, sleep, menus — is open)
+  const dim = useIdleDim(
+    isPlayerOpen && minimal && isPlaying && !mvFull && (pane === 'artwork' || pane === 'lyrics'),
+    prefs.minimalDimSec ?? 5
+  );
+  // ◐ turns half a turn with the switch: dark half = minimal
+  const knob = useRef(new Animated.Value(minimal ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.spring(knob, {
+      toValue: minimal ? 1 : 0,
+      useNativeDriver: true,
+      speed: 12,
+      bounciness: 3,
+    }).start();
+  }, [minimal, knob]);
+  const pipState = usePipState();
   if (!currentTrack) return null;
   const vi = prefs.language === 'vi';
+  /** shown in the current look: everything in the full player; the user's picks in minimal */
+  const keep = (k: MinimalItem) => !minimal || minimalHas(prefs.minimalShow, k);
+  const toggleMinimal = () => {
+    const next = !minimal;
+    haptic('light');
+    if (Platform.OS !== 'web') {
+      LayoutAnimation.configureNext(
+        ambient.reduceMotion
+          ? LayoutAnimation.create(200, 'easeInEaseOut', 'opacity')
+          : {
+              duration: 420,
+              // leaving buttons fade quickly; arriving ones pour back in after the move
+              create: {
+                type: 'easeInEaseOut',
+                property: 'opacity',
+                duration: 260,
+                delay: next ? 0 : 140,
+              },
+              update: { type: 'spring', springDamping: 0.86 },
+              delete: { type: 'easeInEaseOut', property: 'opacity', duration: 160 },
+            }
+      );
+    }
+    if (pane === 'tools') setPane('artwork');
+    updatePrefs({ playerMinimal: next });
+    dim.wake();
+  };
 
   const setVideoHidden = (v: boolean) => VideoHidden.set(v);
   const videoMode = videoWanted(prefs.musicVideo, currentTrack);
@@ -396,6 +473,16 @@ export const FullPlayerModal: React.FC = () => {
     videoW = Math.round(Math.max(200, Math.min(leftW - 8, roomH * videoAspect, 1000)));
   }
   const videoH = Math.round(videoW / videoAspect);
+  // minimal: the cover takes the room the hidden rows leave (~12 % bigger; FitStage still shrinks
+  // it on short screens)
+  const coverSize =
+    prefs.playerStyle === 'POSTER'
+      ? minimal
+        ? Math.min(302, winW - 56)
+        : 270
+      : minimal
+        ? Math.min(336, winW - 40)
+        : 300;
   mvFitRef.current.videoH = showVideo ? videoH : 0;
   const hideMvLyrics = () => {
     haptic('selection');
@@ -414,6 +501,17 @@ export const FullPlayerModal: React.FC = () => {
     haptic('light');
     setMvFull(true);
   };
+  const onMvButton = () => {
+    if (pane !== 'artwork') setPane('artwork');
+    // auto-play off: the first tap loads this song's video (and shows it)
+    if (videoIdle) {
+      haptic('light');
+      VideoStore.request(currentTrack.id);
+      setVideoHidden(false);
+      return;
+    }
+    setVideoHidden(pane !== 'artwork' ? false : !videoHidden);
+  };
   const lastShowVideo = lastShowVideoRef;
   if (lastShowVideo.current !== showVideo) {
     lastShowVideo.current = showVideo;
@@ -423,7 +521,125 @@ export const FullPlayerModal: React.FC = () => {
   }
   // Short on purpose: the song's own actions, then two doors to dedicated pages (lyrics editor,
   // player look). Lyrics / queue / sleep timer already have their buttons under the controls.
+  const repeatText =
+    repeatMode === 'ONE'
+      ? vi
+        ? '1 bài'
+        : 'One'
+      : repeatMode === 'ALL'
+        ? vi
+          ? 'Tất cả'
+          : 'All'
+        : vi
+          ? 'Tắt'
+          : 'Off';
+  // minimal: the hidden buttons, one tap away at the top of ⋯ (a row of icons, like Music)
+  const minimalMenuItems = (): MenuItem[] =>
+    !minimal
+      ? []
+      : [
+          {
+            id: 'p:minimal',
+            title: vi ? 'Đầy đủ' : 'Full',
+            icon: 'circle.lefthalf.filled',
+            section: 10,
+            row: true,
+          },
+          {
+            id: 'p:sleep',
+            title:
+              sleepActive || sleepEndOfTrack
+                ? sleepActive
+                  ? formatSleepLeft(SleepClock.get() || 0)
+                  : vi
+                    ? 'Hết bài'
+                    : 'Song end'
+                : vi
+                  ? 'Hẹn giờ'
+                  : 'Sleep',
+            icon: sleepActive || sleepEndOfTrack ? 'moon.fill' : 'moon',
+            section: 10,
+            row: true,
+          },
+          {
+            id: 'p:lab',
+            title: 'Audio Lab',
+            icon: 'slider.horizontal.3',
+            checked: audioLab.enabled,
+            section: 10,
+            row: true,
+          },
+          {
+            id: 'p:info',
+            title: vi ? 'Chất lượng' : 'Quality',
+            icon: 'waveform',
+            section: 10,
+            row: true,
+          },
+          ...(!keep('shuffleRepeat')
+            ? [
+                {
+                  id: 'p:shuffle',
+                  title: vi ? 'Trộn bài' : 'Shuffle',
+                  icon: 'shuffle',
+                  checked: shuffle,
+                  section: 11,
+                },
+                {
+                  id: 'p:repeat',
+                  title: vi ? 'Lặp lại' : 'Repeat',
+                  subtitle: repeatText,
+                  icon: repeatMode === 'ONE' ? 'repeat.1' : 'repeat',
+                  checked: repeatMode !== 'OFF',
+                  section: 11,
+                },
+              ]
+            : []),
+          ...(videoMode && !keep('mv')
+            ? [
+                {
+                  id: 'p:mvToggle',
+                  title: videoIdle
+                    ? vi
+                      ? 'Phát MV'
+                      : 'Play the video'
+                    : showVideo
+                      ? vi
+                        ? 'Xem ảnh bìa'
+                        : 'Show the cover'
+                      : vi
+                        ? 'Xem MV'
+                        : 'Show the video',
+                  icon: showVideo ? 'photo' : 'play.rectangle',
+                  section: 11,
+                },
+              ]
+            : []),
+          ...(!keep('pip') && pipState.supported
+            ? [
+                {
+                  id: 'p:pip',
+                  title: vi ? 'Cửa sổ nổi (PiP)' : 'Picture in Picture',
+                  icon: 'pip.enter',
+                  checked: pipState.active,
+                  section: 11,
+                },
+              ]
+            : []),
+          ...(!keep('output') && output.supported
+            ? [
+                {
+                  id: 'p:output',
+                  title: vi ? 'Thiết bị phát' : 'Output',
+                  subtitle: outName?.name,
+                  icon: 'airplayaudio',
+                  section: 11,
+                },
+              ]
+            : []),
+        ];
   const playerMenuItems = (): MenuItem[] => [
+    ...minimalMenuItems(),
     ...trackMenu.itemsFor(currentTrack).filter((it) => it.id !== 'more'),
     {
       id: 'p:lyricsEdit',
@@ -439,6 +655,17 @@ export const FullPlayerModal: React.FC = () => {
             title: vi ? 'Video âm nhạc…' : 'Music Video…',
             subtitle: vi ? 'Chất lượng, lưu offline, tự phát' : 'Quality, save offline, autoplay',
             icon: 'video',
+            section: 3,
+          },
+        ]
+      : []),
+    ...(!minimal
+      ? [
+          {
+            id: 'p:minimal',
+            title: vi ? 'Giao diện tối giản' : 'Minimal Player',
+            subtitle: vi ? 'Chỉ giữ những gì cần để nghe' : 'Just what listening needs',
+            icon: 'circle.lefthalf.filled',
             section: 3,
           },
         ]
@@ -463,6 +690,24 @@ export const FullPlayerModal: React.FC = () => {
       return;
     }
     if (id === 'p:look') return setPane('styles');
+    if (id === 'p:minimal') return toggleMinimal();
+    if (id === 'p:sleep') return setPane('sleep');
+    if (id === 'p:info') return setPane('diagnostics');
+    if (id === 'p:shuffle') return toggleShuffle();
+    if (id === 'p:repeat') return cycleRepeat();
+    if (id === 'p:mvToggle') return onMvButton();
+    if (id === 'p:lab') {
+      setTimeout(() => setIsAudioLabOpen(true), 380);
+      return;
+    }
+    if (id === 'p:pip') {
+      Pip.toggle().catch(() => {});
+      return;
+    }
+    if (id === 'p:output') {
+      setTimeout(() => AudioOutput.showRoutePicker(), 380);
+      return;
+    }
     if (id === 'p:mv') {
       const tr = currentTrack;
       setTimeout(() => openMvOptions(tr), 380);
@@ -496,6 +741,75 @@ export const FullPlayerModal: React.FC = () => {
           ? [palette.surface, '#0A0A0F', '#040406']
           : palette.gradient;
 
+  // minimal: one quiet line for what is on whose button is hidden — nothing is ever on unseen
+  const qualityText = resolvedStream?.qualityLabel || currentTrack.qualityBadge || '';
+  const hiRes = /hi-?res|24.?bit/i.test(qualityText);
+  const lossless = hiRes || /lossless|flac|alac/i.test(qualityText);
+  const statusChips: {
+    id: string;
+    icon: React.ComponentProps<typeof Ionicons>['name'];
+    text: React.ReactNode;
+    go?: () => void;
+  }[] = [];
+  if (minimal && minimalHas(prefs.minimalShow, 'status')) {
+    if ((sleepActive || sleepEndOfTrack) && !keep('sleep'))
+      statusChips.push({
+        id: 'sleep',
+        icon: 'moon',
+        text: sleepActive ? <SleepCountdown /> : vi ? 'Hết bài này' : 'End of song',
+        go: () => setPane('sleep'),
+      });
+    if (!keep('shuffleRepeat')) {
+      if (shuffle)
+        statusChips.push({
+          id: 'shuffle',
+          icon: 'shuffle',
+          text: vi ? 'Trộn' : 'Shuffle',
+          go: () => setPane('queue'),
+        });
+      if (repeatMode !== 'OFF')
+        statusChips.push({
+          id: 'repeat',
+          icon: 'repeat',
+          text: repeatMode === 'ONE' ? (vi ? 'Lặp 1 bài' : 'Repeat one') : vi ? 'Lặp' : 'Repeat',
+          go: () => setPane('queue'),
+        });
+    }
+    if (audioLab.enabled && !keep('audioLab'))
+      statusChips.push({
+        id: 'lab',
+        icon: 'options-outline',
+        text: 'Audio Lab',
+        go: () => setIsAudioLabOpen(true),
+      });
+    if (!keep('quality') && (prefs.bitPerfect || lossless))
+      statusChips.push({
+        id: 'hq',
+        icon: prefs.bitPerfect ? 'lock-closed' : 'sparkles',
+        text: prefs.bitPerfect ? 'Bit-perfect' : hiRes ? 'Hi-Res' : 'Lossless',
+        go: () => setPane('diagnostics'),
+      });
+    if (resolvedStream?.isOffline)
+      statusChips.push({
+        id: 'offline',
+        icon: 'arrow-down-circle',
+        text: vi ? 'Đã tải' : 'Offline',
+      });
+    if (showVideo && video.synced)
+      statusChips.push({
+        id: 'mvaudio',
+        icon: 'videocam',
+        text: vi ? 'Tiếng từ MV' : 'Video audio',
+      });
+    if (outIsExternal && outName && !keep('volume'))
+      statusChips.push({
+        id: 'out',
+        icon: /Bluetooth|AirPlay/i.test(outName.type) ? 'bluetooth' : 'headset',
+        text: outName.name,
+        go: output.supported ? () => AudioOutput.showRoutePicker() : undefined,
+      });
+  }
+
   const volValue = systemVol ?? volume;
   const changeVolume = (v: number) =>
     systemVol != null ? AudioOutput.setSystemVolume(v) : setVolume(v);
@@ -504,51 +818,50 @@ export const FullPlayerModal: React.FC = () => {
   const topBarEl = (
     <>
       {/* Top Bar — also the grab area for swipe-down-to-close */}
-      <View style={styles.topBar} {...dismissPan.panHandlers}>
-        <Tap hitSlop={10} onPress={() => setIsPlayerOpen(false)} style={styles.topIconBtn}>
+      <Animated.View style={[styles.topBar, { opacity: dim.opacity }]} {...dismissPan.panHandlers}>
+        <Tap
+          hitSlop={10}
+          onPress={() => setIsPlayerOpen(false)}
+          style={[styles.topIconBtn, minimal && styles.quietBtn]}
+          accessibilityLabel={vi ? 'Thu nhỏ trình phát' : 'Close the player'}
+        >
           <Ionicons name="chevron-down" size={24} color="#FFFFFF" />
         </Tap>
 
         {/* Interactive Stream Quality Pill -> Opens HolySic Diagnostics */}
-        <Tap
-          onPress={() => setPane((p) => (p === 'diagnostics' ? 'artwork' : 'diagnostics'))}
-          style={[styles.qualityBadgeBtn, { borderColor: palette.accent + '40' }]}
-        >
-          <Ionicons
-            name={
-              prefs.bitPerfect
-                ? bitPath.perfect
-                  ? 'checkmark-circle'
-                  : 'pulse'
-                : resolvedStream?.isOffline
-                  ? 'arrow-down-circle'
-                  : 'sparkles'
-            }
-            size={12}
-            color={palette.accent}
-          />
-          <Text numberOfLines={1} style={[styles.qualityBadgeLabel, { color: palette.accent }]}>
-            {prefs.bitPerfect ? 'Bit-perfect · ' : ''}
-            {resolvedStream?.qualityLabel || currentTrack.qualityBadge || 'HolySic Stream'}
-            {loudnessLabel ? ` · RG ${loudnessLabel}` : ''}
-          </Text>
-        </Tap>
+        {!keep('quality') ? (
+          <View style={{ flex: 1 }} />
+        ) : (
+          <Tap
+            onPress={() => setPane((p) => (p === 'diagnostics' ? 'artwork' : 'diagnostics'))}
+            style={[styles.qualityBadgeBtn, { borderColor: palette.accent + '40' }]}
+          >
+            <Ionicons
+              name={
+                prefs.bitPerfect
+                  ? bitPath.perfect
+                    ? 'checkmark-circle'
+                    : 'pulse'
+                  : resolvedStream?.isOffline
+                    ? 'arrow-down-circle'
+                    : 'sparkles'
+              }
+              size={12}
+              color={palette.accent}
+            />
+            <Text numberOfLines={1} style={[styles.qualityBadgeLabel, { color: palette.accent }]}>
+              {prefs.bitPerfect ? 'Bit-perfect · ' : ''}
+              {resolvedStream?.qualityLabel || currentTrack.qualityBadge || 'HolySic Stream'}
+              {loudnessLabel ? ` · RG ${loudnessLabel}` : ''}
+            </Text>
+          </Tap>
+        )}
 
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          {videoMode && (
+          {videoMode && keep('mv') && (
             <Tap
               hitSlop={8}
-              onPress={() => {
-                if (pane !== 'artwork') setPane('artwork');
-                // auto-play off: the first tap loads this song's video (and shows it)
-                if (videoIdle) {
-                  haptic('light');
-                  VideoStore.request(currentTrack.id);
-                  setVideoHidden(false);
-                  return;
-                }
-                setVideoHidden(pane !== 'artwork' ? false : !videoHidden);
-              }}
+              onPress={onMvButton}
               onLongPress={() => {
                 haptic('medium');
                 openMvOptions(currentTrack);
@@ -570,6 +883,7 @@ export const FullPlayerModal: React.FC = () => {
               accessibilityHint={vi ? 'Giữ để mở tuỳ chọn MV' : 'Hold for music video options'}
               style={[
                 styles.styleChipBtn,
+                minimal && styles.quietBtn,
                 showVideo && pane === 'artwork' && { backgroundColor: palette.accent },
               ]}
             >
@@ -596,17 +910,43 @@ export const FullPlayerModal: React.FC = () => {
               )}
             </Tap>
           )}
+          {/* ◐ minimal ⇄ full in one tap; hold: player styles (also in ⋯ and Settings) */}
           <Tap
             hitSlop={8}
-            onPress={() => setPane((p) => (p === 'styles' ? 'artwork' : 'styles'))}
-            accessibilityLabel={vi ? 'Kiểu trình phát' : 'Player style'}
-            style={[styles.styleChipBtn, pane === 'styles' && { backgroundColor: palette.accent }]}
+            onPress={toggleMinimal}
+            onLongPress={() => {
+              haptic('medium');
+              setPane((p) => (p === 'styles' ? 'artwork' : 'styles'));
+            }}
+            delayLongPress={350}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: minimal }}
+            accessibilityLabel={vi ? 'Giao diện tối giản' : 'Minimal player'}
+            accessibilityHint={vi ? 'Giữ để đổi kiểu trình phát' : 'Hold for player styles'}
+            style={[
+              styles.styleChipBtn,
+              minimal && styles.quietBtn,
+              pane === 'styles' && { backgroundColor: palette.accent },
+            ]}
           >
-            <Ionicons
-              name="color-wand-outline"
-              size={16}
-              color={pane === 'styles' ? palette.onAccent : '#FFFFFF'}
-            />
+            <Animated.View
+              style={{
+                transform: [
+                  {
+                    rotate: knob.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: ['0deg', '180deg'],
+                    }),
+                  },
+                ],
+              }}
+            >
+              <Ionicons
+                name="contrast"
+                size={17}
+                color={pane === 'styles' ? palette.onAccent : '#FFFFFF'}
+              />
+            </Animated.View>
           </Tap>
 
           {nativeMenuAvailable ? (
@@ -617,22 +957,30 @@ export const FullPlayerModal: React.FC = () => {
               onSelect={onPlayerMenu}
               title={`${currentTrack.title} · ${currentTrack.artist}`}
               label={vi ? 'Tuỳ chọn bài hát' : 'Song options'}
-              style={styles.topIconBtn}
+              style={[styles.topIconBtn, minimal && styles.quietBtn]}
             >
               <Ionicons name="ellipsis-horizontal" size={21} color="#FFFFFF" />
             </NativeMenu>
           ) : (
             <Tap
               hitSlop={8}
-              onPress={() => setActionTrack(currentTrack)}
-              style={styles.topIconBtn}
+              onPress={() =>
+                minimal
+                  ? setPane((p) => (p === 'tools' ? 'artwork' : 'tools'))
+                  : setActionTrack(currentTrack)
+              }
+              style={[
+                styles.topIconBtn,
+                minimal && styles.quietBtn,
+                pane === 'tools' && { backgroundColor: palette.accent + '55' },
+              ]}
               accessibilityLabel={vi ? 'Tuỳ chọn bài hát' : 'Song options'}
             >
               <Ionicons name="ellipsis-horizontal" size={21} color="#FFFFFF" />
             </Tap>
           )}
         </View>
-      </View>
+      </Animated.View>
     </>
   );
   const stageEl = (
@@ -643,6 +991,113 @@ export const FullPlayerModal: React.FC = () => {
           <LyricsView />
         ) : pane === 'queue' ? (
           <QueuePane onDone={() => setPane('artwork')} />
+        ) : pane === 'tools' ? (
+          // minimal ⋯ without a native menu (web): the hidden buttons as one card of tiles
+          <View style={styles.centerStage}>
+            <View style={styles.sleepCard}>
+              <View style={styles.paneHeaderRow}>
+                <Text style={[styles.paneTitle, { fontFamily }]}>
+                  {vi ? 'Trình phát' : 'Player'}
+                </Text>
+                <Tap feedback="opacity" hitSlop={8} onPress={() => setPane('artwork')}>
+                  <Text style={{ color: palette.accent, fontWeight: '800' }}>
+                    {vi ? 'Xong' : 'Done'}
+                  </Text>
+                </Tap>
+              </View>
+              <View style={styles.sleepGrid}>
+                {(
+                  [
+                    {
+                      id: 'full',
+                      icon: 'contrast',
+                      label: vi ? 'Đầy đủ' : 'Full player',
+                      on: false,
+                      go: toggleMinimal,
+                    },
+                    {
+                      id: 'sleep',
+                      icon: 'moon-outline',
+                      label: vi ? 'Hẹn giờ' : 'Sleep',
+                      on: sleepActive || sleepEndOfTrack,
+                      go: () => setPane('sleep'),
+                    },
+                    {
+                      id: 'lab',
+                      icon: 'options-outline',
+                      label: 'Audio Lab',
+                      on: audioLab.enabled,
+                      go: () => setIsAudioLabOpen(true),
+                    },
+                    {
+                      id: 'shuffle',
+                      icon: 'shuffle',
+                      label: vi ? 'Trộn bài' : 'Shuffle',
+                      on: shuffle,
+                      go: toggleShuffle,
+                    },
+                    {
+                      id: 'repeat',
+                      icon: 'repeat',
+                      label: `${vi ? 'Lặp' : 'Repeat'} · ${repeatText}`,
+                      on: repeatMode !== 'OFF',
+                      go: cycleRepeat,
+                    },
+                    {
+                      id: 'info',
+                      icon: 'pulse',
+                      label: vi ? 'Chất lượng' : 'Quality',
+                      on: false,
+                      go: () => setPane('diagnostics'),
+                    },
+                    {
+                      id: 'look',
+                      icon: 'color-wand-outline',
+                      label: vi ? 'Kiểu' : 'Style',
+                      on: false,
+                      go: () => setPane('styles'),
+                    },
+                    {
+                      id: 'song',
+                      icon: 'ellipsis-horizontal-circle-outline',
+                      label: vi ? 'Bài hát…' : 'Song…',
+                      on: false,
+                      go: () => setActionTrack(currentTrack),
+                    },
+                  ] as const
+                ).map((it) => (
+                  <Tap
+                    key={it.id}
+                    onPress={() => {
+                      haptic('selection');
+                      it.go();
+                    }}
+                    style={[
+                      styles.sleepOption,
+                      {
+                        borderColor: it.on ? palette.accent : 'rgba(255,255,255,0.08)',
+                        gap: 6,
+                      },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: it.on }}
+                  >
+                    <Ionicons name={it.icon} size={19} color={it.on ? palette.accent : '#FFF'} />
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.sleepOptionText,
+                        { fontSize: 12.5 },
+                        it.on && { color: palette.accent },
+                      ]}
+                    >
+                      {it.label}
+                    </Text>
+                  </Tap>
+                ))}
+              </View>
+            </View>
+          </View>
         ) : pane === 'sleep' ? (
           // sized to its content and centred on the stage (a floating card, not a blank page)
           <View style={styles.centerStage}>
@@ -970,7 +1425,7 @@ export const FullPlayerModal: React.FC = () => {
                 level={ambientOn ? ambient.level : 0}
                 energy={energy}
                 still={ambient.reduceMotion}
-                size={prefs.playerStyle === 'POSTER' ? 270 : 300}
+                size={coverSize}
                 drift={coverTilt.on ? 12 : 0}
               >
                 {/* turns with the phone (outside the swipe view: the two never share a node) */}
@@ -995,6 +1450,7 @@ export const FullPlayerModal: React.FC = () => {
                     style={[
                       styles.coverShadowWrap,
                       prefs.playerStyle === 'POSTER' && styles.posterCoverWrap,
+                      { width: coverSize, height: coverSize },
                       showVideo && {
                         width: videoW,
                         height: videoH,
@@ -1077,11 +1533,19 @@ export const FullPlayerModal: React.FC = () => {
             <View style={{ flex: 1, marginRight: 12 }}>
               <Text
                 numberOfLines={1}
-                style={[styles.trackTitle, landTight && styles.trackTitleTight, { fontFamily }]}
+                style={[
+                  styles.trackTitle,
+                  minimal && styles.trackTitleMin,
+                  landTight && styles.trackTitleTight,
+                  { fontFamily },
+                ]}
               >
                 {currentTrack.title}
               </Text>
-              <Text numberOfLines={1} style={[styles.trackArtist, { fontFamily }]}>
+              <Text
+                numberOfLines={1}
+                style={[styles.trackArtist, minimal && styles.trackArtistMin, { fontFamily }]}
+              >
                 {currentTrack.artist}
                 {currentTrack.album ? ` · ${currentTrack.album}` : ''}
               </Text>
@@ -1105,7 +1569,30 @@ export const FullPlayerModal: React.FC = () => {
             </Tap>
           </View>
 
+          {statusChips.length > 0 && (
+            <View style={styles.statusRow}>
+              {statusChips.map((c) => (
+                <Tap
+                  key={c.id}
+                  disabled={!c.go}
+                  onPress={() => {
+                    haptic('selection');
+                    c.go?.();
+                  }}
+                  style={styles.statusChip}
+                  accessibilityRole={c.go ? 'button' : 'text'}
+                >
+                  <Ionicons name={c.icon} size={11} color={palette.accent} />
+                  <Text numberOfLines={1} style={styles.statusText}>
+                    {c.text}
+                  </Text>
+                </Tap>
+              ))}
+            </View>
+          )}
+
           <SeekSection
+            minimal={minimal}
             live={!!currentTrack.isLive}
             genre={currentTrack.genre}
             durationSec={durationSec}
@@ -1118,14 +1605,28 @@ export const FullPlayerModal: React.FC = () => {
           />
 
           {/* Primary Transport Row */}
-          <View style={[styles.transportRow, landTight && styles.transportTight]}>
-            <Tap hitSlop={10} onPress={toggleShuffle} style={styles.sideCtrl}>
-              <Ionicons
-                name="shuffle"
-                size={22}
-                color={shuffle ? palette.accent : 'rgba(255,255,255,0.48)'}
-              />
-            </Tap>
+          <View
+            style={[
+              styles.transportRow,
+              !keep('shuffleRepeat') && styles.transportMin,
+              landTight && styles.transportTight,
+            ]}
+          >
+            {keep('shuffleRepeat') && (
+              <Tap
+                hitSlop={10}
+                onPress={toggleShuffle}
+                style={styles.sideCtrl}
+                accessibilityLabel={vi ? 'Trộn bài' : 'Shuffle'}
+                accessibilityState={{ selected: shuffle }}
+              >
+                <Ionicons
+                  name="shuffle"
+                  size={22}
+                  color={shuffle ? palette.accent : 'rgba(255,255,255,0.48)'}
+                />
+              </Tap>
+            )}
 
             <Tap
               hitSlop={10}
@@ -1141,7 +1642,7 @@ export const FullPlayerModal: React.FC = () => {
             >
               <NudgeIcon
                 name="play-skip-back"
-                size={30}
+                size={minimal ? 34 : 30}
                 color="#FFFFFF"
                 dir={-1}
                 pulse={nudge.back}
@@ -1150,6 +1651,7 @@ export const FullPlayerModal: React.FC = () => {
 
             <Tap
               onPress={togglePlay}
+              accessibilityLabel={isPlaying ? (vi ? 'Tạm dừng' : 'Pause') : vi ? 'Phát' : 'Play'}
               style={[
                 styles.bigPlayBtn,
                 landTight && styles.bigPlayTight,
@@ -1184,28 +1686,40 @@ export const FullPlayerModal: React.FC = () => {
             >
               <NudgeIcon
                 name="play-skip-forward"
-                size={30}
+                size={minimal ? 34 : 30}
                 color="#FFFFFF"
                 dir={1}
                 pulse={nudge.fwd}
               />
             </Tap>
 
-            <Tap hitSlop={10} onPress={cycleRepeat} style={styles.sideCtrl}>
-              <Ionicons
-                name="repeat"
-                size={22}
-                color={repeatMode !== 'OFF' ? palette.accent : 'rgba(255,255,255,0.48)'}
-              />
-              {repeatMode === 'ONE' && (
-                <Text style={[styles.repeatOneDot, { color: palette.accent }]}>1</Text>
-              )}
-            </Tap>
+            {keep('shuffleRepeat') && (
+              <Tap
+                hitSlop={10}
+                onPress={cycleRepeat}
+                style={styles.sideCtrl}
+                accessibilityLabel={`${vi ? 'Lặp lại' : 'Repeat'}: ${repeatText}`}
+              >
+                <Ionicons
+                  name="repeat"
+                  size={22}
+                  color={repeatMode !== 'OFF' ? palette.accent : 'rgba(255,255,255,0.48)'}
+                />
+                {repeatMode === 'ONE' && (
+                  <Text style={[styles.repeatOneDot, { color: palette.accent }]}>1</Text>
+                )}
+              </Tap>
+            )}
           </View>
 
           {/* Volume — IPA: the real iPhone volume (side buttons move it too); bit-perfect keeps
                 the player at unity gain, so only the hardware volume is offered there */}
-          {roomyPane ? null : prefs.bitPerfect && systemVol == null ? (
+          {roomyPane || !keep('volume') ? (
+            // minimal: the breathing room where the volume row was
+            minimal && !roomyPane ? (
+              <View style={{ height: landTight ? 4 : 14 }} />
+            ) : null
+          ) : prefs.bitPerfect && systemVol == null ? (
             <Tap
               onPress={() => setPane('diagnostics')}
               style={styles.volumeRow}
@@ -1282,7 +1796,105 @@ export const FullPlayerModal: React.FC = () => {
       )}
     </>
   );
-  const deckEl = (
+  const outIcon = !outIsExternal
+    ? 'airplay'
+    : /AirPlay/i.test(outName?.type || '')
+      ? 'airplay'
+      : /Bluetooth/i.test(outName?.type || '')
+        ? 'bluetooth-audio'
+        : 'headset';
+  const minimalDeck = (
+    <Animated.View style={[styles.deckMin, { opacity: dim.opacity }]}>
+      {keep('lyrics') && (
+        <Tap
+          hitSlop={6}
+          onPress={() => setPane((p) => (p === 'lyrics' ? 'artwork' : 'lyrics'))}
+          style={[styles.deckIcon, pane === 'lyrics' && styles.deckIconOn]}
+          accessibilityRole="button"
+          accessibilityState={{ selected: pane === 'lyrics' }}
+          accessibilityLabel={vi ? 'Lời nhạc' : 'Lyrics'}
+        >
+          <Ionicons
+            name={pane === 'lyrics' ? 'chatbubble-ellipses' : 'chatbubble-ellipses-outline'}
+            size={21}
+            color={pane === 'lyrics' ? palette.accent : '#FFFFFF'}
+          />
+        </Tap>
+      )}
+      {keep('queue') && (
+        <Tap
+          hitSlop={6}
+          onPress={() => setPane((p) => (p === 'queue' ? 'artwork' : 'queue'))}
+          style={[styles.deckIcon, pane === 'queue' && styles.deckIconOn]}
+          accessibilityRole="button"
+          accessibilityState={{ selected: pane === 'queue' }}
+          accessibilityLabel={vi ? 'Hàng chờ' : 'Queue'}
+        >
+          <Ionicons name="list" size={22} color={pane === 'queue' ? palette.accent : '#FFFFFF'} />
+        </Tap>
+      )}
+      {keep('sleep') && (
+        <Tap
+          hitSlop={6}
+          onPress={() => setPane((p) => (p === 'sleep' ? 'artwork' : 'sleep'))}
+          style={[styles.deckIcon, pane === 'sleep' && styles.deckIconOn]}
+          accessibilityRole="button"
+          accessibilityLabel={vi ? 'Hẹn giờ' : 'Sleep timer'}
+        >
+          <Ionicons
+            name={sleepActive || sleepEndOfTrack ? 'moon' : 'moon-outline'}
+            size={20}
+            color={sleepActive || sleepEndOfTrack || pane === 'sleep' ? palette.accent : '#FFFFFF'}
+          />
+          {sleepActive && (
+            <Text numberOfLines={1} style={[styles.deckIconBadge, { color: palette.accent }]}>
+              <SleepCountdown />
+            </Text>
+          )}
+        </Tap>
+      )}
+      {keep('audioLab') && (
+        <Tap
+          hitSlop={6}
+          onPress={() => setIsAudioLabOpen(true)}
+          style={styles.deckIcon}
+          accessibilityRole="button"
+          accessibilityLabel="Audio Lab"
+        >
+          <Ionicons
+            name="options-outline"
+            size={21}
+            color={audioLab.enabled ? palette.accent : '#FFFFFF'}
+          />
+        </Tap>
+      )}
+      {keep('pip') && <PipButton size={21} color="#FFFFFF" style={styles.deckIcon} />}
+      {keep('output') && output.supported && (
+        <Tap
+          hitSlop={6}
+          onPress={() => {
+            haptic('light');
+            AudioOutput.showRoutePicker();
+          }}
+          style={styles.deckIcon}
+          accessibilityRole="button"
+          accessibilityLabel={
+            (vi ? 'Chọn thiết bị phát' : 'Output device') +
+            (outIsExternal && outName ? ` · ${outName.name}` : '')
+          }
+        >
+          <MaterialIcons
+            name={outIcon}
+            size={21}
+            color={outIsExternal ? palette.accent : '#FFFFFF'}
+          />
+        </Tap>
+      )}
+    </Animated.View>
+  );
+  const deckEl = minimal ? (
+    minimalDeck
+  ) : (
     <>
       {/* Bottom HolySic Action Deck (Lyrics · Queue · Audio Lab · Sleep Timer) */}
       <View style={styles.bottomDeck}>
@@ -1417,6 +2029,12 @@ export const FullPlayerModal: React.FC = () => {
         ]}
       />
       <Animated.View
+        // minimal: any touch brings the faded buttons back (it only listens — the touch still
+        // reaches what it touched)
+        onStartShouldSetResponderCapture={() => {
+          if (minimal) dim.wake();
+          return false;
+        }}
         style={{
           flex: 1,
           overflow: 'hidden',
@@ -1500,6 +2118,8 @@ const SleepCountdown: React.FC<{ big?: boolean }> = ({ big }) => {
  * position ticking 4×/s re-renders this strip instead of the whole player (cover, glow, SVG).
  */
 const SeekSection: React.FC<{
+  /** minimal look: a hairline bar (it still thickens under the finger), no thumb */
+  minimal?: boolean;
   live: boolean;
   genre?: string;
   durationSec: number;
@@ -1510,7 +2130,18 @@ const SeekSection: React.FC<{
   seekTo: (sec: number) => void;
   onHaptic: () => void;
 }> = React.memo(
-  ({ live, genre, durationSec, color, vi, showRemaining, onToggleRemaining, seekTo, onHaptic }) => {
+  ({
+    minimal,
+    live,
+    genre,
+    durationSec,
+    color,
+    vi,
+    showRemaining,
+    onToggleRemaining,
+    seekTo,
+    onHaptic,
+  }) => {
     const positionSec = usePositionSec();
     // while dragging, the timestamps preview the target and the seek happens on release
     const [seekPreview, setSeekPreview] = useState<number | null>(null);
@@ -1537,8 +2168,8 @@ const SeekSection: React.FC<{
       <View style={styles.seekSection}>
         <ScrubBar
           value={progress}
-          thumb
-          thickness={5}
+          thumb={!minimal}
+          thickness={minimal ? 4 : 5}
           color={color}
           trackColor="rgba(255,255,255,0.22)"
           disabled={durationSec <= 0}
@@ -1838,6 +2469,56 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 22,
     fontWeight: '800',
+  },
+  trackTitleMin: { fontSize: 26, letterSpacing: -0.3 },
+  trackArtistMin: { color: 'rgba(255,255,255,0.55)', fontSize: 16 },
+  quietBtn: { backgroundColor: 'transparent' },
+  statusRow: {
+    flexDirection: 'row',
+    gap: 6,
+    marginTop: -6,
+    marginBottom: 14,
+    overflow: 'hidden',
+  },
+  statusChip: {
+    flexShrink: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 99,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  statusText: {
+    flexShrink: 1,
+    color: 'rgba(255,255,255,0.82)',
+    fontSize: 11.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  transportMin: { justifyContent: 'center', gap: 34 },
+  deckMin: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-evenly',
+    minHeight: 50,
+    marginTop: 4,
+  },
+  deckIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deckIconOn: { backgroundColor: 'rgba(255,255,255,0.1)' },
+  deckIconBadge: {
+    position: 'absolute',
+    bottom: -4,
+    fontSize: 9.5,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
   songInfoTight: { marginBottom: 8 },
   trackTitleTight: { fontSize: 19 },
