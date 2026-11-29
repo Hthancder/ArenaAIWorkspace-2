@@ -1,10 +1,21 @@
 // Settings cards for what HolySic does outside its own screens:
 //  • Lyrics › Lock Screen: the sung line on the Now Playing card
 //  • Player › StandBy: the Bedside clock when the phone charges lying on its side
+//  • Controls › Song banner: a small notification with the cover when the song changes
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Image, Platform, StyleSheet, Switch, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Animated,
+  AppState,
+  Easing,
+  Image,
+  Platform,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
+} from 'react-native';
 import { HolySicPreferences } from '../../constants/preferences';
 import {
   LockCard,
@@ -13,7 +24,17 @@ import {
   SAMPLE_LINES_VI,
   useLockLineStatus,
 } from '../../services/nowPlaying/lockLine';
-import type { LyricLine } from '../../types/music';
+import {
+  BannerAccess,
+  bannerSupported,
+  getBannerAccess,
+  openNotificationSettings,
+  requestBannerAccess,
+  showTrackBanner,
+  useBannerLast,
+} from '../../services/notify/trackBanner';
+import type { LyricLine, Track } from '../../types/music';
+import { trackBannerOptions } from '../system/TrackBanner';
 import { useHolySic } from '../../context/HolySicContext';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { Tap } from '../ui/Tap';
@@ -274,6 +295,360 @@ export const StandbyCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) =
   );
 };
 
+/** the banner preview slides in again every few seconds, like a song changing */
+const BANNER_LOOP_MS = 4200;
+
+export const TrackBannerCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) => {
+  const { prefs, updatePrefs, palette, haptic, currentTrack, queue, queueIndex, showToast } =
+    useHolySic();
+  const vi = prefs.language === 'vi';
+  const supported = bannerSupported();
+  const on = !!prefs.trackBanner;
+  const [access, setAccess] = useState<BannerAccess | null>(null);
+  const [busy, setBusy] = useState(false);
+  const lastShown = useBannerLast();
+  const refresh = useCallback(() => {
+    getBannerAccess()
+      .then(setAccess)
+      .catch(() => {});
+  }, []);
+  // read again whenever HolySic comes back (the user may have changed it in iOS Settings)
+  useEffect(() => {
+    refresh();
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') refresh();
+    });
+    return () => sub.remove();
+  }, [refresh]);
+
+  // what the banner would say for the song playing now (a sample song when nothing plays)
+  const next = currentTrack ? queue[queueIndex + 1] : undefined;
+  const sample: Track = {
+    id: 'sample',
+    title: vi ? 'Vết Mưa' : 'Rain Marks',
+    artist: 'Vũ Cát Tường',
+    album: '',
+    artworkUrl: '',
+  } as Track;
+  const sampleNext = {
+    title: vi ? 'Ánh Nắng Của Anh' : 'Your Sunshine',
+    artist: 'Đức Phúc',
+  } as Track;
+  const opts = trackBannerOptions(
+    currentTrack ?? sample,
+    currentTrack ? (next ?? null) : sampleNext,
+    prefs
+  );
+  const art = currentTrack?.artworkUrl;
+
+  // the preview drops in, stays, and comes again
+  const drop = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    const run = () => {
+      drop.setValue(0);
+      Animated.spring(drop, {
+        toValue: 1,
+        speed: 14,
+        bounciness: 6,
+        useNativeDriver: Platform.OS !== 'web',
+      }).start();
+    };
+    run();
+    const iv = setInterval(run, BANNER_LOOP_MS);
+    return () => clearInterval(iv);
+  }, [drop, opts.title]);
+
+  const allowed = access?.status === 'granted' || access?.status === 'provisional';
+  const denied = access?.status === 'denied';
+  const bannersOff = allowed && access?.banners === false;
+
+  const setOn = async (v: boolean) => {
+    haptic('selection');
+    if (!v) {
+      updatePrefs({ trackBanner: false });
+      return;
+    }
+    setBusy(true);
+    try {
+      const a = allowed ? access! : await requestBannerAccess();
+      setAccess(a);
+      if (a.status === 'granted' || a.status === 'provisional') {
+        updatePrefs({ trackBanner: true });
+      } else {
+        showToast(
+          vi
+            ? 'Cần cho phép thông báo để hiện banner — mở Cài đặt › HolySic › Thông báo'
+            : 'Notifications are needed for the banner — Settings › HolySic › Notifications'
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendTest = async () => {
+    haptic('light');
+    let a = access;
+    if (!a || a.status === 'notDetermined') {
+      a = await requestBannerAccess();
+      setAccess(a);
+    }
+    if (a.status !== 'granted' && a.status !== 'provisional') {
+      showToast(vi ? 'Chưa được phép hiện thông báo' : 'Notifications are not allowed');
+      return;
+    }
+    const r = await showTrackBanner({ ...opts, test: true, trackId: currentTrack?.id || 'sample' });
+    if (r !== 'shown') showToast((vi ? 'Không gửi được: ' : 'Could not send: ') + r);
+  };
+
+  const subRow = (
+    key: 'trackBannerNext' | 'trackBannerKeep' | 'trackBannerLocked',
+    icon: keyof typeof Ionicons.glyphMap,
+    title: string,
+    desc: string,
+    last?: boolean
+  ) => {
+    const value = key === 'trackBannerNext' ? prefs[key] !== false : !!prefs[key];
+    return (
+      <View style={[styles.subRow, last && { borderBottomWidth: 0 }]}>
+        <Ionicons name={icon} size={17} color={UI.fg(0.7)} style={{ width: 26 }} />
+        <View style={{ flex: 1, paddingRight: 10 }}>
+          <Text style={styles.subTitle}>{title}</Text>
+          <Text style={styles.subDesc}>{desc}</Text>
+        </View>
+        <Switch
+          value={value}
+          onValueChange={(v) => {
+            haptic('selection');
+            updatePrefs({ [key]: v } as Partial<HolySicPreferences>);
+          }}
+          trackColor={{ false: UI.surface('#2A2A36'), true: palette.accent }}
+          accessibilityLabel={title}
+        />
+      </View>
+    );
+  };
+
+  if (!supported) return null;
+
+  const lastText = (() => {
+    if (!lastShown) return null;
+    const hh = new Date(lastShown.at);
+    const time = `${hh.getHours()}:${String(hh.getMinutes()).padStart(2, '0')}`;
+    const what =
+      lastShown.result === 'shown'
+        ? vi
+          ? 'đã hiện'
+          : 'shown'
+        : lastShown.result === 'locked'
+          ? vi
+            ? 'bỏ qua — máy đang khoá'
+            : 'skipped — phone locked'
+          : lastShown.result === 'denied'
+            ? vi
+              ? 'chưa được phép'
+              : 'not allowed'
+            : lastShown.result;
+    return `${vi ? 'Gần nhất' : 'Last'}: “${lastShown.title}” — ${what} · ${time}`;
+  })();
+
+  return (
+    <>
+      <Text style={[styles.groupTitle, { fontFamily }]}>
+        {vi ? 'Banner đổi bài' : 'Song banner'}
+      </Text>
+      <View style={styles.card}>
+        {/* the Home Screen, in small, with the banner dropping in */}
+        <View
+          style={[styles.home, { backgroundColor: palette.accent + '2E' }]}
+          accessible
+          accessibilityLabel={`${opts.title}. ${opts.subtitle}. ${opts.body}`}
+        >
+          {art ? <Image source={{ uri: art }} style={styles.lockWall} blurRadius={34} /> : null}
+          <View style={styles.homeShade} />
+          <Animated.View
+            style={[
+              styles.bn,
+              !on && { opacity: 0.55 },
+              {
+                transform: [
+                  { translateY: drop.interpolate({ inputRange: [0, 1], outputRange: [-70, 0] }) },
+                  { scale: drop.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) },
+                ],
+              },
+            ]}
+          >
+            <View style={styles.bnHead}>
+              <Image source={require('../../../assets/icon.png')} style={styles.bnApp} />
+              <Text style={styles.bnAppName}>HOLYSIC</Text>
+              <Text style={styles.bnTime}>{vi ? 'bây giờ' : 'now'}</Text>
+            </View>
+            <View style={styles.bnBody}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text numberOfLines={1} style={styles.bnTitle}>
+                  {opts.title}
+                </Text>
+                <Text numberOfLines={1} style={styles.bnSub}>
+                  {opts.subtitle}
+                </Text>
+                {opts.body ? (
+                  <Text numberOfLines={1} style={styles.bnText}>
+                    {opts.body}
+                  </Text>
+                ) : null}
+              </View>
+              <View style={[styles.bnArt, { backgroundColor: palette.accent + '66' }]}>
+                {art ? (
+                  <Image source={{ uri: art }} style={StyleSheet.absoluteFill} />
+                ) : (
+                  <Ionicons name="musical-notes" size={16} color="#FFFFFF" />
+                )}
+              </View>
+            </View>
+          </Animated.View>
+          <View style={styles.bnActions}>
+            <View style={styles.bnAction}>
+              <Ionicons name="play-forward" size={12} color="#FFFFFF" />
+              <Text style={styles.bnActionText}>{vi ? 'Bài tiếp' : 'Next'}</Text>
+            </View>
+            <View style={styles.bnAction}>
+              <Ionicons name="heart-outline" size={12} color="#FFFFFF" />
+              <Text style={styles.bnActionText}>{vi ? 'Thích' : 'Like'}</Text>
+            </View>
+            <Text style={styles.bnHint}>{vi ? '← giữ banner' : '← hold the banner'}</Text>
+          </View>
+        </View>
+
+        <View style={[styles.switchRow, { marginTop: 12 }]}>
+          <View style={[styles.icon, { backgroundColor: '#F43F5E26' }]}>
+            <Ionicons name="notifications" size={17} color="#F43F5E" />
+          </View>
+          <View style={{ flex: 1, paddingRight: 10 }}>
+            <Text style={styles.rowTitle}>
+              {vi ? 'Báo khi sang bài mới' : 'Show a banner on a new song'}
+            </Text>
+            <Text style={[styles.rowDesc, { marginTop: 3 }]}>
+              {vi
+                ? 'Khi bạn đang ở app khác, bài mới hiện thành banner nhỏ có ảnh bìa.'
+                : 'While you are in another app, a new song shows as a small banner with its cover.'}
+            </Text>
+          </View>
+          <Switch
+            value={on}
+            disabled={busy}
+            onValueChange={setOn}
+            trackColor={{ false: UI.surface('#2A2A36'), true: palette.accent }}
+            accessibilityLabel={vi ? 'Banner đổi bài' : 'Song banner'}
+          />
+        </View>
+
+        {(on || denied || bannersOff) && access && (
+          <View style={styles.permRow}>
+            <View
+              style={[
+                styles.liveDot,
+                { backgroundColor: allowed && !bannersOff ? '#34D399' : '#FBBF24' },
+              ]}
+            />
+            <Text
+              style={[styles.liveText, { color: allowed && !bannersOff ? '#34D399' : '#FBBF24' }]}
+              numberOfLines={2}
+            >
+              {allowed && !bannersOff
+                ? vi
+                  ? 'Đã được phép hiện thông báo'
+                  : 'Notifications allowed'
+                : bannersOff
+                  ? vi
+                    ? 'Đã cho phép nhưng kiểu Banner đang tắt trong Cài đặt iOS'
+                    : 'Allowed, but Banners are off in iOS Settings'
+                  : denied
+                    ? vi
+                      ? 'Thông báo đang bị chặn'
+                      : 'Notifications are blocked'
+                    : vi
+                      ? 'Chưa hỏi quyền thông báo'
+                      : 'Not asked yet'}
+            </Text>
+            {(denied || bannersOff) && Platform.OS === 'ios' && (
+              <Tap
+                onPress={() => {
+                  haptic('light');
+                  openNotificationSettings();
+                }}
+                style={[styles.smallBtn, { borderColor: palette.accent }]}
+                accessibilityRole="button"
+              >
+                <Text style={[styles.smallBtnText, { color: palette.accent }]}>
+                  {vi ? 'Mở Cài đặt' : 'Settings'}
+                </Text>
+              </Tap>
+            )}
+          </View>
+        )}
+
+        {on && (
+          <View style={{ marginTop: 6 }}>
+            {subRow(
+              'trackBannerNext',
+              'list-outline',
+              vi ? 'Kèm bài tiếp theo' : 'Include what’s next',
+              vi
+                ? 'Dòng cuối báo bài sắp phát (không có thì ghi album)'
+                : 'The last line names the next song (else the album)'
+            )}
+            {subRow(
+              'trackBannerKeep',
+              'file-tray-full-outline',
+              vi ? 'Giữ trong Trung tâm thông báo' : 'Keep in Notification Centre',
+              vi
+                ? 'Tắt: banner tự biến mất sau vài giây, không để lại gì'
+                : 'Off: it leaves by itself after a few seconds'
+            )}
+            {subRow(
+              'trackBannerLocked',
+              'lock-closed-outline',
+              vi ? 'Cả khi đang khoá máy' : 'Also when locked',
+              vi
+                ? 'Làm sáng màn hình; màn hình khoá vốn đã hiện bài đang phát'
+                : 'Lights the screen; the Lock Screen shows the song already',
+              true
+            )}
+          </View>
+        )}
+
+        <View style={styles.btnRow}>
+          <Tap
+            onPress={sendTest}
+            style={[styles.testBtn, { backgroundColor: palette.accent }]}
+            accessibilityRole="button"
+          >
+            <Ionicons name="paper-plane" size={15} color={palette.onAccent} />
+            <Text style={[styles.testBtnText, { color: palette.onAccent }]}>
+              {vi ? 'Gửi thử ngay' : 'Send a test'}
+            </Text>
+          </Tap>
+        </View>
+        {lastText && (
+          <Text style={styles.lastText} numberOfLines={2}>
+            {lastText}
+          </Text>
+        )}
+        <Text style={styles.rowDesc}>
+          {vi
+            ? 'Chỉ hiện khi HolySic không ở trên màn hình. Chuyển nhanh nhiều bài chỉ báo bài cuối cùng; banner mới thay banner cũ, không chất đống. Giữ (hoặc kéo xuống) banner để Chuyển bài hay Thích mà không cần mở app; chạm vào để mở trình phát. Không phát âm thanh.'
+            : 'Only while HolySic is not on screen. Skipping through songs announces only the last one; a new banner replaces the old one. Hold (or pull down) the banner to skip or like without opening the app; tap it for the player. Silent.'}
+          {Platform.OS === 'web'
+            ? vi
+              ? ' Trên web: dùng thông báo của trình duyệt khi tab bị ẩn.'
+              : ' On the web: the browser’s notifications while the tab is hidden.'
+            : ''}
+        </Text>
+      </View>
+    </>
+  );
+};
+
 const styles = themedSheet(() => ({
   groupTitle: {
     color: UI.fg(0.6),
@@ -398,4 +773,85 @@ const styles = themedSheet(() => ({
     gap: 2,
   },
   segmentText: { fontSize: 11, fontWeight: '700', letterSpacing: -0.1 },
+  // the song banner preview (a Home Screen in small)
+  home: { height: 150, borderRadius: 20, overflow: 'hidden', padding: 10 },
+  homeShade: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(8,8,14,0.5)' },
+  bn: {
+    borderRadius: 18,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    backgroundColor: 'rgba(52,52,60,0.86)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.16)',
+    shadowColor: '#000',
+    shadowOpacity: 0.35,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  bnHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  bnApp: { width: 18, height: 18, borderRadius: 5 },
+  bnAppName: {
+    flex: 1,
+    color: 'rgba(255,255,255,0.6)',
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+  },
+  bnTime: { color: 'rgba(255,255,255,0.5)', fontSize: 11 },
+  bnBody: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 6 },
+  bnTitle: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  bnSub: { color: '#FFFFFF', fontSize: 13, fontWeight: '500', marginTop: 1 },
+  bnText: { color: 'rgba(255,255,255,0.65)', fontSize: 12.5, marginTop: 1 },
+  bnArt: {
+    width: 40,
+    height: 40,
+    borderRadius: 7,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bnActions: {
+    position: 'absolute',
+    left: 12,
+    right: 12,
+    bottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  bnAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 10,
+    backgroundColor: 'rgba(52,52,60,0.86)',
+  },
+  bnActionText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
+  bnHint: { color: 'rgba(255,255,255,0.55)', fontSize: 10.5, fontWeight: '600' },
+  permRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 10 },
+  smallBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10, borderWidth: 1 },
+  smallBtnText: { fontSize: 12, fontWeight: '700' },
+  subRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: UI.fg(0.08),
+  },
+  subTitle: { color: UI.text, fontSize: 13.5, fontWeight: '600' },
+  subDesc: { color: UI.text2, fontSize: 11.5, lineHeight: 15, marginTop: 2 },
+  btnRow: { flexDirection: 'row', marginTop: 12 },
+  testBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 11,
+    borderRadius: 14,
+  },
+  testBtnText: { fontSize: 14, fontWeight: '800' },
+  lastText: { color: UI.text2, fontSize: 11.5, marginTop: 8, textAlign: 'center' },
 }));

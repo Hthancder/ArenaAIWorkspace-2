@@ -232,6 +232,12 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'hỏi khi tải',
   ],
   controls: [
+    'banner',
+    'banner đổi bài',
+    'thông báo',
+    'notification',
+    'đổi bài',
+    'song banner',
     'lắc',
     'shake',
     'rung',
@@ -476,7 +482,17 @@ export const SettingsHome: React.FC<{
     },
     {
       title: vi ? 'Nghe nhạc' : 'Listening',
-      rows: [{ id: 'playback' }, { id: 'controls' }],
+      rows: [
+        { id: 'playback' },
+        {
+          id: 'controls',
+          // the extras that are on, at a glance
+          detail:
+            [prefs.trackBanner ? 'Banner' : '', prefs.shakeSkip ? (vi ? 'Lắc' : 'Shake') : '']
+              .filter(Boolean)
+              .join(' · ') || undefined,
+        },
+      ],
     },
     {
       title: vi ? 'Nâng cao' : 'Advanced',

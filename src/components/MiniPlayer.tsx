@@ -269,6 +269,16 @@ export const MiniPlayer: React.FC = () => {
                   if (tapOk()) togglePlay();
                 }}
                 style={[styles.playPill, { backgroundColor: palette.accent }]}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  prefs.language === 'vi'
+                    ? isPlaying
+                      ? 'Tạm dừng'
+                      : 'Phát'
+                    : isPlaying
+                      ? 'Pause'
+                      : 'Play'
+                }
               >
                 {isBuffering ? (
                   <ActivityIndicator size="small" color={palette.onAccent} />
@@ -298,6 +308,11 @@ export const MiniPlayer: React.FC = () => {
                 onPressOut={ff.onPressOut}
                 delayLongPress={ff.delayLongPress}
                 style={styles.ctrlBtn}
+                accessibilityRole="button"
+                accessibilityLabel={prefs.language === 'vi' ? 'Bài tiếp' : 'Next'}
+                accessibilityHint={
+                  prefs.language === 'vi' ? 'Giữ để tua nhanh' : 'Hold to fast-forward'
+                }
               >
                 <NudgeIcon
                   name="play-skip-forward"

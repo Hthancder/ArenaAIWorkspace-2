@@ -42,9 +42,11 @@ Ghi lại các tính năng "kiểu SpringBoard" đã bàn, để quyết định
   - Chỉ cho ghi vào các thư mục đã giới hạn.
   - Phải cài lại IPA thì quyền mới có hiệu lực.
 
-### 4. Banner đổi bài
+### 4. Banner đổi bài — ĐÃ LÀM
 - Đang ở app khác mà sang bài mới thì hiện thông báo nhỏ có ảnh bìa (thông báo cục bộ, `UNNotificationAttachment`).
-- Mặc định tắt.
+- Mặc định tắt. Cài đặt › Điều khiển & tiện ích › Banner đổi bài.
+- Module `modules/holysic-notify` (Swift): một identifier duy nhất (bài mới thay banner cũ), ảnh bìa thu về JPEG 600 px, nút "Bài tiếp" / "Thích" chạy nền, chạm để mở trình phát, tự xoá khỏi Trung tâm thông báo sau 8 s (tuỳ chọn giữ lại), mặc định không hiện khi khoá máy.
+- JS: `src/services/notify/trackBanner.ts`, `src/components/system/TrackBanner.tsx` (chờ 0,9 s để bỏ qua nhanh chỉ báo bài cuối; chỉ khi app ở nền). Web: Notification API khi tab ẩn.
 
 ### 5. Nút âm lượng chuyển bài (cân nhắc)
 - Nhấn nhanh hai lần nút tăng/giảm để chuyển bài khi phát nền: theo dõi `outputVolume` rồi trả lại mức âm lượng cũ qua MPVolumeView.

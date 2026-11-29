@@ -40,7 +40,7 @@ import { EffectsSettings } from '../settings/EffectsSettings';
 import { LyricsIconSettings } from '../settings/LyricsIconSettings';
 import { VideoSettings } from '../settings/VideoSettings';
 import { MinimalSettings } from '../settings/MinimalSettings';
-import { LockLyricsCard, StandbyCard } from '../settings/SystemSettings';
+import { LockLyricsCard, StandbyCard, TrackBannerCard } from '../settings/SystemSettings';
 import { StorageSettings } from '../settings/StorageSettings';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { TabBus, useTabScrollToTop } from '../../services/ui/tabBus';
@@ -596,7 +596,12 @@ export const SettingsScreen: React.FC = () => {
           {page === 'video' && <VideoSettings fontFamily={fontFamily} />}
           {page === 'icon' && <LyricsIconSettings fontFamily={fontFamily} part="icon" />}
           {page === 'playback' && <MergedSettings part="playback" />}
-          {page === 'controls' && <EffectsSettings fontFamily={fontFamily} part="controls" />}
+          {page === 'controls' && (
+            <>
+              <EffectsSettings fontFamily={fontFamily} part="controls" />
+              <TrackBannerCard fontFamily={fontFamily} />
+            </>
+          )}
           {page === 'sources' && (
             <>
               {/* Audio Source Modules & Priority Order */}
