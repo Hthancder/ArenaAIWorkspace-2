@@ -5,7 +5,7 @@ import { Animated, StyleSheet, Text, View } from 'react-native';
 import { useSpin } from '../../hooks/useSpin';
 import { ArtworkImage } from '../ArtworkImage';
 import { useHolySic } from '../../context/HolySicContext';
-import { usePositionSec } from '../../services/audio/playbackClock';
+import { usePositionSecWhile } from '../../services/audio/playbackClock';
 import { useOnScreen } from '../../services/appActivity';
 import { Tilt } from '../../services/motion/tilt';
 import { VinylSheen } from '../motion/VinylDepth';
@@ -14,8 +14,9 @@ import { VinylSheen } from '../motion/VinylDepth';
  *  light follow the angle (the deck itself is turned by the player's TiltCard) */
 export const TurntableVinylStage: React.FC<{ motion?: boolean }> = ({ motion = false }) => {
   const { currentTrack, isPlaying, durationSec, darkPalette: palette } = useHolySic();
-  const positionSec = usePositionSec();
   const active = useOnScreen();
+  // under the video full screen / an editor: the scrub line holds still
+  const positionSec = usePositionSecWhile(active);
   const spinning = isPlaying && active;
   const spinAnim = useSpin(spinning);
   // the record sits a few points above the plinth: it moves against the eye, its shadow with it

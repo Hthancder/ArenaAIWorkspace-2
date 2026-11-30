@@ -40,6 +40,7 @@ import { EffectsSettings } from '../settings/EffectsSettings';
 import { LyricsIconSettings } from '../settings/LyricsIconSettings';
 import { VideoSettings } from '../settings/VideoSettings';
 import { MinimalSettings } from '../settings/MinimalSettings';
+import { CleanLookSettings } from '../settings/CleanLookSettings';
 import { LockLyricsCard, StandbyCard, TrackBannerCard } from '../settings/SystemSettings';
 import { StorageSettings } from '../settings/StorageSettings';
 import { PerformanceSettings } from '../settings/PerformanceSettings';
@@ -591,6 +592,7 @@ const SettingsScreenInner: React.FC = () => {
                 </ScrollView>
               </View>
 
+              <CleanLookSettings fontFamily={fontFamily} />
               <MergedSettings part="look" />
             </>
           )}

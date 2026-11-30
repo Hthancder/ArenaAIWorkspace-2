@@ -27,6 +27,7 @@ import { DownloadOptionsSheet, useDownloadOptionsTarget } from '../download/Down
 import { MvOptionsSheet, useMvOptionsTarget } from '../video/MvOptionsSheet';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { ToastAction, ToastStore, useToastMessage } from '../../services/ui/toastStore';
+import { PlayerCover } from '../../services/ui/playerStack';
 
 export type LayerId =
   | 'root'
@@ -167,6 +168,14 @@ export const SheetSlot: React.FC<{ layer: LayerId }> = ({ layer }) => {
   const dls = anchorFor('download', !!dlAsk) === layer;
   const mvOpt = useMvOptionsTarget();
   const mvs = anchorFor('mv', !!mvOpt) === layer;
+  // over the player: while any sheet (or another layer) is up, the app behind stays drawn
+  const anySheet =
+    col || lab || act || ed || ple || lye || bge || tgs || dls || mvs || top !== layer;
+  useEffect(() => {
+    if (layer !== 'player') return;
+    PlayerCover.setSheets(anySheet);
+  }, [layer, anySheet]);
+  useEffect(() => (layer === 'player' ? () => PlayerCover.setSheets(false) : undefined), [layer]);
   return (
     <>
       {col && <CollectionModal />}

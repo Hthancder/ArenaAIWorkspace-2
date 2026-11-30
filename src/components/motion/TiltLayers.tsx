@@ -17,6 +17,7 @@ import { Animated, StyleSheet, View, ViewStyle } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useHolySic } from '../../context/HolySicContext';
 import { Tilt, TILT_GAIN, TILT_REACH } from '../../services/motion/tilt';
+import { useOnScreen } from '../../services/appActivity';
 
 // ---------------------------------------------------------------- gating
 
@@ -48,7 +49,10 @@ export function useTilt(active: boolean): { on: boolean; x: Animated.Value; y: A
   useEffect(() => {
     Tilt.setRate(rate);
   }, [rate]);
-  useEffect(() => (on ? Tilt.acquire() : undefined), [on]);
+  // under a full-screen editor / the video full screen the layers can't be seen: they stay drawn
+  // (no fade-in when it closes) but the sensor isn't held for them
+  const seen = useOnScreen();
+  useEffect(() => (on && seen ? Tilt.acquire() : undefined), [on, seen]);
   return { on, x: Tilt.x, y: Tilt.y };
 }
 

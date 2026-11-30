@@ -5,6 +5,7 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTabSeen } from '../../services/ui/tabSeen';
 import {
   Animated,
   AppState,
@@ -80,11 +81,12 @@ export const LockLyricsCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }
   const live = st.state === 'showing';
   // the preview: the real card while a line is being sung, otherwise sample lines going by
   const [step, setStep] = useState(0);
+  const seen = useTabSeen();
   useEffect(() => {
-    if (live) return;
+    if (live || !seen) return; // nobody is looking: the sample lines wait
     const iv = setInterval(() => setStep((n) => n + 1), DEMO_STEP_MS);
     return () => clearInterval(iv);
-  }, [live]);
+  }, [live, seen]);
   const demoLines: LyricLine[] = useMemo(
     () =>
       (vi ? SAMPLE_LINES_VI : SAMPLE_LINES_EN).map((text, i) => ({
@@ -343,7 +345,9 @@ export const TrackBannerCard: React.FC<{ fontFamily?: string }> = ({ fontFamily 
 
   // the preview drops in, stays, and comes again
   const drop = useRef(new Animated.Value(1)).current;
+  const seen = useTabSeen();
   useEffect(() => {
+    if (!seen) return;
     const run = () => {
       drop.setValue(0);
       Animated.spring(drop, {
@@ -356,7 +360,7 @@ export const TrackBannerCard: React.FC<{ fontFamily?: string }> = ({ fontFamily 
     run();
     const iv = setInterval(run, BANNER_LOOP_MS);
     return () => clearInterval(iv);
-  }, [drop, opts.title]);
+  }, [drop, opts.title, seen]);
 
   const allowed = access?.status === 'granted' || access?.status === 'provisional';
   const denied = access?.status === 'denied';

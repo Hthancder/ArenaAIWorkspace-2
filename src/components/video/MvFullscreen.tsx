@@ -32,6 +32,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHolySic } from '../../context/HolySicContext';
+import { ScreenCover } from '../../services/appActivity';
 import { usePositionSec } from '../../services/audio/playbackClock';
 import { Orientation } from '../../services/ui/orientation';
 import { useVideoState, VideoLive, VideoStore } from '../../services/video/videoStore';
@@ -311,20 +312,43 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     }, DOUBLE_TAP_MS);
   };
 
+  // ── the player under this black screen can't be seen: its decoration (ambient light, dust,
+  //    bars, the cover's tilt…) rests. Lifted while you swipe down — the player shows through. ──
+  const uncover = useRef<(() => void) | null>(null);
+  const cover = useCallback((on: boolean) => {
+    if (on && !uncover.current) uncover.current = ScreenCover.push();
+    else if (!on && uncover.current) {
+      uncover.current();
+      uncover.current = null;
+    }
+  }, []);
+  useEffect(() => {
+    cover(true);
+    return () => cover(false);
+  }, [cover]);
+
   // ── swipe down: back to the player ──
   const dragY = useRef(new Animated.Value(0)).current;
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  const coverRef = useRef(cover);
+  coverRef.current = cover;
   const pan = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponder: (_e, g) => g.dy > 12 && Math.abs(g.dy) > Math.abs(g.dx) * 1.5,
+      onPanResponderGrant: () => coverRef.current(false),
       onPanResponderMove: (_e, g) => dragY.setValue(Math.max(0, g.dy)),
       onPanResponderRelease: (_e, g) => {
         if (g.dy > 110 || (g.dy > 40 && g.vy > 0.9)) closeRef.current();
-        else Animated.spring(dragY, { toValue: 0, useNativeDriver: true, bounciness: 4 }).start();
+        else
+          Animated.spring(dragY, { toValue: 0, useNativeDriver: true, bounciness: 4 }).start(() =>
+            coverRef.current(true)
+          );
       },
       onPanResponderTerminate: () =>
-        Animated.spring(dragY, { toValue: 0, useNativeDriver: true }).start(),
+        Animated.spring(dragY, { toValue: 0, useNativeDriver: true }).start(() =>
+          coverRef.current(true)
+        ),
     })
   ).current;
 
@@ -355,6 +379,8 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const stripW = Math.min(winW - padL - padR - 24, landscape ? 760 : 520);
   // the cover while there is no picture (a little smaller in landscape: the lyrics fit under it)
   const coverSide = Math.min(winW, winH) * (landscape ? 0.5 : 0.62);
+  // upright with subtitles: the cover rises so the lyrics under it have their room
+  const coverLift = lyricsOn && !landscape ? Math.min(winH * 0.22, 180) : 0;
 
   return (
     <Animated.View
@@ -396,7 +422,14 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           pointerEvents="none"
         />
       ) : currentTrack ? (
-        <View style={styles.coverBox} pointerEvents="none">
+        <View
+          style={[
+            styles.coverBox,
+            // upright with subtitles: the cover rises so the lyrics under it have their room
+            { paddingBottom: coverLift },
+          ]}
+          pointerEvents="none"
+        >
           <ArtworkImage
             source={{ uri: currentTrack.artworkUrl }}
             fallbackSeed={currentTrack.title}
@@ -417,7 +450,10 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       {!ready && !!currentTrack && (
         <Animated.View
           pointerEvents={noteShown ? 'box-none' : 'none'}
-          style={[styles.noteBox, { top: winH / 2 + coverSide / 2 + 14, opacity: noteOp }]}
+          style={[
+            styles.noteBox,
+            { top: (winH - coverLift) / 2 + coverSide / 2 + 14, opacity: noteOp },
+          ]}
         >
           <View style={styles.waitRow}>
             {loading && <ActivityIndicator color="#fff" size="small" />}
@@ -476,6 +512,8 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
             width={stripW}
             variant="overlay"
             scale={landscape ? 0.84 : 1}
+            // upright on a tall screen: a fourth line of room (a long line never gets cut)
+            rows={!landscape && winH >= 700 ? 4 : 3}
             onPress={() => showControls(!controls)}
           />
         </View>

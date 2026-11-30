@@ -3,7 +3,8 @@
 import { SignalPathList } from '../audio/SignalPathList';
 import { useSignalPath } from '../audio/useSignalPath';
 import { PlayerPaneBus } from '../../services/ui/playerPaneBus';
-import { usePositionSec } from '../../services/audio/playbackClock';
+import { usePositionSecWhile } from '../../services/audio/playbackClock';
+import { useOnScreen } from '../../services/appActivity';
 import { formatSleepLeft, SleepClock, useSleepRemaining } from '../../services/audio/sleepClock';
 import { formatSleepLength, SleepCustomPicker } from './SleepCustomPicker';
 import { audioEngine } from '../../services/audio/audioEngine';
@@ -37,6 +38,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import {
+  cleanHides,
   MinimalItem,
   minimalHas,
   PLAYER_STYLE_META,
@@ -60,7 +62,7 @@ import { Tap } from '../ui/Tap';
 import { NativeMenu, nativeMenuAvailable, MenuItem } from '../ui/NativeMenu';
 import { useTrackMenu } from '../menu/useTrackMenu';
 import { MorphIcon, NudgeIcon } from '../ui/MorphIcon';
-import { PlayerStack } from '../../services/ui/playerStack';
+import { PlayerCover, PlayerStack } from '../../services/ui/playerStack';
 import { MusicVideoStage, VideoAmbient } from '../video/VideoSurfaces';
 import {
   useVideoHidden,
@@ -163,6 +165,8 @@ export const FullPlayerModal: React.FC = () => {
   const roomyPane = landscape ? winH < 350 : winH < 640 && pane !== 'artwork';
   // the music video, full screen (a layer over the player)
   const [mvFull, setMvFull] = useState(false);
+  // a full-screen editor or the video full screen covers the player: its parts rest
+  const onScreen = useOnScreen();
   useEffect(() => {
     if (!isPlayerOpen) setMvFull(false);
   }, [isPlayerOpen]);
@@ -214,6 +218,19 @@ export const FullPlayerModal: React.FC = () => {
     if (isPlayerOpen) dragY.setValue(0);
     PlayerStack.setOpen(isPlayerOpen);
   }, [isPlayerOpen, dragY]);
+  // presented, slid in and resting: nothing of the app behind can be seen
+  const restingOpen = playerVisible && isPlayerOpen && !dragging;
+  useEffect(() => {
+    if (!restingOpen) {
+      PlayerCover.set(false);
+      return;
+    }
+    const t = setTimeout(() => PlayerCover.set(true), 700);
+    return () => {
+      clearTimeout(t);
+      PlayerCover.set(false);
+    };
+  }, [restingOpen]);
   // only the full-size bars (Poster style, cover pane) get every frame; the ambient glow, tab bar
   // and backdrop look the same at half the rate — half the events crossing to JS
   const bigBars = isPlayerOpen && prefs.playerStyle === 'POSTER' && pane === 'artwork';
@@ -259,7 +276,10 @@ export const FullPlayerModal: React.FC = () => {
   const dismissPan = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponder: (_e, g) => g.dy > 10 && Math.abs(g.dy) > Math.abs(g.dx) * 1.4,
-      onPanResponderGrant: () => setDragging(true),
+      onPanResponderGrant: () => {
+        PlayerCover.set(false); // the app shows through as soon as the player moves
+        setDragging(true);
+      },
       onPanResponderMove: (_e, g) => dragY.setValue(Math.max(0, g.dy)),
       onPanResponderRelease: (_e, g) => {
         if (g.dy > 130 || (g.dy > 40 && g.vy > 0.9)) {
@@ -400,7 +420,18 @@ export const FullPlayerModal: React.FC = () => {
     }).start();
   }, [minimal, knob]);
   const pipState = usePipState();
-  if (!currentTrack) return null;
+  // closed (and its slide-out done): skip building the player's ~2000-line tree on every app
+  // update (play/pause, a new song, a setting) — a closed Modal shows none of it anyway
+  const [bodyOn, setBodyOn] = useState(playerVisible);
+  useEffect(() => {
+    if (playerVisible) {
+      setBodyOn(true);
+      return;
+    }
+    const t = setTimeout(() => setBodyOn(false), 700);
+    return () => clearTimeout(t);
+  }, [playerVisible]);
+  if (!currentTrack || (!playerVisible && !bodyOn)) return null;
   const vi = prefs.language === 'vi';
   /** shown in the current look: everything in the full player; the user's picks in minimal */
   const keep = (k: MinimalItem) => !minimal || minimalHas(prefs.minimalShow, k);
@@ -813,19 +844,19 @@ export const FullPlayerModal: React.FC = () => {
         text: prefs.bitPerfect ? 'Bit-perfect' : hiRes ? 'Hi-Res' : 'Lossless',
         go: () => setPane('diagnostics'),
       });
-    if (resolvedStream?.isOffline)
+    if (resolvedStream?.isOffline && !cleanHides(prefs.cleanHide, 'chipOffline'))
       statusChips.push({
         id: 'offline',
         icon: 'arrow-down-circle',
         text: vi ? 'Đã tải' : 'Offline',
       });
-    if (showVideo && video.synced)
+    if (showVideo && video.synced && !cleanHides(prefs.cleanHide, 'chipMvAudio'))
       statusChips.push({
         id: 'mvaudio',
         icon: 'videocam',
         text: vi ? 'Tiếng từ MV' : 'Video audio',
       });
-    if (outIsExternal && outName && !keep('volume'))
+    if (outIsExternal && outName && !keep('volume') && !cleanHides(prefs.cleanHide, 'chipOutput'))
       statusChips.push({
         id: 'out',
         icon: /Bluetooth|AirPlay/i.test(outName.type) ? 'bluetooth' : 'headset',
@@ -1523,6 +1554,7 @@ export const FullPlayerModal: React.FC = () => {
                         vi={vi}
                         style={styles.videoInCard}
                         onBadgePress={() => openMvOptions(currentTrack)}
+                        hideBadge={cleanHides(prefs.cleanHide, 'mvBadge')}
                         onExpand={openMvFull}
                         lyricsOn={mvLyricsOn}
                         onToggleLyrics={toggleMvLyrics}
@@ -1544,6 +1576,7 @@ export const FullPlayerModal: React.FC = () => {
                 <View style={styles.mvLyrics}>
                   <LyricsStrip
                     width={videoW}
+                    hold={mvFull || !onScreen}
                     onPress={() => setPane('lyrics')}
                     onLongPress={hideMvLyrics}
                   />
@@ -2249,7 +2282,7 @@ const SeekSection: React.FC<{
     seekTo,
     onHaptic,
   }) => {
-    const positionSec = usePositionSec();
+    const positionSec = usePositionSecWhile(useOnScreen());
     // while dragging, the timestamps preview the target and the seek happens on release
     const [seekPreview, setSeekPreview] = useState<number | null>(null);
     const progress =

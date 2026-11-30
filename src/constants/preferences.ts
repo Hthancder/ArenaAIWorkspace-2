@@ -43,6 +43,35 @@ export const minimalHas = (
   item: MinimalItem
 ): boolean => show?.[item] ?? MINIMAL_DEFAULTS[item];
 
+/** small labels / badges that can be hidden for a cleaner look (Settings › Look › Clean look) */
+export type CleanItem =
+  | 'chipMvAudio' // player status line: "Tiếng từ MV" (the sound comes from the video)
+  | 'chipOffline' // player status line: "Đã tải" (playing a downloaded copy)
+  | 'chipOutput' // player status line: the headphones / speaker name
+  | 'rowOffline' // song lists: the green ↓ on downloaded songs
+  | 'rowQuality' // song lists: the Lossless / Hi-Res pill
+  | 'mvBadge' // the "MV · 1080p" badge on the video (shown when the picture is tapped)
+  | 'lyricsFooter' // the "Lyrics powered by…" line under the lyrics
+  | 'lyricsKind'; // lyrics toolbar: "· Từng chữ / · Lời thường" after the source
+
+/** true = hidden out of the box (what rarely helps while listening); the rest stays */
+export const CLEAN_DEFAULTS: Record<CleanItem, boolean> = {
+  chipMvAudio: true,
+  chipOffline: true,
+  chipOutput: false,
+  rowOffline: false,
+  rowQuality: false,
+  mvBadge: false,
+  lyricsFooter: false,
+  lyricsKind: false,
+};
+
+/** is this label hidden (the user's choice, else the default) */
+export const cleanHides = (
+  hide: Partial<Record<CleanItem, boolean>> | undefined,
+  item: CleanItem
+): boolean => hide?.[item] ?? CLEAN_DEFAULTS[item];
+
 export type PlayerBackgroundStyle =
   'APPLE_MUSIC' | 'COVER_GRADIENT' | 'AMBIENT' | 'DARK_GRADIENT' | 'SOLID';
 
@@ -379,6 +408,8 @@ export interface HolySicPreferences {
   lyricsPinned?: string[];
   /** lyrics editor: when a run of word taps is written — the hand rests · the song stops · each line */
   lyricsTapCommit?: 'rest' | 'pause' | 'line';
+  /** Clean look: which small labels are hidden (unset = CLEAN_DEFAULTS) */
+  cleanHide?: Partial<Record<CleanItem, boolean>>;
   /** a small meter on screen: real fps · CPU · memory */
   perfHud: boolean;
   /** turn the heaviest effects down while iOS Low Power Mode is on */

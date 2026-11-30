@@ -64,7 +64,8 @@ const PipBridge: React.FC = () => {
   return null;
 };
 import { useQuickActions } from './src/services/shortcuts/useQuickActions';
-import { PlayerStack } from './src/services/ui/playerStack';
+import { PlayerStack, usePlayerHidesApp } from './src/services/ui/playerStack';
+import { TabSeenContext } from './src/services/ui/tabSeen';
 import {
   applyUiSchemeSilently,
   notifyUiScheme,
@@ -126,6 +127,9 @@ const HolySicShell: React.FC = () => {
     const t = setTimeout(() => setStacked(false), 380);
     return () => clearTimeout(t);
   }, [isPlayerOpen]);
+  // the open player hides the app completely: its tabs and dock aren't drawn (isPlayerOpen is read
+  // too, so they are back in the very render that starts the player's closing slide)
+  const hideUnder = usePlayerHidesApp() && isPlayerOpen;
   const stackProgress = useRef(
     Animated.multiply(
       PlayerStack.open,
@@ -221,7 +225,7 @@ const HolySicShell: React.FC = () => {
         {/* Settings › Motion effects › Tab scenes: the depth scene of the tab on screen only */}
         <TabDepthScene hidden={localOpen} />
         <Perf id="tabs">
-          <View style={{ flex: 1 }}>
+          <View style={[{ flex: 1 }, hideUnder && styles.unseen]}>
             {/* tabs stay alive once visited (scroll position, search text, open filters survive a
               tab switch, like a native UITabBarController); the shown one fades in */}
             {TAB_IDS.map((id) =>
@@ -244,7 +248,13 @@ const HolySicShell: React.FC = () => {
         </Perf>
 
         {/* Floating Dock: MiniPlayer + iOS Translucent Bottom Tab Bar */}
-        <View style={[styles.bottomDock, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+        <View
+          style={[
+            styles.bottomDock,
+            { paddingBottom: Math.max(insets.bottom, 10) },
+            hideUnder && styles.unseen,
+          ]}
+        >
           <Perf id="mini">
             <MiniPlayer />
           </Perf>
@@ -379,6 +389,7 @@ const styles = themedSheet(() => ({
     maxWidth: Platform.OS === 'web' ? 520 : undefined,
     position: 'relative',
   },
+  unseen: { opacity: 0 },
   bottomDock: {
     position: 'absolute',
     left: 0,
@@ -426,7 +437,7 @@ const TabPane: React.FC<{ active: boolean; children: React.ReactNode }> = ({
         },
       ]}
     >
-      {children}
+      <TabSeenContext.Provider value={active}>{children}</TabSeenContext.Provider>
     </Animated.View>
   );
 };

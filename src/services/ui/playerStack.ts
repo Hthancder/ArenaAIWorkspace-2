@@ -43,6 +43,46 @@ export const PlayerStack = {
   },
 };
 
+// ── the player fully hides the app (presented, settled, not being dragged) ──
+// The app's tabs and dock are then not drawn at all (opacity 0 skips them in the compositor:
+// blurs, lists, images under an opaque sheet cost nothing). They come back the moment a drag
+// starts or the player closes — before any of them can show.
+// Any sheet over the player (track menu, editors, Audio Lab…) lifts it too: an iOS page sheet
+// may set the player back like a card, and the app must be there behind it.
+let hides = false;
+let want = false;
+let sheets = false;
+const hideSubs = new Set<() => void>();
+const update = () => {
+  const v = want && !sheets;
+  if (v === hides) return;
+  hides = v;
+  hideSubs.forEach((f) => f());
+};
+export const PlayerCover = {
+  hides: () => hides,
+  set(v: boolean) {
+    want = v;
+    update();
+  },
+  /** a sheet is open over the player (ModalLayers' player slot reports it) */
+  setSheets(v: boolean) {
+    sheets = v;
+    update();
+  },
+  subscribe(f: () => void): () => void {
+    hideSubs.add(f);
+    return () => {
+      hideSubs.delete(f);
+    };
+  },
+};
+const getHides = () => hides;
+/** true while the open player hides the app completely */
+export function usePlayerHidesApp(): boolean {
+  return useSyncExternalStore(PlayerCover.subscribe, getHides, getHides);
+}
+
 const getOpen = () => PlayerStack.isOpen;
 /** true while the full player covers the app (re-renders on change) */
 export function usePlayerCovering(): boolean {

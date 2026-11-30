@@ -5,6 +5,7 @@ import React, { useEffect, useRef } from 'react';
 import { Animated, Easing, View } from 'react-native';
 import { useOnScreen } from '../../services/appActivity';
 import { usePlayerCovering } from '../../services/ui/playerStack';
+import { useTabSeen } from '../../services/ui/tabSeen';
 
 const BARS = [
   { lo: 0.3, hi: 1, ms: 420 },
@@ -21,7 +22,8 @@ export const NowPlayingBars: React.FC<{ playing: boolean; color: string; size?: 
   // hidden under the full player or off screen: rest (no animation nobody can see)
   const covered = usePlayerCovering();
   const appActive = useOnScreen();
-  const playing = playingIn && !covered && appActive;
+  const tabSeen = useTabSeen(); // a row in a tab that isn't shown
+  const playing = playingIn && !covered && appActive && tabSeen;
   useEffect(() => {
     if (!playing) {
       const rest = Animated.parallel(

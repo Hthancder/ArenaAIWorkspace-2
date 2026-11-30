@@ -1,6 +1,8 @@
 // Floating Glass MiniPlayer with HolySic's MiniLyricsTicker & Artwork Tonal Progress
 
-import { usePositionSec } from '../services/audio/playbackClock';
+import { usePositionSecWhile } from '../services/audio/playbackClock';
+import { useOnScreen } from '../services/appActivity';
+import { usePlayerCovering } from '../services/ui/playerStack';
 import React, { useRef, useState } from 'react';
 import { ActivityIndicator, Animated, PanResponder, Platform, Text, View } from 'react-native';
 import { ArtworkImage } from './ArtworkImage';
@@ -347,7 +349,9 @@ const MiniProgress: React.FC<{
   color: string;
   style: object;
 }> = ({ live, durationSec, color, style }) => {
-  const positionSec = usePositionSec();
+  // under the open player (or a full-screen editor) the bar can't be seen: it holds still
+  const covered = usePlayerCovering();
+  const positionSec = usePositionSecWhile(useOnScreen() && !covered);
   const progress = live
     ? 1
     : durationSec > 0

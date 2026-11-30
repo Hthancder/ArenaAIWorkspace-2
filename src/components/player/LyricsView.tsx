@@ -29,14 +29,15 @@ import { storedLyricsInfo, useStoredLyrics } from '../../services/lyrics/lyricsS
 import { openLyricsEditor, providerLabel } from './LyricsEditor';
 import { joinWords, wordSep } from '../../services/lyrics/lyricWords';
 import { PlaybackClock } from '../../services/audio/playbackClock';
-import { AppActivity } from '../../services/appActivity';
+import { AppActivity, useOnScreen } from '../../services/appActivity';
 import { luminance, spectrumColor } from '../../theme/colorMath';
 import { Tap } from '../ui/Tap';
+import { fmtOffset, LyricsOffsetPanel } from './LyricsOffsetPanel';
 import { perfCount } from '../../services/perfProbe';
 import { useActiveLyricIndex } from '../../services/lyrics/lyricClock';
 import { Tilt } from '../../services/motion/tilt';
 import { useTilt } from '../motion/TiltLayers';
-import { minimalHas } from '../../constants/preferences';
+import { cleanHides, minimalHas } from '../../constants/preferences';
 
 // a fresh key per lyrics object (re-fetched lyrics re-mount the list, so every line re-measures)
 const lyricsKeys = new WeakMap<object, string>();
@@ -103,10 +104,14 @@ export const LyricsView: React.FC = () => {
   const autoScroll = useRef({ from: 0, y: 0, until: 0 });
   const lastY = useRef(0);
   const [detached, setDetached] = useState(false);
+  const [padB, setPadB] = useState(90);
   // minimal player: the toolbar folds into one quiet button; open, it folds again after 6 s idle
   const compactTools = !!prefs.playerMinimal && !minimalHas(prefs.minimalShow, 'lyricsTools');
   const [toolsOpen, setToolsOpen] = useState(false);
   const [toolsTouch, setToolsTouch] = useState(0);
+  // the delay panel (any value: steps, typed, or tap when a line starts)
+  const [offsetOpen, setOffsetOpen] = useState(false);
+  useEffect(() => setOffsetOpen(false), [currentTrack?.id]);
   useEffect(() => {
     if (!compactTools || !toolsOpen) return;
     const t = setTimeout(() => setToolsOpen(false), 6000);
@@ -154,9 +159,22 @@ export const LyricsView: React.FC = () => {
     autoScroll.current = { from: lastY.current, y: to, until: Date.now() + 900 };
     scrollRef.current.scrollTo({ y: to, animated });
   };
+  // under the video full screen or an editor nobody sees the list: the sung line still lights
+  // up only when seen, and the follow catches up in one jump the moment it is uncovered
+  const seen = useOnScreen();
+  const seenRef = useRef(seen);
+  seenRef.current = seen;
+  useEffect(() => {
+    if (seen && pendingFollow.current && Date.now() >= handUntil.current) follow(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seen]);
   useEffect(() => {
     if (!timed && !pendingFollow.current) return;
     if (Date.now() < handUntil.current) return;
+    if (!seenRef.current) {
+      pendingFollow.current = true;
+      return;
+    }
     if (detached) setDetached(false);
     follow(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -324,15 +342,17 @@ export const LyricsView: React.FC = () => {
           />
           <Text numberOfLines={1} style={[styles.providerText, { color: palette.accent }]}>
             {providerLabel(lyrics, vi)}
-            {lyrics.wordSynced
-              ? vi
-                ? ' · Từng chữ'
-                : ' · Word'
-              : lyrics.synced
-                ? ''
-                : vi
-                  ? ' · Lời thường'
-                  : ' · Plain'}
+            {cleanHides(prefs.cleanHide, 'lyricsKind')
+              ? ''
+              : lyrics.wordSynced
+                ? vi
+                  ? ' · Từng chữ'
+                  : ' · Word'
+                : lyrics.synced
+                  ? ''
+                  : vi
+                    ? ' · Lời thường'
+                    : ' · Plain'}
           </Text>
           <Ionicons name="chevron-down" size={11} color={palette.accent} style={{ opacity: 0.8 }} />
         </Tap>
@@ -372,9 +392,14 @@ export const LyricsView: React.FC = () => {
               <Ionicons name="remove" size={14} color="#FFF" />
             </Tap>
             <Tap
-              onPress={() => nudgeLyricsOffset('reset')}
+              onPress={() => {
+                haptic('selection');
+                setOffsetOpen((v) => !v);
+              }}
               onLongPress={() => nudgeLyricsOffset('reset')}
               style={styles.offsetLabelWrap}
+              accessibilityLabel={vi ? 'Chỉnh lệch lời' : 'Adjust the lyrics delay'}
+              accessibilityHint={vi ? 'Giữ để về 0' : 'Hold to reset'}
             >
               <Text
                 style={[styles.offsetLabel, lyricsOffsetSec !== 0 && { color: palette.accent }]}
@@ -383,7 +408,9 @@ export const LyricsView: React.FC = () => {
                   ? vi
                     ? 'Lệch 0s'
                     : 'Sync 0s'
-                  : `${lyricsOffsetSec > 0 ? '+' : ''}${lyricsOffsetSec.toFixed(1)}s`}
+                  : Math.abs(lyricsOffsetSec) >= 60
+                    ? fmtOffset(lyricsOffsetSec).replace(/\.\d+$/, '')
+                    : `${lyricsOffsetSec > 0 ? '+' : ''}${lyricsOffsetSec.toFixed(Math.round(Math.abs(lyricsOffsetSec) * 1000) % 100 ? 2 : 1)}s`}
               </Text>
             </Tap>
             <Tap
@@ -445,10 +472,13 @@ export const LyricsView: React.FC = () => {
         key={listKey}
         ref={scrollRef}
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.scrollContent}
+        // room below the last line: a long last line can still rise to the reading spot
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: padB }]}
         onLayout={(e) => {
           const first = viewH.current <= 0;
           viewH.current = e.nativeEvent.layout.height;
+          const want = Math.max(90, Math.round(viewH.current * 0.5));
+          if (Math.abs(want - padB) > 8) setPadB(want);
           if (first || pendingFollow.current) follow(false);
         }}
         onScrollBeginDrag={() => {
@@ -528,7 +558,7 @@ export const LyricsView: React.FC = () => {
               effect={effect}
               accent={palette.accent}
               offset={lyricsOffsetSec}
-              playing={isActive ? isPlaying : false}
+              playing={isActive ? isPlaying && seen : false}
               baseAlign={baseAlign}
               fontFamily={fontFamily}
               font={size.font}
@@ -540,17 +570,20 @@ export const LyricsView: React.FC = () => {
           );
         })}
 
-        <Text style={styles.footerText}>
-          {lyrics.provider === 'Local'
-            ? 'Lyrics from the song file (.lrc / embedded tags) · HolySic'
-            : lyrics.provider === 'User'
-              ? vi
-                ? 'Lời do bạn nhập · lưu trên máy này'
-                : 'Your own lyrics · saved on this device'
-              : `Lyrics powered by ${lyrics.provider} · HolySic Open Lyrics`}
-        </Text>
+        {!cleanHides(prefs.cleanHide, 'lyricsFooter') && (
+          <Text style={styles.footerText}>
+            {lyrics.provider === 'Local'
+              ? 'Lyrics from the song file (.lrc / embedded tags) · HolySic'
+              : lyrics.provider === 'User'
+                ? vi
+                  ? 'Lời do bạn nhập · lưu trên máy này'
+                  : 'Your own lyrics · saved on this device'
+                : `Lyrics powered by ${lyrics.provider} · HolySic Open Lyrics`}
+          </Text>
+        )}
       </ScrollView>
-      {detached && lyrics.synced && activeLyricIndex >= 0 && (
+      {offsetOpen && lyrics.synced && <LyricsOffsetPanel onClose={() => setOffsetOpen(false)} />}
+      {detached && !offsetOpen && lyrics.synced && activeLyricIndex >= 0 && (
         <Tap
           onPress={backToSinger}
           style={[styles.backPill, { borderColor: palette.accent + '66' }]}
@@ -569,12 +602,90 @@ export const LyricsView: React.FC = () => {
 
 // ---------------------------------------------------------------- strip
 
-function stripMetrics(lyricsSize: LyricsSize | undefined, variant: 'card' | 'overlay', scale = 1) {
+function stripMetrics(
+  lyricsSize: LyricsSize | undefined,
+  variant: 'card' | 'overlay',
+  scale = 1,
+  rows = 3
+) {
   const size = SIZES[lyricsSize || 'M'] ?? SIZES.M;
   const font = Math.round(size.font * (variant === 'overlay' ? 0.95 : 0.72) * scale);
   const lineH = Math.round(font * 1.36);
   // room for a wrapped current line + the next one
-  return { font, lineH, height: lineH * 3 + 14 };
+  return { font, lineH, height: lineH * rows + 14 };
+}
+
+// ── fitting a long line: it shrinks a little, then takes the next line's room — never cut ──
+
+/** how wide a character draws, in ems (a bold sans; a slightly generous guess) */
+function charEm(ch: string): number {
+  const c = ch.charCodeAt(0);
+  if (
+    (c >= 0x2e80 && c <= 0x9fff) ||
+    (c >= 0xac00 && c <= 0xd7af) ||
+    (c >= 0x3040 && c <= 0x30ff) ||
+    (c >= 0xff00 && c <= 0xffef)
+  )
+    return 1.02;
+  if (c >= 0x1f300) return 1.15; // emoji
+  if (/[MWmw@%]/.test(ch)) return 0.88;
+  if (/[A-Z0-9]/.test(ch)) return 0.68;
+  if (/[iljtfIrỉịíìĩ.,:;'!|()\-]/.test(ch)) return 0.34;
+  return 0.6;
+}
+
+/** how many lines `text` wraps to at `font` px in `avail` px (greedy by word, as text engines do) */
+export function wrapLineCount(text: string, avail: number, font: number): number {
+  if (avail <= 0) return 1;
+  const space = 0.28 * font;
+  let lines = 1;
+  let x = 0;
+  for (const word of text.trim().split(/\s+/)) {
+    if (!word) continue;
+    let w = 0;
+    for (const ch of word) w += charEm(ch) * font;
+    if (x === 0) x = w;
+    else if (x + space + w <= avail) x += space + w;
+    else {
+      lines++;
+      x = w;
+    }
+    // a word longer than a whole line breaks inside it
+    while (x > avail) {
+      lines++;
+      x -= avail;
+    }
+  }
+  return lines;
+}
+
+const FIT_STEPS = [1, 0.92, 0.85, 0.78, 0.72];
+/**
+ * The size a sung line gets so all of it shows: full size while it fits in `maxLines`, then a
+ * little smaller (to 72 %), then it may take `extra` more lines (the next-line preview steps
+ * aside), and only a truly huge line goes smaller still. `k` scales the font; `lines` is how
+ * many lines it will take.
+ */
+export function fitLyricLine(
+  text: string,
+  avail: number,
+  font: number,
+  maxLines: number,
+  extra = 1
+): { k: number; lines: number; roomy: boolean } {
+  // (+8 %: the bold weight and the effects' gentle zoom on the sung line)
+  const at = (k: number) => wrapLineCount(text, avail, font * k * 1.08);
+  for (const k of FIT_STEPS) {
+    const n = at(k);
+    if (n <= maxLines) return { k, lines: n, roomy: false };
+  }
+  const most = maxLines + extra;
+  for (const k of FIT_STEPS) {
+    const n = at(k);
+    if (n <= most) return { k, lines: n, roomy: true };
+  }
+  const n = at(0.72);
+  return { k: Math.max(0.5, (0.72 * most) / n), lines: most, roomy: true };
 }
 
 /** the strip's fixed height (the player sizes the video above it with this) */
@@ -598,7 +709,11 @@ export const LyricsStrip: React.FC<{
   onLongPress?: () => void;
   /** text size factor (the landscape full screen is short: smaller subtitles) */
   scale?: number;
-}> = ({ width, variant = 'card', onPress, onLongPress, scale = 1 }) => {
+  /** how many lines of room (3: a wrapped line + the next; the tall full screen gives more) */
+  rows?: number;
+  /** hidden for now (under the video full screen / an editor): the words hold still */
+  hold?: boolean;
+}> = ({ width, variant = 'card', onPress, onLongPress, scale = 1, rows = 3, hold = false }) => {
   perfCount('render:LyricsStrip');
   const {
     lyrics,
@@ -614,7 +729,7 @@ export const LyricsStrip: React.FC<{
   const effect = effectOf(prefs.lyricsEffect);
   const fontFamily = resolveFontFamily(prefs.fontStyle);
   const overlay = variant === 'overlay';
-  const { font, lineH, height } = stripMetrics(prefs.lyricsSize, variant, scale);
+  const { font, lineH, height } = stripMetrics(prefs.lyricsSize, variant, scale, rows);
 
   const lines = lyrics?.lines ?? [];
   const timed = !!lyrics?.synced && lines.length > 0;
@@ -664,6 +779,18 @@ export const LyricsStrip: React.FC<{
             : 'No lyrics for this song yet';
   }
   const nextLook = lineLook(effect, palette.accent, false, false, 1);
+  // a long sung line shrinks a little, then takes the next line's room — never cut off
+  const avail = width - (overlay ? 32 : 12);
+  const curText = cur?.text ?? '';
+  const fit = useMemo(
+    () => fitLyricLine(curText, avail, font, Math.max(1, rows - 1), 1),
+    [curText, avail, font, rows]
+  );
+  const curStyle: TextStyle =
+    fit.k === 1
+      ? base
+      : { ...base, fontSize: Math.round(font * fit.k), lineHeight: Math.round(lineH * fit.k) };
+  const curLineH = Math.round(lineH * fit.k);
 
   return (
     <Tap
@@ -703,17 +830,20 @@ export const LyricsStrip: React.FC<{
         >
           {cur &&
             (cur.text.trim() ? (
-              <View key={cur.id} style={{ maxHeight: lineH * 2, overflow: 'hidden' }}>
+              <View
+                key={cur.id}
+                style={{ maxHeight: curLineH * fit.lines + 6, overflow: 'hidden' }}
+              >
                 <ActiveLine
                   line={cur}
                   endSec={cur.endSec ?? lines[idx + 1]?.startSec}
                   effect={effect}
                   accent={palette.accent}
                   offset={lyricsOffsetSec}
-                  playing={isPlaying}
-                  textStyle={base}
+                  playing={isPlaying && !hold}
+                  textStyle={curStyle}
                   align="center"
-                  gap={font * 0.27}
+                  gap={font * fit.k * 0.27}
                 />
               </View>
             ) : (
@@ -722,7 +852,7 @@ export const LyricsStrip: React.FC<{
                 ♪
               </Text>
             ))}
-          {next && (
+          {next && !fit.roomy && (
             <LineScale
               origin="center"
               key={next.id}

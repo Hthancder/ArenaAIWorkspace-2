@@ -7,6 +7,7 @@ import { NowPlayingBars } from './ui/NowPlayingBars';
 import { ArtworkImage } from './ArtworkImage';
 import { HOLYSIC_COLORS, resolveFontFamily, SWIPE_COLORS } from '../constants/theme';
 import { useHolySic } from '../context/HolySicContext';
+import { cleanHides } from '../constants/preferences';
 import { Track } from '../types/music';
 import { formatTimeSec } from './HolySicIcons';
 import { T as UI, themedSheet } from '../theme/ui';
@@ -108,6 +109,10 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       playing={active && isPlaying}
       liked={isLiked(track.id)}
       isOffline={isOffline}
+      marks={
+        (cleanHides(prefs.cleanHide, 'rowOffline') ? 0 : 1) |
+        (cleanHides(prefs.cleanHide, 'rowQuality') ? 0 : 2)
+      }
       isDownloading={Boolean(downloadingIds[track.id])}
       tagColors={tagColors}
       unavailable={unavailable}
@@ -134,6 +139,8 @@ interface BodyProps {
   playing: boolean;
   liked: boolean;
   isOffline: boolean;
+  /** Settings › Clean look: 1 = the ↓ on downloaded songs, 2 = the quality pill */
+  marks: number;
   isDownloading: boolean;
   /** this song's tag colours ("#a,#b"), shown as small dots after the title */
   tagColors: string;
@@ -157,6 +164,7 @@ const TrackRowBody = React.memo(function TrackRowBody({
   playing,
   liked,
   isOffline,
+  marks,
   isDownloading,
   tagColors,
   unavailable,
@@ -260,14 +268,14 @@ const TrackRowBody = React.memo(function TrackRowBody({
         </View>
 
         <View style={styles.subRow}>
-          {isOffline && (
+          {isOffline && marks & 1 ? (
             <Ionicons
               name="arrow-down-circle"
               size={13}
               color={HOLYSIC_COLORS.flacEmerald}
               style={{ marginRight: 4 }}
             />
-          )}
+          ) : null}
           {isDownloading && (
             <Ionicons
               name="cloud-download-outline"
@@ -276,7 +284,7 @@ const TrackRowBody = React.memo(function TrackRowBody({
               style={{ marginRight: 4 }}
             />
           )}
-          {track.qualityBadge && !compact && (
+          {track.qualityBadge && !compact && marks & 2 ? (
             <View
               style={[
                 styles.qualityPill,
@@ -290,7 +298,7 @@ const TrackRowBody = React.memo(function TrackRowBody({
                 {badgeLabel}
               </Text>
             </View>
-          )}
+          ) : null}
           <Text numberOfLines={1} style={[styles.subtitle, { fontFamily }]}>
             {track.artist}
             {track.album ? ` · ${track.album}` : ''}

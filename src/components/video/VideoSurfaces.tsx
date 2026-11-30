@@ -55,6 +55,8 @@ export const MusicVideoStage: React.FC<{
   trackId?: string;
   /** dimmed behind the "no video" notice, so the card still belongs to the song */
   artworkUrl?: string;
+  /** Settings › Clean look: no "MV · 1080p" badge (the options stay on a hold of the MV button) */
+  hideBadge?: boolean;
 }> = ({
   width,
   accent,
@@ -66,6 +68,7 @@ export const MusicVideoStage: React.FC<{
   onToggleLyrics,
   trackId,
   artworkUrl,
+  hideBadge = false,
 }) => {
   const st = useVideoState();
   const mine = !trackId || st.trackId === trackId;
@@ -234,44 +237,46 @@ export const MusicVideoStage: React.FC<{
               if (e.nativeEvent.actionName === 'expand') onExpand?.();
             }}
           />
-          <Animated.View
-            pointerEvents={chrome ? 'box-none' : 'none'}
-            style={[styles.badgeWrap, { opacity: chromeOp }]}
-          >
-            <Tap
-              feedback="opacity"
-              hitSlop={10}
-              disabled={!onBadgePress || !chrome}
-              onPress={() => {
-                showChrome(false);
-                onBadgePress?.();
-              }}
-              style={[
-                styles.badge,
-                { borderColor: st.synced ? accent + '66' : 'rgba(255,255,255,0.18)' },
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel={
-                (vi ? 'Tuỳ chọn MV: ' : 'Video options: ') +
-                [
-                  st.height ? `${st.height}p` : 'MV',
-                  st.local ? (vi ? 'bản đã lưu' : 'saved copy') : '',
-                  st.synced ? (vi ? 'tiếng từ video' : 'audio from the video') : '',
-                ]
-                  .filter(Boolean)
-                  .join(', ')
-              }
+          {!hideBadge && (
+            <Animated.View
+              pointerEvents={chrome ? 'box-none' : 'none'}
+              style={[styles.badgeWrap, { opacity: chromeOp }]}
             >
-              {st.synced && <View style={[styles.dot, { backgroundColor: accent }]} />}
-              {st.local && <Ionicons name="arrow-down-circle" size={12} color="#fff" />}
-              <Text style={styles.badgeText}>
-                {st.height ? `MV · ${st.height >= 1080 ? '1080p' : `${st.height}p`}` : 'MV'}
-              </Text>
-              {onBadgePress && (
-                <Ionicons name="chevron-down" size={11} color="rgba(255,255,255,0.85)" />
-              )}
-            </Tap>
-          </Animated.View>
+              <Tap
+                feedback="opacity"
+                hitSlop={10}
+                disabled={!onBadgePress || !chrome}
+                onPress={() => {
+                  showChrome(false);
+                  onBadgePress?.();
+                }}
+                style={[
+                  styles.badge,
+                  { borderColor: st.synced ? accent + '66' : 'rgba(255,255,255,0.18)' },
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  (vi ? 'Tuỳ chọn MV: ' : 'Video options: ') +
+                  [
+                    st.height ? `${st.height}p` : 'MV',
+                    st.local ? (vi ? 'bản đã lưu' : 'saved copy') : '',
+                    st.synced ? (vi ? 'tiếng từ video' : 'audio from the video') : '',
+                  ]
+                    .filter(Boolean)
+                    .join(', ')
+                }
+              >
+                {st.synced && <View style={[styles.dot, { backgroundColor: accent }]} />}
+                {st.local && <Ionicons name="arrow-down-circle" size={12} color="#fff" />}
+                <Text style={styles.badgeText}>
+                  {st.height ? `MV · ${st.height >= 1080 ? '1080p' : `${st.height}p`}` : 'MV'}
+                </Text>
+                {onBadgePress && (
+                  <Ionicons name="chevron-down" size={11} color="rgba(255,255,255,0.85)" />
+                )}
+              </Tap>
+            </Animated.View>
+          )}
           {(onExpand || onToggleLyrics) && (
             <View pointerEvents="box-none" style={styles.cornerRow}>
               {onToggleLyrics && (

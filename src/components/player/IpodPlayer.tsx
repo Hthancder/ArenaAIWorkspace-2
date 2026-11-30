@@ -7,7 +7,8 @@ import { Tap } from '../ui/Tap';
 import { ArtworkImage } from '../ArtworkImage';
 import { IpodTheme } from '../../constants/preferences';
 import { useHolySic } from '../../context/HolySicContext';
-import { usePositionSec } from '../../services/audio/playbackClock';
+import { usePositionSecWhile } from '../../services/audio/playbackClock';
+import { useOnScreen } from '../../services/appActivity';
 import { useHoldSeek } from '../../hooks/useHoldSeek';
 import { formatTimeSec } from '../HolySicIcons';
 
@@ -73,7 +74,7 @@ export const IpodClassicView: React.FC = () => {
     haptic,
     seekBy,
   } = useHolySic();
-  const positionSec = usePositionSec();
+  const positionSec = usePositionSecWhile(useOnScreen());
   const ff = useHoldSeek(seekBy, 1);
   const rw = useHoldSeek(seekBy, -1);
 

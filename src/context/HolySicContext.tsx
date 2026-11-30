@@ -343,6 +343,8 @@ interface HolySicContextValue extends HolySicExtras {
   /** Lyrics delay for the current song, seconds */
   lyricsOffsetSec: number;
   nudgeLyricsOffset: (deltaMs: number | 'reset') => void;
+  /** set this song's lyrics delay to exactly `ms` (any size, ±1 hour at most) */
+  setLyricsOffset: (ms: number) => void;
 
   // Sleep Timer
   /** a minutes countdown is running (the seconds left: useSleepRemaining()) */
@@ -3208,15 +3210,19 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [showToast, updatePrefs]
   );
 
-  // Per-song lyrics delay (Spotube) — kept for the 300 most recent songs
-  const nudgeLyricsOffset = useCallback(
-    (delta: number | 'reset') => {
+  // Per-song lyrics delay (Spotube) — kept for the 300 most recent songs. No small cap: an intro
+  // the lyrics don't know about, or lyrics of another cut of the song, can be a minute off.
+  const writeLyricsOffset = useCallback(
+    (fn: (cur: number) => number) => {
       const tr = currentTrackRef.current;
       if (!tr) return;
-      triggerHaptic('selection');
       const map = { ...(prefsRef.current.lyricsOffsets || {}) };
       const cur = map[tr.id] ?? 0;
-      const next = delta === 'reset' ? 0 : Math.max(-10000, Math.min(10000, cur + delta));
+      const raw = fn(cur);
+      const next = Number.isFinite(raw)
+        ? Math.round(Math.max(-3_600_000, Math.min(3_600_000, raw)))
+        : cur;
+      if (next === cur) return;
       delete map[tr.id];
       if (next !== 0) map[tr.id] = next;
       const keys = Object.keys(map);
@@ -3224,6 +3230,17 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       updatePrefs({ lyricsOffsets: map });
     },
     [updatePrefs]
+  );
+  const nudgeLyricsOffset = useCallback(
+    (delta: number | 'reset') => {
+      triggerHaptic('selection');
+      writeLyricsOffset((cur) => (delta === 'reset' ? 0 : cur + delta));
+    },
+    [writeLyricsOffset]
+  );
+  const setLyricsOffset = useCallback(
+    (ms: number) => writeLyricsOffset(() => ms),
+    [writeLyricsOffset]
   );
 
   const shareTrack = useCallback(
@@ -3422,6 +3439,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       reloadLyrics,
       lyricsOffsetSec,
       nudgeLyricsOffset,
+      setLyricsOffset,
       sleepActive,
       sleepEndOfTrack,
       setSleepTimer,
@@ -3509,6 +3527,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       reloadLyrics,
       lyricsOffsetSec,
       nudgeLyricsOffset,
+      setLyricsOffset,
       sleepActive,
       sleepEndOfTrack,
       setSleepTimer,

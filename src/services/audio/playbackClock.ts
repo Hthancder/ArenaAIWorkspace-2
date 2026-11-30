@@ -4,7 +4,7 @@
 // row and every hidden tab re-rendered 4×/s — the main reason the app felt laggy. Now only the
 // few components that actually show the time subscribe to it.
 
-import { useSyncExternalStore } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 import { perfCount } from '../perfProbe';
 import { AppActivity } from '../appActivity';
 
@@ -65,6 +65,24 @@ function subscribeVisible(f: () => void): () => void {
 /** Current position in seconds, for display (re-renders ~4×/s while the app is on screen). */
 export function usePositionSec(): number {
   return useSyncExternalStore(subscribeVisible, PlaybackClock.get, PlaybackClock.get);
+}
+
+/**
+ * The position for something that is only sometimes seen: while `seen` is false it holds still
+ * (no re-render 4×/s under the open player or a full-screen editor), and catches up at once
+ * when it is seen again.
+ */
+export function usePositionSecWhile(seen: boolean): number {
+  const last = useRef(pos);
+  const sub = useCallback(
+    (f: () => void) => (seen ? subscribeVisible(f) : () => undefined),
+    [seen]
+  );
+  const get = useCallback(() => {
+    if (seen) last.current = pos;
+    return last.current;
+  }, [seen]);
+  return useSyncExternalStore(sub, get, get);
 }
 
 /** Position rounded down to `step` seconds: re-renders only when that changes. */
