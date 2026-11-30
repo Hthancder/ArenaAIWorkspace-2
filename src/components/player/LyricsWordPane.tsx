@@ -64,8 +64,12 @@ export interface WordPaneProps {
   nowLyr: (tap?: boolean) => number;
   /** jump to a lyrics time */
   seekLyr: (t: number, play?: boolean) => void;
+  /** hear a piece and stop by itself */
+  playRange: (from: number, to: number) => void;
   isPlaying: boolean;
   offset: number;
+  /** the live preview card (null = hidden) */
+  preview: React.ReactNode;
 }
 
 export const LyricsWordPane: React.FC<WordPaneProps> = ({
@@ -77,8 +81,10 @@ export const LyricsWordPane: React.FC<WordPaneProps> = ({
   durationSec,
   nowLyr,
   seekLyr,
+  playRange,
   isPlaying,
   offset,
+  preview,
 }) => {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
@@ -103,6 +109,8 @@ export const LyricsWordPane: React.FC<WordPaneProps> = ({
   const [tapAt, setTapAt] = useState(0);
   const [estimated, setEstimated] = useState<Set<number>>(() => new Set());
   const [loop, setLoop] = useState(false);
+  // nudging a word carries the words after it along
+  const [ripple, setRipple] = useState(false);
   const [editing, setEditing] = useState<{ i: number; value: string } | null>(null);
   const [splitting, setSplitting] = useState<{ i: number; value: string } | null>(null);
   const lineKey = row ? row.line : -1;
@@ -222,8 +230,30 @@ export const LyricsWordPane: React.FC<WordPaneProps> = ({
     if (sel === null || !w) return;
     const st = w.start ?? lineStart ?? 0;
     const lo = sel > 0 ? (words[sel - 1].start ?? -Infinity) + 0.02 : 0;
-    const hi = sel < n - 1 ? (words[sel + 1].start ?? Infinity) - 0.02 : Infinity;
+    const hi = ripple
+      ? Infinity
+      : sel < n - 1
+        ? (words[sel + 1].start ?? Infinity) - 0.02
+        : Infinity;
     const t = r2(Math.max(lo, Math.min(hi, st + d)));
+    if (ripple) {
+      // this word and every one after it move together
+      const dd = t - st;
+      const ws = words.map((x, k) =>
+        k < sel
+          ? x
+          : {
+              ...x,
+              start: x.start === null ? null : r2(x.start + dd),
+              end: x.end === null ? null : r2(x.end + dd),
+            }
+      );
+      haptic('selection');
+      if (sel === 0 && lineStart !== null && Math.abs(lineStart - st) < 0.02)
+        commit(ws, setLrcTime(textRef.current, row.line, t));
+      else commit(ws);
+      return;
+    }
     haptic('selection');
     setEstimated((e) => {
       const x = new Set(e);
@@ -240,6 +270,20 @@ export const LyricsWordPane: React.FC<WordPaneProps> = ({
     if (t === null) return;
     haptic('selection');
     seekLyr(Math.max(0, t - 0.6), true);
+  };
+  /** just this word (a breath around it), then stop */
+  const hearWord = (i: number) => {
+    const st = words[i]?.start;
+    if (st == null) return;
+    haptic('selection');
+    playRange(st - 0.3, ends[i] + 0.2);
+  };
+  /** just this line, then stop */
+  const hearLine = () => {
+    const from = lineStart ?? words[0]?.start;
+    if (from == null) return;
+    haptic('selection');
+    playRange(from - 0.6, Math.max(lineEnd, ends[n - 1] ?? lineEnd) + 0.3);
   };
 
   // ── the line ──
@@ -301,9 +345,11 @@ export const LyricsWordPane: React.FC<WordPaneProps> = ({
         </Tap>
         <Tap
           feedback="opacity"
-          onPress={() => hear(lineStart ?? words[0]?.start ?? null)}
+          onPress={hearLine}
+          onLongPress={() => hear(lineStart ?? words[0]?.start ?? null)}
           style={{ flex: 1, alignItems: 'center' }}
           accessibilityLabel={vi ? 'Nghe dòng này' : 'Hear this line'}
+          accessibilityHint={vi ? 'Giữ để phát tiếp không dừng' : 'Hold to keep playing'}
         >
           <Text style={s.navTitle}>
             {vi ? `Dòng ${at + 1}/${rows.length}` : `Line ${at + 1}/${rows.length}`}
@@ -345,6 +391,7 @@ export const LyricsWordPane: React.FC<WordPaneProps> = ({
         contentContainerStyle={s.toolRow}
         keyboardShouldPersistTaps="handled"
       >
+        <Chip icon="play" label={vi ? 'Nghe dòng' : 'Hear line'} onPress={hearLine} />
         <Chip icon="refresh" label={vi ? 'Chạm lại dòng' : 'Tap again'} onPress={again} />
         <Chip
           icon="repeat"
@@ -418,6 +465,9 @@ export const LyricsWordPane: React.FC<WordPaneProps> = ({
           setSel((v) => (v === i ? null : i));
         }}
         onSeek={(t) => seekLyr(Math.max(0, t), false)}
+        onHearWord={hearWord}
+        preview={preview}
+        nextLineAt={rows.slice(at + 1).find((r) => r.time !== null)?.time ?? null}
         onDrag={(i, edge, t) => {
           haptic('selection');
           setEstimated((e) => {
@@ -425,7 +475,17 @@ export const LyricsWordPane: React.FC<WordPaneProps> = ({
             x.delete(i);
             return x;
           });
-          if (edge === 'start') {
+          if (edge === 'move') {
+            // the whole word slides (its end, when written, goes with it)
+            const old = words[i].start ?? t;
+            const dd = t - old;
+            const ws = words.map((x, k) =>
+              k === i ? { ...x, start: t, end: x.end === null ? null : r2(x.end + dd) } : x
+            );
+            if (i === 0 && lineStart !== null && Math.abs(old - lineStart) < 0.02)
+              commit(ws, setLrcTime(textRef.current, row.line, t));
+            else commit(ws);
+          } else if (edge === 'start') {
             if (
               i === 0 &&
               lineStart !== null &&
@@ -514,7 +574,7 @@ export const LyricsWordPane: React.FC<WordPaneProps> = ({
                 ))}
                 <Tap
                   feedback="opacity"
-                  onPress={() => hear(w.start)}
+                  onPress={() => hearWord(sel)}
                   style={s.timeChip}
                   accessibilityLabel={vi ? 'Nghe từ chữ này' : 'Hear from this word'}
                 >
@@ -537,7 +597,20 @@ export const LyricsWordPane: React.FC<WordPaneProps> = ({
                 contentContainerStyle={s.toolRow}
                 keyboardShouldPersistTaps="handled"
               >
-                <Chip icon="play" label={vi ? 'Nghe' : 'Hear'} onPress={() => hear(w.start)} />
+                <Chip
+                  icon="play"
+                  label={vi ? 'Nghe chữ' : 'Hear word'}
+                  onPress={() => hearWord(sel)}
+                />
+                <Chip
+                  icon="git-commit-outline"
+                  label={vi ? 'Kéo theo chữ sau' : 'Carry words after'}
+                  on={ripple}
+                  onPress={() => {
+                    haptic('selection');
+                    setRipple((v) => !v);
+                  }}
+                />
                 <Chip
                   icon="locate"
                   label={vi ? 'Bắt đầu = bây giờ' : 'Start = now'}
@@ -735,6 +808,11 @@ export const LyricsWordPane: React.FC<WordPaneProps> = ({
 
 // ───────────────────────────── the live part ─────────────────────────────
 
+type Edge = 'start' | 'end' | 'move';
+const ZOOMS = [1, 2, 4] as const;
+// remembered while the app runs
+let lastZoom = 1;
+
 const WordStage: React.FC<{
   words: LrcWordEdit[];
   ends: number[];
@@ -747,7 +825,11 @@ const WordStage: React.FC<{
   isPlaying: boolean;
   onSelect: (i: number) => void;
   onSeek: (t: number) => void;
-  onDrag: (i: number, edge: 'start' | 'end', t: number) => void;
+  onDrag: (i: number, edge: Edge, t: number) => void;
+  onHearWord: (i: number) => void;
+  preview: React.ReactNode;
+  /** when the next line starts (null = none / not timed) */
+  nextLineAt: number | null;
 }> = ({
   words,
   ends,
@@ -761,55 +843,109 @@ const WordStage: React.FC<{
   onSelect,
   onSeek,
   onDrag,
+  onHearWord,
+  preview,
+  nextLineAt,
 }) => {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
-  const { palette, prefs } = useHolySic();
+  const { palette, prefs, haptic } = useHolySic();
   const vi = prefs.language === 'vi';
   const now = useLyricNow(offset, isPlaying);
+  const hasPreview = !!preview;
 
   // what the strip shows: a little before the line to a little after its last word
   const firstT = words.find((w) => w.start !== null)?.start ?? lineStart;
-  const s0 = (lineStart ?? firstT ?? 0) - 0.35;
-  const s1 = Math.max(lineEnd, ends[ends.length - 1] ?? lineEnd, s0 + 1.5) + 0.35;
-  const span = s1 - s0;
+  const s0 = Math.min(lineStart ?? Infinity, firstT ?? Infinity, Infinity) - 0.35;
+  const base = Number.isFinite(s0) ? s0 : -0.35;
+  const s1 = Math.max(lineEnd, ends[ends.length - 1] ?? lineEnd, base + 1.5) + 0.35;
+  const span = s1 - base;
   const timed = firstT != null;
+  // no word timing yet: where the lyrics screen would guess each word (faint, dashed)
+  const anyWord = words.some((x) => x.start !== null);
+  const ghosts = useMemo(
+    () =>
+      !anyWord && lineStart !== null
+        ? distributeWords(words, lineStart, lineEnd, 'length').map((g, i, a) => ({
+            text: g.text,
+            start: g.start as number,
+            end:
+              i < a.length - 1 ? (a[i + 1].start as number) : (g.end ?? (g.start as number) + 0.4),
+          }))
+        : [],
+    [anyWord, words, lineStart, lineEnd]
+  );
 
-  // ── drag a word's edge ──
+  // ── zoom: the strip can be 2× / 4× wider than the screen, scrolling with the music ──
+  const [zoom, setZoomRaw] = useState(lastZoom);
+  const setZoom = (z: number) => {
+    lastZoom = z;
+    setZoomRaw(z);
+  };
   const [w, setW] = useState(0);
-  const [drag, setDrag] = useState<{ i: number; edge: 'start' | 'end'; t: number } | null>(null);
-  const live = useRef({ words, ends, span, w, onDrag });
-  live.current = { words, ends, span, w, onDrag };
-  const dragRef = useRef<{ i: number; edge: 'start' | 'end'; t0: number; t: number } | null>(null);
+  const W = Math.max(1, w * zoom);
+  const px = (t: number) => ((t - base) / span) * W;
+  const hScroll = useRef<ScrollView>(null);
+  const scrollX = useRef(0);
+  // the selected word stays in view
+  useEffect(() => {
+    if (zoom === 1 || sel === null || !w) return;
+    const st = words[sel]?.start;
+    if (st == null) return;
+    hScroll.current?.scrollTo({ x: Math.max(0, px(st) - w * 0.4), animated: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sel, zoom, w]);
+  // …and so does the playhead while the music plays (nothing selected)
+  const nowPx = px(now);
+  useEffect(() => {
+    if (zoom === 1 || sel !== null || !isPlaying || !w) return;
+    if (nowPx < scrollX.current + w * 0.12 || nowPx > scrollX.current + w * 0.8)
+      hScroll.current?.scrollTo({ x: Math.max(0, nowPx - w * 0.3), animated: false });
+  }, [nowPx, zoom, sel, isPlaying, w]);
+
+  // ── drag: a word's edges, or the whole word ──
+  const [drag, setDrag] = useState<{ i: number; edge: Edge; t: number } | null>(null);
+  const live = useRef({ words, ends, span, W, onDrag, onHearWord });
+  live.current = { words, ends, span, W, onDrag, onHearWord };
+  const dragRef = useRef<{ i: number; edge: Edge; t0: number; t: number; moved: boolean } | null>(
+    null
+  );
   const responders = useRef<Record<string, PanResponderInstance>>({});
-  const handle = (i: number, edge: 'start' | 'end') => {
+  const handle = (i: number, edge: Edge) => {
     const key = `${i}:${edge}`;
     if (!responders.current[key]) {
       responders.current[key] = PanResponder.create({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: () => true,
         onPanResponderTerminationRequest: () => false,
+        onShouldBlockNativeResponder: () => true,
         onPanResponderGrant: () => {
           const L = live.current;
-          const t0 = edge === 'start' ? (L.words[i].start ?? 0) : L.ends[i];
-          dragRef.current = { i, edge, t0, t: t0 };
+          const t0 = edge === 'end' ? L.ends[i] : (L.words[i].start ?? 0);
+          dragRef.current = { i, edge, t0, t: t0, moved: false };
           setDrag({ i, edge, t: t0 });
         },
         onPanResponderMove: (_e, g) => {
           const L = live.current;
           const d = dragRef.current;
-          if (!d || !L.w) return;
-          let t = d.t0 + (g.dx / L.w) * L.span;
+          if (!d || !L.W) return;
+          if (Math.abs(g.dx) > 3) d.moved = true;
+          let t = d.t0 + (g.dx / L.W) * L.span;
+          const prevS = i > 0 ? (L.words[i - 1].start ?? 0) : null;
+          const nextS = i < L.words.length - 1 ? L.words[i + 1].start : null;
           if (edge === 'start') {
-            const lo = i > 0 ? (L.words[i - 1].start ?? 0) + 0.03 : 0;
-            const hi = Math.min(
-              L.ends[i] - 0.03,
-              i < L.words.length - 1 ? (L.words[i + 1].start ?? Infinity) - 0.03 : Infinity
-            );
+            const lo = prevS !== null ? prevS + 0.03 : 0;
+            const hi = Math.min(L.ends[i] - 0.03, nextS !== null ? nextS - 0.03 : Infinity);
+            t = Math.max(lo, Math.min(hi, t));
+          } else if (edge === 'end') {
+            const lo = (L.words[i].start ?? 0) + 0.05;
+            const hi = nextS !== null ? nextS : Infinity;
             t = Math.max(lo, Math.min(hi, t));
           } else {
-            const lo = (L.words[i].start ?? 0) + 0.05;
-            const hi = i < L.words.length - 1 ? (L.words[i + 1].start ?? Infinity) : Infinity;
+            const w0 = L.words[i];
+            const len = w0.end !== null && w0.start !== null ? w0.end - w0.start : 0.05;
+            const lo = prevS !== null ? prevS + 0.03 : 0;
+            const hi = nextS !== null ? nextS - len : Infinity;
             t = Math.max(lo, Math.min(hi, t));
           }
           d.t = r2(t);
@@ -819,7 +955,10 @@ const WordStage: React.FC<{
           const d = dragRef.current;
           dragRef.current = null;
           setDrag(null);
-          if (d && Math.abs(d.t - d.t0) >= 0.01) live.current.onDrag(d.i, d.edge, d.t);
+          if (!d) return;
+          // a tap on the selected word (no drag): hear it
+          if (!d.moved && d.edge === 'move') live.current.onHearWord(d.i);
+          else if (Math.abs(d.t - d.t0) >= 0.01) live.current.onDrag(d.i, d.edge, d.t);
         },
         onPanResponderTerminate: () => {
           dragRef.current = null;
@@ -830,17 +969,54 @@ const WordStage: React.FC<{
     return responders.current[key].panHandlers;
   };
 
-  const startOf = (i: number) =>
-    drag && drag.i === i && drag.edge === 'start' ? drag.t : (words[i].start ?? null);
-  const endOf = (i: number) => (drag && drag.i === i && drag.edge === 'end' ? drag.t : ends[i]);
-  const x = (t: number) => ((t - s0) / span) * 100;
+  const startOf = (i: number) => {
+    if (drag && drag.i === i && (drag.edge === 'start' || drag.edge === 'move')) return drag.t;
+    return words[i].start ?? null;
+  };
+  const endOf = (i: number) => {
+    if (drag && drag.i === i) {
+      if (drag.edge === 'end') return drag.t;
+      if (drag.edge === 'move') return ends[i] + (drag.t - (words[i].start ?? drag.t));
+    }
+    return ends[i];
+  };
+
+  // how long each word lasts (for the rhythm bars) and which ones are too short to see
+  const durs = words.map((_, i) => {
+    const st = startOf(i);
+    return st === null ? 0 : Math.max(0, endOf(i) - st);
+  });
+  const maxDur = Math.max(0.3, ...durs);
+  const short = words.map((wd, i) => startOf(i) !== null && durs[i] < 0.1);
+  const shortCount = short.filter(Boolean).length;
+
+  // ruler: ticks every ¼ / ½ / 1 s depending on room, labels every second (or two)
+  const pps = W / span;
+  const step = pps > 170 ? 0.25 : pps > 70 ? 0.5 : 1;
+  const labelEvery = pps > 45 ? 1 : 2;
+  const ref0 = lineStart ?? firstT ?? 0;
+  const ticks: { x: number; label: string | null }[] = [];
+  if (timed && w) {
+    const startK = Math.ceil((base - ref0) / step);
+    const endK = Math.floor((s1 - ref0) / step);
+    for (let k = startK; k <= endK && ticks.length < 400; k++) {
+      const rel0 = k * step;
+      const isLabel = Math.abs(rel0 / labelEvery - Math.round(rel0 / labelEvery)) < 1e-6;
+      ticks.push({
+        x: px(ref0 + rel0),
+        label: isLabel ? (rel0 === 0 ? '0' : `${rel0 > 0 ? '+' : '−'}${Math.abs(rel0)}s`) : null,
+      });
+    }
+  }
 
   return (
-    <View style={{ flex: 1, minHeight: 120 }}>
+    <View style={{ flex: 1, minHeight: preview ? 0 : 120 }}>
+      {preview ? <View style={{ flex: 1, minHeight: 96, marginBottom: 8 }}>{preview}</View> : null}
+
       {/* karaoke chips */}
       <ScrollView
-        style={s.stage}
-        contentContainerStyle={s.stageIn}
+        style={hasPreview ? s.stageFit : s.stage}
+        contentContainerStyle={[s.stageIn, hasPreview && { flexGrow: 0, paddingVertical: 8 }]}
         keyboardShouldPersistTaps="handled"
       >
         {words.map((wd, i) => {
@@ -858,6 +1034,7 @@ const WordStage: React.FC<{
               onPress={() => onSelect(i)}
               style={[
                 s.chipW,
+                hasPreview && s.chipSmall,
                 wd.joined && i < words.length - 1 && s.chipJoined,
                 i > 0 && words[i - 1].joined && s.chipJoinedL,
                 isNext && { borderColor: palette.accent, borderStyle: 'dashed' },
@@ -876,6 +1053,7 @@ const WordStage: React.FC<{
               <Text
                 style={[
                   s.chipText,
+                  hasPreview && { fontSize: 17 },
                   p > 0 ? { color: c.text } : { color: c.text2 },
                   p >= 1 && { color: palette.accent },
                 ]}
@@ -886,113 +1064,214 @@ const WordStage: React.FC<{
                 {est ? '~' : ''}
                 {rel(st, lineStart)}
               </Text>
+              {/* how long it lasts, next to the others (red = too short to read) */}
+              {st !== null && (
+                <View style={s.durTrack} pointerEvents="none">
+                  <View
+                    style={[
+                      s.durBar,
+                      {
+                        width: `${Math.max(10, Math.min(100, (durs[i] / maxDur) * 100))}%`,
+                        backgroundColor: short[i] ? '#F87171' : palette.accent,
+                      },
+                    ]}
+                  />
+                </View>
+              )}
             </Tap>
           );
         })}
       </ScrollView>
 
+      {/* strip header: warnings · zoom */}
+      <View style={s.stripHead}>
+        <Text style={[s.stripHeadText, shortCount > 0 && { color: '#F87171' }]} numberOfLines={1}>
+          {shortCount > 0
+            ? vi
+              ? `${shortCount} chữ quá ngắn (< 0.1s) — khó thấy chữ nhảy`
+              : `${shortCount} word${shortCount > 1 ? 's' : ''} too short (< 0.1s)`
+            : drag
+              ? `${fmtLrcTime(drag.t)}`
+              : ghosts.length
+                ? vi
+                  ? 'Mờ = giờ tự đoán · chạm nút dưới để gắn thật'
+                  : 'Faint = guessed · tap the pad to time it'
+                : vi
+                  ? 'Dải thời gian · kéo khối để dời'
+                  : 'Timeline · drag a block to move it'}
+        </Text>
+        <View style={s.zoomSeg}>
+          {ZOOMS.map((z) => (
+            <Tap
+              key={z}
+              feedback="opacity"
+              onPress={() => {
+                haptic('selection');
+                setZoom(z);
+              }}
+              style={[s.zoomBtn, zoom === z && { backgroundColor: c.sheet }]}
+              accessibilityLabel={vi ? `Phóng ${z} lần` : `Zoom ${z}×`}
+              accessibilityState={{ selected: zoom === z }}
+            >
+              <Text style={[s.zoomText, zoom === z && { color: palette.accent }]}>{z}×</Text>
+            </Tap>
+          ))}
+        </View>
+      </View>
+
       {/* the timeline strip of the line */}
       <View style={s.strip} onLayout={(e: LayoutChangeEvent) => setW(e.nativeEvent.layout.width)}>
-        <Tap
-          feedback="none"
-          style={StyleFill}
-          onPress={(e) => {
-            if (!w) return;
-            onSeek(s0 + (e.nativeEvent.locationX / w) * span);
-          }}
-          accessibilityLabel={
-            vi
-              ? 'Dải thời gian của dòng — chạm để nghe từ đó'
-              : 'Line timeline — tap to hear from there'
-          }
-        />
-        {!timed ? (
-          <Text style={s.stripEmpty} pointerEvents="none">
-            {vi
-              ? 'Chưa có giờ — chạm nút dưới khi câu bắt đầu'
-              : 'No times yet — tap the pad as the line starts'}
-          </Text>
-        ) : (
-          words.map((wd, i) => {
-            const st = startOf(i);
-            if (st === null) return null;
-            const en = endOf(i);
-            const isSel = sel === i;
-            const left = x(st);
-            const width = Math.max(0.8, x(en) - left);
-            return (
+        <ScrollView
+          ref={hScroll}
+          horizontal
+          scrollEnabled={zoom > 1 && sel === null && !drag}
+          showsHorizontalScrollIndicator={zoom > 1}
+          onScroll={(e) => (scrollX.current = e.nativeEvent.contentOffset.x)}
+          scrollEventThrottle={32}
+          contentContainerStyle={{ width: W }}
+        >
+          <View style={{ width: W, height: '100%' }}>
+            <Tap
+              feedback="none"
+              style={StyleFill}
+              onPress={(e) => {
+                if (!W) return;
+                onSeek(base + (e.nativeEvent.locationX / W) * span);
+              }}
+              accessibilityLabel={
+                vi
+                  ? 'Dải thời gian của dòng — chạm để nghe từ đó'
+                  : 'Line timeline — tap to hear from there'
+              }
+            />
+            {/* ruler */}
+            {ticks.map((t, k) => (
               <View
-                key={i}
-                pointerEvents="box-none"
-                style={[s.block, { left: `${left}%`, width: `${width}%` }]}
+                key={k}
+                pointerEvents="none"
+                style={[s.rTick, { left: t.x }, t.label !== null && s.rTickBig]}
               >
-                <Tap
-                  feedback="none"
-                  onPress={() => onSelect(i)}
-                  style={[
-                    s.blockIn,
-                    {
-                      backgroundColor: isSel
-                        ? palette.accent
-                        : palette.accent + (estimated.has(i) ? '30' : '66'),
-                    },
-                  ]}
-                  accessibilityLabel={wd.text}
-                >
-                  <Text
-                    style={[s.blockText, { color: isSel ? palette.onAccent : c.text }]}
-                    numberOfLines={1}
-                  >
-                    {wd.text}
-                  </Text>
-                </Tap>
-                {isSel && (
-                  <>
-                    <View
-                      {...handle(i, 'start')}
-                      style={[s.handle, { left: -11 }]}
-                      hitSlop={8}
-                      accessible
-                      accessibilityLabel={
-                        vi ? 'Kéo để dời lúc chữ bắt đầu' : 'Drag to move the start'
-                      }
-                    >
-                      <View style={[s.handleBar, { backgroundColor: palette.accent }]} />
-                    </View>
-                    <View
-                      {...handle(i, 'end')}
-                      style={[s.handle, { right: -11 }]}
-                      hitSlop={8}
-                      accessible
-                      accessibilityLabel={
-                        vi ? 'Kéo để dời lúc chữ kết thúc' : 'Drag to move the end'
-                      }
-                    >
-                      <View style={[s.handleBar, { backgroundColor: c.text }]} />
-                    </View>
-                  </>
-                )}
+                {t.label !== null && <Text style={s.rLabel}>{t.label}</Text>}
               </View>
-            );
-          })
-        )}
-        {lineStart !== null && (
-          <View pointerEvents="none" style={[s.lineMark, { left: `${x(lineStart)}%` }]} />
-        )}
-        {now >= s0 && now <= s1 && (
-          <View
-            pointerEvents="none"
-            style={[s.playhead, { left: `${x(now)}%`, backgroundColor: palette.accent }]}
-          />
-        )}
-        {drag && (
-          <View
-            pointerEvents="none"
-            style={[s.dragTip, { left: `${Math.max(8, Math.min(78, x(drag.t)))}%` }]}
-          >
-            <Text style={s.dragTipText}>{fmtLrcTime(drag.t)}</Text>
+            ))}
+            {ghosts.map((g, i) => (
+              <View
+                key={`g${i}`}
+                pointerEvents="none"
+                style={[
+                  s.block,
+                  s.ghost,
+                  { left: px(g.start), width: Math.max(3, px(g.end) - px(g.start)) },
+                ]}
+              >
+                <Text style={[s.blockText, { color: c.text3 }]} numberOfLines={1}>
+                  {g.text}
+                </Text>
+              </View>
+            ))}
+            {!timed ? (
+              <Text style={s.stripEmpty} pointerEvents="none">
+                {vi
+                  ? 'Chưa có giờ — chạm nút dưới khi câu bắt đầu'
+                  : 'No times yet — tap the pad as the line starts'}
+              </Text>
+            ) : (
+              words.map((wd, i) => {
+                const st = startOf(i);
+                if (st === null) return null;
+                const en = endOf(i);
+                const isSel = sel === i;
+                const left = px(st);
+                const width = Math.max(3, px(en) - left);
+                const bg = isSel
+                  ? palette.accent
+                  : short[i]
+                    ? '#F8717199'
+                    : palette.accent + (estimated.has(i) ? '30' : '66');
+                return (
+                  <View key={i} pointerEvents="box-none" style={[s.block, { left, width }]}>
+                    {isSel ? (
+                      <View
+                        {...handle(i, 'move')}
+                        style={[s.blockIn, { backgroundColor: bg }]}
+                        accessible
+                        accessibilityLabel={
+                          vi ? `${wd.text} — kéo để dời cả chữ` : `${wd.text} — drag to move`
+                        }
+                      >
+                        <Text style={[s.blockText, { color: palette.onAccent }]} numberOfLines={1}>
+                          {wd.text}
+                        </Text>
+                      </View>
+                    ) : (
+                      <Tap
+                        feedback="none"
+                        onPress={() => onSelect(i)}
+                        style={[s.blockIn, { backgroundColor: bg }]}
+                        accessibilityLabel={wd.text}
+                      >
+                        <Text style={[s.blockText, { color: c.text }]} numberOfLines={1}>
+                          {wd.text}
+                        </Text>
+                      </Tap>
+                    )}
+                    {isSel && (
+                      <>
+                        <View
+                          {...handle(i, 'start')}
+                          style={[s.handle, { left: -11 }]}
+                          hitSlop={8}
+                          accessible
+                          accessibilityLabel={
+                            vi ? 'Kéo để dời lúc chữ bắt đầu' : 'Drag to move the start'
+                          }
+                        >
+                          <View style={[s.handleBar, { backgroundColor: c.text }]} />
+                        </View>
+                        <View
+                          {...handle(i, 'end')}
+                          style={[s.handle, { right: -11 }]}
+                          hitSlop={8}
+                          accessible
+                          accessibilityLabel={
+                            vi ? 'Kéo để dời lúc chữ kết thúc' : 'Drag to move the end'
+                          }
+                        >
+                          <View style={[s.handleBar, { backgroundColor: c.text }]} />
+                        </View>
+                      </>
+                    )}
+                  </View>
+                );
+              })
+            )}
+            {lineStart !== null && (
+              <View pointerEvents="none" style={[s.lineMark, { left: px(lineStart) }]} />
+            )}
+            {/* where the next line takes over */}
+            {nextLineAt !== null && nextLineAt <= s1 && (
+              <View pointerEvents="none" style={[s.nextMark, { left: px(nextLineAt) }]}>
+                <Text style={s.nextLabel} numberOfLines={1}>
+                  {vi ? 'câu sau ▸' : 'next ▸'}
+                </Text>
+              </View>
+            )}
+            {now >= base && now <= s1 && (
+              <View
+                pointerEvents="none"
+                style={[s.playhead, { left: nowPx, backgroundColor: palette.accent }]}
+              />
+            )}
+            {drag && (
+              <View
+                pointerEvents="none"
+                style={[s.dragTip, { left: Math.max(2, Math.min(W - 62, px(drag.t) - 30)) }]}
+              >
+                <Text style={s.dragTipText}>{fmtLrcTime(drag.t)}</Text>
+              </View>
+            )}
           </View>
-        )}
+        </ScrollView>
       </View>
     </View>
   );
@@ -1088,6 +1367,14 @@ const makeStyles = (c: UiColors) => ({
   },
   toolText: { fontSize: 12, fontWeight: '700' as const },
   stage: { flex: 1, borderRadius: 14, backgroundColor: c.field },
+  // under the preview: only as tall as the words (long lines scroll)
+  stageFit: {
+    flexGrow: 0,
+    flexShrink: 0,
+    maxHeight: 118,
+    borderRadius: 14,
+    backgroundColor: c.field,
+  },
   // the line sits in the middle like on the lyrics screen; long lines scroll
   stageIn: {
     flexGrow: 1,
@@ -1123,24 +1410,101 @@ const makeStyles = (c: UiColors) => ({
     marginTop: 1,
     fontVariant: ['tabular-nums' as const],
   },
-  strip: {
-    height: 46,
+  stripHead: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
     marginTop: 8,
+    marginBottom: 4,
+  },
+  stripHeadText: {
+    flex: 1,
+    color: c.text3,
+    fontSize: 11,
+    fontWeight: '700' as const,
+    fontVariant: ['tabular-nums' as const],
+  },
+  zoomSeg: {
+    flexDirection: 'row' as const,
+    padding: 2,
+    gap: 2,
+    borderRadius: 8,
+    backgroundColor: c.field,
+  },
+  zoomBtn: {
+    paddingHorizontal: 8,
+    height: 22,
+    borderRadius: 6,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
+  zoomText: { color: c.text2, fontSize: 11, fontWeight: '800' as const },
+  strip: {
+    height: 60,
     borderRadius: 12,
     backgroundColor: c.field,
-    overflow: 'visible' as const,
+    overflow: 'hidden' as const,
   },
+  rTick: {
+    position: 'absolute' as const,
+    top: 0,
+    height: 5,
+    width: 1,
+    backgroundColor: c.text3,
+    opacity: 0.6,
+  },
+  rTickBig: { height: 9, opacity: 0.9 },
+  rLabel: {
+    position: 'absolute' as const,
+    top: 7,
+    left: 2,
+    width: 34,
+    color: c.text3,
+    fontSize: 8.5,
+    fontWeight: '700' as const,
+    fontVariant: ['tabular-nums' as const],
+  },
+  nextMark: {
+    position: 'absolute' as const,
+    top: 0,
+    bottom: 0,
+    width: 0,
+    borderLeftWidth: 1.5,
+    borderStyle: 'dashed' as const,
+    borderColor: c.text2,
+  },
+  nextLabel: {
+    position: 'absolute' as const,
+    bottom: 2,
+    left: 3,
+    width: 60,
+    color: c.text2,
+    fontSize: 9,
+    fontWeight: '800' as const,
+  },
+  durTrack: { alignSelf: 'stretch' as const, height: 3, marginTop: 3, borderRadius: 2 },
+  durBar: { height: 3, borderRadius: 2, alignSelf: 'center' as const },
+  chipSmall: { paddingTop: 4, paddingBottom: 4 },
   stripEmpty: {
     position: 'absolute' as const,
     left: 0,
     right: 0,
-    top: 15,
+    top: 24,
     textAlign: 'center' as const,
     color: c.text3,
     fontSize: 11.5,
     fontWeight: '600' as const,
   },
-  block: { position: 'absolute' as const, top: 7, bottom: 7 },
+  block: { position: 'absolute' as const, top: 18, bottom: 6 },
+  ghost: {
+    borderWidth: 1,
+    borderStyle: 'dashed' as const,
+    borderColor: c.text3,
+    borderRadius: 6,
+    justifyContent: 'center' as const,
+    paddingHorizontal: 3,
+    opacity: 0.8,
+  },
   blockIn: {
     flex: 1,
     marginHorizontal: 0.5,
@@ -1152,8 +1516,8 @@ const makeStyles = (c: UiColors) => ({
   blockText: { fontSize: 10.5, fontWeight: '800' as const },
   handle: {
     position: 'absolute' as const,
-    top: -7,
-    bottom: -7,
+    top: -4,
+    bottom: -4,
     width: 22,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
@@ -1170,7 +1534,7 @@ const makeStyles = (c: UiColors) => ({
   playhead: { position: 'absolute' as const, top: 0, bottom: 0, width: 2, marginLeft: -1 },
   dragTip: {
     position: 'absolute' as const,
-    top: -24,
+    top: 0,
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 6,

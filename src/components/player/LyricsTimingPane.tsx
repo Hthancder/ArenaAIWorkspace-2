@@ -39,6 +39,7 @@ import {
 } from '../../services/lyrics/lrcEdit';
 import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { Tap } from '../ui/Tap';
+import { LyricsDraftPreview } from './LyricsDraftPreview';
 import { LyricsWordPane } from './LyricsWordPane';
 import { useLyricNow } from './useLyricNow';
 
@@ -50,6 +51,7 @@ const mmss = (s: number) => {
 type Level = 'lines' | 'words';
 // remembered while the app runs
 let lastLevel: Level = 'lines';
+let lastPreview = true;
 const SPEEDS = [1, 0.75, 0.5] as const;
 const LEADS = [0, 0.03, 0.05, 0.08, 0.12, 0.16] as const;
 
@@ -90,6 +92,11 @@ export const LyricsTimingPane: React.FC<{
     setLevelRaw(l);
   };
   const [tools, setTools] = useState(false);
+  const [preview, setPreviewRaw] = useState(lastPreview);
+  const setPreview = (v: boolean) => {
+    lastPreview = v;
+    setPreviewRaw(v);
+  };
 
   // ── playback speed (only while the editor is open) ──
   const [speed, setSpeed] = useState(1);
@@ -123,6 +130,34 @@ export const LyricsTimingPane: React.FC<{
     [dur, seekTo, togglePlay]
   );
   const seekLyr = useCallback((t: number, play = false) => seek(t + offRef.current, play), [seek]);
+
+  // hear just a piece (a word, a line) and stop by itself at its end
+  const stopAt = useRef<{ from: number; to: number; at: number } | null>(null);
+  const playRange = useCallback(
+    (from: number, to: number) => {
+      const f = Math.max(0, from);
+      stopAt.current = { from: f, to, at: Date.now() };
+      seekLyr(f, true);
+    },
+    [seekLyr]
+  );
+  useEffect(() => {
+    if (!isPlaying) {
+      stopAt.current = null;
+      return;
+    }
+    const id = setInterval(() => {
+      const r = stopAt.current;
+      if (!r || Date.now() - r.at < 250) return;
+      const now = nowLyr();
+      if (now < r.from - 0.5) return; // the seek hasn't landed yet
+      if (now >= r.to) {
+        stopAt.current = null;
+        togglePlay();
+      }
+    }, 40);
+    return () => clearInterval(id);
+  }, [isPlaying, nowLyr, togglePlay]);
 
   // while timing, the song never runs on into the next one: it stops just before the end
   useEffect(() => {
@@ -386,6 +421,19 @@ export const LyricsTimingPane: React.FC<{
             );
           })}
         </View>
+        {!preview && (
+          <Tap
+            feedback="opacity"
+            onPress={() => {
+              haptic('selection');
+              setPreview(true);
+            }}
+            style={s.iBtn}
+            accessibilityLabel={vi ? 'Hiện xem thật' : 'Show the live preview'}
+          >
+            <Ionicons name="eye-outline" size={17} color={palette.accent} />
+          </Tap>
+        )}
         <View style={{ flex: 1 }}>
           <Text style={s.count} numberOfLines={1}>
             {vi
@@ -510,8 +558,23 @@ export const LyricsTimingPane: React.FC<{
           durationSec={dur}
           nowLyr={nowLyr}
           seekLyr={seekLyr}
+          playRange={playRange}
           isPlaying={isPlaying}
           offset={lyricsOffsetSec}
+          preview={
+            preview ? (
+              <LyricsDraftPreview
+                text={text}
+                rows={rows}
+                cursor={at}
+                durationSec={dur}
+                offset={lyricsOffsetSec}
+                isPlaying={isPlaying}
+                onSeek={(t) => seekLyr(t)}
+                onHide={() => setPreview(false)}
+              />
+            ) : null
+          }
         />
       ) : (
         <LinesList
@@ -525,9 +588,25 @@ export const LyricsTimingPane: React.FC<{
           dur={dur}
           nowLyr={nowLyr}
           seekLyr={seekLyr}
+          playRange={playRange}
           isPlaying={isPlaying}
           offset={lyricsOffsetSec}
           toWords={() => setLevel('words')}
+          preview={
+            preview ? (
+              <LyricsDraftPreview
+                compact
+                text={text}
+                rows={rows}
+                cursor={at}
+                durationSec={dur}
+                offset={lyricsOffsetSec}
+                isPlaying={isPlaying}
+                onSeek={(t) => seekLyr(t)}
+                onHide={() => setPreview(false)}
+              />
+            ) : null
+          }
         />
       )}
     </View>
@@ -553,9 +632,11 @@ const LinesList: React.FC<{
   dur: number;
   nowLyr: (tap?: boolean) => number;
   seekLyr: (t: number, play?: boolean) => void;
+  playRange: (from: number, to: number) => void;
   isPlaying: boolean;
   offset: number;
   toWords: () => void;
+  preview: React.ReactNode;
 }> = ({
   text,
   onChange,
@@ -567,9 +648,11 @@ const LinesList: React.FC<{
   dur,
   nowLyr,
   seekLyr,
+  playRange,
   isPlaying,
   offset,
   toWords,
+  preview,
 }) => {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
@@ -611,6 +694,13 @@ const LinesList: React.FC<{
     haptic('selection');
     seekLyr(r.time - 1, true);
   };
+  /** hear just this line, then stop */
+  const hearLine = (i: number) => {
+    const r = rows[i];
+    if (!r || r.time === null) return;
+    haptic('selection');
+    playRange(r.time - 0.5, lineEndOf(rows, i, dur) + 0.25);
+  };
   const saveEdit = () => {
     if (!editing) return;
     const v = editing.value.trim();
@@ -621,6 +711,7 @@ const LinesList: React.FC<{
 
   return (
     <View style={{ flex: 1 }}>
+      {preview ? <View style={{ marginBottom: 8 }}>{preview}</View> : null}
       <ScrollView
         ref={scroll}
         style={s.list}
@@ -794,8 +885,8 @@ const LinesList: React.FC<{
                     {r.time !== null && (
                       <MiniTool
                         icon="play"
-                        label={vi ? 'Nghe' : 'Hear'}
-                        onPress={() => replay(i)}
+                        label={vi ? 'Nghe dòng' : 'Hear line'}
+                        onPress={() => hearLine(i)}
                       />
                     )}
                     <MiniTool

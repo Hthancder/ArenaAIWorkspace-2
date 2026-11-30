@@ -2552,3 +2552,7 @@ const styles = StyleSheet.create({
     marginTop: 28,
   },
 });
+
+/** the lyrics screen's own line renderer + sizes, for the lyrics editor's live preview */
+export const LyricPreviewRow = LyricRow;
+export const LYRIC_SIZES = SIZES;
