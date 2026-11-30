@@ -116,7 +116,7 @@ export const LyricsDraftPreview = React.memo<{
   // the card fills the room its parent gives it; a short card draws the lines a bit smaller
   const [boxH, setBoxH] = useState(0);
   const size = LYRIC_SIZES[prefs.lyricsSize || 'M'] ?? LYRIC_SIZES.M;
-  const scale = compact || (boxH > 0 && boxH < 110) ? 0.62 : 0.74;
+  const scale = compact || (boxH > 0 && boxH < 110) ? 0.62 : boxH > 200 ? 0.82 : 0.74;
   const font = Math.round(size.font * scale);
   const lineH = Math.round(size.line * scale);
   const baseAlign =

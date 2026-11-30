@@ -13,7 +13,14 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  startTransition,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   Animated,
   LayoutChangeEvent,
@@ -50,6 +57,20 @@ import { PlaybackClock } from '../../services/audio/playbackClock';
 import type { NowLyr } from './LyricsTimingPane';
 import { PadTouch, TapPad } from './TapPad';
 import { useNowValue, useTimeEdge } from './useLyricNow';
+import {
+  applyTaps,
+  chipLive,
+  createTapLive,
+  TapEvent,
+  TapFlush,
+  TapLive,
+  TapLiveStore,
+} from '../../services/lyrics/tapBatch';
+
+/** when a run of taps is written into the text */
+type TapCommitMode = 'rest' | 'pause' | 'line';
+/** 'rest': written once the hand has rested this long */
+const REST_MS = 1600;
 
 const r2 = (s: number) => Math.round(s * 100) / 100;
 const rel = (t: number | null, base: number | null) =>
@@ -95,7 +116,7 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
 }) {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
-  const { palette, prefs, haptic, showToast } = useHolySic();
+  const { palette, prefs, updatePrefs, haptic, showToast } = useHolySic();
   const vi = prefs.language === 'vi';
   const dur = durationSec > 0 ? durationSec : 0;
 
@@ -109,40 +130,71 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
   const n = words.length;
 
   // the latest text for handlers that run after a re-render (press-out after press-in).
-  //  While tapping, the text goes up to the editor as a low-priority update (the screen catches up
-  //  between taps instead of holding the next one back), so a render can briefly show an older
-  //  text than the one already written here. Those are recognised and never taken back: only a
-  //  text from elsewhere (an undo, another tab) replaces this one. Tracked at commit time —
-  //  a render can be thrown away, a commit can't.
+  //  A written run of taps goes up to the editor as a low-priority update, so a render can
+  //  briefly show an older text than the one already written here. Those are recognised and
+  //  never taken back: only a text from elsewhere (an undo, another tab) replaces this one.
+  //  Tracked at commit time — a render can be thrown away, a commit can't.
   const textRef = useRef(text);
   const inFlight = useRef<Set<string> | null>(null);
   const lastSent = useRef<string | null>(null);
   if (!lastSent.current) textRef.current = text; // nothing of ours on the way: follow at once
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+
+  // ── the tapping engine ──
+  //  A tap writes a checkpoint and moves the live store on — nothing else (see tapBatch.ts).
+  //  The checkpoints are written into the text in one go when the tapping rests.
+  const live = useMemo(createTapLive, []);
+  const queue = useRef<TapEvent[]>([]);
+  /** where the taps go: the row, its text line, how many words, the next word */
+  const eng = useRef({ ri: -1, line: -1, n: 0, i: 0, words: [] as string[] });
+  const playingRef = useRef(isPlaying);
+  playingRef.current = isPlaying;
+  const commitMode: TapCommitMode =
+    prefs.lyricsTapCommit === 'line' || prefs.lyricsTapCommit === 'pause'
+      ? prefs.lyricsTapCommit
+      : 'rest';
+  const modeRef = useRef(commitMode);
+  modeRef.current = commitMode;
+  const idle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shownLine = useRef(-1);
+
   useEffect(() => {
     const f = inFlight.current;
     if (f && f.has(text)) {
-      // ours arriving: the last one in means the run has landed
+      // ours arriving: the last one in means the run has landed (the chips read the text again)
       if (text === lastSent.current) {
         inFlight.current = null;
         lastSent.current = null;
+        if (!queue.current.length) {
+          const st = live.get();
+          if (st.times.some((x) => x !== null) || st.fresh)
+            live.set({ times: st.words.map(() => null), fresh: false });
+        }
       }
       return;
     }
     inFlight.current = null;
     lastSent.current = null;
     textRef.current = text;
-  }, [text]);
+  }, [text, live]);
 
-  const [sel, setSel] = useState<number | null>(null);
-  // Tapping state lives in refs first (the screen follows): taps closer together than the screen
-  // can redraw — a rap verse — each go to the right word, and a line finished by a tap hands the
-  // very next tap to the next line straight away.
-  const [tapAt, setTapAtRaw] = useState(0);
-  const tapRef = useRef(0);
-  const setTapAt = (i: number) => {
-    tapRef.current = i;
-    setTapAtRaw(i);
+  /** hand a new text to the editor (`low`: as a low-priority update — a written run of taps) */
+  const send = (next: string, kind?: string, low = false) => {
+    if (low) {
+      const f = inFlight.current ?? (inFlight.current = new Set([textRef.current]));
+      f.add(next);
+      lastSent.current = next;
+      textRef.current = next;
+      startTransition(() => onChange(next, kind));
+    } else {
+      inFlight.current = null;
+      lastSent.current = null;
+      textRef.current = next;
+      onChange(next, kind);
+    }
   };
+
   const [estimated, setEstimatedRaw] = useState<Set<number>>(() => new Set());
   const estRef = useRef<Set<number>>(estimated);
   const setEstimated = (v: Set<number> | ((e: Set<number>) => Set<number>)) => {
@@ -150,27 +202,91 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
     estRef.current = next;
     setEstimatedRaw(next);
   };
-  /** the row the tapping is on (moves ahead of `at` for a moment when a tap finishes a line) */
-  const engRow = useRef(-1);
-  const playingRef = useRef(isPlaying);
-  playingRef.current = isPlaying;
+
+  /** write every waiting checkpoint into the text — one change, one undo step */
+  //  `now`: someone is about to read the text (a tool, undo, save): written at full priority
+  const flush = (now = false) => {
+    if (idle.current) {
+      clearTimeout(idle.current);
+      idle.current = null;
+    }
+    const evs = queue.current;
+    if (!evs.length) return;
+    queue.current = [];
+    TapFlush.setPending(false);
+    const res = applyTaps(textRef.current, evs, dur);
+    live.set({ pending: 0 });
+    if (res.text !== textRef.current) send(res.text, 'tap', !now);
+    const e = res.estimated.get(shownLine.current);
+    if (e) setEstimated(e);
+  };
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
+  // the editor (undo, save, other tabs) asks for the waiting taps through this
+  useEffect(() => {
+    const off = TapFlush.register(() => flushRef.current(true));
+    return () => {
+      off();
+      flushRef.current(true);
+    };
+  }, []);
+  // the song stops: the run is over
+  useEffect(() => {
+    if (!isPlaying) flushRef.current();
+  }, [isPlaying]);
+  const armIdle = () => {
+    if (idle.current) clearTimeout(idle.current);
+    idle.current =
+      modeRef.current === 'rest' ? setTimeout(() => flushRef.current(), REST_MS) : null;
+  };
+
+  /** point the engine at a row (its words read from the text as it is now) */
+  const aim = (ri: number, i: number) => {
+    const rs = rowsRef.current;
+    const r = rs[ri];
+    const ws = r ? editWords(parseLrcLine(textRef.current.split('\n')[r.line] ?? '')) : [];
+    const words = ws.map((x) => x.text);
+    eng.current = { ri, line: r ? r.line : -1, n: ws.length, i, words };
+    live.set({
+      line: r ? r.line : -1,
+      row: ri,
+      next: i,
+      words,
+      times: words.map(() => null),
+      fresh: false,
+      last: ri >= rs.length - 1,
+    });
+  };
+  /** the word the next tap stamps */
+  const setTapAt = (i: number) => {
+    eng.current.i = i;
+    const st = live.get();
+    live.set({ next: i, times: st.words.map(() => null), fresh: false });
+  };
+
+  const [sel, setSel] = useState<number | null>(null);
   const [loop, setLoop] = useState(false);
+  const loopRef = useRef(loop);
+  loopRef.current = loop;
   // nudging a word carries the words after it along
   const [ripple, setRipple] = useState(false);
   const [editing, setEditing] = useState<{ i: number; value: string } | null>(null);
   const [splitting, setSplitting] = useState<{ i: number; value: string } | null>(null);
+  const [tray, setTray] = useState<null | 'line' | 'word'>(null);
   const lineKey = row ? row.line : -1;
+  shownLine.current = lineKey;
   useEffect(() => {
     setSel(null);
     setEditing(null);
     setSplitting(null);
+    setTray(null);
     // the tapping moved here by itself: it already knows where it is
-    if (engRow.current === at) return;
-    engRow.current = at;
+    if (eng.current.ri === at && eng.current.line === lineKey) return;
+    flushRef.current();
     setEstimated(new Set());
     // tapping starts at the first word without a time (or the first word)
     const first = words.findIndex((w) => w.start === null);
-    setTapAt(first >= 0 ? first : 0);
+    aim(at, first >= 0 ? first : 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lineKey]);
 
@@ -216,106 +332,77 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
     }
     const rs = lrcRows(t);
     const ri = rs.findIndex((r) => r.line === line);
-    const next = setLineWords(t, line, ws, lineEndOf(rs, ri, dur));
-    if (kind === 'tap') {
-      const f = inFlight.current ?? (inFlight.current = new Set([textRef.current]));
-      f.add(next);
-      lastSent.current = next;
-      textRef.current = next;
-      startTransition(() => onChange(next, kind));
-    } else {
-      inFlight.current = null;
-      lastSent.current = null;
-      textRef.current = next;
-      onChange(next, kind);
-    }
+    send(setLineWords(t, line, ws, lineEndOf(rs, ri, dur)), kind);
   };
 
   // ── tapping ──
   // every finger on the pad: which word it stamped (a hold writes that word's end on release)
-  const presses = useRef(
-    new Map<number, { i: number; at: number; line: number; est: Set<number> }>()
-  );
+  const presses = useRef(new Map<number, { i: number; at: number; line: number }>());
   // the last stamp (a second touch landing within a few ms is the same tap, not a new word)
   const lastStamp = useRef({ at: 0, line: -1, i: -1, t: -1 });
   const tapIn = (touch: PadTouch) => {
     const t0 = nowLyr(true, touch.ageSec); // first thing: the time the finger landed
+    const E = eng.current;
+    const rs = rowsRef.current;
     // paused: every tap would get the same time — the pad plays the line instead
     if (!playingRef.current) {
-      if (tapRef.current < n) again();
+      flush(true);
+      if (E.i < E.n) again();
       else {
         // a finished line: on to the next one (or round again on the last)
         haptic('selection');
-        if (at < rows.length - 1) setCursor(at + 1);
+        if (E.ri < rs.length - 1) setCursor(E.ri + 1);
         else setTapAt(0);
       }
       return;
     }
-    const rs = lrcRows(textRef.current);
-    let ri = Math.min(engRow.current, rs.length - 1);
-    let r = rs[ri];
-    if (!r) return;
-    let ws = editWords(parseLrcLine(textRef.current.split('\n')[r.line] ?? ''));
-    let i = tapRef.current;
-    if (i >= ws.length) {
-      // the line is done (the last one, or looping is off with nowhere to go): start it again
-      haptic('selection');
-      if (ri < rs.length - 1) {
-        ri += 1;
-        r = rs[ri];
-        ws = editWords(parseLrcLine(textRef.current.split('\n')[r.line] ?? ''));
-        engRow.current = ri;
-        estRef.current = new Set();
-        setCursor(ri);
-      }
-      i = 0;
-      setTapAt(0);
-      if (!ws.length) return;
+    if (E.ri < 0 || E.ri >= rs.length) return;
+    if (E.i >= E.n) {
+      // the line is done (the last one, or looping): start it again / the next one
+      if (E.ri < rs.length - 1 && !loopRef.current) {
+        aim(E.ri + 1, 0);
+        const ri = E.ri + 1;
+        startTransition(() => setCursor(ri));
+      } else setTapAt(0);
+      if (!eng.current.n) return;
     }
-    const wn = ws.length;
+    const G = eng.current;
     const nowMs = Date.now();
     const ls = lastStamp.current;
-    if (nowMs - ls.at < 35 && ls.line === r.line) return; // a bounce / two fingers at once
+    if (nowMs - ls.at < 35 && ls.line === G.line) return; // a bounce / two fingers at once
+    const i = G.i;
     let t = r2(Math.max(0, t0));
     // never before the word just stamped (two quick taps can't swap)
-    if (i > 0 && ls.line === r.line && ls.i === i - 1 && t <= ls.t) t = r2(ls.t + 0.02);
-    // the first word starts a fresh pass over the line
-    if (i === 0) ws = ws.map((w, k) => (k === 0 ? w : { ...w, start: null, end: null }));
-    ws[i] = { ...ws[i], start: t, end: null };
-    const prev = ws[i - 1];
-    if (prev && prev.end !== null && prev.end > t) ws[i - 1] = { ...prev, end: null };
-    for (let k = i + 1; k < wn; k++) {
-      const st = ws[k].start;
-      if (st !== null && st <= t + 0.04) ws[k] = { ...ws[k], start: null, end: null };
-    }
-    const est = new Set<number>(i === 0 ? [] : [...estRef.current].filter((k) => k > i));
-    ws.forEach((w, k) => k > i && w.start === null && est.add(k));
-    const base = i === 0 ? setLrcTime(textRef.current, r.line, t) : textRef.current;
-    commit(ws, base, r.line, 'tap');
-    lastStamp.current = { at: nowMs, line: r.line, i, t };
-    presses.current.set(touch.id, { i, at: nowMs, line: r.line, est });
-    setSel(null);
-    haptic(i + 1 >= wn ? 'medium' : 'light');
-    if (i + 1 < wn) {
-      setEstimated(est);
-      setTapAt(i + 1);
-      return;
-    }
-    // the line is done: round again when looping, else the next tap is the next line's first word
-    if (loop) {
-      setEstimated(est);
-      setTapAt(0);
-    } else if (ri < rs.length - 1) {
-      engRow.current = ri + 1;
-      estRef.current = new Set();
-      tapRef.current = 0;
-      setCursor(ri + 1);
-      setTapAtRaw(0);
-      setEstimatedRaw(estRef.current);
+    if (i > 0 && ls.line === G.line && ls.i === i - 1 && t <= ls.t) t = r2(ls.t + 0.02);
+    queue.current.push({ k: 'word', line: G.line, i, t });
+    if (queue.current.length === 1) TapFlush.setPending(true);
+    lastStamp.current = { at: nowMs, line: G.line, i, t };
+    presses.current.set(touch.id, { i, at: nowMs, line: G.line });
+    const st = live.get();
+    const times = i === 0 ? G.words.map(() => null as number | null) : st.times.slice();
+    times[i] = t;
+    const fresh = i === 0 ? true : st.fresh;
+    const pending = queue.current.length;
+    const done = i + 1 >= G.n;
+    haptic(done ? 'medium' : 'light');
+    if (!done) {
+      G.i = i + 1;
+      live.set({ next: i + 1, times, fresh, pending });
+    } else if (loopRef.current || G.ri >= rs.length - 1) {
+      // looping: round again · the last line: done
+      G.i = loopRef.current ? 0 : G.n;
+      live.set({ next: G.i, times, fresh, pending });
     } else {
-      setEstimated(est);
-      setTapAt(wn);
+      // the line is done: the very next tap is the next line's first word
+      live.set({ times, fresh, pending });
+      const ri = G.ri + 1;
+      aim(ri, 0);
+      live.set({ pending });
+      // the screen follows when it has a moment (the taps never wait for it)
+      startTransition(() => setCursor(ri));
     }
+    if (done && modeRef.current === 'line') setTimeout(() => flushRef.current(), 0);
+    else armIdle();
   };
   const tapOut = (touch: PadTouch) => {
     const p = presses.current.get(touch.id);
@@ -323,18 +410,10 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
     if (!p) return;
     // held on a long note: that word ends where the finger lifts
     if (Date.now() - p.at <= 350) return;
-    const cur = parseLrcLine(textRef.current.split('\n')[p.line] ?? '');
-    const ws = editWords(cur);
-    const w = ws[p.i];
-    const t = r2(nowLyr(true, touch.ageSec));
-    if (!w || w.start === null || t <= w.start + 0.1) return;
-    const next = ws[p.i + 1]?.start;
-    ws[p.i] = { ...w, end: next != null && !p.est.has(p.i + 1) ? Math.min(t, next) : t };
-    // words after it that were only guessed move out of the way
-    for (let k = p.i + 1; k < ws.length; k++)
-      if (p.est.has(k) && ws[k].start !== null && (ws[k].start as number) < t)
-        ws[k] = { ...ws[k], start: null };
-    commit(ws, textRef.current, p.line, 'tap');
+    queue.current.push({ k: 'hold', line: p.line, i: p.i, t: r2(nowLyr(true, touch.ageSec)) });
+    TapFlush.setPending(true);
+    live.set({ pending: queue.current.length });
+    armIdle();
   };
 
   // ── one word ──
@@ -415,6 +494,7 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
     setEstimated(new Set());
   };
   const again = () => {
+    flush(true);
     haptic('selection');
     setTapAt(0);
     setSel(null);
@@ -428,8 +508,7 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
   const clearWords = () => {
     if (!parts.words) return;
     haptic('selection');
-    const next = setLineWords(textRef.current, row.line, null, lineEnd);
-    onChange(next);
+    send(setLineWords(textRef.current, row.line, null, lineEnd));
     setTapAt(0);
   };
 
@@ -438,6 +517,7 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
   const stageNow = useRef<StageActions | null>(null);
   stageNow.current = {
     onSelect: (i) => {
+      flush(true);
       haptic('selection');
       setEditing(null);
       setSplitting(null);
@@ -493,153 +573,297 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
       words[k - 1].start !== null &&
       x.start < (words[k - 1].start as number)
   );
-  const doneLine = tapAt >= n;
-  const nextWord = words[Math.min(tapAt, n - 1)];
+
+  // ── tools: a few pinned outside, the rest one tap away in the tray (pins are the user's) ──
+  const pinned: string[] = Array.isArray(prefs.lyricsPinned) ? prefs.lyricsPinned : DEFAULT_PINS;
+  const togglePin = (id: string) => {
+    haptic('selection');
+    updatePrefs({
+      lyricsPinned: pinned.includes(id) ? pinned.filter((x) => x !== id) : [...pinned, id],
+    });
+  };
+  const lineTools: ToolDef[] = [
+    { id: 'l:hear', icon: 'play', label: vi ? 'Nghe dòng' : 'Hear line', onPress: hearLine },
+    { id: 'l:again', icon: 'refresh', label: vi ? 'Chạm lại' : 'Tap again', onPress: again },
+    {
+      id: 'l:loop',
+      icon: 'repeat',
+      label: vi ? 'Lặp dòng' : 'Loop line',
+      on: loop,
+      keep: true,
+      onPress: () => {
+        haptic('selection');
+        setLoop((v) => !v);
+      },
+    },
+    {
+      id: 'l:even',
+      icon: 'reorder-four-outline',
+      label: vi ? 'Rải đều' : 'Spread evenly',
+      onPress: () => spread('even'),
+    },
+    {
+      id: 'l:length',
+      icon: 'analytics-outline',
+      label: vi ? 'Rải theo độ dài' : 'Spread by length',
+      onPress: () => spread('length'),
+    },
+  ];
+  if (row.stamps > 1)
+    lineTools.push({
+      id: 'l:split',
+      icon: 'copy-outline',
+      label: vi ? 'Tách từng lần hát' : 'Split repeats',
+      onPress: () => {
+        haptic('light');
+        send(splitRepeats(textRef.current, row.line));
+        showToast(
+          vi
+            ? 'Mỗi lần hát giờ là một dòng riêng — gắn chữ riêng được'
+            : 'Each repeat is its own line now'
+        );
+      },
+    });
+  if (parts.words)
+    lineTools.push({
+      id: 'l:clear',
+      icon: 'close-circle-outline',
+      label: vi ? 'Bỏ giờ chữ' : 'Clear words',
+      onPress: clearWords,
+    });
+  const wordTools: ToolDef[] =
+    w && sel !== null
+      ? [
+          {
+            id: 'w:hear',
+            icon: 'play',
+            label: vi ? 'Nghe chữ' : 'Hear word',
+            onPress: () => hearWord(sel),
+          },
+          {
+            id: 'w:ripple',
+            icon: 'git-commit-outline',
+            label: vi ? 'Kéo theo chữ sau' : 'Carry words after',
+            on: ripple,
+            keep: true,
+            onPress: () => {
+              haptic('selection');
+              setRipple((v) => !v);
+            },
+          },
+          {
+            id: 'w:start',
+            icon: 'locate',
+            label: vi ? 'Bắt đầu = bây giờ' : 'Start = now',
+            onPress: () => {
+              haptic('light');
+              const t = r2(Math.max(0, nowLyr(true)));
+              if (sel === 0) {
+                const ws = words.map((x, k) => (k === 0 ? { ...x, start: t } : x));
+                commit(ws, setLrcTime(textRef.current, row.line, t));
+              } else setWord(sel, { start: t });
+            },
+          },
+          w.end === null
+            ? {
+                id: 'w:end',
+                icon: 'stop-circle-outline',
+                label: vi ? 'Kết thúc = bây giờ' : 'End = now',
+                onPress: () => {
+                  const t = r2(nowLyr(true));
+                  if (w.start !== null && t > w.start + 0.05) {
+                    haptic('light');
+                    setWord(sel, { end: t });
+                  } else showToast(vi ? 'Phải sau lúc chữ bắt đầu' : 'Must be after the start');
+                },
+              }
+            : {
+                id: 'w:end',
+                icon: 'stop-circle',
+                label: vi ? 'Bỏ điểm kết thúc' : 'Clear end',
+                onPress: () => {
+                  haptic('selection');
+                  setWord(sel, { end: null });
+                },
+              },
+          {
+            id: 'w:from',
+            icon: 'hand-left-outline',
+            label: vi ? 'Chạm tiếp từ đây' : 'Tap from here',
+            onPress: () => {
+              haptic('selection');
+              setTapAt(sel);
+              setSel(null);
+              hear(sel > 0 ? words[sel - 1].start : w.start);
+            },
+          },
+          {
+            id: 'w:edit',
+            icon: 'pencil',
+            label: vi ? 'Sửa chữ' : 'Edit',
+            onPress: () => setEditing({ i: sel, value: w.text }),
+          },
+          {
+            id: 'w:syll',
+            icon: 'cut-outline',
+            label: vi ? 'Tách âm tiết' : 'Syllables',
+            onPress: () => setSplitting({ i: sel, value: guessSyllables(w.text).join('.') }),
+          },
+          ...(sel < n - 1
+            ? ([
+                {
+                  id: 'w:merge',
+                  icon: 'git-merge-outline',
+                  label: vi ? 'Gộp chữ sau' : 'Merge next',
+                  onPress: () => {
+                    haptic('light');
+                    commit(mergeWords(words, sel));
+                  },
+                },
+                {
+                  id: 'w:glue',
+                  icon: w.joined ? 'resize-outline' : 'link-outline',
+                  label: w.joined
+                    ? vi
+                      ? 'Cách chữ sau'
+                      : 'Space after'
+                    : vi
+                      ? 'Dính chữ sau'
+                      : 'Glue to next',
+                  onPress: () => {
+                    haptic('selection');
+                    commit(toggleJoin(words, sel));
+                  },
+                },
+              ] as ToolDef[])
+            : []),
+        ]
+      : [];
+  const outside = (list: ToolDef[]) => list.filter((x) => pinned.includes(x.id));
+  const trayList = tray === 'line' ? lineTools : tray === 'word' ? wordTools : [];
 
   return (
     <View style={{ flex: 1 }}>
-      {/* which line */}
-      <View style={s.nav}>
-        <Tap
-          feedback="opacity"
-          disabled={at === 0}
-          onPress={() => {
-            haptic('selection');
-            setCursor(at - 1);
-          }}
-          style={[s.navBtn, at === 0 && { opacity: 0.3 }]}
-          accessibilityLabel={vi ? 'Dòng trước' : 'Previous line'}
-        >
-          <Ionicons name="chevron-back" size={18} color={c.text} />
-        </Tap>
-        <Tap
-          feedback="opacity"
-          onPress={hearLine}
-          onLongPress={() => hear(lineStart ?? words[0]?.start ?? null)}
-          style={{ flex: 1, alignItems: 'center' }}
-          accessibilityLabel={vi ? 'Nghe dòng này' : 'Hear this line'}
-          accessibilityHint={vi ? 'Giữ để phát tiếp không dừng' : 'Hold to keep playing'}
-        >
-          <Text style={s.navTitle}>
-            {vi ? `Dòng ${at + 1}/${rows.length}` : `Line ${at + 1}/${rows.length}`}
-            <Text style={s.navDim}>
-              {'  ·  '}
-              {lineStart === null ? (vi ? 'chưa có giờ' : 'not timed') : fmtLrcTime(lineStart)}
-            </Text>
-          </Text>
-          <Text style={s.navSub} numberOfLines={1}>
-            {parts.words
-              ? vi
-                ? `${n} chữ · đã có giờ từng chữ`
-                : `${n} words · word-timed`
-              : vi
-                ? `${n} chữ · chưa có giờ chữ`
-                : `${n} words · no word timing yet`}
-            {row.stamps > 1 ? (vi ? ` · hát ${row.stamps} lần` : ` · sung ${row.stamps}×`) : ''}
-          </Text>
-        </Tap>
-        <Tap
-          feedback="opacity"
-          disabled={at >= rows.length - 1}
-          onPress={() => {
-            haptic('selection');
-            setCursor(at + 1);
-          }}
-          style={[s.navBtn, at >= rows.length - 1 && { opacity: 0.3 }]}
-          accessibilityLabel={vi ? 'Dòng sau' : 'Next line'}
-        >
-          <Ionicons name="chevron-forward" size={18} color={c.text} />
-        </Tap>
-      </View>
-
-      {/* line tools: one scrollable row, never wraps into a wall of buttons */}
-      {/* (more tools further along: the right edge fades to show the row goes on) */}
-      <View style={s.toolScroll}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={s.toolRow}
-          keyboardShouldPersistTaps="handled"
-        >
-          <Chip icon="play" label={vi ? 'Nghe dòng' : 'Hear line'} onPress={hearLine} />
-          <Chip icon="refresh" label={vi ? 'Chạm lại dòng' : 'Tap again'} onPress={again} />
-          <Chip
-            icon="repeat"
-            label={vi ? 'Lặp dòng' : 'Loop line'}
-            on={loop}
+      {/* everything above the pad: touching any of it first writes the waiting taps, so every
+          button acts on the newest text */}
+      <View
+        style={{ flex: 1 }}
+        onStartShouldSetResponderCapture={() => {
+          if (queue.current.length) flush(true);
+          return false;
+        }}
+      >
+        {/* which line */}
+        <View style={s.nav}>
+          <Tap
+            feedback="opacity"
+            disabled={at === 0}
             onPress={() => {
               haptic('selection');
-              setLoop((v) => !v);
+              setCursor(at - 1);
             }}
-          />
-          <Chip
-            icon="reorder-four-outline"
-            label={vi ? 'Rải đều' : 'Even'}
-            onPress={() => spread('even')}
-          />
-          <Chip
-            icon="analytics-outline"
-            label={vi ? 'Theo độ dài' : 'By length'}
-            onPress={() => spread('length')}
-          />
-          {wordOrderBad && (
-            <Chip
-              icon="swap-vertical"
-              label={vi ? 'Sắp lại giờ' : 'Fix order'}
-              tint="#F87171"
+            style={[s.navBtn, at === 0 && { opacity: 0.3 }]}
+            accessibilityLabel={vi ? 'Dòng trước' : 'Previous line'}
+          >
+            <Ionicons name="chevron-back" size={18} color={c.text} />
+          </Tap>
+          <Tap
+            feedback="opacity"
+            onPress={hearLine}
+            onLongPress={() => hear(lineStart ?? words[0]?.start ?? null)}
+            style={{ flex: 1, alignItems: 'center' }}
+            accessibilityLabel={vi ? 'Nghe dòng này' : 'Hear this line'}
+            accessibilityHint={vi ? 'Giữ để phát tiếp không dừng' : 'Hold to keep playing'}
+          >
+            <Text style={s.navTitle}>
+              {vi ? `Dòng ${at + 1}/${rows.length}` : `Line ${at + 1}/${rows.length}`}
+              <Text style={s.navDim}>
+                {'  ·  '}
+                {lineStart === null ? (vi ? 'chưa có giờ' : 'not timed') : fmtLrcTime(lineStart)}
+              </Text>
+            </Text>
+            <Text style={s.navSub} numberOfLines={1}>
+              {parts.words
+                ? vi
+                  ? `${n} chữ · đã có giờ từng chữ`
+                  : `${n} words · word-timed`
+                : vi
+                  ? `${n} chữ · chưa có giờ chữ`
+                  : `${n} words · no word timing yet`}
+              {row.stamps > 1 ? (vi ? ` · hát ${row.stamps} lần` : ` · sung ${row.stamps}×`) : ''}
+            </Text>
+          </Tap>
+          <Tap
+            feedback="opacity"
+            disabled={at >= rows.length - 1}
+            onPress={() => {
+              haptic('selection');
+              setCursor(at + 1);
+            }}
+            style={[s.navBtn, at >= rows.length - 1 && { opacity: 0.3 }]}
+            accessibilityLabel={vi ? 'Dòng sau' : 'Next line'}
+          >
+            <Ionicons name="chevron-forward" size={18} color={c.text} />
+          </Tap>
+        </View>
+
+        {/* line tools: the pinned ones + "more" (a warning shows itself when it matters) */}
+        <View style={s.toolScroll}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={s.toolRow}
+            keyboardShouldPersistTaps="handled"
+          >
+            {wordOrderBad && (
+              <Chip
+                icon="swap-vertical"
+                label={vi ? 'Sắp lại giờ' : 'Fix order'}
+                tint="#F87171"
+                onPress={() => {
+                  haptic('light');
+                  commit(sortWordTimes(words));
+                }}
+              />
+            )}
+            {outside(lineTools).map((x) => (
+              <Chip key={x.id} icon={x.icon} label={x.label} on={x.on} onPress={x.onPress} />
+            ))}
+            <MoreChip
+              vi={vi}
+              count={lineTools.length - outside(lineTools).length}
               onPress={() => {
-                haptic('light');
-                commit(sortWordTimes(words));
+                haptic('selection');
+                setTray('line');
               }}
             />
-          )}
-          {row.stamps > 1 && (
-            <Chip
-              icon="copy-outline"
-              label={vi ? 'Tách từng lần hát' : 'Split repeats'}
-              onPress={() => {
-                haptic('light');
-                onChange(splitRepeats(textRef.current, row.line));
-                showToast(
-                  vi
-                    ? 'Mỗi lần hát giờ là một dòng riêng — gắn chữ riêng được'
-                    : 'Each repeat is its own line now'
-                );
-              }}
-            />
-          )}
-          {parts.words && (
-            <Chip
-              icon="close-circle-outline"
-              label={vi ? 'Bỏ giờ chữ' : 'Clear words'}
-              onPress={clearWords}
-            />
-          )}
-        </ScrollView>
-        <LinearGradient
-          pointerEvents="none"
-          colors={[c.sheet + '00', c.sheet]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 0 }}
-          style={s.toolFade}
+          </ScrollView>
+          <LinearGradient
+            pointerEvents="none"
+            colors={[c.sheet + '00', c.sheet]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={s.toolFade}
+          />
+        </View>
+
+        {/* the karaoke preview + the strip (the only part redrawn with the music) */}
+        <WordStage
+          words={words}
+          ends={ends}
+          lineStart={lineStart}
+          lineEnd={lineEnd}
+          line={row.line}
+          sel={sel}
+          live={live}
+          estimated={estimated}
+          offset={offset}
+          isPlaying={isPlaying}
+          act={stageAct}
+          preview={preview}
+          nextLineAt={nextLineAt}
         />
       </View>
-
-      {/* the karaoke preview + the strip (the only part redrawn with the music) */}
-      <WordStage
-        words={words}
-        ends={ends}
-        lineStart={lineStart}
-        lineEnd={lineEnd}
-        sel={sel}
-        tapAt={doneLine ? -1 : tapAt}
-        estimated={estimated}
-        offset={offset}
-        isPlaying={isPlaying}
-        act={stageAct}
-        preview={preview}
-        nextLineAt={nextLineAt}
-      />
 
       {/* the selected word */}
       {w && sel !== null ? (
@@ -749,101 +973,16 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
                     setSel(null);
                   }}
                 />
-                <Chip
-                  icon="play"
-                  label={vi ? 'Nghe chữ' : 'Hear word'}
-                  onPress={() => hearWord(sel)}
-                />
-                <Chip
-                  icon="git-commit-outline"
-                  label={vi ? 'Kéo theo chữ sau' : 'Carry words after'}
-                  on={ripple}
+                {outside(wordTools).map((x) => (
+                  <Chip key={x.id} icon={x.icon} label={x.label} on={x.on} onPress={x.onPress} />
+                ))}
+                <MoreChip
+                  vi={vi}
+                  count={wordTools.length - outside(wordTools).length}
                   onPress={() => {
                     haptic('selection');
-                    setRipple((v) => !v);
+                    setTray('word');
                   }}
-                />
-                <Chip
-                  icon="locate"
-                  label={vi ? 'Bắt đầu = bây giờ' : 'Start = now'}
-                  onPress={() => {
-                    haptic('light');
-                    const t = r2(Math.max(0, nowLyr(true)));
-                    if (sel === 0) {
-                      const ws = words.map((x, k) => (k === 0 ? { ...x, start: t } : x));
-                      commit(ws, setLrcTime(textRef.current, row.line, t));
-                    } else setWord(sel, { start: t });
-                  }}
-                />
-                {w.end === null ? (
-                  <Chip
-                    icon="stop-circle-outline"
-                    label={vi ? 'Kết thúc = bây giờ' : 'End = now'}
-                    onPress={() => {
-                      const t = r2(nowLyr(true));
-                      if (w.start !== null && t > w.start + 0.05) {
-                        haptic('light');
-                        setWord(sel, { end: t });
-                      } else showToast(vi ? 'Phải sau lúc chữ bắt đầu' : 'Must be after the start');
-                    }}
-                  />
-                ) : (
-                  <Chip
-                    icon="stop-circle"
-                    label={vi ? 'Bỏ điểm kết thúc' : 'Clear end'}
-                    onPress={() => {
-                      haptic('selection');
-                      setWord(sel, { end: null });
-                    }}
-                  />
-                )}
-                <Chip
-                  icon="hand-left-outline"
-                  label={vi ? 'Chạm tiếp từ đây' : 'Tap from here'}
-                  onPress={() => {
-                    haptic('selection');
-                    setTapAt(sel);
-                    setSel(null);
-                    hear(sel > 0 ? words[sel - 1].start : w.start);
-                  }}
-                />
-                <Chip
-                  icon="cut-outline"
-                  label={vi ? 'Tách âm tiết' : 'Syllables'}
-                  onPress={() => setSplitting({ i: sel, value: guessSyllables(w.text).join('.') })}
-                />
-                {sel < n - 1 && (
-                  <Chip
-                    icon="git-merge-outline"
-                    label={vi ? 'Gộp chữ sau' : 'Merge next'}
-                    onPress={() => {
-                      haptic('light');
-                      commit(mergeWords(words, sel));
-                    }}
-                  />
-                )}
-                {sel < n - 1 && (
-                  <Chip
-                    icon={w.joined ? 'resize-outline' : 'link-outline'}
-                    label={
-                      w.joined
-                        ? vi
-                          ? 'Cách chữ sau'
-                          : 'Space after'
-                        : vi
-                          ? 'Dính chữ sau'
-                          : 'Glue to next'
-                    }
-                    onPress={() => {
-                      haptic('selection');
-                      commit(toggleJoin(words, sel));
-                    }}
-                  />
-                )}
-                <Chip
-                  icon="pencil"
-                  label={vi ? 'Sửa chữ' : 'Edit'}
-                  onPress={() => setEditing({ i: sel, value: w.text })}
                 />
               </ScrollView>
             </>
@@ -857,76 +996,50 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
           onUp={tapOut}
           style={[s.pad, { backgroundColor: palette.accent }]}
           accessibilityLabel={
-            !isPlaying && !doneLine
+            isPlaying
               ? vi
+                ? 'Chạm khi từng chữ vang lên'
+                : 'Tap as each word is sung'
+              : vi
                 ? 'Phát dòng này để chạm theo'
                 : 'Play this line to tap along'
-              : doneLine
-                ? vi
-                  ? 'Sang dòng kế'
-                  : 'Next line'
-                : vi
-                  ? `Chạm khi chữ “${nextWord?.text || ''}” vang lên`
-                  : `Tap as “${nextWord?.text || ''}” is sung`
           }
           accessibilityHint={vi ? 'Giữ để kéo dài chữ đến khi thả' : 'Hold to stretch the word'}
         >
-          {!isPlaying && !doneLine ? (
-            <>
-              <Ionicons name="play-circle" size={26} color={palette.onAccent} />
-              <View style={{ flex: 1 }}>
-                <Text style={[s.padLabel, { color: palette.onAccent }]} numberOfLines={1}>
-                  {vi ? 'ĐANG DỪNG' : 'PAUSED'}
-                </Text>
-                <Text
-                  style={[s.padWord, { color: palette.onAccent, fontSize: 17 }]}
-                  numberOfLines={1}
-                >
-                  {vi ? 'Phát dòng này để chạm' : 'Play the line to tap'}
-                </Text>
-              </View>
-              <Text style={[s.padCount, { color: palette.onAccent }]}>
-                {Math.min(tapAt + 1, n)}/{n}
-              </Text>
-            </>
-          ) : doneLine ? (
-            <>
-              <Ionicons name="checkmark-circle" size={22} color={palette.onAccent} />
-              <Text style={[s.padWord, { color: palette.onAccent, fontSize: 16 }]}>
-                {at < rows.length - 1
-                  ? vi
-                    ? 'Xong dòng · chạm để sang dòng kế'
-                    : 'Line done · tap for the next'
-                  : vi
-                    ? 'Xong dòng cuối 🎉 chạm để làm lại'
-                    : 'Last line done 🎉 tap to redo'}
-              </Text>
-            </>
-          ) : (
-            <>
-              <View style={{ flex: 1 }}>
-                <Text style={[s.padLabel, { color: palette.onAccent }]} numberOfLines={1}>
-                  {vi
-                    ? 'CHẠM khi chữ vang lên · giữ = ngân dài'
-                    : 'TAP as it’s sung · hold = long note'}
-                </Text>
-                <Text style={{ color: palette.onAccent }} numberOfLines={1}>
-                  <Text style={s.padWord}>{nextWord?.text || '♪'}</Text>
-                  <Text style={s.padNext}>
-                    {'  '}
-                    {words
-                      .slice(tapAt + 1, tapAt + 4)
-                      .map((x) => x.text)
-                      .join(' ')}
-                  </Text>
-                </Text>
-              </View>
-              <Text style={[s.padCount, { color: palette.onAccent }]}>
-                {Math.min(tapAt + 1, n)}/{n}
-              </Text>
-            </>
-          )}
+          <PadFace live={live} isPlaying={isPlaying} vi={vi} />
         </TapPad>
+      )}
+
+      {/* the tray: every tool, one tap to use · pin one to keep it outside */}
+      {tray && (
+        <ToolTray
+          title={
+            tray === 'line'
+              ? vi
+                ? 'Công cụ dòng'
+                : 'Line tools'
+              : vi
+                ? `Công cụ chữ “${w?.text ?? ''}”`
+                : `Word tools “${w?.text ?? ''}”`
+          }
+          tools={trayList}
+          pinned={pinned}
+          onPin={togglePin}
+          onClose={() => setTray(null)}
+          vi={vi}
+          footer={
+            tray === 'line' ? (
+              <CommitModePicker
+                mode={commitMode}
+                vi={vi}
+                onPick={(m) => {
+                  haptic('selection');
+                  updatePrefs({ lyricsTapCommit: m });
+                }}
+              />
+            ) : null
+          }
+        />
       )}
     </View>
   );
@@ -956,8 +1069,10 @@ const WordStage = React.memo<{
   ends: number[];
   lineStart: number | null;
   lineEnd: number;
+  /** the text line shown (the live taps are matched to it) */
+  line: number;
   sel: number | null;
-  tapAt: number;
+  live: TapLiveStore;
   estimated: Set<number>;
   offset: number;
   isPlaying: boolean;
@@ -970,8 +1085,9 @@ const WordStage = React.memo<{
   ends,
   lineStart,
   lineEnd,
+  line,
   sel,
-  tapAt,
+  live: tapLive,
   estimated,
   offset,
   isPlaying,
@@ -1024,18 +1140,38 @@ const WordStage = React.memo<{
   const chipX = useRef<number[]>([]);
   const chipW = useRef<number[]>([]);
   const chipViewW = useRef(0);
-  const focusChip = sel ?? (tapAt >= 0 ? tapAt : null);
-  useEffect(() => {
-    if (!hasPreview || focusChip === null) return;
-    const x = chipX.current[focusChip];
+  const scrollToChip = (i: number) => {
+    const x = chipX.current[i];
     if (x === undefined) return;
-    const cw = chipW.current[focusChip] ?? 0;
+    const cw = chipW.current[i] ?? 0;
     // keep a word of the past on the left, so you see where you came from
     chipScroll.current?.scrollTo({
       x: Math.max(0, x - Math.max(12, (chipViewW.current - cw) * 0.3)),
       animated: true,
     });
-  }, [focusChip, hasPreview, words.length]);
+  };
+  const follow = useRef({ hasPreview, sel, line, next: -1, scrollToChip });
+  follow.current.hasPreview = hasPreview;
+  follow.current.sel = sel;
+  follow.current.line = line;
+  follow.current.scrollToChip = scrollToChip;
+  // the selected word…
+  useEffect(() => {
+    if (hasPreview && sel !== null) follow.current.scrollToChip(sel);
+  }, [sel, hasPreview]);
+  // …or the word to tap next — followed straight from the taps, without a render
+  useEffect(() => {
+    const go = () => {
+      const f = follow.current;
+      const st = tapLive.get();
+      if (!f.hasPreview || f.sel !== null || st.line !== f.line || st.next === f.next) return;
+      f.next = st.next;
+      if (st.next < st.words.length) f.scrollToChip(st.next);
+    };
+    follow.current.next = -1;
+    go();
+    return tapLive.subscribe(go);
+  }, [tapLive, line, hasPreview, words.length]);
   // the selected word stays in view
   useEffect(() => {
     if (zoom === 1 || sel === null || !w) return;
@@ -1206,7 +1342,7 @@ const WordStage = React.memo<{
     <View style={{ flex: 1, minHeight: preview ? 0 : 120 }}>
       {/* the preview takes what's left (it shrinks first on a small screen; never under 64) */}
       {preview ? (
-        <View style={{ flex: 1, minHeight: 64, maxHeight: 190, marginBottom: 6 }}>{preview}</View>
+        <View style={{ flex: 1, minHeight: 64, maxHeight: 250, marginBottom: 6 }}>{preview}</View>
       ) : null}
 
       {/* karaoke chips: one row that scrolls with the tapping under the preview (any line
@@ -1242,7 +1378,9 @@ const WordStage = React.memo<{
                 durPct={st === null ? -1 : Math.max(10, Math.min(100, (durs[i] / maxDur) * 100))}
                 short={short[i]}
                 selected={sel === i}
-                next={tapAt === i}
+                live={tapLive}
+                line={line}
+                lineStart={lineStart}
                 joinedR={wd.joined && i < words.length - 1}
                 joinedL={i > 0 && words[i - 1].joined}
                 small={hasPreview}
@@ -1317,6 +1455,8 @@ const WordStage = React.memo<{
               }
             />
             <Ruler ticks={ticks} />
+            {/* the taps waiting to be written: a tick each, straight from the taps */}
+            <TapMarks live={tapLive} line={line} base={base} span={span} W={W} />
             {ghosts.map((g, i) => (
               <View
                 key={`g${i}`}
@@ -1420,7 +1560,9 @@ const WordChip = React.memo<{
   durPct: number;
   short: boolean;
   selected: boolean;
-  next: boolean;
+  live: TapLiveStore;
+  line: number;
+  lineStart: number | null;
   joinedR: boolean;
   joinedL: boolean;
   small: boolean;
@@ -1438,7 +1580,9 @@ const WordChip = React.memo<{
   durPct,
   short,
   selected,
-  next,
+  live,
+  line,
+  lineStart,
   joinedR,
   joinedL,
   small,
@@ -1449,6 +1593,14 @@ const WordChip = React.memo<{
   const c = useUi();
   const s = useThemedStyles(makeStyles);
   const { palette } = useHolySic();
+  // the taps not written yet: "next" · a waiting time · losing its time (re-renders only this chip)
+  const lv = useSyncExternalStore(live.subscribe, () => chipLive(live.get(), line, i));
+  const next = lv.startsWith('n');
+  const lt = lv.indexOf('t') >= 0 ? parseFloat(lv.slice(lv.indexOf('t') + 1)) : null;
+  const lost = lv.endsWith('x');
+  const lb = lt !== null ? live.get().times[0] : null;
+  const shownRel =
+    lt !== null ? rel(lt, live.get().fresh && lb != null ? lb : lineStart) : lost ? '–' : relText;
   const fill = useMemo(
     () =>
       start === null
@@ -1498,9 +1650,15 @@ const WordChip = React.memo<{
       >
         {text}
       </Text>
-      <Text style={[s.chipTime, estimated && { fontStyle: 'italic', opacity: 0.6 }]}>
-        {estimated ? '~' : ''}
-        {relText}
+      <Text
+        style={[
+          s.chipTime,
+          estimated && lt === null && { fontStyle: 'italic', opacity: 0.6 },
+          lt !== null && { color: palette.accent },
+        ]}
+      >
+        {estimated && lt === null && !lost ? '~' : ''}
+        {shownRel}
       </Text>
       {/* how long it lasts, next to the others (red = too short to read) */}
       {durPct >= 0 && (
@@ -1676,6 +1834,290 @@ const NudgeBtn: React.FC<{ label: string; onPress: () => void; vi: boolean; d: n
   );
 };
 
+// ───────────────────────────── tools: pinned outside · the rest in the tray ─────────────────────
+
+type IonName = React.ComponentProps<typeof Ionicons>['name'];
+interface ToolDef {
+  id: string;
+  icon: IonName;
+  label: string;
+  onPress: () => void;
+  /** a switch: lit while on */
+  on?: boolean;
+  /** using it from the tray leaves the tray open (switches) */
+  keep?: boolean;
+}
+/** outside to begin with: what a line / a word needs most often */
+const DEFAULT_PINS = ['l:hear', 'l:again', 'l:loop', 'w:hear', 'w:start', 'w:edit'];
+
+const MoreChip: React.FC<{ vi: boolean; count: number; onPress: () => void }> = ({
+  vi,
+  count,
+  onPress,
+}) => {
+  const c = useUi();
+  const s = useThemedStyles(makeStyles);
+  return (
+    <Tap
+      feedback="opacity"
+      onPress={onPress}
+      style={[s.tool, s.moreTool]}
+      accessibilityLabel={vi ? 'Thêm công cụ' : 'More tools'}
+    >
+      <Ionicons name="apps-outline" size={13} color={c.text} />
+      <Text style={s.toolText}>
+        {vi ? 'Thêm' : 'More'}
+        {count > 0 ? <Text style={{ color: c.text3 }}>{` ${count}`}</Text> : null}
+      </Text>
+    </Tap>
+  );
+};
+
+/** every tool of a line / a word: tap = use once · the pin keeps it outside */
+const ToolTray: React.FC<{
+  title: string;
+  tools: ToolDef[];
+  pinned: string[];
+  onPin: (id: string) => void;
+  onClose: () => void;
+  vi: boolean;
+  footer?: React.ReactNode;
+}> = ({ title, tools, pinned, onPin, onClose, vi, footer }) => {
+  const c = useUi();
+  const s = useThemedStyles(makeStyles);
+  const { palette } = useHolySic();
+  return (
+    <View style={s.trayWrap}>
+      <Tap
+        feedback="none"
+        style={StyleFill}
+        onPress={onClose}
+        accessibilityLabel={vi ? 'Đóng công cụ' : 'Close tools'}
+      />
+      <View style={s.tray}>
+        <View style={s.trayHead}>
+          <Text style={s.trayTitle} numberOfLines={1}>
+            {title}
+          </Text>
+          <Tap
+            feedback="opacity"
+            onPress={onClose}
+            hitSlop={10}
+            style={s.trayClose}
+            accessibilityLabel={vi ? 'Đóng công cụ' : 'Close tools'}
+          >
+            <Ionicons name="close" size={18} color={c.text2} />
+          </Tap>
+        </View>
+        <View style={s.trayGrid}>
+          {tools.map((x) => {
+            const pin = pinned.includes(x.id);
+            return (
+              <View key={x.id} style={[s.trayItem, x.on && { borderColor: palette.accent }]}>
+                <Tap
+                  feedback="opacity"
+                  onPress={() => {
+                    x.onPress();
+                    if (!x.keep) onClose();
+                  }}
+                  style={s.trayMain}
+                  accessibilityRole={x.on !== undefined ? 'switch' : 'button'}
+                  accessibilityState={x.on !== undefined ? { checked: x.on } : undefined}
+                  accessibilityLabel={x.label}
+                >
+                  <Ionicons name={x.icon} size={15} color={x.on ? palette.accent : c.text} />
+                  <Text style={[s.trayLabel, x.on && { color: palette.accent }]} numberOfLines={2}>
+                    {x.label}
+                  </Text>
+                </Tap>
+                <Tap
+                  feedback="opacity"
+                  onPress={() => onPin(x.id)}
+                  hitSlop={6}
+                  style={s.trayPin}
+                  accessibilityLabel={
+                    pin
+                      ? vi
+                        ? `Bỏ ghim ${x.label}`
+                        : `Unpin ${x.label}`
+                      : vi
+                        ? `Ghim ${x.label} ra ngoài`
+                        : `Pin ${x.label} outside`
+                  }
+                  accessibilityState={{ selected: pin }}
+                >
+                  <Ionicons
+                    name={pin ? 'pin' : 'pin-outline'}
+                    size={14}
+                    color={pin ? palette.accent : c.text3}
+                  />
+                </Tap>
+              </View>
+            );
+          })}
+        </View>
+        <Text style={s.trayHint}>
+          {vi
+            ? 'Chạm để dùng một lần · bấm ghim để luôn có ở ngoài'
+            : 'Tap to use once · pin it to keep it outside'}
+        </Text>
+        {footer}
+      </View>
+    </View>
+  );
+};
+
+/** when a run of taps is written into the lyrics */
+const CommitModePicker: React.FC<{
+  mode: TapCommitMode;
+  vi: boolean;
+  onPick: (m: TapCommitMode) => void;
+}> = ({ mode, vi, onPick }) => {
+  const c = useUi();
+  const s = useThemedStyles(makeStyles);
+  const { palette } = useHolySic();
+  const opts: [TapCommitMode, string][] = [
+    ['rest', vi ? 'Khi nghỉ tay' : 'When I rest'],
+    ['pause', vi ? 'Khi dừng nhạc' : 'When paused'],
+    ['line', vi ? 'Mỗi dòng' : 'Every line'],
+  ];
+  return (
+    <View style={{ marginTop: 10, gap: 6 }}>
+      <Text style={s.trayLabelDim}>
+        {vi
+          ? 'Ghi các lần chạm vào lời — chạm chỉ đánh dấu, ghi một lượt sau cho mượt'
+          : 'Write the taps into the lyrics — a tap only marks, they are written in one go'}
+      </Text>
+      <View style={s.zoomSeg}>
+        {opts.map(([m, l]) => (
+          <Tap
+            key={m}
+            feedback="opacity"
+            onPress={() => onPick(m)}
+            style={[s.modeBtn, mode === m && { backgroundColor: c.sheet }]}
+            accessibilityState={{ selected: mode === m }}
+          >
+            <Text style={[s.zoomText, mode === m && { color: palette.accent }]}>{l}</Text>
+          </Tap>
+        ))}
+      </View>
+    </View>
+  );
+};
+
+// ───────────────────────────── the live tapping (read from the store, not from renders) ─────────
+
+/** the pad's face: the word to tap now and the ones after it */
+const PadFace: React.FC<{ live: TapLiveStore; isPlaying: boolean; vi: boolean }> = ({
+  live,
+  isPlaying,
+  vi,
+}) => {
+  const s = useThemedStyles(makeStyles);
+  const { palette } = useHolySic();
+  const st: TapLive = useSyncExternalStore(live.subscribe, live.get);
+  const n = st.words.length;
+  const done = st.next >= n;
+  const col = palette.onAccent;
+  const count = (
+    <View style={{ alignItems: 'flex-end' }}>
+      <Text style={[s.padCount, { color: col }]}>
+        {Math.min(st.next + 1, n)}/{n}
+      </Text>
+      {st.pending > 0 && (
+        <Text style={[s.padPending, { color: col }]} numberOfLines={1}>
+          {vi ? `● ${st.pending} chờ ghi` : `● ${st.pending} to write`}
+        </Text>
+      )}
+    </View>
+  );
+  if (!isPlaying && !done)
+    return (
+      <>
+        <Ionicons name="play-circle" size={26} color={col} />
+        <View style={{ flex: 1 }}>
+          <Text style={[s.padLabel, { color: col }]} numberOfLines={1}>
+            {vi ? 'ĐANG DỪNG' : 'PAUSED'}
+          </Text>
+          <Text style={[s.padWord, { color: col, fontSize: 17 }]} numberOfLines={1}>
+            {vi ? 'Phát dòng này để chạm' : 'Play the line to tap'}
+          </Text>
+        </View>
+        {count}
+      </>
+    );
+  if (done)
+    return (
+      <>
+        <Ionicons name="checkmark-circle" size={22} color={col} />
+        <Text style={[s.padWord, { color: col, fontSize: 16, flex: 1 }]} numberOfLines={2}>
+          {!st.last
+            ? vi
+              ? 'Xong dòng · chạm để sang dòng kế'
+              : 'Line done · tap for the next'
+            : vi
+              ? 'Xong dòng cuối 🎉 chạm để làm lại'
+              : 'Last line done 🎉 tap to redo'}
+        </Text>
+        {st.pending > 0 && count}
+      </>
+    );
+  return (
+    <>
+      <View style={{ flex: 1 }}>
+        <Text style={[s.padLabel, { color: col }]} numberOfLines={1}>
+          {vi ? 'CHẠM khi chữ vang lên · giữ = ngân dài' : 'TAP as it’s sung · hold = long note'}
+        </Text>
+        <Text style={{ color: col }} numberOfLines={1}>
+          <Text style={s.padWord}>{st.words[st.next] || '♪'}</Text>
+          <Text style={s.padNext}>
+            {'  '}
+            {st.words.slice(st.next + 1, st.next + 4).join(' ')}
+          </Text>
+        </Text>
+      </View>
+      {count}
+    </>
+  );
+};
+
+/** the taps waiting to be written, as ticks on the strip */
+const TapMarks: React.FC<{
+  live: TapLiveStore;
+  line: number;
+  base: number;
+  span: number;
+  W: number;
+}> = ({ live, line, base, span, W }) => {
+  const s = useThemedStyles(makeStyles);
+  const { palette } = useHolySic();
+  const key = useSyncExternalStore(live.subscribe, () => {
+    const st = live.get();
+    return st.line === line && st.pending > 0
+      ? st.times.map((t) => (t === null ? '' : t)).join(',')
+      : '';
+  });
+  if (!key) return null;
+  return (
+    <>
+      {key
+        .split(',')
+        .map((x, k) =>
+          x === '' ? null : (
+            <View
+              key={k}
+              pointerEvents="none"
+              style={[
+                s.tapMark,
+                { left: ((parseFloat(x) - base) / span) * W - 1, backgroundColor: palette.accent },
+              ]}
+            />
+          )
+        )}
+    </>
+  );
+};
+
 const makeStyles = (c: UiColors) => ({
   nav: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 6, marginBottom: 5 },
   navBtn: {
@@ -1696,6 +2138,74 @@ const makeStyles = (c: UiColors) => ({
   navSub: { color: c.text3, fontSize: 10.5, fontWeight: '600' as const, marginTop: 1 },
   toolScroll: { flexGrow: 0, flexShrink: 0, marginHorizontal: -14, marginBottom: 6 },
   toolRow: { gap: 6, paddingLeft: 14, paddingRight: 28, alignItems: 'center' as const },
+  moreTool: { borderStyle: 'dashed' as const },
+  trayWrap: {
+    position: 'absolute' as const,
+    left: -14,
+    right: -14,
+    top: -6,
+    bottom: -8,
+    justifyContent: 'flex-end' as const,
+    backgroundColor: c.scrim,
+    zIndex: 20,
+  },
+  tray: {
+    backgroundColor: c.sheet,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 14,
+    paddingBottom: 18,
+    borderTopWidth: 1,
+    borderColor: c.border,
+  },
+  trayHead: { flexDirection: 'row' as const, alignItems: 'center' as const, marginBottom: 10 },
+  trayTitle: { flex: 1, color: c.text, fontSize: 15, fontWeight: '800' as const },
+  trayClose: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    backgroundColor: c.field,
+  },
+  trayGrid: { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 8 },
+  trayItem: {
+    width: '48.6%' as const,
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.field,
+  },
+  trayMain: {
+    flex: 1,
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
+    paddingVertical: 10,
+    paddingLeft: 10,
+  },
+  trayLabel: { flex: 1, color: c.text, fontSize: 12.5, fontWeight: '700' as const },
+  trayLabelDim: { color: c.text3, fontSize: 11.5, fontWeight: '600' as const },
+  trayPin: { paddingHorizontal: 9, paddingVertical: 10 },
+  trayHint: { color: c.text3, fontSize: 11, marginTop: 10, textAlign: 'center' as const },
+  modeBtn: {
+    flex: 1,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    paddingVertical: 7,
+    borderRadius: 8,
+  },
+  padPending: { fontSize: 10, fontWeight: '700' as const, opacity: 0.85, marginTop: 1 },
+  tapMark: {
+    position: 'absolute' as const,
+    top: 2,
+    bottom: 2,
+    width: 2,
+    borderRadius: 1,
+    opacity: 0.9,
+  },
   toolFade: { position: 'absolute' as const, right: 0, top: 0, bottom: 0, width: 28 },
   wordTools: { gap: 6, alignItems: 'center' as const },
   tool: {

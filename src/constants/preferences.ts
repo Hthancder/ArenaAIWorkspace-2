@@ -375,6 +375,10 @@ export interface HolySicPreferences {
   motionRate: 'smooth' | 'eco';
   /** lyrics editor: seconds taken off every tap (fingers land a little after the sound) */
   lyricsTapLead: number;
+  /** lyrics editor: the tools kept outside the tray (the rest are one tap away in it) */
+  lyricsPinned?: string[];
+  /** lyrics editor: when a run of word taps is written — the hand rests · the song stops · each line */
+  lyricsTapCommit?: 'rest' | 'pause' | 'line';
   /** a small meter on screen: real fps · CPU · memory */
   perfHud: boolean;
   /** turn the heaviest effects down while iOS Low Power Mode is on */

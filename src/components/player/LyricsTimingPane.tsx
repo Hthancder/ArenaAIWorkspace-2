@@ -11,7 +11,16 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import { TapFlush } from '../../services/lyrics/tapBatch';
 import { LayoutChangeEvent, ScrollView, Text, TextInput, View } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
 import { audioEngine } from '../../services/audio/audioEngine';
@@ -346,18 +355,7 @@ export const LyricsTimingPane: React.FC<{
         <View style={{ flex: 1, alignItems: 'center' }} pointerEvents="none">
           <LiveClock offset={lyricsOffsetSec} isPlaying={isPlaying} />
         </View>
-        <Tap
-          feedback="opacity"
-          onPress={() => {
-            haptic('selection');
-            onUndo();
-          }}
-          disabled={!canUndo}
-          style={[s.iBtn, !canUndo && { opacity: 0.3 }]}
-          accessibilityLabel={vi ? 'Hoàn tác' : 'Undo'}
-        >
-          <Ionicons name="arrow-undo" size={16} color={c.text} />
-        </Tap>
+        <UndoBtn canUndo={canUndo} onUndo={onUndo} vi={vi} />
         <Tap
           feedback="opacity"
           onPress={() => {
@@ -581,6 +579,33 @@ export const LyricsTimingPane: React.FC<{
         />
       )}
     </View>
+  );
+};
+
+/** undo — also lit while word taps wait to be written (only this button follows them) */
+const UndoBtn: React.FC<{ canUndo: boolean; onUndo: () => void; vi: boolean }> = ({
+  canUndo,
+  onUndo,
+  vi,
+}) => {
+  const c = useUi();
+  const s = useThemedStyles(makeStyles);
+  const { haptic } = useHolySic();
+  const pending = useSyncExternalStore(TapFlush.subscribe, TapFlush.hasPending);
+  const on = canUndo || pending;
+  return (
+    <Tap
+      feedback="opacity"
+      onPress={() => {
+        haptic('selection');
+        onUndo();
+      }}
+      disabled={!on}
+      style={[s.iBtn, !on && { opacity: 0.3 }]}
+      accessibilityLabel={vi ? 'Hoàn tác' : 'Undo'}
+    >
+      <Ionicons name="arrow-undo" size={16} color={c.text} />
+    </Tap>
   );
 };
 

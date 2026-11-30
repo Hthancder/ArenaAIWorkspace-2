@@ -51,6 +51,7 @@ import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { LyricsData, Track } from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
+import { TapFlush } from '../../services/lyrics/tapBatch';
 import { LyricsTimingPane } from './LyricsTimingPane';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
@@ -270,6 +271,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   };
   const undoRef = useRef(() => {});
   undoRef.current = () => {
+    TapFlush.run(); // a run of taps still waiting is written — and so undone as one step
     const prev = history.current.pop();
     if (prev === undefined) return;
     future.current.push(textNow.current);
@@ -281,6 +283,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   };
   const redoRef = useRef(() => {});
   redoRef.current = () => {
+    TapFlush.run();
     const next = future.current.pop();
     if (next === undefined) return;
     history.current.push(textNow.current);
@@ -319,7 +322,10 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
     else if (current) drafts.delete(track.id);
   }, [text, initialText, current, track.id]);
   const saveText = async () => {
-    // the exact text as it is now (not the settled copy used for the screen)
+    // word taps still waiting are written first; then the exact text as it is now (not the
+    // settled copy used for the screen)
+    TapFlush.run();
+    const shownText = textNow.current;
     const parsed = shownText.trim()
       ? lyricsFromText(shownText, track.durationSec, { keepUntimed: true })
       : null;
@@ -577,6 +583,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                   key={id}
                   onPress={() => {
                     haptic('selection');
+                    TapFlush.run();
                     setTab(id);
                   }}
                   style={[
