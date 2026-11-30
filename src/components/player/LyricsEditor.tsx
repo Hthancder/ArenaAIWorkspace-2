@@ -233,7 +233,10 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   // the latest text, for callbacks that stay the same between renders (the timing pane is
   // memoised: a tap re-renders only what changed)
   const textNow = useRef(shownText);
-  textNow.current = shownText;
+  // (written by every change below, never from a render: a tap's text arrives as a low-priority
+  // update, and a render in between mustn't take this back to an older text; until the first
+  // edit it follows the loaded lyrics)
+  if (text === null && !history.current.length) textNow.current = initialText;
   // a run of the same kind of quick edit (tapping a line word by word, nudging) is one undo step
   const lastKind = useRef<{ kind: string; at: number } | null>(null);
   const push = (prev: string) => {
@@ -261,6 +264,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
     if (now - lastType.current > 1200) push(shownText);
     lastType.current = now;
     lastKind.current = null;
+    textNow.current = next;
     bumpHistory((n) => n + 1);
     setTextRaw(next);
   };
@@ -424,11 +428,16 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
         <View
           style={[
             s.sheet,
-            { marginTop: insets.top + 36, paddingBottom: Math.max(insets.bottom, 12) },
+            {
+              // timing needs every point of the screen: the sheet goes (almost) to the top
+              marginTop: insets.top + (tab === 'sync' ? 6 : 36),
+              paddingBottom: Math.max(insets.bottom, tab === 'sync' ? 8 : 12),
+            },
+            tab === 'sync' && s.sheetTight,
           ]}
         >
-          <View style={s.handle} />
-          <View style={s.topBar}>
+          <View style={[s.handle, tab === 'sync' && { marginBottom: 2 }]} />
+          <View style={[s.topBar, tab === 'sync' && s.topBarTight]}>
             <Tap feedback="opacity" onPress={close} hitSlop={10}>
               <Text style={s.topBtn}>{vi ? 'Đóng' : 'Close'}</Text>
             </Tap>
@@ -554,7 +563,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
           )}
 
           {/* tabs */}
-          <View style={s.segments} accessibilityRole="tablist">
+          <View style={[s.segments, tab === 'sync' && s.segmentsTight]} accessibilityRole="tablist">
             {(
               [
                 ['search', 'search', vi ? 'Tìm lời' : 'Find'],
@@ -570,7 +579,11 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                     haptic('selection');
                     setTab(id);
                   }}
-                  style={[s.segment, on && { backgroundColor: palette.accent }]}
+                  style={[
+                    s.segment,
+                    tab === 'sync' && s.segmentTight,
+                    on && { backgroundColor: palette.accent },
+                  ]}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: on }}
                 >
@@ -962,6 +975,10 @@ const makeStyles = (c: UiColors) => ({
     borderWidth: c.scheme === 'light' ? 0 : 1,
     borderColor: c.border,
   },
+  sheetTight: { paddingHorizontal: 14, paddingTop: 6 },
+  topBarTight: { paddingVertical: 2, marginBottom: 2 },
+  segmentsTight: { marginTop: 2, marginBottom: 8 },
+  segmentTight: { paddingVertical: 6 },
   handle: {
     width: 40,
     height: 4,

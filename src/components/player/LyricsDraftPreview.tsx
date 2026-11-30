@@ -113,8 +113,10 @@ export const LyricsDraftPreview = React.memo<{
 
   const rowPress = useCallback((l: LyricLine) => onSeek(Math.max(0, l.startSec - 0.4)), [onSeek]);
 
+  // the card fills the room its parent gives it; a short card draws the lines a bit smaller
+  const [boxH, setBoxH] = useState(0);
   const size = LYRIC_SIZES[prefs.lyricsSize || 'M'] ?? LYRIC_SIZES.M;
-  const scale = compact ? 0.66 : 0.76;
+  const scale = compact || (boxH > 0 && boxH < 110) ? 0.62 : 0.74;
   const font = Math.round(size.font * scale);
   const lineH = Math.round(size.line * scale);
   const baseAlign =
@@ -128,10 +130,9 @@ export const LyricsDraftPreview = React.memo<{
 
   return (
     <View
+      onLayout={(e) => setBoxH(Math.round(e.nativeEvent.layout.height))}
       style={{
-        flex: compact ? undefined : 1,
-        minHeight: compact ? 0 : 96,
-        maxHeight: compact ? 128 : undefined,
+        flex: 1,
         borderRadius: 16,
         overflow: 'hidden',
         backgroundColor: '#0A0A0E',
@@ -160,7 +161,9 @@ export const LyricsDraftPreview = React.memo<{
           alignItems: 'center',
           gap: 6,
           paddingHorizontal: 10,
-          paddingTop: 7,
+          paddingTop: 6,
+          height: 26,
+          zIndex: 2,
         }}
       >
         <View
@@ -226,9 +229,15 @@ export const LyricsDraftPreview = React.memo<{
           <Ionicons name="eye-off-outline" size={15} color="rgba(255,255,255,0.7)" />
         </Tap>
       </View>
-      {/* the lines, as the lyrics screen draws them */}
+      {/* the lines, as the lyrics screen draws them (clipped to their own box: never over the
+          header) */}
       <View
-        style={{ flex: 1, justifyContent: 'center', paddingHorizontal: 6, paddingBottom: 6 }}
+        style={{
+          flex: 1,
+          justifyContent: 'center',
+          paddingHorizontal: 6,
+          overflow: 'hidden',
+        }}
         pointerEvents="box-none"
       >
         {shown.length ? (
@@ -240,8 +249,10 @@ export const LyricsDraftPreview = React.memo<{
                 key={line.id}
                 // the lyrics screen's rows are roomy; here they sit closer, the others one line high
                 style={[
-                  { marginVertical: -8 },
-                  !active && { maxHeight: lineH + 26, overflow: 'hidden' },
+                  { marginVertical: active ? -6 : -8 },
+                  // the others show their first line only (a long line wrapping onto a second
+                  // would slip under the sung one)
+                  !active && { maxHeight: lineH + 18, overflow: 'hidden' },
                 ]}
               >
                 <LyricPreviewRow
@@ -270,6 +281,17 @@ export const LyricsDraftPreview = React.memo<{
             {vi ? 'Gắn giờ cho vài dòng để xem trước' : 'Time a few lines to preview'}
           </Text>
         )}
+        {/* the lines before / after fade out at the edges instead of being cut */}
+        <LinearGradient
+          pointerEvents="none"
+          colors={['rgba(8,8,12,0.9)', 'rgba(8,8,12,0)']}
+          style={{ position: 'absolute', left: 0, right: 0, top: 0, height: 16 }}
+        />
+        <LinearGradient
+          pointerEvents="none"
+          colors={['rgba(8,8,12,0)', 'rgba(8,8,12,0.9)']}
+          style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 16 }}
+        />
       </View>
     </View>
   );

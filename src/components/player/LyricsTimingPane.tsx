@@ -342,7 +342,10 @@ export const LyricsTimingPane: React.FC<{
           />
           <Text style={[s.tBtnText, speed !== 1 && { color: palette.accent }]}>{speed}×</Text>
         </Tap>
-        <View style={{ flex: 1 }} />
+        {/* the playing time, in lyrics time (where a tap would land) */}
+        <View style={{ flex: 1, alignItems: 'center' }} pointerEvents="none">
+          <LiveClock offset={lyricsOffsetSec} isPlaying={isPlaying} />
+        </View>
         <Tap
           feedback="opacity"
           onPress={() => {
@@ -382,10 +385,10 @@ export const LyricsTimingPane: React.FC<{
       </View>
 
       {/* seek bar: tap anywhere to jump; ticks = timed lines (taller = word-timed) */}
-      <SeekBar dur={dur} ticks={ticks} seek={seek} />
-
-      <View style={s.clockRow} pointerEvents="none">
-        <LiveClock offset={lyricsOffsetSec} isPlaying={isPlaying} />
+      <View style={s.barRow}>
+        <View style={{ flex: 1 }}>
+          <SeekBar dur={dur} ticks={ticks} seek={seek} />
+        </View>
         <Text style={s.clockDim}>{dur ? mmss(dur) : ''}</Text>
       </View>
 
@@ -720,7 +723,10 @@ const LinesList = React.memo<{
 
   return (
     <View style={{ flex: 1 }}>
-      {preview ? <View style={{ marginBottom: 8 }}>{preview}</View> : null}
+      {/* a fixed height: the list below gets the rest (the card never gets squeezed) */}
+      {preview ? (
+        <View style={{ height: 92, flexShrink: 0, marginBottom: 8 }}>{preview}</View>
+      ) : null}
       <ScrollView
         ref={scroll}
         style={s.list}
@@ -1229,16 +1235,22 @@ const ToolRow: React.FC<{
 const makeStyles = (c: UiColors) => ({
   empty: { alignItems: 'center' as const, gap: 10, paddingVertical: 30, paddingHorizontal: 16 },
   emptyText: { color: c.text2, fontSize: 13, textAlign: 'center' as const, lineHeight: 18 },
-  transport: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 6 },
+  transport: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 5 },
+  barRow: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
+    marginBottom: 4,
+  },
   tBtn: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
     gap: 3,
-    minWidth: 36,
-    paddingHorizontal: 8,
-    height: 36,
-    borderRadius: 12,
+    minWidth: 34,
+    paddingHorizontal: 7,
+    height: 34,
+    borderRadius: 11,
     backgroundColor: c.field,
   },
   tBtnText: {
@@ -1248,28 +1260,22 @@ const makeStyles = (c: UiColors) => ({
     fontVariant: ['tabular-nums' as const],
   },
   iBtn: {
-    width: 34,
-    height: 34,
+    width: 32,
+    height: 32,
     borderRadius: 11,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
   },
   playBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
   },
-  clockRow: {
-    flexDirection: 'row' as const,
-    justifyContent: 'space-between' as const,
-    marginTop: -4,
-    marginBottom: 6,
-  },
   clock: {
     color: c.text,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '800' as const,
     fontVariant: ['tabular-nums' as const],
   },
@@ -1279,7 +1285,7 @@ const makeStyles = (c: UiColors) => ({
     fontSize: 12,
     fontVariant: ['tabular-nums' as const],
   },
-  bar: { paddingVertical: 9 },
+  bar: { paddingVertical: 7 },
   barTrack: { height: 8, borderRadius: 4, backgroundColor: c.field, overflow: 'hidden' as const },
   barFill: { position: 'absolute' as const, left: 0, top: 0, bottom: 0, opacity: 0.5 },
   tick: {
@@ -1294,7 +1300,7 @@ const makeStyles = (c: UiColors) => ({
   levelRow: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
-    gap: 10,
+    gap: 8,
     marginBottom: 8,
   },
   levelSeg: {
@@ -1308,8 +1314,8 @@ const makeStyles = (c: UiColors) => ({
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 5,
-    paddingHorizontal: 11,
-    height: 30,
+    paddingHorizontal: 10,
+    height: 28,
     borderRadius: 9,
   },
   levelText: { fontSize: 12.5, fontWeight: '800' as const },

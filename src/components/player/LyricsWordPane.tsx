@@ -12,7 +12,8 @@
 // The text stays the source of truth: everything is written straight back as enhanced LRC.
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { LinearGradient } from 'expo-linear-gradient';
+import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   LayoutChangeEvent,
@@ -107,9 +108,30 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
   const lineEnd = row ? lineEndOf(rows, at, dur) : 0;
   const n = words.length;
 
-  // the latest text for handlers that run after a re-render (press-out after press-in)
+  // the latest text for handlers that run after a re-render (press-out after press-in).
+  //  While tapping, the text goes up to the editor as a low-priority update (the screen catches up
+  //  between taps instead of holding the next one back), so a render can briefly show an older
+  //  text than the one already written here. Those are recognised and never taken back: only a
+  //  text from elsewhere (an undo, another tab) replaces this one. Tracked at commit time —
+  //  a render can be thrown away, a commit can't.
   const textRef = useRef(text);
-  textRef.current = text;
+  const inFlight = useRef<Set<string> | null>(null);
+  const lastSent = useRef<string | null>(null);
+  if (!lastSent.current) textRef.current = text; // nothing of ours on the way: follow at once
+  useEffect(() => {
+    const f = inFlight.current;
+    if (f && f.has(text)) {
+      // ours arriving: the last one in means the run has landed
+      if (text === lastSent.current) {
+        inFlight.current = null;
+        lastSent.current = null;
+      }
+      return;
+    }
+    inFlight.current = null;
+    lastSent.current = null;
+    textRef.current = text;
+  }, [text]);
 
   const [sel, setSel] = useState<number | null>(null);
   // Tapping state lives in refs first (the screen follows): taps closer together than the screen
@@ -195,8 +217,18 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
     const rs = lrcRows(t);
     const ri = rs.findIndex((r) => r.line === line);
     const next = setLineWords(t, line, ws, lineEndOf(rs, ri, dur));
-    textRef.current = next;
-    onChange(next, kind);
+    if (kind === 'tap') {
+      const f = inFlight.current ?? (inFlight.current = new Set([textRef.current]));
+      f.add(next);
+      lastSent.current = next;
+      textRef.current = next;
+      startTransition(() => onChange(next, kind));
+    } else {
+      inFlight.current = null;
+      lastSent.current = null;
+      textRef.current = next;
+      onChange(next, kind);
+    }
   };
 
   // ── tapping ──
@@ -521,68 +553,77 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
       </View>
 
       {/* line tools: one scrollable row, never wraps into a wall of buttons */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={s.toolScroll}
-        contentContainerStyle={s.toolRow}
-        keyboardShouldPersistTaps="handled"
-      >
-        <Chip icon="play" label={vi ? 'Nghe dòng' : 'Hear line'} onPress={hearLine} />
-        <Chip icon="refresh" label={vi ? 'Chạm lại dòng' : 'Tap again'} onPress={again} />
-        <Chip
-          icon="repeat"
-          label={vi ? 'Lặp dòng' : 'Loop line'}
-          on={loop}
-          onPress={() => {
-            haptic('selection');
-            setLoop((v) => !v);
-          }}
-        />
-        <Chip
-          icon="reorder-four-outline"
-          label={vi ? 'Rải đều' : 'Even'}
-          onPress={() => spread('even')}
-        />
-        <Chip
-          icon="analytics-outline"
-          label={vi ? 'Theo độ dài' : 'By length'}
-          onPress={() => spread('length')}
-        />
-        {wordOrderBad && (
+      {/* (more tools further along: the right edge fades to show the row goes on) */}
+      <View style={s.toolScroll}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={s.toolRow}
+          keyboardShouldPersistTaps="handled"
+        >
+          <Chip icon="play" label={vi ? 'Nghe dòng' : 'Hear line'} onPress={hearLine} />
+          <Chip icon="refresh" label={vi ? 'Chạm lại dòng' : 'Tap again'} onPress={again} />
           <Chip
-            icon="swap-vertical"
-            label={vi ? 'Sắp lại giờ' : 'Fix order'}
-            tint="#F87171"
+            icon="repeat"
+            label={vi ? 'Lặp dòng' : 'Loop line'}
+            on={loop}
             onPress={() => {
-              haptic('light');
-              commit(sortWordTimes(words));
+              haptic('selection');
+              setLoop((v) => !v);
             }}
           />
-        )}
-        {row.stamps > 1 && (
           <Chip
-            icon="copy-outline"
-            label={vi ? 'Tách từng lần hát' : 'Split repeats'}
-            onPress={() => {
-              haptic('light');
-              onChange(splitRepeats(textRef.current, row.line));
-              showToast(
-                vi
-                  ? 'Mỗi lần hát giờ là một dòng riêng — gắn chữ riêng được'
-                  : 'Each repeat is its own line now'
-              );
-            }}
+            icon="reorder-four-outline"
+            label={vi ? 'Rải đều' : 'Even'}
+            onPress={() => spread('even')}
           />
-        )}
-        {parts.words && (
           <Chip
-            icon="close-circle-outline"
-            label={vi ? 'Bỏ giờ chữ' : 'Clear words'}
-            onPress={clearWords}
+            icon="analytics-outline"
+            label={vi ? 'Theo độ dài' : 'By length'}
+            onPress={() => spread('length')}
           />
-        )}
-      </ScrollView>
+          {wordOrderBad && (
+            <Chip
+              icon="swap-vertical"
+              label={vi ? 'Sắp lại giờ' : 'Fix order'}
+              tint="#F87171"
+              onPress={() => {
+                haptic('light');
+                commit(sortWordTimes(words));
+              }}
+            />
+          )}
+          {row.stamps > 1 && (
+            <Chip
+              icon="copy-outline"
+              label={vi ? 'Tách từng lần hát' : 'Split repeats'}
+              onPress={() => {
+                haptic('light');
+                onChange(splitRepeats(textRef.current, row.line));
+                showToast(
+                  vi
+                    ? 'Mỗi lần hát giờ là một dòng riêng — gắn chữ riêng được'
+                    : 'Each repeat is its own line now'
+                );
+              }}
+            />
+          )}
+          {parts.words && (
+            <Chip
+              icon="close-circle-outline"
+              label={vi ? 'Bỏ giờ chữ' : 'Clear words'}
+              onPress={clearWords}
+            />
+          )}
+        </ScrollView>
+        <LinearGradient
+          pointerEvents="none"
+          colors={[c.sheet + '00', c.sheet]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 0 }}
+          style={s.toolFade}
+        />
+      </View>
 
       {/* the karaoke preview + the strip (the only part redrawn with the music) */}
       <WordStage
@@ -696,9 +737,18 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
-                contentContainerStyle={s.toolRow}
+                contentContainerStyle={s.wordTools}
                 keyboardShouldPersistTaps="handled"
               >
+                <Chip
+                  icon="checkmark"
+                  label={vi ? 'Xong · chạm tiếp' : 'Done · tap on'}
+                  tint={palette.accent}
+                  onPress={() => {
+                    haptic('selection');
+                    setSel(null);
+                  }}
+                />
                 <Chip
                   icon="play"
                   label={vi ? 'Nghe chữ' : 'Hear word'}
@@ -800,93 +850,84 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
           )}
         </View>
       ) : (
-        <Text style={s.smallHint} numberOfLines={2}>
-          {lineStart === null
-            ? vi
-              ? 'Dòng chưa có giờ: chạm chữ đầu khi câu vang lên — giờ của dòng theo chữ đó.'
-              : 'Line not timed: tap the first word as it is sung — the line takes its time.'
-            : vi
-              ? 'Chạm một chữ để chỉnh · kéo mép khối trên dải để dời đầu / cuối chữ.'
-              : 'Tap a word to fine-tune · drag a block’s edge on the strip to move it.'}
-        </Text>
-      )}
-
-      {/* the pad: tap as each word is sung, hold on long notes */}
-      <TapPad
-        onDown={tapIn}
-        onUp={tapOut}
-        style={[s.pad, { backgroundColor: palette.accent }]}
-        accessibilityLabel={
-          !isPlaying && !doneLine
-            ? vi
-              ? 'Phát dòng này để chạm theo'
-              : 'Play this line to tap along'
-            : doneLine
+        /* the pad: tap as each word is sung, hold on long notes (a selected word takes its
+           place with the fine-tuning tools — one or the other, never both squeezed in) */
+        <TapPad
+          onDown={tapIn}
+          onUp={tapOut}
+          style={[s.pad, { backgroundColor: palette.accent }]}
+          accessibilityLabel={
+            !isPlaying && !doneLine
               ? vi
-                ? 'Sang dòng kế'
-                : 'Next line'
-              : vi
-                ? `Chạm khi chữ “${nextWord?.text || ''}” vang lên`
-                : `Tap as “${nextWord?.text || ''}” is sung`
-        }
-        accessibilityHint={vi ? 'Giữ để kéo dài chữ đến khi thả' : 'Hold to stretch the word'}
-      >
-        {!isPlaying && !doneLine ? (
-          <>
-            <Ionicons name="play-circle" size={26} color={palette.onAccent} />
-            <View style={{ flex: 1 }}>
-              <Text style={[s.padLabel, { color: palette.onAccent }]} numberOfLines={1}>
-                {vi ? 'ĐANG DỪNG' : 'PAUSED'}
-              </Text>
-              <Text
-                style={[s.padWord, { color: palette.onAccent, fontSize: 17 }]}
-                numberOfLines={1}
-              >
-                {vi ? 'Phát dòng này để chạm' : 'Play the line to tap'}
-              </Text>
-            </View>
-            <Text style={[s.padCount, { color: palette.onAccent }]}>
-              {Math.min(tapAt + 1, n)}/{n}
-            </Text>
-          </>
-        ) : doneLine ? (
-          <>
-            <Ionicons name="checkmark-circle" size={22} color={palette.onAccent} />
-            <Text style={[s.padWord, { color: palette.onAccent, fontSize: 16 }]}>
-              {at < rows.length - 1
+                ? 'Phát dòng này để chạm theo'
+                : 'Play this line to tap along'
+              : doneLine
                 ? vi
-                  ? 'Xong dòng · chạm để sang dòng kế'
-                  : 'Line done · tap for the next'
+                  ? 'Sang dòng kế'
+                  : 'Next line'
                 : vi
-                  ? 'Xong dòng cuối 🎉 chạm để làm lại'
-                  : 'Last line done 🎉 tap to redo'}
-            </Text>
-          </>
-        ) : (
-          <>
-            <View style={{ flex: 1 }}>
-              <Text style={[s.padLabel, { color: palette.onAccent }]} numberOfLines={1}>
-                {vi
-                  ? 'CHẠM khi chữ vang lên · giữ = ngân dài'
-                  : 'TAP as it’s sung · hold = long note'}
-              </Text>
-              <Text style={{ color: palette.onAccent }} numberOfLines={1}>
-                <Text style={s.padWord}>{nextWord?.text || '♪'}</Text>
-                <Text style={s.padNext}>
-                  {'  '}
-                  {words
-                    .slice(tapAt + 1, tapAt + 4)
-                    .map((x) => x.text)
-                    .join(' ')}
+                  ? `Chạm khi chữ “${nextWord?.text || ''}” vang lên`
+                  : `Tap as “${nextWord?.text || ''}” is sung`
+          }
+          accessibilityHint={vi ? 'Giữ để kéo dài chữ đến khi thả' : 'Hold to stretch the word'}
+        >
+          {!isPlaying && !doneLine ? (
+            <>
+              <Ionicons name="play-circle" size={26} color={palette.onAccent} />
+              <View style={{ flex: 1 }}>
+                <Text style={[s.padLabel, { color: palette.onAccent }]} numberOfLines={1}>
+                  {vi ? 'ĐANG DỪNG' : 'PAUSED'}
                 </Text>
+                <Text
+                  style={[s.padWord, { color: palette.onAccent, fontSize: 17 }]}
+                  numberOfLines={1}
+                >
+                  {vi ? 'Phát dòng này để chạm' : 'Play the line to tap'}
+                </Text>
+              </View>
+              <Text style={[s.padCount, { color: palette.onAccent }]}>
+                {Math.min(tapAt + 1, n)}/{n}
               </Text>
-            </View>
-            <Text style={[s.padCount, { color: palette.onAccent }]}>
-              {Math.min(tapAt + 1, n)}/{n}
-            </Text>
-          </>
-        )}
-      </TapPad>
+            </>
+          ) : doneLine ? (
+            <>
+              <Ionicons name="checkmark-circle" size={22} color={palette.onAccent} />
+              <Text style={[s.padWord, { color: palette.onAccent, fontSize: 16 }]}>
+                {at < rows.length - 1
+                  ? vi
+                    ? 'Xong dòng · chạm để sang dòng kế'
+                    : 'Line done · tap for the next'
+                  : vi
+                    ? 'Xong dòng cuối 🎉 chạm để làm lại'
+                    : 'Last line done 🎉 tap to redo'}
+              </Text>
+            </>
+          ) : (
+            <>
+              <View style={{ flex: 1 }}>
+                <Text style={[s.padLabel, { color: palette.onAccent }]} numberOfLines={1}>
+                  {vi
+                    ? 'CHẠM khi chữ vang lên · giữ = ngân dài'
+                    : 'TAP as it’s sung · hold = long note'}
+                </Text>
+                <Text style={{ color: palette.onAccent }} numberOfLines={1}>
+                  <Text style={s.padWord}>{nextWord?.text || '♪'}</Text>
+                  <Text style={s.padNext}>
+                    {'  '}
+                    {words
+                      .slice(tapAt + 1, tapAt + 4)
+                      .map((x) => x.text)
+                      .join(' ')}
+                  </Text>
+                </Text>
+              </View>
+              <Text style={[s.padCount, { color: palette.onAccent }]}>
+                {Math.min(tapAt + 1, n)}/{n}
+              </Text>
+            </>
+          )}
+        </TapPad>
+      )}
     </View>
   );
 });
@@ -978,6 +1019,23 @@ const WordStage = React.memo<{
   const px = (t: number) => ((t - base) / span) * W;
   const hScroll = useRef<ScrollView>(null);
   const scrollX = useRef(0);
+  // the chip row follows the word to tap next (or the selected one)
+  const chipScroll = useRef<ScrollView>(null);
+  const chipX = useRef<number[]>([]);
+  const chipW = useRef<number[]>([]);
+  const chipViewW = useRef(0);
+  const focusChip = sel ?? (tapAt >= 0 ? tapAt : null);
+  useEffect(() => {
+    if (!hasPreview || focusChip === null) return;
+    const x = chipX.current[focusChip];
+    if (x === undefined) return;
+    const cw = chipW.current[focusChip] ?? 0;
+    // keep a word of the past on the left, so you see where you came from
+    chipScroll.current?.scrollTo({
+      x: Math.max(0, x - Math.max(12, (chipViewW.current - cw) * 0.3)),
+      animated: true,
+    });
+  }, [focusChip, hasPreview, words.length]);
   // the selected word stays in view
   useEffect(() => {
     if (zoom === 1 || sel === null || !w) return;
@@ -1146,38 +1204,53 @@ const WordStage = React.memo<{
 
   return (
     <View style={{ flex: 1, minHeight: preview ? 0 : 120 }}>
-      {preview ? <View style={{ flex: 1, minHeight: 96, marginBottom: 8 }}>{preview}</View> : null}
+      {/* the preview takes what's left (it shrinks first on a small screen; never under 64) */}
+      {preview ? (
+        <View style={{ flex: 1, minHeight: 64, maxHeight: 190, marginBottom: 6 }}>{preview}</View>
+      ) : null}
 
-      {/* karaoke chips */}
+      {/* karaoke chips: one row that scrolls with the tapping under the preview (any line
+          length, same height), or the whole line wrapped when the preview is hidden */}
       <ScrollView
-        style={hasPreview ? s.stageFit : s.stage}
-        contentContainerStyle={[s.stageIn, hasPreview && { flexGrow: 0, paddingVertical: 8 }]}
+        ref={chipScroll}
+        horizontal={hasPreview}
+        showsHorizontalScrollIndicator={false}
+        style={hasPreview ? s.chipRow : s.stage}
+        contentContainerStyle={hasPreview ? s.chipRowIn : s.stageIn}
         keyboardShouldPersistTaps="handled"
+        onLayout={(e) => (chipViewW.current = e.nativeEvent.layout.width)}
       >
         {words.map((wd, i) => {
           const st = starts[i];
           const en = endsNow[i];
           return (
-            <WordChip
+            <View
               key={i}
-              i={i}
-              text={wd.text}
-              start={st}
-              end={en}
-              phase={st === null || st > edge ? 0 : en > edge ? 1 : 2}
-              rel={rel(st, lineStart)}
-              estimated={estimated.has(i)}
-              durPct={st === null ? -1 : Math.max(10, Math.min(100, (durs[i] / maxDur) * 100))}
-              short={short[i]}
-              selected={sel === i}
-              next={tapAt === i}
-              joinedR={wd.joined && i < words.length - 1}
-              joinedL={i > 0 && words[i - 1].joined}
-              small={hasPreview}
-              nowV={nowV}
-              onSelect={act.onSelect}
-              vi={vi}
-            />
+              onLayout={(e) => {
+                chipX.current[i] = e.nativeEvent.layout.x;
+                chipW.current[i] = e.nativeEvent.layout.width;
+              }}
+            >
+              <WordChip
+                i={i}
+                text={wd.text}
+                start={st}
+                end={en}
+                phase={st === null || st > edge ? 0 : en > edge ? 1 : 2}
+                rel={rel(st, lineStart)}
+                estimated={estimated.has(i)}
+                durPct={st === null ? -1 : Math.max(10, Math.min(100, (durs[i] / maxDur) * 100))}
+                short={short[i]}
+                selected={sel === i}
+                next={tapAt === i}
+                joinedR={wd.joined && i < words.length - 1}
+                joinedL={i > 0 && words[i - 1].joined}
+                small={hasPreview}
+                nowV={nowV}
+                onSelect={act.onSelect}
+                vi={vi}
+              />
+            </View>
           );
         })}
       </ScrollView>
@@ -1604,10 +1677,10 @@ const NudgeBtn: React.FC<{ label: string; onPress: () => void; vi: boolean; d: n
 };
 
 const makeStyles = (c: UiColors) => ({
-  nav: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 6, marginBottom: 6 },
+  nav: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 6, marginBottom: 5 },
   navBtn: {
-    width: 36,
-    height: 36,
+    width: 34,
+    height: 34,
     borderRadius: 12,
     backgroundColor: c.field,
     alignItems: 'center' as const,
@@ -1620,15 +1693,17 @@ const makeStyles = (c: UiColors) => ({
     fontVariant: ['tabular-nums' as const],
   },
   navDim: { color: c.text2, fontWeight: '600' as const },
-  navSub: { color: c.text3, fontSize: 11, fontWeight: '600' as const, marginTop: 1 },
-  toolScroll: { flexGrow: 0, marginHorizontal: -18, marginBottom: 6 },
-  toolRow: { gap: 6, paddingHorizontal: 18, alignItems: 'center' as const },
+  navSub: { color: c.text3, fontSize: 10.5, fontWeight: '600' as const, marginTop: 1 },
+  toolScroll: { flexGrow: 0, flexShrink: 0, marginHorizontal: -14, marginBottom: 6 },
+  toolRow: { gap: 6, paddingLeft: 14, paddingRight: 28, alignItems: 'center' as const },
+  toolFade: { position: 'absolute' as const, right: 0, top: 0, bottom: 0, width: 28 },
+  wordTools: { gap: 6, alignItems: 'center' as const },
   tool: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 5,
     paddingHorizontal: 10,
-    height: 30,
+    height: 29,
     borderRadius: 99,
     backgroundColor: c.field,
     borderWidth: 1,
@@ -1636,14 +1711,13 @@ const makeStyles = (c: UiColors) => ({
   },
   toolText: { fontSize: 12, fontWeight: '700' as const },
   stage: { flex: 1, borderRadius: 14, backgroundColor: c.field },
-  // under the preview: only as tall as the words (long lines scroll)
-  stageFit: {
+  chipRow: {
     flexGrow: 0,
     flexShrink: 0,
-    maxHeight: 118,
     borderRadius: 14,
     backgroundColor: c.field,
   },
+  chipRowIn: { padding: 7, gap: 6, alignItems: 'center' as const },
   // the line sits in the middle like on the lyrics screen; long lines scroll
   stageIn: {
     flexGrow: 1,
@@ -1683,8 +1757,9 @@ const makeStyles = (c: UiColors) => ({
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 8,
-    marginTop: 8,
+    marginTop: 6,
     marginBottom: 4,
+    flexShrink: 0,
   },
   stripHeadText: {
     flex: 1,
@@ -1709,6 +1784,7 @@ const makeStyles = (c: UiColors) => ({
   },
   zoomText: { color: c.text2, fontSize: 11, fontWeight: '800' as const },
   strip: {
+    flexShrink: 0,
     height: 60,
     borderRadius: 12,
     backgroundColor: c.field,
@@ -1815,7 +1891,16 @@ const makeStyles = (c: UiColors) => ({
     fontWeight: '800' as const,
     fontVariant: ['tabular-nums' as const],
   },
-  wordBox: { marginTop: 8, gap: 6 },
+  // the selected word's tools, where the pad was
+  wordBox: {
+    marginTop: 8,
+    gap: 7,
+    padding: 8,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: c.border,
+    flexShrink: 0,
+  },
   nudgeRow: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 5 },
   wordName: { flex: 1, color: c.text, fontSize: 14, fontWeight: '800' as const },
   nudge: {
@@ -1874,8 +1959,9 @@ const makeStyles = (c: UiColors) => ({
     gap: 10,
     borderRadius: 18,
     paddingHorizontal: 16,
-    minHeight: 68,
-    marginTop: 10,
+    minHeight: 62,
+    marginTop: 8,
+    flexShrink: 0,
   },
   padLabel: { fontSize: 10.5, fontWeight: '800' as const, letterSpacing: 0.4, opacity: 0.85 },
   padWord: { fontSize: 21, fontWeight: '900' as const },
