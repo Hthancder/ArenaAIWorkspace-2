@@ -1,0 +1,835 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>HolySic · Bản xem thử Phase 51</title>
+<style>
+  :root {
+    --bg: #0a0a0f;
+    --card: rgba(255, 255, 255, 0.055);
+    --card2: rgba(255, 255, 255, 0.09);
+    --line: rgba(255, 255, 255, 0.08);
+    --text: #f6f6f9;
+    --text2: rgba(246, 246, 249, 0.66);
+    --text3: rgba(246, 246, 249, 0.42);
+    --accent: #f28ab8;
+    --onAccent: #1a0a12;
+    --up: #34d399;
+    --down: #f87171;
+    --r: 14px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #050507; color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  svg { display: block; }
+
+  /* ── outside the phone: the preview's own controls ── */
+  .stage { min-height: 100%; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18px 12px 30px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; max-width: 760px; }
+  .bar h1 { font-size: 15px; margin: 0 6px 0 0; font-weight: 800; letter-spacing: .2px; }
+  .bar h1 small { color: var(--text3); font-weight: 600; }
+  .seg { display: flex; background: rgba(255,255,255,.07); border-radius: 12px; padding: 3px; gap: 2px; }
+  .seg button { padding: 7px 12px; border-radius: 9px; font-size: 13px; font-weight: 700; color: var(--text2); }
+  .seg button.on { background: var(--accent); color: var(--onAccent); }
+  .dots { display: flex; gap: 6px; align-items: center; }
+  .dots button { width: 20px; height: 20px; border-radius: 50%; border: 2px solid transparent; }
+  .dots button.on { border-color: #fff; }
+  .note { color: var(--text3); font-size: 12px; text-align: center; max-width: 560px; line-height: 1.5; }
+
+  .phone { position: relative; width: 390px; height: 844px; border-radius: 46px; overflow: hidden; background: var(--bg);
+    box-shadow: 0 0 0 10px #16161c, 0 0 0 11px #2a2a33, 0 30px 80px rgba(0,0,0,.6); transition: width .25s; }
+  .phone.small { width: 320px; height: 640px; border-radius: 30px; }
+  @media (max-width: 520px) {
+    .stage { padding: 0; gap: 0; }
+    .bar, .note { display: none; }
+    .phone, .phone.small { width: 100vw; height: 100dvh; border-radius: 0; box-shadow: none; }
+    .fab { display: flex !important; }
+  }
+  .fab { display: none; position: fixed; z-index: 99; left: 50%; top: 6px; transform: translateX(-50%); flex-direction: row; gap: 4px; }
+  .fab button { background: rgba(20,20,26,.85); border: 1px solid var(--line); border-radius: 10px; padding: 5px 9px; font-size: 11px; font-weight: 800; color: var(--text2); backdrop-filter: blur(10px); }
+  .fab button.on { color: var(--accent); }
+
+  /* ── inside the phone ── */
+  .status { position: absolute; z-index: 30; top: 0; left: 0; right: 0; height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 26px; font-size: 14px; font-weight: 700; pointer-events: none; background: linear-gradient(to bottom, rgba(10,10,15,.94) 55%, rgba(10,10,15,0)); }
+  .phone.small .status { height: 22px; font-size: 11px; padding: 0 14px; }
+  .screen { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; padding-bottom: 170px; scrollbar-width: none; }
+  .safe { height: 50px; }
+  .phone.small .safe { height: 28px; }
+  .screen::-webkit-scrollbar { display: none; }
+  .screen.hidden { display: none; }
+  .halo { position: absolute; left: -20%; right: -20%; top: -160px; height: 420px; pointer-events: none;
+    background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 34%, transparent), transparent 75%); opacity: .55; }
+
+  .pad { padding: 0 16px; }
+  .head { display: flex; align-items: center; gap: 12px; padding: 6px 16px 4px; position: relative; }
+  .logo { width: 34px; height: 34px; border-radius: 10px; }
+  .greet { flex: 1; min-width: 0; }
+  .greet b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .greet small { display: block; color: var(--text3); font-size: 12px; font-weight: 700; letter-spacing: .3px; }
+  .greet b { font-size: 24px; font-weight: 800; letter-spacing: -.3px; }
+  .phone.small .greet b { font-size: 21px; }
+  .iconbtn { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: var(--card); }
+  .spacer { flex: 1; }
+
+  .chips { display: flex; gap: 8px; overflow-x: auto; padding: 12px 16px 2px; scrollbar-width: none; flex-shrink: 0; }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip { flex-shrink: 0; height: 32px; padding: 0 14px; border-radius: 16px; background: var(--card2); font-size: 13px; font-weight: 700; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+  .chip.on { background: var(--accent); color: var(--onAccent); }
+
+  .short { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 14px 16px 0; }
+  .sc { display: flex; align-items: center; gap: 10px; height: 54px; border-radius: 10px; background: var(--card2); overflow: hidden; text-align: left; transition: transform .12s, background .12s; }
+  .sc:active { transform: scale(.97); background: rgba(255,255,255,.13); }
+  .sc .art { width: 54px; height: 54px; flex-shrink: 0; display: grid; place-items: center; object-fit: cover; border-radius: 0; }
+  .collage img, .collage .ph { width: 100%; height: 100%; object-fit: cover; border-radius: 0; }
+  .sc span { font-size: 13px; font-weight: 700; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; padding-right: 8px; }
+  .phone.small .sc span { font-size: 12px; }
+
+  .sec { display: flex; align-items: baseline; justify-content: space-between; padding: 26px 16px 10px; }
+  .sec h2 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -.2px; }
+  .phone.small .sec h2 { font-size: 18px; }
+  .sec a { color: var(--text3); font-size: 13px; font-weight: 700; cursor: pointer; }
+  .sec .sub { display: block; color: var(--text3); font-size: 12px; font-weight: 600; margin-top: 2px; }
+
+  .row { display: flex; gap: 12px; overflow-x: auto; padding: 0 16px; scroll-snap-type: x mandatory; scroll-padding: 16px; scrollbar-width: none; }
+  .row::-webkit-scrollbar { display: none; }
+  .row > * { scroll-snap-align: start; flex-shrink: 0; }
+
+  .mix { width: 156px; text-align: left; }
+  .mix .collage { width: 156px; height: 156px; border-radius: 12px; overflow: hidden; display: grid; grid-template-columns: 1fr 1fr; position: relative; box-shadow: 0 10px 24px rgba(0,0,0,.35); }
+  .mix .collage .tag { position: absolute; left: 8px; bottom: 8px; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 900; letter-spacing: .4px; color: #fff; }
+  .mix b { display: block; margin-top: 8px; font-size: 13.5px; }
+  .mix small { display: block; color: var(--text3); font-size: 12px; margin-top: 2px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+  .sq { width: 132px; text-align: left; }
+  .sq img, .sq .ph { width: 132px; height: 132px; border-radius: 10px; object-fit: cover; display: block; }
+  .sq b { display: block; margin-top: 7px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sq small { display: block; color: var(--text3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .pages { display: flex; gap: 10px; overflow-x: auto; padding: 0 16px; scroll-snap-type: x mandatory; scroll-padding: 16px; scrollbar-width: none; }
+  .pages::-webkit-scrollbar { display: none; }
+  .page { flex: 0 0 86%; min-width: 0; scroll-snap-align: start; }
+
+  .tr { display: flex; align-items: center; gap: 12px; padding: 7px 0; width: 100%; text-align: left; border-radius: 10px; }
+  .tr:active { background: var(--card); }
+  .tr img, .tr .ph { width: 48px; height: 48px; border-radius: 7px; object-fit: cover; flex-shrink: 0; }
+  .tr .t { flex: 1; min-width: 0; }
+  .tr .t b { display: block; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tr .t small { display: block; color: var(--text3); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .tr.playing .t b { color: var(--accent); }
+  .tr .dur { color: var(--text3); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .tr .more { width: 30px; height: 36px; display: grid; place-items: center; color: var(--text2); flex-shrink: 0; }
+  .rank { width: 30px; flex-shrink: 0; text-align: center; }
+  .rank b { display: block; font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .rank i { display: block; font-style: normal; font-size: 10px; font-weight: 900; margin-top: 2px; letter-spacing: .2px; }
+  .rank i.up { color: var(--up); } .rank i.down { color: var(--down); } .rank i.same { color: var(--text3); } .rank i.new { color: #60a5fa; }
+
+  .cover { position: relative; overflow: hidden; border-radius: 12px; text-align: left; color: #fff; box-shadow: 0 10px 24px rgba(0,0,0,.35); }
+  .cover .t1 { position: absolute; left: 12px; top: 12px; font-size: 26px; font-weight: 900; letter-spacing: -.8px; line-height: 1; text-shadow: 0 2px 10px rgba(0,0,0,.25); }
+  .cover .t2 { position: absolute; left: 12px; top: 42px; font-size: 13px; font-weight: 800; opacity: .92; }
+  .cover img.tilt { position: absolute; right: -14px; bottom: -8px; width: 58%; aspect-ratio: 1; border-radius: 8px; transform: rotate(22deg); box-shadow: 0 6px 16px rgba(0,0,0,.45); object-fit: cover; }
+  .cover .stripe { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; }
+  .ccard { width: 150px; }
+  .ccard .cover { width: 150px; height: 150px; }
+  .ccard small { display: block; color: var(--text3); font-size: 12px; margin-top: 7px; line-height: 1.35; }
+
+  .more-row { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px; }
+  .more-row .chip { background: var(--card); height: 38px; border-radius: 12px; }
+  .edit-home { display: flex; margin: 30px auto 0; height: 40px; padding: 0 18px; border-radius: 20px; background: var(--card2); align-items: center; gap: 8px; font-size: 13.5px; font-weight: 700; color: var(--text2); }
+
+  /* charts hub */
+  .topbar { position: sticky; top: 0; z-index: 12; display: flex; align-items: center; gap: 10px; padding: 50px 12px 8px; transition: background .2s; }
+  .phone.small .topbar { padding-top: 28px; }
+  .topbar.solid { background: rgba(14,14,20,.88); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+  .topbar .ttl { flex: 1; font-weight: 800; font-size: 16px; opacity: 0; transition: opacity .2s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar.solid .ttl { opacity: 1; }
+  .hubtitle { padding: 2px 16px 0; font-size: 30px; font-weight: 900; letter-spacing: -.6px; margin: 0; }
+  .phone.small .hubtitle { font-size: 26px; }
+  .countrybtn { display: inline-flex; align-items: center; gap: 6px; margin: 8px 16px 0; height: 34px; padding: 0 12px; border-radius: 17px; background: var(--card2); font-size: 13.5px; font-weight: 700; }
+  .feat { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 0 16px; }
+  .feat .cover { aspect-ratio: 1; width: 100%; }
+  .feat .cover .t1 { font-size: 30px; }
+  .feat small { display: block; color: var(--text3); font-size: 12px; margin-top: 7px; }
+  .ggrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 0 16px; }
+  .ggrid .cover { height: 96px; width: 100%; }
+  .ggrid .cover .t1 { font-size: 18px; letter-spacing: -.3px; top: 14px; }
+  .ggrid .cover img.tilt { width: 64px; right: -8px; bottom: -6px; }
+
+  /* one chart */
+  .hero { position: relative; padding: 0 16px 6px; display: flex; flex-direction: column; align-items: center; }
+  .hero .bg { position: absolute; left: 0; right: 0; top: -100px; height: 420px; pointer-events: none; }
+  .hero .cover { width: 220px; height: 220px; margin-top: 4px; box-shadow: 0 18px 40px rgba(0,0,0,.5); will-change: transform, opacity; }
+  .phone.small .hero .cover { width: 176px; height: 176px; }
+  .hero .cover .t1 { font-size: 46px; top: 16px; left: 16px; }
+  .hero .cover .t2 { top: 66px; left: 16px; right: 16px; font-size: 16px; }
+  .phone.small .hero .cover .t1 { font-size: 38px; }
+  .phone.small .hero .cover .t2 { top: 58px; font-size: 13px; }
+  .meta { align-self: stretch; margin-top: 18px; position: relative; }
+  .meta h3 { margin: 0; font-size: 24px; font-weight: 900; letter-spacing: -.4px; }
+  .meta p { margin: 4px 0 0; color: var(--text3); font-size: 13px; font-weight: 600; }
+  .meta p b { color: var(--text2); }
+  .acts { display: flex; align-items: center; gap: 6px; margin-top: 12px; align-self: stretch; position: relative; }
+  .acts .ib { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--text2); }
+  .acts .ib.on { color: var(--accent); }
+  .bigplay { width: 56px; height: 56px; border-radius: 50%; background: var(--accent); color: var(--onAccent); display: grid; place-items: center; box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 45%, transparent); transition: transform .12s; }
+  .bigplay:active { transform: scale(.94); }
+  .stick { position: sticky; z-index: 11; top: 0; background: rgba(10,10,15,.0); transition: background .2s; }
+  .stick.solid { background: rgba(14,14,20,.88); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+  .stick .chips { padding: 8px 16px 8px; }
+  .list { padding: 4px 12px 0 8px; }
+  .foot { color: var(--text3); font-size: 11.5px; text-align: center; padding: 18px 24px 0; line-height: 1.5; }
+
+  /* placeholder artwork */
+  .ph { display: grid; place-items: center; color: rgba(255,255,255,.85); font-weight: 900; font-size: 14px; }
+
+  /* tab bar + mini player */
+  .mini { position: absolute; z-index: 20; left: 10px; right: 10px; bottom: 84px; height: 58px; border-radius: 14px; display: flex; align-items: center; gap: 10px; padding: 0 8px; background: rgba(32,30,40,.82); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); border: 1px solid var(--line); }
+  .phone.small .mini { bottom: 66px; height: 52px; }
+  .mini img, .mini .ph { width: 42px; height: 42px; border-radius: 8px; object-fit: cover; }
+  .mini .t { flex: 1; min-width: 0; }
+  .mini .t b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mini .t small { display: block; font-size: 12.5px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mini .prog { position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; border-radius: 1px; background: rgba(255,255,255,.12); overflow: hidden; }
+  .mini .prog i { display: block; height: 100%; width: 0; background: var(--accent); }
+  .tabs { position: absolute; z-index: 20; left: 0; right: 0; bottom: 0; height: 80px; display: flex; padding: 6px 8px 22px; background: linear-gradient(to top, rgba(8,8,12,.98) 40%, rgba(8,8,12,.75)); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
+  .phone.small .tabs { height: 60px; padding-bottom: 6px; }
+  .tabs button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10.5px; font-weight: 700; color: var(--text3); }
+  .tabs button.on { color: var(--text); }
+
+  /* sheets + toast */
+  .scrim { position: absolute; inset: 0; z-index: 40; background: rgba(0,0,0,.55); opacity: 0; pointer-events: none; transition: opacity .2s; }
+  .scrim.on { opacity: 1; pointer-events: auto; }
+  .sheet { position: absolute; z-index: 41; left: 0; right: 0; bottom: 0; max-height: 86%; display: flex; flex-direction: column; background: #17161d; border-radius: 22px 22px 0 0; transform: translateY(105%); transition: transform .28s cubic-bezier(.2,.8,.2,1); padding: 8px 0 26px; }
+  .sheet.on { transform: none; }
+  .sheet .handle { width: 38px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.22); margin: 0 auto 10px; }
+  .sheet .shead { display: flex; align-items: center; gap: 12px; padding: 0 18px 12px; border-bottom: 1px solid var(--line); }
+  .sheet .shead img, .sheet .shead .ph, .sheet .shead .cover { width: 48px; height: 48px; border-radius: 8px; flex-shrink: 0; }
+  .sheet .shead .cover .t1 { font-size: 13px; left: 6px; top: 7px; }
+  .sheet .shead .cover .t2 { display: none; }
+  .sheet .shead b { display: block; font-size: 15px; }
+  .sheet .shead small { color: var(--text3); font-size: 12.5px; }
+  .sheet .sbody { overflow-y: auto; padding: 6px 8px 0; }
+  .mi { display: flex; align-items: center; gap: 14px; width: 100%; padding: 12px 12px; border-radius: 12px; text-align: left; font-size: 15px; font-weight: 600; }
+  .mi:active { background: var(--card); }
+  .mi .ic { width: 22px; color: var(--text2); display: grid; place-items: center; }
+  .mi small { display: block; color: var(--text3); font-size: 12px; font-weight: 500; margin-top: 1px; }
+  .mi .sw { margin-left: auto; width: 44px; height: 26px; border-radius: 13px; background: rgba(255,255,255,.16); position: relative; flex-shrink: 0; transition: background .2s; }
+  .mi .sw::after { content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .2s; }
+  .mi .sw.on { background: var(--accent); }
+  .mi .sw.on::after { transform: translateX(18px); }
+  .search { display: flex; align-items: center; gap: 8px; margin: 4px 16px 6px; height: 40px; padding: 0 12px; border-radius: 12px; background: var(--card2); }
+  .search input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--text); font-size: 15px; }
+  .slabel { color: var(--text3); font-size: 12px; font-weight: 800; letter-spacing: .4px; padding: 12px 12px 4px; text-transform: uppercase; }
+  .ctry { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 12px; border-radius: 12px; font-size: 15px; font-weight: 600; text-align: left; }
+  .ctry:active { background: var(--card); }
+  .ctry .fl { font-size: 20px; width: 26px; text-align: center; }
+  .ctry .ck { margin-left: auto; color: var(--accent); }
+  .er { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 12px; }
+  .er .nm { flex: 1; font-size: 15px; font-weight: 600; }
+  .er.off .nm { color: var(--text3); }
+  .er .mv { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; color: var(--text2); background: var(--card); }
+  .er .mv:disabled { opacity: .3; }
+  .toast { position: absolute; z-index: 50; left: 50%; top: 54px; transform: translate(-50%, -20px); opacity: 0; transition: all .25s; background: rgba(40,38,48,.95); backdrop-filter: blur(16px); padding: 10px 16px; border-radius: 22px; font-size: 13.5px; font-weight: 700; white-space: nowrap; max-width: 90%; overflow: hidden; text-overflow: ellipsis; pointer-events: none; border: 1px solid var(--line); }
+  .toast.on { opacity: 1; transform: translate(-50%, 0); }
+  .skel { background: linear-gradient(90deg, rgba(255,255,255,.05), rgba(255,255,255,.1), rgba(255,255,255,.05)); background-size: 200% 100%; animation: sk 1.2s infinite; border-radius: 8px; }
+  @keyframes sk { to { background-position: -200% 0; } }
+  .fade { animation: fd .28s ease both; }
+  @keyframes fd { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="bar">
+    <h1>HolySic · Bản xem thử <small>Phase 51</small></h1>
+    <div class="seg" id="segScreen">
+      <button data-go="home" class="on">Trang chủ mới</button>
+      <button data-go="hub">Bảng xếp hạng</button>
+      <button data-go="chart">Một bảng</button>
+    </div>
+    <div class="seg" id="segSize">
+      <button data-size="big" class="on">iPhone thường</button>
+      <button data-size="small">Màn nhỏ 320</button>
+    </div>
+    <div class="dots" id="dots" title="Màu nhấn"></div>
+  </div>
+  <div class="phone" id="phone">
+    <div class="status"><span id="clock">23:06</span><span>5G ▮</span></div>
+
+    <!-- HOME -->
+    <div class="screen" id="home">
+      <div class="halo"></div>
+      <div class="safe"></div>
+      <div class="head">
+        <img class="logo" src="icon.jpg" alt="" />
+        <div class="greet"><small>HOLYSIC</small><b id="greet">Chào buổi tối</b></div>
+        <button class="iconbtn" data-toast="Thống kê nghe nhạc (Recap · Thẻ ID)" aria-label="Thống kê"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></button>
+        <button class="iconbtn" id="homeMore" aria-label="Thêm"><svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
+      </div>
+      <div class="chips" id="moods"></div>
+      <div id="homeBody"></div>
+      <button class="edit-home" id="editHome"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>Sửa trang chủ</button>
+    </div>
+
+    <!-- CHARTS HUB -->
+    <div class="screen hidden" id="hub">
+      <div class="topbar" id="hubBar">
+        <button class="iconbtn" data-back aria-label="Quay lại"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+        <div class="ttl">Bảng xếp hạng</div>
+        <button class="iconbtn" data-country aria-label="Đổi quốc gia"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></button>
+      </div>
+      <h2 class="hubtitle">Bảng xếp hạng</h2>
+      <button class="countrybtn" data-country><span id="hubFlag">🇻🇳</span><span id="hubCountry">Việt Nam</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg></button>
+      <div class="sec"><h2>Nổi bật</h2></div>
+      <div class="feat" id="feat"></div>
+      <div class="sec"><div><h2>Theo thể loại</h2><span class="sub" id="genreSub">Top 50 mỗi thể loại · Việt Nam</span></div></div>
+      <div class="ggrid" id="ggrid"></div>
+      <div class="sec"><h2>Quốc gia khác</h2></div>
+      <div class="row" id="crow"></div>
+      <div class="foot">Nguồn: bảng xếp hạng Apple Music, cập nhật mỗi ngày.</div>
+    </div>
+
+    <!-- ONE CHART -->
+    <div class="screen hidden" id="chart">
+      <div class="topbar" id="chartBar">
+        <button class="iconbtn" data-back aria-label="Quay lại"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+        <div class="ttl" id="chartTtl">Top 50 · Việt Nam</div>
+        <button class="iconbtn" id="chartPlaySmall" aria-label="Phát" style="background:var(--accent);color:var(--onAccent);opacity:0;transition:opacity .2s"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21"/></svg></button>
+      </div>
+      <div class="hero">
+        <div class="bg" id="heroBg"></div>
+        <div id="heroCover"></div>
+        <div class="meta">
+          <h3 id="chartName">Top 50 · Việt Nam</h3>
+          <p id="chartInfo">Đang tải…</p>
+        </div>
+        <div class="acts">
+          <button class="ib" id="saveBtn" aria-label="Lưu"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></button>
+          <button class="ib" data-toast="Đang tải cả bảng (50 bài)…" aria-label="Tải xuống"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><polyline points="8 12 12 16 16 12"/><line x1="12" y1="8" x2="12" y2="16"/></svg></button>
+          <button class="ib" id="chartMore" aria-label="Thêm"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
+          <div class="spacer"></div>
+          <button class="ib" id="shuffleBtn" aria-label="Trộn bài"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg></button>
+          <button class="bigplay" id="playAll" aria-label="Phát tất cả"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 3 21 12 7 21"/></svg></button>
+        </div>
+      </div>
+      <div class="stick" id="stick"><div class="chips" id="gchips"></div></div>
+      <div class="list" id="list"></div>
+      <div class="foot" id="chartFoot"></div>
+    </div>
+
+    <div class="mini" id="mini" style="display:none">
+      <div id="miniArt"></div>
+      <div class="t"><b id="miniT"></b><small id="miniA"></small></div>
+      <button class="iconbtn" style="background:none" data-toast="Đã thích ♥" aria-label="Thích"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></button>
+      <button class="iconbtn" id="miniPlay" style="background:var(--accent);color:var(--onAccent)" aria-label="Phát / tạm dừng"></button>
+      <div class="prog"><i id="miniProg"></i></div>
+    </div>
+    <div class="tabs" id="tabs">
+      <button class="on" data-go="home"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>Trang chủ</button>
+      <button data-toast="Tab Tìm kiếm (không thuộc bản xem thử)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>Tìm kiếm</button>
+      <button data-toast="Tab Thư viện (không thuộc bản xem thử)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>Thư viện</button>
+      <button data-toast="Tab HolySic · Cài đặt (không thuộc bản xem thử)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>HolySic</button>
+    </div>
+
+    <div class="scrim" id="scrim"></div>
+    <div class="sheet" id="sheet"><div class="handle"></div><div id="sheetIn"></div></div>
+    <div class="toast" id="toast"></div>
+  </div>
+  <div class="note" id="note">Bản xem thử chạy riêng, chưa đụng vào app. Bảng xếp hạng lấy trực tiếp từ Apple Music khi mạng cho phép (không được thì dùng dữ liệu mẫu). Chạm bài để nghe thử 30 giây.</div>
+</div>
+<div class="fab" id="fab">
+  <button data-go="home" class="on">Chủ</button>
+  <button data-go="hub">BXH</button>
+  <button data-go="chart">Bảng</button>
+</div>
+<audio id="audio" preload="none"></audio>
+
+<script>
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const ic = (d) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const I = {
+    plus: ic('<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>'),
+    sync: ic('<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>'),
+    queue: ic('<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="13" y2="18"/>'),
+    down: ic('<circle cx="12" cy="12" r="10"/><polyline points="8 12 12 16 16 12"/><line x1="12" y1="8" x2="12" y2="16"/>'),
+    globe: ic('<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>'),
+    share: ic('<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/>'),
+    eq: ic('<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>'),
+    edit: ic('<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+    radio: ic('<circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/>'),
+    head: ic('<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3zM3 19a2 2 0 0 0 2 2h1v-6H3z"/>'),
+    grid: ic('<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>'),
+    link: ic('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'),
+    list: ic('<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>'),
+    folder: ic('<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>'),
+  };
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+  // ── data ──
+  const COUNTRIES = [
+    { code: 'vn', vi: 'Việt Nam', flag: '🇻🇳', tint: '#DA251D' },
+    { code: 'us', vi: 'Mỹ', flag: '🇺🇸', tint: '#3B5BDB' },
+    { code: 'kr', vi: 'Hàn Quốc', flag: '🇰🇷', tint: '#0EA5E9' },
+    { code: 'jp', vi: 'Nhật Bản', flag: '🇯🇵', tint: '#E11D48' },
+    { code: 'gb', vi: 'Anh', flag: '🇬🇧', tint: '#6366F1' },
+    { code: 'th', vi: 'Thái Lan', flag: '🇹🇭', tint: '#7C3AED' },
+    { code: 'id', vi: 'Indonesia', flag: '🇮🇩', tint: '#DC2626' },
+    { code: 'ph', vi: 'Philippines', flag: '🇵🇭', tint: '#2563EB' },
+    { code: 'tw', vi: 'Đài Loan', flag: '🇹🇼', tint: '#0891B2' },
+    { code: 'fr', vi: 'Pháp', flag: '🇫🇷', tint: '#1D4ED8' },
+    { code: 'de', vi: 'Đức', flag: '🇩🇪', tint: '#CA8A04' },
+    { code: 'br', vi: 'Brazil', flag: '🇧🇷', tint: '#16A34A' },
+  ];
+  const GENRES = [
+    { id: null, vi: 'Tất cả', tint: '#F472B6' },
+    { id: 14, vi: 'Pop', tint: '#EC4899' },
+    { id: 18, vi: 'Hip-Hop', tint: '#F59E0B' },
+    { id: 15, vi: 'R&B / Soul', tint: '#A855F7' },
+    { id: 51, vi: 'K-Pop', tint: '#38BDF8' },
+    { id: 27, vi: 'J-Pop', tint: '#FB7185' },
+    { id: 20, vi: 'Indie', tint: '#22C55E' },
+    { id: 21, vi: 'Rock', tint: '#EF4444' },
+    { id: 7, vi: 'Electronic', tint: '#06B6D4' },
+    { id: 17, vi: 'Dance', tint: '#8B5CF6' },
+    { id: 11, vi: 'Jazz', tint: '#D97706' },
+    { id: 5, vi: 'Cổ điển', tint: '#94A3B8' },
+  ];
+  const SAMPLE = [
+    ['Lowkey', 'PLAVE & RIIZE', 209], ['Unspecial', 'TAEYEON', 196], ['FREAKER', 'UPRIZE', 181],
+    ['Song JD Habibi', 'AFGAN-Z', 224], ['GiiiRIP', 'BIGBANG', 203], ['Như Một Người Rưng', 'OSAD & Hà An Huy', 238],
+    ['Sweet Dreams', 'TOMORROW X TOGETHER', 187], ['Cứ Đi Rồi Sẽ Đến', 'Long Ho Huỳnh', 252], ['APT.', 'ROSÉ & Bruno Mars', 170],
+    ['Mất Kết Nối', 'Dương Domic', 213], ['Die With A Smile', 'Lady Gaga & Bruno Mars', 251], ['Tràn Bộ Nhớ', 'Dương Domic', 199],
+    ['Golden', 'HUNTR/X', 194], ['Ex\'s Hate Me', 'B Ray & AMEE', 263], ['Bắc Bling', 'Hòa Minzy', 245],
+    ['Supernova', 'aespa', 179], ['Nỗi Đau Giữa Hoà Bình', 'Hòa Minzy', 286], ['Birds of a Feather', 'Billie Eilish', 210],
+    ['Hãy Trao Cho Anh', 'Sơn Tùng M-TP', 245], ['Whiplash', 'aespa', 183],
+  ];
+  const PH_COLORS = ['#7C3AED', '#DB2777', '#0EA5E9', '#F59E0B', '#10B981', '#EF4444', '#6366F1', '#14B8A6'];
+  const sampleTracks = (seed = 0) => SAMPLE.map((s, i) => {
+    const j = (i + seed * 7) % SAMPLE.length;
+    const [title, artist, dur] = SAMPLE[j];
+    return { id: 's' + j, title, artist, dur, art: '', ph: PH_COLORS[j % PH_COLORS.length], preview: '' };
+  });
+
+  const cache = new Map();
+  const upscale = (u) => (u || '').replace(/\/\d+x\d+(bb)?(-\d+)?\.(jpg|png)$/, '/300x300bb.jpg');
+  function parseRss(json) {
+    const ent = json?.feed?.entry;
+    const list = Array.isArray(ent) ? ent : ent ? [ent] : [];
+    return list.map((e) => {
+      const links = Array.isArray(e.link) ? e.link : [e.link];
+      const prev = links.find((l) => l?.attributes?.['im:assetType'] === 'preview');
+      const imgs = e['im:image'] || [];
+      return {
+        id: e.id?.attributes?.['im:id'],
+        title: e['im:name']?.label,
+        artist: e['im:artist']?.label,
+        album: e['im:collection']?.['im:name']?.label || '',
+        art: upscale(imgs[imgs.length - 1]?.label || ''),
+        preview: prev?.attributes?.href || '',
+        dur: 0,
+      };
+    }).filter((t) => t.id && t.title);
+  }
+  function jsonp(url, ms = 7000) {
+    return new Promise((res, rej) => {
+      const cb = '__p51_' + Math.random().toString(36).slice(2);
+      const s = document.createElement('script');
+      const t = setTimeout(() => { cleanup(); rej(new Error('timeout')); }, ms);
+      const cleanup = () => { clearTimeout(t); delete window[cb]; s.remove(); };
+      window[cb] = (d) => { cleanup(); res(d); };
+      s.onerror = () => { cleanup(); rej(new Error('jsonp')); };
+      s.src = url + (url.includes('?') ? '&' : '?') + 'callback=' + cb;
+      document.head.appendChild(s);
+    });
+  }
+  async function loadChart(cc, genre) {
+    const key = cc + '|' + (genre ?? 'all');
+    if (cache.has(key)) return cache.get(key);
+    const p = (async () => {
+      const url = `https://itunes.apple.com/${cc}/rss/topsongs/limit=50${genre ? '/genre=' + genre : ''}/json`;
+      let tracks = [];
+      try {
+        const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 6000);
+        const r = await fetch(url, { signal: ctl.signal }); clearTimeout(tm);
+        if (r.ok) tracks = parseRss(await r.json());
+      } catch {}
+      if (!tracks.length) { try { tracks = parseRss(await jsonp(url, 4500)); } catch {} }
+      if (!tracks.length && !genre) {
+        try {
+          const r = await fetch(`https://rss.applemarketingtools.com/api/v2/${cc}/music/most-played/50/songs.json`);
+          const d = await r.json();
+          tracks = (d.feed?.results || []).map((x) => ({ id: x.id, title: x.name, artist: x.artistName, album: '', art: upscale(x.artworkUrl100), preview: '', dur: 0 }));
+        } catch {}
+      }
+      if (!tracks.length) {
+        const seed = (cc.charCodeAt(0) + (genre || 0)) % 5;
+        return { tracks: sampleTracks(seed), live: false };
+      }
+      fillDurations(tracks, cc);
+      return { tracks, live: true };
+    })();
+    cache.set(key, p);
+    return p;
+  }
+  // the real length of every song: one lookup for the whole chart (the chart itself has none)
+  async function fillDurations(tracks, cc) {
+    try {
+      const ids = tracks.map((t) => t.id).join(',');
+      const d = await jsonp(`https://itunes.apple.com/lookup?id=${ids}&country=${cc}&entity=song`);
+      const byId = new Map((d.results || []).map((r) => [String(r.trackId), r]));
+      tracks.forEach((t) => { const r = byId.get(String(t.id)); if (r?.trackTimeMillis) t.dur = Math.round(r.trackTimeMillis / 1000); });
+      tracks.durDone = true;
+      if (state.screen === 'chart') renderList();
+    } catch { tracks.durDone = true; }
+  }
+
+  // ── state ──
+  const state = {
+    screen: 'home', from: 'home', cc: localStorage.getItem('p51_cc') || 'vn', genre: null, chartCc: null,
+    current: null, playing: false, saved: new Set(), auto: new Set(), mood: 0,
+    recent: JSON.parse(localStorage.getItem('p51_recent') || '["vn","kr","us"]'),
+    order: JSON.parse(localStorage.getItem('p51_order') || 'null') || ['short', 'foryou', 'quick', 'recent', 'charts', 'more'],
+    hidden: new Set(JSON.parse(localStorage.getItem('p51_hidden') || '[]')),
+  };
+  const ctry = (cc) => COUNTRIES.find((c) => c.code === cc) || COUNTRIES[0];
+  const gmeta = (id) => GENRES.find((g) => g.id === id) || GENRES[0];
+  const clock = (s) => s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '';
+  const art = (t, cls = '') => t.art
+    ? `<img class="${cls}" src="${esc(t.art)}" alt="" loading="lazy" />`
+    : `<div class="ph ${cls}" style="background:linear-gradient(135deg, ${t.ph}, #111)">${esc((t.title || '?')[0])}</div>`;
+
+  // ── toast / sheet ──
+  let toastT;
+  function toast(msg) { const el = $('#toast'); el.textContent = msg; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 2200); }
+  function sheet(html) { $('#sheetIn').innerHTML = html; $('#sheet').classList.add('on'); $('#scrim').classList.add('on'); }
+  function closeSheet() { $('#sheet').classList.remove('on'); $('#scrim').classList.remove('on'); }
+  $('#scrim').onclick = closeSheet;
+
+  // ── covers ──
+  function coverHtml({ t1, t2, tint, img, cls = '', style = '' }) {
+    return `<div class="cover ${cls}" style="background:linear-gradient(150deg, ${tint}, color-mix(in srgb, ${tint} 35%, #0b0b10));${style}">
+      <div class="t1">${esc(t1)}</div><div class="t2">${esc(t2)}</div>
+      ${img ? `<img class="tilt" src="${esc(img)}" alt="" loading="lazy" />` : ''}
+      <div class="stripe" style="background:${tint}"></div></div>`;
+  }
+
+  // ── navigation ──
+  function go(screen, opts = {}) {
+    if (screen === 'chart' && opts.cc === undefined && state.chartCc == null) { state.chartCc = state.cc; }
+    if (opts.cc !== undefined) state.chartCc = opts.cc;
+    if (opts.genre !== undefined) state.genre = opts.genre;
+    state.global = !!opts.global;
+    if (screen !== state.screen) state.from = state.screen === 'chart' && screen === 'hub' ? 'home' : state.screen;
+    state.screen = screen;
+    $$('.screen').forEach((s) => s.classList.toggle('hidden', s.id !== screen));
+    $$('#segScreen [data-go], #fab [data-go]').forEach((b) => b.classList.toggle('on', b.dataset.go === screen));
+    const sc = $('#' + screen); sc.scrollTop = 0; sc.dispatchEvent(new Event('scroll'));
+    if (screen === 'home') renderHome();
+    if (screen === 'hub') renderHub();
+    if (screen === 'chart') renderChart();
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-go],[data-toast],[data-back],[data-country]');
+    if (!b) return;
+    if (b.dataset.go) go(b.dataset.go, b.dataset.go === 'chart' ? { cc: state.cc, genre: null } : {});
+    else if (b.dataset.toast) toast(b.dataset.toast);
+    else if (b.hasAttribute('data-back')) go(state.screen === 'chart' ? (state.from === 'hub' ? 'hub' : 'home') : 'home');
+    else if (b.hasAttribute('data-country')) countrySheet();
+  });
+
+  // ── playback (30 s previews) ──
+  const audio = $('#audio');
+  function play(t, queue) {
+    state.current = t; state.queue = queue || [t];
+    $('#mini').style.display = 'flex';
+    $('#miniArt').innerHTML = art(t);
+    $('#miniT').textContent = t.title; $('#miniA').textContent = t.artist;
+    if (t.preview) { audio.src = t.preview; audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false)); }
+    else { setPlaying(true); toast('Bài mẫu: không có bản nghe thử'); }
+    $$('.tr').forEach((r) => r.classList.toggle('playing', r.dataset.id === t.id));
+  }
+  function setPlaying(on) {
+    state.playing = on;
+    $('#miniPlay').innerHTML = on
+      ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
+      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 3 21 12 7 21"/></svg>';
+  }
+  $('#miniPlay').onclick = () => { if (!state.current) return; if (state.playing) { audio.pause(); setPlaying(false); } else { if (audio.src) audio.play().catch(() => {}); setPlaying(true); } };
+  audio.ontimeupdate = () => { $('#miniProg').style.width = (audio.duration ? (audio.currentTime / audio.duration) * 100 : 0) + '%'; };
+  audio.onended = () => { const q = state.queue || []; const i = q.findIndex((x) => x.id === state.current?.id); if (q[i + 1]) play(q[i + 1], q); else setPlaying(false); };
+
+  // ── HOME ──
+  const MOODS = ['Tất cả', 'V-Pop thịnh hành', 'Thư giãn & Lo-fi', 'Tập trung', 'Buồn', 'Tiệc tùng', 'K-Pop'];
+  const SECTIONS = { short: 'Lối tắt', foryou: 'Dành cho bạn', quick: 'Chọn nhanh cho bạn', recent: 'Nghe gần đây', charts: 'Bảng xếp hạng', more: 'Khám phá thêm' };
+  function greetText() { const h = new Date().getHours(); return h < 11 ? 'Chào buổi sáng' : h < 13 ? 'Chào buổi trưa' : h < 18 ? 'Chào buổi chiều' : 'Chào buổi tối'; }
+  let homeShort = [];
+  async function renderHome() {
+    $('#greet').textContent = greetText();
+    $('#moods').innerHTML = MOODS.map((m, i) => `<button class="chip ${i === state.mood ? 'on' : ''}" data-mood="${i}">${esc(m)}</button>`).join('');
+    $$('#moods [data-mood]').forEach((b) => (b.onclick = () => { state.mood = +b.dataset.mood; renderHome(); toast(`Gợi ý theo “${MOODS[state.mood]}”`); }));
+    const vn = await loadChart(state.cc, null);
+    const kp = await loadChart(state.cc, 51);
+    const T = vn.tracks, K = kp.tracks;
+    const body = state.order.filter((id) => !state.hidden.has(id)).map((id) => {
+      if (id === 'short') {
+        const items = [
+          { n: 'Bài hát đã thích', a: `<div class="art" style="background:linear-gradient(135deg,#7c3aed,#ec4899)"><svg width="22" height="22" viewBox="0 0 24 24" fill="#fff"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></div>`, t: 'Mở “Đã thích” (128 bài)' },
+          { n: 'Đã tải xuống', a: `<div class="art" style="background:linear-gradient(135deg,#059669,#34d399)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><polyline points="8 12 12 16 16 12"/><line x1="12" y1="4" x2="12" y2="16"/><line x1="5" y1="20" x2="19" y2="20"/></svg></div>`, t: 'Mở “Đã tải xuống”' },
+          { n: 'Mix It · DJ tự động', a: `<div class="art" style="background:linear-gradient(135deg,#f59e0b,#ef4444)"><svg width="22" height="22" viewBox="0 0 24 24" fill="#fff"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></div>`, t: 'Mix It: đang tạo danh sách liền mạch…' },
+          { n: `Top 50 ${ctry(state.cc).vi}`, a: T[0] ? art(T[0], 'art') : '', go: 'chart' },
+          { n: T[3]?.title || 'Chill cuối tuần', a: T[3] ? art(T[3], 'art') : '', t: 'Mở playlist' },
+          { n: 'Radio trực tuyến', a: `<div class="art" style="background:linear-gradient(135deg,#ef4444,#7f1d1d)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg></div>`, t: 'Mở Radio' },
+        ];
+        homeShort = items;
+        return `<div class="short fade">${items.map((it, i) => `<button class="sc" data-sc="${i}">${it.a}<span>${esc(it.n)}</span></button>`).join('')}</div>`;
+      }
+      if (id === 'foryou') {
+        const mixes = [
+          { n: 'Mix hằng ngày 1', d: `${T[0]?.artist}, ${T[4]?.artist} và hơn nữa`, tag: 'MIX 1', c: '#8b5cf6', src: [T[0], T[4], T[8], T[12]] },
+          { n: 'Mix It · DJ tự động', d: 'Chuyển bài liền mạch theo tâm trạng', tag: 'MIX IT', c: '#f59e0b', src: [T[1], T[5], T[9], T[13]] },
+          { n: 'K-Pop của bạn', d: `${K[0]?.artist}, ${K[1]?.artist}…`, tag: 'K-POP', c: '#38bdf8', src: [K[0], K[1], K[2], K[3]] },
+          { n: 'Thẻ ID & Recap', d: 'Bạn đã nghe gì tháng này', tag: 'ID CARD', c: '#34d399', src: [T[2], T[6], T[10], T[14]] },
+        ];
+        return `<div class="sec"><h2>Dành cho bạn</h2></div><div class="row fade">${mixes.map((m) => `
+          <button class="mix" data-toast="Mở “${esc(m.n)}”"><div class="collage">${m.src.map((t) => (t ? art(t) : '<div></div>')).join('')}
+          <span class="tag" style="background:${m.c}">${m.tag}</span></div><b>${esc(m.n)}</b><small>${esc(m.d)}</small></button>`).join('')}</div>`;
+      }
+      if (id === 'quick') {
+        const picks = T.slice(5, 21);
+        const pages = [];
+        for (let i = 0; i < picks.length; i += 4) pages.push(picks.slice(i, i + 4));
+        return `<div class="sec"><h2>Chọn nhanh cho bạn</h2><a data-toast="Đã làm mới gợi ý">Làm mới</a></div>
+          <div class="pages fade">${pages.map((pg) => `<div class="page">${pg.map((t) => trackRow(t, picks)).join('')}</div>`).join('')}</div>`;
+      }
+      if (id === 'recent') {
+        const rec = [T[2], K[0], T[7], T[1], K[3], T[11]].filter(Boolean);
+        return `<div class="sec"><h2>Nghe gần đây</h2><a data-toast="Mở lịch sử nghe">Xem tất cả</a></div>
+          <div class="row fade">${rec.map((t) => `<button class="sq" data-play="${esc(t.id)}">${art(t)}<b>${esc(t.title)}</b><small>${esc(t.artist)}</small></button>`).join('')}</div>`;
+      }
+      if (id === 'charts') {
+        const cards = [
+          { cc: state.cc, g: null, t1: 'Top 50', t2: ctry(state.cc).vi, tint: ctry(state.cc).tint, img: T[0]?.art, s: `${T[0]?.title} · ${T[1]?.title}…` },
+          { cc: 'us', g: null, gl: true, t1: 'Top 50', t2: 'Toàn cầu', tint: '#3B5BDB', img: '', s: 'Bài hát nổi nhất thế giới' },
+          { cc: state.cc, g: 51, t1: 'K-Pop', t2: 'Top 50', tint: '#38BDF8', img: K[0]?.art, s: `${K[0]?.title || ''}…` },
+          { cc: state.cc, g: 18, t1: 'Hip-Hop', t2: 'Top 50', tint: '#F59E0B', img: '', s: 'Rap & Hip-Hop' },
+          { cc: 'kr', g: null, t1: 'Top 50', t2: 'Hàn Quốc', tint: '#0EA5E9', img: '', s: 'Đang hot ở Hàn' },
+        ];
+        return `<div class="sec"><h2>Bảng xếp hạng</h2><a data-go="hub">Xem tất cả</a></div>
+          <div class="row fade">${cards.map((c) => `<button class="ccard" data-chart="${c.cc}|${c.g ?? ''}|${c.gl ? 'g' : ''}">${coverHtml(c)}<small>${esc(c.s)}</small></button>`).join('')}</div>`;
+      }
+      if (id === 'more') {
+        const m = [['Radio trực tuyến', I.radio], ['Indie · Audius', I.head], ['Thể loại', I.grid], ['Dán link nhạc', I.link], ['Tìm cả danh sách', I.list], ['Nhạc trên máy', I.folder]];
+        return `<div class="sec"><h2>Khám phá thêm</h2></div><div class="more-row fade">${m.map(([n, e]) => `<button class="chip" data-toast="Mở “${n}”"><span style="color:var(--text2);transform:scale(.85)">${e}</span>${n}</button>`).join('')}</div>`;
+      }
+      return '';
+    }).join('');
+    $('#homeBody').innerHTML = body;
+    $$('#homeBody [data-sc]').forEach((b) => (b.onclick = () => { const d = homeShort[+b.dataset.sc]; if (d?.go) go('chart', { cc: state.cc, genre: null }); else toast(d?.t || ''); }));
+    bindCommon($('#homeBody'), [...T, ...K]);
+  }
+  function trackRow(t, queue, rank) {
+    const dur = t.dur ? clock(t.dur) : '';
+    return `<button class="tr ${state.current?.id === t.id ? 'playing' : ''}" data-id="${esc(t.id)}" data-play="${esc(t.id)}">
+      ${rank ? `<div class="rank"><b>${rank.n}</b>${rank.d}</div>` : ''}
+      ${art(t)}
+      <div class="t"><b>${esc(t.title)}</b><small>${esc(t.artist)}${t.album && t.album !== t.title && !/- Single$/.test(t.album) ? ' · ' + esc(t.album) : ''}</small></div>
+      ${dur ? `<span class="dur">${dur}</span>` : ''}
+      <span class="more" data-more="${esc(t.id)}" role="button" aria-label="Tuỳ chọn bài"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></span>
+    </button>`;
+  }
+  function bindCommon(root, pool) {
+    const find = (id) => pool.find((x) => x.id === id);
+    $$('[data-play]', root).forEach((b) => (b.onclick = (e) => {
+      const m = e.target.closest('[data-more]');
+      const t = find(b.dataset.play); if (!t) return;
+      if (m) return trackSheet(t);
+      play(t, pool);
+    }));
+    $$('[data-chart]', root).forEach((b) => (b.onclick = () => { const [cc, g, gl] = b.dataset.chart.split('|'); go('chart', { cc, genre: g ? +g : null, global: gl === 'g' }); }));
+  }
+  function trackSheet(t) {
+    const items = [
+      ['M5 12h14M12 5v14', 'Phát tiếp theo', 'Đã thêm để phát tiếp'],
+      ['M4 6h16M4 12h16M4 18h10', 'Thêm vào cuối hàng chờ', 'Đã thêm vào hàng chờ'],
+      ['M12 5v14M5 12h14', 'Thêm vào playlist…', 'Chọn playlist'],
+      ['M12 4v12m-4-4 4 4 4-4M5 20h14', 'Tải xuống', 'Đang tải xuống…'],
+      ['M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'Xem nghệ sĩ', 'Mở trang nghệ sĩ'],
+      ['M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM16.24 7.76a6 6 0 0 1 0 8.49m-8.48 0a6 6 0 0 1 0-8.49', 'Radio từ bài này', 'Đang tạo radio…'],
+      ['M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13', 'Chia sẻ', 'Đã chép liên kết'],
+    ];
+    sheet(`<div class="shead">${art(t)}<div style="min-width:0"><b>${esc(t.title)}</b><small>${esc(t.artist)}</small></div></div>
+      <div class="sbody">${items.map(([d, n, m]) => `<button class="mi" data-m="${esc(m)}"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg></span>${n}</button>`).join('')}</div>`);
+    $$('#sheetIn [data-m]').forEach((b) => (b.onclick = () => { closeSheet(); toast(b.dataset.m); }));
+  }
+
+  // ── HUB ──
+  async function renderHub() {
+    const c = ctry(state.cc);
+    $('#hubFlag').textContent = c.flag; $('#hubCountry').textContent = c.vi;
+    $('#genreSub').textContent = `Top 50 mỗi thể loại · ${c.vi}`;
+    const feats = [{ cc: state.cc, g: null, t1: 'Top 50', t2: c.vi, tint: c.tint }, { cc: 'us', g: null, t1: 'Top 50', t2: 'Toàn cầu', tint: '#3B5BDB' }];
+    $('#feat').innerHTML = feats.map((f, i) => `<button data-chart="${f.cc}||${i ? 'g' : ''}" id="feat${i}">${coverHtml(f)}<small>${i ? 'Bài nổi nhất thế giới (Apple Music Mỹ)' : 'Bài được nghe nhiều nhất hôm nay'}</small></button>`).join('');
+    $('#ggrid').innerHTML = GENRES.slice(1).map((g) => `<button data-chart="${state.cc}|${g.id}" id="g${g.id}">${coverHtml({ t1: g.vi, t2: '', tint: g.tint })}</button>`).join('');
+    $('#crow').innerHTML = COUNTRIES.filter((x) => x.code !== state.cc).map((x) => `<button class="ccard" data-chart="${x.code}|" id="c${x.code}">${coverHtml({ t1: 'Top 50', t2: x.flag + ' ' + x.vi, tint: x.tint })}<small>${esc(x.vi)}</small></button>`).join('');
+    bindCommon($('#hub'), []);
+    // the #1 song's cover slides into each card when its chart arrives
+    const fill = async (sel, cc, g) => { const d = await loadChart(cc, g); const el = $(sel + ' .cover'); if (el && d.tracks[0]?.art && !el.querySelector('img')) el.insertAdjacentHTML('beforeend', `<img class="tilt fade" src="${esc(d.tracks[0].art)}" alt="" />`); };
+    fill('#feat0', state.cc, null); fill('#feat1', 'us', null);
+    GENRES.slice(1).forEach((g) => fill('#g' + g.id, state.cc, g.id));
+    COUNTRIES.filter((x) => x.code !== state.cc).slice(0, 5).forEach((x) => fill('#c' + x.code, x.code, null));
+  }
+  $('#hub').addEventListener('scroll', (e) => $('#hubBar').classList.toggle('solid', e.target.scrollTop > 40));
+
+  function countrySheet() {
+    const draw = (q = '') => {
+      const qq = q.trim().toLowerCase();
+      const recent = state.recent.map(ctry).filter((c) => !qq);
+      const all = COUNTRIES.filter((c) => !qq || c.vi.toLowerCase().includes(qq) || c.code.includes(qq));
+      const row = (c) => `<button class="ctry" data-cc="${c.code}"><span class="fl">${c.flag}</span>${esc(c.vi)}${c.code === state.cc ? '<span class="ck"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg></span>' : ''}</button>`;
+      $('#ctryList').innerHTML = (recent.length ? `<div class="slabel">Gần đây</div>${recent.map(row).join('')}` : '') + `<div class="slabel">${qq ? 'Kết quả' : 'Tất cả quốc gia'}</div>${all.map(row).join('') || '<div class="foot">Không có quốc gia này</div>'}`;
+      $$('#ctryList [data-cc]').forEach((b) => (b.onclick = () => {
+        state.cc = b.dataset.cc; localStorage.setItem('p51_cc', state.cc);
+        state.recent = [state.cc, ...state.recent.filter((x) => x !== state.cc)].slice(0, 3); localStorage.setItem('p51_recent', JSON.stringify(state.recent));
+        closeSheet(); toast(`Bảng xếp hạng: ${ctry(state.cc).flag} ${ctry(state.cc).vi}`);
+        if (state.screen === 'chart') { state.chartCc = state.cc; renderChart(); } else go(state.screen);
+      }));
+    };
+    sheet(`<div class="shead" style="border:0;padding-bottom:4px"><div><b>Chọn quốc gia</b><small>Bảng xếp hạng theo nơi bạn chọn</small></div></div>
+      <div class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" style="color:var(--text3)"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input id="ctryQ" placeholder="Tìm quốc gia" /></div>
+      <div class="sbody" id="ctryList"></div>`);
+    draw(); $('#ctryQ').oninput = (e) => draw(e.target.value);
+  }
+
+  // ── ONE CHART ──
+  let chartData = null, deltas = new Map(), deltasDemo = false;
+  function chartTitle() { const g = gmeta(state.genre); const c = ctry(state.chartCc ?? state.cc); return g.id ? `${g.vi} · ${c.vi}` : state.global ? 'Top 50 · Toàn cầu' : `Top 50 · ${c.vi}`; }
+  function chartTint() { const g = gmeta(state.genre); return g.id ? g.tint : ctry(state.chartCc ?? state.cc).tint; }
+  async function renderChart() {
+    const cc = state.chartCc ?? state.cc, g = gmeta(state.genre), tint = chartTint();
+    $('#chartTtl').textContent = $('#chartName').textContent = chartTitle();
+    $('#heroBg').style.background = `linear-gradient(to bottom, color-mix(in srgb, ${tint} 55%, transparent), transparent)`;
+    $('#heroCover').innerHTML = coverHtml({ t1: g.id ? g.vi : 'Top 50', t2: g.id ? `Top 50 · ${ctry(cc).vi}` : state.global ? 'Toàn cầu' : ctry(cc).vi, tint });
+    $('#gchips').innerHTML = GENRES.map((x) => `<button class="chip ${x.id === state.genre ? 'on' : ''}" data-g="${x.id ?? ''}" ${x.id === state.genre ? `style="background:${x.tint};color:#0a0a0e"` : ''}>${esc(x.vi)}</button>`).join('');
+    $$('#gchips [data-g]').forEach((b) => (b.onclick = () => { state.genre = b.dataset.g ? +b.dataset.g : null; if (state.genre) state.global = false; renderChart(); }));
+    $('#saveBtn').classList.toggle('on', state.saved.has(key()));
+    $('#list').innerHTML = Array.from({ length: 8 }, () => `<div style="display:flex;gap:12px;align-items:center;padding:8px 4px"><div class="skel" style="width:30px;height:16px"></div><div class="skel" style="width:48px;height:48px"></div><div style="flex:1"><div class="skel" style="height:13px;width:70%"></div><div class="skel" style="height:11px;width:45%;margin-top:7px"></div></div></div>`).join('');
+    $('#chartInfo').textContent = 'Đang tải…';
+    const k = key();
+    const d = await loadChart(cc, state.genre);
+    if (k !== key()) return;
+    chartData = d;
+    computeDeltas(k, d.tracks);
+    const img = d.tracks[0]?.art;
+    if (img) $('#heroCover .cover').insertAdjacentHTML('beforeend', `<img class="tilt fade" src="${esc(img)}" alt="" />`);
+    renderList();
+  }
+  const key = () => `${state.chartCc ?? state.cc}|${state.genre ?? 'all'}`;
+  // up / down since the last time this chart was opened (saved on the device); first visit: an example
+  function computeDeltas(k, tracks) {
+    const prev = JSON.parse(localStorage.getItem('p51_prev_' + k) || 'null');
+    deltas = new Map(); deltasDemo = false;
+    if (prev && prev.ids?.length && prev.ids.join() !== tracks.map((t) => t.id).join()) {
+      tracks.forEach((t, i) => { const j = prev.ids.indexOf(t.id); deltas.set(t.id, j < 0 ? 'new' : j - i); });
+    } else {
+      deltasDemo = true;
+      let s = 0; for (const ch of k) s = (s * 31 + ch.charCodeAt(0)) >>> 0;
+      const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) / 4294967296);
+      tracks.forEach((t, i) => { const r = rnd(); deltas.set(t.id, i > 2 && r < 0.12 ? 'new' : r < 0.45 ? 0 : Math.round((rnd() - 0.45) * 8) || 0); });
+    }
+    if (!prev || Date.now() - prev.at > 20 * 3600e3) localStorage.setItem('p51_prev_' + k, JSON.stringify({ at: Date.now(), ids: tracks.map((t) => t.id) }));
+  }
+  function renderList() {
+    if (!chartData) return;
+    const T = chartData.tracks;
+    const total = T.reduce((a, t) => a + (t.dur || 0), 0);
+    const known = T.filter((t) => t.dur).length;
+    $('#chartInfo').innerHTML = `${chartData.live ? '<b>Apple Music</b> · cập nhật hôm nay' : '<b>Dữ liệu mẫu</b> (không tải được bảng thật)'} · ${T.length} bài${known > T.length * 0.6 ? ` · khoảng ${Math.floor(total / 3600) ? Math.floor(total / 3600) + ' giờ ' : ''}${Math.round((total % 3600) / 60)} phút` : ''}`;
+    $('#list').innerHTML = T.map((t, i) => {
+      const d = deltas.get(t.id);
+      const dh = d === 'new' ? '<i class="new">MỚI</i>' : d > 0 ? `<i class="up">▲${d}</i>` : d < 0 ? `<i class="down">▼${-d}</i>` : '<i class="same">–</i>';
+      return trackRow(t, T, { n: i + 1, d: dh });
+    }).join('');
+    $('#chartFoot').innerHTML = deltasDemo
+      ? 'Số ▲▼ ở lần mở đầu tiên chỉ là minh hoạ. Bản thật so với bảng lần trước bạn mở (app tự lưu trên máy).'
+      : '▲▼ so với lần trước bạn mở bảng này.';
+    bindCommon($('#list'), T);
+  }
+  $('#playAll').onclick = () => chartData && play(chartData.tracks[0], chartData.tracks);
+  $('#chartPlaySmall').onclick = () => $('#playAll').click();
+  $('#shuffleBtn').onclick = () => { if (!chartData) return; const s = [...chartData.tracks].sort(() => Math.random() - 0.5); play(s[0], s); toast('Phát trộn bài'); };
+  $('#saveBtn').onclick = () => { const k = key(); const on = !state.saved.has(k); on ? state.saved.add(k) : state.saved.delete(k); $('#saveBtn').classList.toggle('on', on); toast(on ? `Đã lưu “${chartTitle()}” vào Thư viện` : 'Đã bỏ lưu'); };
+  $('#chartMore').onclick = () => {
+    const k = key(); const auto = state.auto.has(k);
+    const cv = coverHtml({ t1: 'Top 50', t2: '', tint: chartTint() });
+    sheet(`<div class="shead">${cv}<div style="min-width:0"><b>${esc(chartTitle())}</b><small>${chartData?.tracks.length || 50} bài · Apple Music</small></div></div>
+      <div class="sbody">
+        <button class="mi" data-m="Đã lưu thành playlist “${esc(chartTitle())} · ${new Date().toLocaleDateString('vi-VN')}”"><span class="ic">${I.plus}</span><div>Lưu thành playlist<small>Một bản cố định của bảng hôm nay</small></div></button>
+        <button class="mi" id="autoRow"><span class="ic">${I.sync}</span><div>Playlist tự cập nhật<small>Luôn khớp với bảng mới nhất</small></div><span class="sw ${auto ? 'on' : ''}"></span></button>
+        <button class="mi" data-m="Đã thêm 50 bài vào hàng chờ"><span class="ic">${I.queue}</span><div>Thêm cả bảng vào hàng chờ</div></button>
+        <button class="mi" data-m="Đang tải cả bảng (50 bài)…"><span class="ic">${I.down}</span><div>Tải cả bảng<small>Nghe khi không có mạng</small></div></button>
+        <button class="mi" id="ctryRow"><span class="ic">${I.globe}</span><div>Đổi quốc gia<small>${ctry(state.chartCc ?? state.cc).flag} ${ctry(state.chartCc ?? state.cc).vi}</small></div></button>
+        <button class="mi" data-m="Đã chép liên kết bảng xếp hạng"><span class="ic">${I.share}</span><div>Chia sẻ</div></button>
+      </div>`);
+    $$('#sheetIn [data-m]').forEach((b) => (b.onclick = () => { closeSheet(); toast(b.dataset.m); }));
+    $('#autoRow').onclick = () => { const on = !state.auto.has(k); on ? state.auto.add(k) : state.auto.delete(k); $('#autoRow .sw').classList.toggle('on', on); toast(on ? 'Playlist sẽ tự làm mới theo bảng mới' : 'Đã tắt tự cập nhật'); };
+    $('#ctryRow').onclick = () => { closeSheet(); setTimeout(countrySheet, 250); };
+  };
+  // collapsing header: the cover shrinks and fades, the title moves up into the bar
+  $('#chart').addEventListener('scroll', (e) => {
+    const y = e.target.scrollTop;
+    const cv = $('#heroCover .cover');
+    if (cv) { const k = Math.min(1, y / 220); cv.style.transform = `scale(${1 - k * 0.25}) translateY(${y * 0.35}px)`; cv.style.opacity = String(1 - k); }
+    const solid = y > 230;
+    $('#chartBar').classList.toggle('solid', solid);
+    $('#chartPlaySmall').style.opacity = solid ? '1' : '0';
+    const st = $('#stick'); const bh = $('#chartBar').offsetHeight; st.style.top = bh + 'px';
+    st.classList.toggle('solid', st.getBoundingClientRect().top - $('#phone').getBoundingClientRect().top <= bh + 1);
+  });
+
+  // ── home menus ──
+  $('#homeMore').onclick = () => {
+    sheet(`<div class="sbody">
+      <button class="mi" data-m="Mở Audio Lab"><span class="ic">${I.eq}</span><div>Âm thanh (Audio Lab)<small>EQ, không gian, chất lượng</small></div></button>
+      <button class="mi" data-m="Đã làm mới trang chủ"><span class="ic">${I.sync}</span><div>Làm mới<small>Hoặc kéo trang xuống</small></div></button>
+      <button class="mi" id="toEdit"><span class="ic">${I.edit}</span><div>Sửa trang chủ<small>Ẩn, hiện, sắp xếp các mục</small></div></button>
+    </div>`);
+    $$('#sheetIn [data-m]').forEach((b) => (b.onclick = () => { closeSheet(); toast(b.dataset.m); }));
+    $('#toEdit').onclick = () => { closeSheet(); setTimeout(editSheet, 250); };
+  };
+  function editSheet() {
+    const draw = () => {
+      $('#editList').innerHTML = state.order.map((id, i) => `<div class="er ${state.hidden.has(id) ? 'off' : ''}">
+        <span class="nm">${SECTIONS[id]}</span>
+        <button class="mv" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Lên">▲</button>
+        <button class="mv" data-down="${i}" ${i === state.order.length - 1 ? 'disabled' : ''} aria-label="Xuống">▼</button>
+        <button class="mi" style="width:auto;padding:0 0 0 6px" data-tg="${id}"><span class="sw ${state.hidden.has(id) ? '' : 'on'}"></span></button></div>`).join('');
+      const save = () => { localStorage.setItem('p51_order', JSON.stringify(state.order)); localStorage.setItem('p51_hidden', JSON.stringify([...state.hidden])); draw(); renderHome(); };
+      $$('#editList [data-up]').forEach((b) => (b.onclick = () => { const i = +b.dataset.up; [state.order[i - 1], state.order[i]] = [state.order[i], state.order[i - 1]]; save(); }));
+      $$('#editList [data-down]').forEach((b) => (b.onclick = () => { const i = +b.dataset.down; [state.order[i + 1], state.order[i]] = [state.order[i], state.order[i + 1]]; save(); }));
+      $$('#editList [data-tg]').forEach((b) => (b.onclick = () => { const id = b.dataset.tg; state.hidden.has(id) ? state.hidden.delete(id) : state.hidden.add(id); save(); }));
+    };
+    sheet(`<div class="shead" style="border:0"><div><b>Sửa trang chủ</b><small>Bật/tắt và đổi thứ tự — thay đổi hiện ngay phía sau</small></div></div><div class="sbody" id="editList"></div>
+      <div style="padding:10px 18px 0"><button class="chip" id="resetHome" style="width:100%;justify-content:center;height:40px">Khôi phục mặc định</button></div>`);
+    draw();
+    $('#resetHome').onclick = () => { state.order = ['short', 'foryou', 'quick', 'recent', 'charts', 'more']; state.hidden.clear(); localStorage.removeItem('p51_order'); localStorage.removeItem('p51_hidden'); draw(); renderHome(); toast('Đã khôi phục'); };
+  }
+  $('#editHome').onclick = editSheet;
+
+  // ── preview controls ──
+  $$('#segScreen [data-go], #fab [data-go]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const s = b.dataset.go; go(s, s === 'chart' ? { cc: state.cc, genre: state.genre } : {}); $$('#segScreen [data-go], #fab [data-go]').forEach((x) => x.classList.toggle('on', x.dataset.go === s)); }));
+  $$('#segSize [data-size]').forEach((b) => (b.onclick = () => { $('#phone').classList.toggle('small', b.dataset.size === 'small'); $$('#segSize button').forEach((x) => x.classList.toggle('on', x === b)); }));
+  const ACCENTS = [['#f28ab8', '#1a0a12'], ['#a7e8c9', '#06281a'], ['#a78bfa', '#140a2e'], ['#fbbf24', '#2a1a00']];
+  $('#dots').innerHTML = ACCENTS.map(([c], i) => `<button data-acc="${i}" style="background:${c}" class="${i ? '' : 'on'}" aria-label="Màu ${i + 1}"></button>`).join('');
+  $$('#dots [data-acc]').forEach((b) => (b.onclick = () => { const [c, o] = ACCENTS[+b.dataset.acc]; document.documentElement.style.setProperty('--accent', c); document.documentElement.style.setProperty('--onAccent', o); $$('#dots button').forEach((x) => x.classList.toggle('on', x === b)); }));
+  const tick = () => { const d = new Date(); $('#clock').textContent = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  tick(); setInterval(tick, 30000);
+  setPlaying(false);
+  // the tab bar's Home is "on" in every screen of this preview (charts open from Home)
+  $$('#tabs [data-go]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); go('home'); }));
+  go('home');
+})();
+</script>
+</body>
+</html>
