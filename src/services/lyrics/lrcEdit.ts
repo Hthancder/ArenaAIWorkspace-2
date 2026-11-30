@@ -179,22 +179,71 @@ export function buildLrcLine(
 
 // ───────────────────────────── the text ─────────────────────────────
 
-/** the lyric lines of the text (blank lines and tags are left out) */
+// Rows are read from the text again after every edit — while tapping a fast song that is many
+// times a second — but an edit touches one line: each line is read once and remembered (by its
+// exact text), and the last whole result is kept too, so reading unchanged text costs nothing.
+type RowInfo = Omit<LrcRow, 'line'> & { wordOrderBad: boolean };
+const rowCache = new Map<string, RowInfo>();
+function rowInfo(raw: string): RowInfo {
+  let r = rowCache.get(raw);
+  if (r) return r;
+  const p = parseLrcLine(raw);
+  const ws = p.words;
+  let bad = false;
+  if (ws)
+    for (let k = 1; k < ws.length && !bad; k++) {
+      const a = ws[k - 1].start;
+      const b = ws[k].start;
+      if (a !== null && b !== null && b < a - 0.001) bad = true;
+    }
+  r = {
+    time: p.time,
+    stamps: p.stampCount,
+    body: p.body,
+    voice: voiceOf(p.tag),
+    wordTimed: !!ws,
+    wordCount: ws ? ws.length : splitText(p.body).length,
+    wordOrderBad: bad,
+  };
+  if (rowCache.size > 6000) rowCache.clear();
+  rowCache.set(raw, r);
+  return r;
+}
+let lastRowsText: string | null = null;
+let lastRows: LrcRow[] = [];
+let lastInfos: RowInfo[] = [];
+
+/** the lines to time (blank lines and [ar:]-style tags skipped). Read-only: shared between calls */
 export function lrcRows(text: string): LrcRow[] {
+  if (text === lastRowsText) return lastRows;
   const out: LrcRow[] = [];
-  text.split('\n').forEach((raw, line) => {
-    if (!raw.trim() || META.test(raw)) return;
-    const p = parseLrcLine(raw);
+  const infos: RowInfo[] = [];
+  const lines = text.split('\n');
+  for (let line = 0; line < lines.length; line++) {
+    const raw = lines[line];
+    if (!raw.trim() || META.test(raw)) continue;
+    const r = rowInfo(raw);
+    // an unchanged line keeps its row object (so a list of rows redraws only the edited one)
+    const k = out.length;
+    if (lastInfos[k] === r && lastRows[k]?.line === line) {
+      out.push(lastRows[k]);
+      infos.push(r);
+      continue;
+    }
+    infos.push(r);
     out.push({
       line,
-      time: p.time,
-      stamps: p.stampCount,
-      body: p.body,
-      voice: voiceOf(p.tag),
-      wordTimed: !!p.words,
-      wordCount: p.words ? p.words.length : splitText(p.body).length,
+      time: r.time,
+      stamps: r.stamps,
+      body: r.body,
+      voice: r.voice,
+      wordTimed: r.wordTimed,
+      wordCount: r.wordCount,
     });
-  });
+  }
+  lastRowsText = text;
+  lastRows = out;
+  lastInfos = infos;
   return out;
 }
 
@@ -409,6 +458,7 @@ export interface LrcIssue {
  *  order */
 export function lrcIssues(text: string): LrcIssue[] {
   const rows = lrcRows(text);
+  const lines = text.split('\n');
   const out: LrcIssue[] = [];
   let prev = -Infinity;
   rows.forEach((r, i) => {
@@ -418,20 +468,7 @@ export function lrcIssues(text: string): LrcIssue[] {
     }
     if (r.time < prev - 0.001) out.push({ row: i, kind: 'order' });
     prev = Math.max(prev, r.time);
-    if (r.wordTimed) {
-      const p = parseLrcLine(text.split('\n')[r.line]);
-      const ws = p.words || [];
-      if (
-        ws.some(
-          (w, k) =>
-            k > 0 &&
-            w.start !== null &&
-            ws[k - 1].start !== null &&
-            w.start < (ws[k - 1].start as number) - 0.001
-        )
-      )
-        out.push({ row: i, kind: 'wordOrder' });
-    }
+    if (r.wordTimed && rowInfo(lines[r.line]).wordOrderBad) out.push({ row: i, kind: 'wordOrder' });
   });
   return out;
 }

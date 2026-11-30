@@ -6,7 +6,7 @@ import { useSpin } from '../../hooks/useSpin';
 import { ArtworkImage } from '../ArtworkImage';
 import { useHolySic } from '../../context/HolySicContext';
 import { usePositionSec } from '../../services/audio/playbackClock';
-import { useAppActive } from '../../services/appActivity';
+import { useOnScreen } from '../../services/appActivity';
 import { Tilt } from '../../services/motion/tilt';
 import { VinylSheen } from '../motion/VinylDepth';
 
@@ -15,7 +15,7 @@ import { VinylSheen } from '../motion/VinylDepth';
 export const TurntableVinylStage: React.FC<{ motion?: boolean }> = ({ motion = false }) => {
   const { currentTrack, isPlaying, durationSec, darkPalette: palette } = useHolySic();
   const positionSec = usePositionSec();
-  const active = useAppActive();
+  const active = useOnScreen();
   const spinning = isPlaying && active;
   const spinAnim = useSpin(spinning);
   // the record sits a few points above the plinth: it moves against the eye, its shadow with it

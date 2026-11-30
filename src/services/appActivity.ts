@@ -33,3 +33,47 @@ const get = () => active;
 export function useAppActive(): boolean {
   return useSyncExternalStore(sub, get, get);
 }
+
+// ── covered by a full-screen editor ──
+// A sheet that hides (almost) the whole app — the lyrics editor — "covers" it: decoration
+// behind it (ambient light, visualizer, dust, depth layers, the lyrics under it) stops drawing,
+// so the editor gets the whole CPU (fast tapping stays instant).
+let covers = 0;
+const coverSubs = new Set<() => void>();
+
+export const ScreenCover = {
+  isCovered: () => covers > 0,
+  /** cover the app; call the returned function to uncover */
+  push(): () => void {
+    covers++;
+    if (covers === 1) coverSubs.forEach((f) => f());
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      covers = Math.max(0, covers - 1);
+      if (covers === 0) coverSubs.forEach((f) => f());
+    };
+  },
+  subscribe(f: () => void): () => void {
+    coverSubs.add(f);
+    return () => {
+      coverSubs.delete(f);
+    };
+  },
+};
+
+const getCovered = () => covers > 0;
+const subCover = (f: () => void) => ScreenCover.subscribe(f);
+
+/** true while something covers the app (re-renders when that changes) */
+export function useScreenCovered(): boolean {
+  return useSyncExternalStore(subCover, getCovered, getCovered);
+}
+
+/** on screen and not hidden behind a full-screen editor: decoration may draw */
+export function useOnScreen(): boolean {
+  const active = useAppActive();
+  const covered = useScreenCovered();
+  return active && !covered;
+}

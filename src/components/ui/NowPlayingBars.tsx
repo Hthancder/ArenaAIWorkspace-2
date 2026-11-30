@@ -3,7 +3,7 @@
 
 import React, { useEffect, useRef } from 'react';
 import { Animated, Easing, View } from 'react-native';
-import { useAppActive } from '../../services/appActivity';
+import { useOnScreen } from '../../services/appActivity';
 import { usePlayerCovering } from '../../services/ui/playerStack';
 
 const BARS = [
@@ -20,7 +20,7 @@ export const NowPlayingBars: React.FC<{ playing: boolean; color: string; size?: 
   const vals = useRef(BARS.map((b) => new Animated.Value(b.lo))).current;
   // hidden under the full player or off screen: rest (no animation nobody can see)
   const covered = usePlayerCovering();
-  const appActive = useAppActive();
+  const appActive = useOnScreen();
   const playing = playingIn && !covered && appActive;
   useEffect(() => {
     if (!playing) {

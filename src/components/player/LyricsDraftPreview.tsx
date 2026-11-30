@@ -7,20 +7,35 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import { resolveFontFamily } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
-import { usePositionSec } from '../../services/audio/playbackClock';
 import { LrcRow } from '../../services/lyrics/lrcEdit';
 import { lyricsFromText } from '../../services/lyrics/lyricsService';
 import { LyricLine } from '../../types/music';
 import { Tap } from '../ui/Tap';
 import { effectOf, LYRIC_SIZES, LyricPreviewRow, LYRICS_EFFECTS } from './LyricsView';
+import { useTimeEdge } from './useLyricNow';
 
 const noop = () => {};
 
-export const LyricsDraftPreview: React.FC<{
+/** what a line looks like on screen — the same signature keeps the same object (no redraw) */
+const sigOf = (l: LyricLine) =>
+  [
+    l.id,
+    l.startSec,
+    l.endSec ?? '',
+    l.text,
+    l.agent ?? '',
+    l.isBackground ? 1 : 0,
+    l.estimated ? 1 : 0,
+    l.words
+      ? l.words.map((w) => `${w.text}@${w.startSec}-${w.endSec}${w.joined ? '+' : ''}`).join(' ')
+      : '',
+  ].join('|');
+
+export const LyricsDraftPreview = React.memo<{
   text: string;
   rows: LrcRow[];
   /** the line being edited */
@@ -33,19 +48,42 @@ export const LyricsDraftPreview: React.FC<{
   onHide: () => void;
   /** shorter card (the lines list) */
   compact?: boolean;
-}> = ({ text, rows, cursor, durationSec, offset, isPlaying, onSeek, onHide, compact }) => {
+}>(function LyricsDraftPreview({
+  text: liveText,
+  rows,
+  cursor,
+  durationSec,
+  offset,
+  isPlaying,
+  onSeek,
+  onHide,
+  compact,
+}) {
   const { palette, prefs, haptic } = useHolySic();
   const vi = prefs.language === 'vi';
-  const pos = usePositionSec();
+  // the whole song through the parser takes a moment: it follows the settled text, after the
+  // screen has answered the finger (a fast run of taps never waits for it)
+  const text = useDeferredValue(liveText);
   // an effect just for the preview (null = the one in Settings)
   const [fx, setFx] = useState<string | null>(null);
   const effect = effectOf(fx ?? prefs.lyricsEffect);
   const fxInfo = LYRICS_EFFECTS.find((e) => e.id === effect);
 
   // the draft through the real parser (untimed lines kept, repeats and offsets applied)
+  // lines that didn't change keep their objects, so only the edited line redraws
+  const prevLines = useRef<Map<string, LyricLine>>(new Map());
   const lines = useMemo<LyricLine[]>(() => {
     const d = text.trim() ? lyricsFromText(text, durationSec || 0, { keepUntimed: true }) : null;
-    return d?.synced ? d.lines : [];
+    const fresh = d?.synced ? d.lines : [];
+    const keep = new Map<string, LyricLine>();
+    const out = fresh.map((l) => {
+      const sig = sigOf(l);
+      const old = prevLines.current.get(sig);
+      keep.set(sig, old ?? l);
+      return old ?? l;
+    });
+    prevLines.current = keep;
+    return out;
   }, [text, durationSec]);
 
   // which line is in the middle: the sung one while playing, else the edited one
@@ -64,12 +102,16 @@ export const LyricsDraftPreview: React.FC<{
     });
     return best;
   }, [lines, row]);
-  const t = pos - offset;
+  // the sung line changes only when the music reaches another line's start
+  const starts = useMemo(() => lines.map((l) => l.startSec - 0.05), [lines]);
+  const edge = useTimeEdge(starts, offset, isPlaying);
   let sung = -1;
-  if (isPlaying) for (let i = 0; i < lines.length && lines[i].startSec <= t + 0.05; i++) sung = i;
+  if (isPlaying) for (let i = 0; i < lines.length && starts[i] <= edge; i++) sung = i;
   const mid = isPlaying && sung >= 0 ? sung : edited >= 0 ? edited : Math.max(0, sung);
   const shown = lines.slice(Math.max(0, mid - 1), mid + 2);
   const first = Math.max(0, mid - 1);
+
+  const rowPress = useCallback((l: LyricLine) => onSeek(Math.max(0, l.startSec - 0.4)), [onSeek]);
 
   const size = LYRIC_SIZES[prefs.lyricsSize || 'M'] ?? LYRIC_SIZES.M;
   const scale = compact ? 0.66 : 0.76;
@@ -218,7 +260,7 @@ export const LyricsDraftPreview: React.FC<{
                   font={font}
                   lineH={lineH}
                   onRowLayout={noop}
-                  onRowPress={(l) => onSeek(Math.max(0, l.startSec - 0.4))}
+                  onRowPress={rowPress}
                 />
               </View>
             );
@@ -231,4 +273,4 @@ export const LyricsDraftPreview: React.FC<{
       </View>
     </View>
   );
-};
+});

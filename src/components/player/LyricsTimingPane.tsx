@@ -11,7 +11,7 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { LayoutChangeEvent, ScrollView, Text, TextInput, View } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
 import { audioEngine } from '../../services/audio/audioEngine';
@@ -23,6 +23,7 @@ import {
   fmtLrcTime,
   insertLine,
   lineEndOf,
+  LrcRow,
   LrcVoice,
   lrcIssues,
   lrcRowAt,
@@ -41,7 +42,8 @@ import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { Tap } from '../ui/Tap';
 import { LyricsDraftPreview } from './LyricsDraftPreview';
 import { LyricsWordPane } from './LyricsWordPane';
-import { useLyricNow } from './useLyricNow';
+import { TapPad } from './TapPad';
+import { useLitWords, useLyricNow } from './useLyricNow';
 
 const mmss = (s: number) => {
   const c = Math.max(0, Math.floor(s));
@@ -49,6 +51,8 @@ const mmss = (s: number) => {
 };
 
 type Level = 'lines' | 'words';
+/** lyrics time now; `tap` takes off the finger lag (and `ageSec`, how late the touch arrived) */
+export type NowLyr = (tap?: boolean, ageSec?: number) => number;
 // remembered while the app runs
 let lastLevel: Level = 'lines';
 let lastPreview = true;
@@ -79,24 +83,30 @@ export const LyricsTimingPane: React.FC<{
     showToast,
   } = useHolySic();
   const vi = prefs.language === 'vi';
-  const pos = usePositionSec();
+  // Nothing here follows the clock: the parts that move with the music (seek bar, clock, the
+  // singing line, chips, playhead) each redraw on their own, so this pane — and the lines list or
+  // the word editor in it — renders only when something really changes.
   const rows = useMemo(() => lrcRows(text), [text]);
-  const issues = useMemo(() => lrcIssues(text), [text]);
+  // the "out of order" check can wait until the tapping settles
+  const settledText = useDeferredValue(text);
+  const issues = useMemo(() => lrcIssues(settledText), [settledText]);
   const untimed = rows.filter((r) => r.time === null).length;
   const wordTimed = rows.filter((r) => r.wordTimed).length;
   const lead = typeof prefs.lyricsTapLead === 'number' ? prefs.lyricsTapLead : 0.05;
 
   const [level, setLevelRaw] = useState<Level>(lastLevel);
-  const setLevel = (l: Level) => {
+  const setLevel = useCallback((l: Level) => {
     lastLevel = l;
     setLevelRaw(l);
-  };
+  }, []);
+  const toWords = useCallback(() => setLevel('words'), [setLevel]);
   const [tools, setTools] = useState(false);
   const [preview, setPreviewRaw] = useState(lastPreview);
-  const setPreview = (v: boolean) => {
+  const setPreview = useCallback((v: boolean) => {
     lastPreview = v;
     setPreviewRaw(v);
-  };
+  }, []);
+  const hidePreview = useCallback(() => setPreview(false), [setPreview]);
 
   // ── playback speed (only while the editor is open) ──
   const [speed, setSpeed] = useState(1);
@@ -116,9 +126,14 @@ export const LyricsTimingPane: React.FC<{
   const leadRef = useRef(lead);
   leadRef.current = lead;
   /** lyrics time now; for a tap the finger's lag (in song time at this speed) comes off */
-  const nowLyr = useCallback((tap?: boolean) => {
+  //  `ageSec`: how long ago the finger really landed (the app may have been busy a moment) —
+  //  the song kept playing meanwhile, so that much song time comes off too
+  const nowLyr = useCallback<NowLyr>((tap?: boolean, ageSec = 0) => {
     const p = audioEngine.positionNow() ?? PlaybackClock.now(playingRef.current);
-    const lag = tap && playingRef.current ? leadRef.current * PlaybackClock.rate() : 0;
+    const lag =
+      tap && playingRef.current
+        ? (leadRef.current + Math.max(0, ageSec)) * PlaybackClock.rate()
+        : 0;
     return p - offRef.current - lag;
   }, []);
   const dur = durationSec > 0 ? durationSec : 0;
@@ -175,26 +190,45 @@ export const LyricsTimingPane: React.FC<{
     return () => clearInterval(id);
   }, [isPlaying, dur, togglePlay, seekTo, showToast, vi]);
 
-  // the playing line, in lyrics time
-  const playingRow = lrcRowAt(rows, pos - lyricsOffsetSec + 0.15);
-
   // the line being worked on: the first one without a time, to start with
   const [cursor, setCursor] = useState(() => {
     const first = rows.findIndex((r) => r.time === null);
-    return first >= 0 ? first : Math.max(0, lrcRowAt(rows, pos - lyricsOffsetSec));
+    return first >= 0 ? first : Math.max(0, lrcRowAt(rows, PlaybackClock.get() - lyricsOffsetSec));
   });
   const at = Math.min(cursor, Math.max(0, rows.length - 1));
 
   // timed lines as ticks on the seek bar
-  const [barW, setBarW] = useState(0);
+  // (the same marks keep the same array: a word tap that doesn't move a line redraws no tick)
+  const tickKey = dur
+    ? rows
+        .filter((r) => r.time !== null)
+        .map((r) => `${Math.min(1, (r.time as number) / dur).toFixed(4)}${r.wordTimed ? 'w' : ''}`)
+        .join(',')
+    : '';
   const ticks = useMemo(
     () =>
-      dur
-        ? rows
-            .filter((r) => r.time !== null)
-            .map((r) => ({ f: Math.min(1, (r.time as number) / dur), w: r.wordTimed }))
-        : [],
-    [rows, dur]
+      tickKey ? tickKey.split(',').map((x) => ({ f: parseFloat(x), w: x.endsWith('w') })) : [],
+    [tickKey]
+  );
+
+  // the live preview card (made once per change, so the panes under it can skip re-rendering)
+  const compactPreview = level !== 'words';
+  const previewCard = useMemo(
+    () =>
+      preview ? (
+        <LyricsDraftPreview
+          compact={compactPreview}
+          text={text}
+          rows={rows}
+          cursor={at}
+          durationSec={dur}
+          offset={lyricsOffsetSec}
+          isPlaying={isPlaying}
+          onSeek={seekLyr}
+          onHide={hidePreview}
+        />
+      ) : null,
+    [preview, compactPreview, text, rows, at, dur, lyricsOffsetSec, isPlaying, seekLyr, hidePreview]
   );
 
   // ── tools ──
@@ -348,45 +382,7 @@ export const LyricsTimingPane: React.FC<{
       </View>
 
       {/* seek bar: tap anywhere to jump; ticks = timed lines (taller = word-timed) */}
-      <Tap
-        feedback="none"
-        onLayout={(e: LayoutChangeEvent) => setBarW(e.nativeEvent.layout.width)}
-        onPress={(e) => {
-          if (!dur || !barW) return;
-          haptic('selection');
-          seek((Math.max(0, Math.min(barW, e.nativeEvent.locationX)) / barW) * dur);
-        }}
-        style={s.bar}
-        accessibilityRole="adjustable"
-        accessibilityLabel={vi ? 'Thanh tua' : 'Seek bar'}
-        accessibilityValue={{ min: 0, max: Math.round(dur), now: Math.round(pos) }}
-        accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-        onAccessibilityAction={(e) =>
-          seek(pos + (e.nativeEvent.actionName === 'increment' ? 10 : -10))
-        }
-      >
-        <View style={s.barTrack} pointerEvents="none">
-          {ticks.map((t, i) => (
-            <View
-              key={i}
-              style={[
-                s.tick,
-                { left: `${t.f * 100}%` },
-                t.w && { backgroundColor: palette.accent, opacity: 0.9 },
-              ]}
-            />
-          ))}
-          <View
-            style={[
-              s.barFill,
-              {
-                width: `${dur ? Math.min(100, (pos / dur) * 100) : 0}%`,
-                backgroundColor: palette.accent,
-              },
-            ]}
-          />
-        </View>
-      </Tap>
+      <SeekBar dur={dur} ticks={ticks} seek={seek} />
 
       <View style={s.clockRow} pointerEvents="none">
         <LiveClock offset={lyricsOffsetSec} isPlaying={isPlaying} />
@@ -561,20 +557,7 @@ export const LyricsTimingPane: React.FC<{
           playRange={playRange}
           isPlaying={isPlaying}
           offset={lyricsOffsetSec}
-          preview={
-            preview ? (
-              <LyricsDraftPreview
-                text={text}
-                rows={rows}
-                cursor={at}
-                durationSec={dur}
-                offset={lyricsOffsetSec}
-                isPlaying={isPlaying}
-                onSeek={(t) => seekLyr(t)}
-                onHide={() => setPreview(false)}
-              />
-            ) : null
-          }
+          preview={previewCard}
         />
       ) : (
         <LinesList
@@ -583,7 +566,6 @@ export const LyricsTimingPane: React.FC<{
           rows={rows}
           at={at}
           setCursor={setCursor}
-          playingRow={playingRow}
           issues={issues}
           dur={dur}
           nowLyr={nowLyr}
@@ -591,22 +573,8 @@ export const LyricsTimingPane: React.FC<{
           playRange={playRange}
           isPlaying={isPlaying}
           offset={lyricsOffsetSec}
-          toWords={() => setLevel('words')}
-          preview={
-            preview ? (
-              <LyricsDraftPreview
-                compact
-                text={text}
-                rows={rows}
-                cursor={at}
-                durationSec={dur}
-                offset={lyricsOffsetSec}
-                isPlaying={isPlaying}
-                onSeek={(t) => seekLyr(t)}
-                onHide={() => setPreview(false)}
-              />
-            ) : null
-          }
+          toWords={toWords}
+          preview={previewCard}
         />
       )}
     </View>
@@ -621,29 +589,27 @@ const VOICES: { id: LrcVoice; vi: string; en: string }[] = [
   { id: 'bg', vi: 'Bè / nền', en: 'Backing' },
 ];
 
-const LinesList: React.FC<{
+const LinesList = React.memo<{
   text: string;
-  onChange: (next: string) => void;
+  onChange: (next: string, kind?: string) => void;
   rows: ReturnType<typeof lrcRows>;
   at: number;
   setCursor: (i: number) => void;
-  playingRow: number;
   issues: ReturnType<typeof lrcIssues>;
   dur: number;
-  nowLyr: (tap?: boolean) => number;
+  nowLyr: NowLyr;
   seekLyr: (t: number, play?: boolean) => void;
   playRange: (from: number, to: number) => void;
   isPlaying: boolean;
   offset: number;
   toWords: () => void;
   preview: React.ReactNode;
-}> = ({
+}>(function LinesList({
   text,
   onChange,
   rows,
   at,
   setCursor,
-  playingRow,
   issues,
   dur,
   nowLyr,
@@ -653,12 +619,14 @@ const LinesList: React.FC<{
   offset,
   toWords,
   preview,
-}) => {
+}) {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
   const { palette, prefs, haptic } = useHolySic();
   const vi = prefs.language === 'vi';
   const row = rows[at];
+  const playingRow = usePlayingRow(rows, offset, isPlaying);
+  const lines = useMemo(() => text.split('\n'), [text]);
   const [ripple, setRipple] = useState(false);
   const [editing, setEditing] = useState<{ line: number; value: string } | null>(null);
   const bad = useMemo(
@@ -676,12 +644,26 @@ const LinesList: React.FC<{
     scroll.current?.scrollTo({ y: Math.max(0, y - viewH.current * 0.35), animated: true });
   }, [at]);
 
-  const stampNow = () => {
-    if (!row) return;
+  // Stamping is read from refs, not from this render: two fast taps (a quick line after a short
+  // one) each stamp their own line even if the screen hasn't caught up in between.
+  const live = useRef({ text, at, rows });
+  const seen = useRef({ text, at, rows });
+  if (seen.current.text !== text || seen.current.at !== at || seen.current.rows !== rows) {
+    seen.current = { text, at, rows };
+    live.current = { text, at, rows };
+  }
+  const stampNow = (ageSec = 0) => {
+    const L = live.current;
+    const r = L.rows[Math.min(L.at, L.rows.length - 1)];
+    if (!r) return;
+    const t = Math.max(0, Math.round(nowLyr(true, ageSec) * 100) / 100);
+    const next = setLrcTime(L.text, r.line, t);
+    const nextAt = Math.min(L.at + 1, L.rows.length - 1);
+    live.current = { text: next, at: nextAt, rows: L.rows };
     haptic('light');
-    onChange(setLrcTime(text, row.line, Math.max(0, Math.round(nowLyr(true) * 100) / 100)));
+    onChange(next, 'stamp');
     setEditing(null);
-    setCursor(Math.min(at + 1, rows.length - 1));
+    setCursor(nextAt);
   };
   const nudge = (d: number) => {
     if (!row || row.time === null) return;
@@ -708,6 +690,33 @@ const LinesList: React.FC<{
     else onChange(setLineBody(text, editing.line, v));
     setEditing(null);
   };
+  // the rows' actions, the same functions every render (rows are memoised: a change redraws only
+  // the rows it touches — the stamped one, the newly selected one, the singing one)
+  const actNow = useRef({
+    select: (_i: number) => {},
+    replay,
+    setValue: (_v: string) => {},
+    saveEdit,
+  });
+  actNow.current = {
+    select: (i: number) => {
+      haptic('selection');
+      if (i !== at) setEditing(null);
+      setCursor(i);
+    },
+    replay,
+    setValue: (v: string) => setEditing((e) => (e ? { ...e, value: v } : e)),
+    saveEdit,
+  };
+  const rowAct = useMemo<RowActions>(
+    () => ({
+      select: (i) => actNow.current.select(i),
+      replay: (i) => actNow.current.replay(i),
+      setValue: (v) => actNow.current.setValue(v),
+      saveEdit: () => actNow.current.saveEdit(),
+    }),
+    []
+  );
 
   return (
     <View style={{ flex: 1 }}>
@@ -722,101 +731,21 @@ const LinesList: React.FC<{
         {rows.map((r, i) => {
           const sel = i === at;
           const singing = i === playingRow;
-          const outOfOrder = bad.has(i);
           const isEditing = editing?.line === r.line;
           return (
             <View key={`${r.line}`} onLayout={(e) => (ys.current[i] = e.nativeEvent.layout.y)}>
-              <Tap
-                feedback="opacity"
-                onPress={() => {
-                  haptic('selection');
-                  if (!sel) setEditing(null);
-                  setCursor(i);
-                }}
-                style={[
-                  s.row,
-                  singing && { backgroundColor: palette.accent + '1F' },
-                  sel && { borderColor: palette.accent },
-                ]}
-                accessibilityLabel={`${r.body}${r.time === null ? (vi ? ', chưa có giờ' : ', not timed') : `, ${fmtLrcTime(r.time)}`}`}
-                accessibilityState={{ selected: sel }}
-              >
-                <Tap
-                  feedback="opacity"
-                  disabled={r.time === null}
-                  onPress={() => replay(i)}
-                  style={[
-                    s.time,
-                    r.time === null && { borderColor: c.border, borderStyle: 'dashed' },
-                    outOfOrder && { borderColor: '#F87171' },
-                  ]}
-                  accessibilityLabel={vi ? 'Nghe lại từ dòng này' : 'Play from this line'}
-                >
-                  <Text
-                    style={[
-                      s.timeText,
-                      r.time === null && { color: c.text3 },
-                      outOfOrder && { color: '#F87171' },
-                    ]}
-                  >
-                    {r.time === null ? '–:––.––' : fmtLrcTime(r.time)}
-                  </Text>
-                </Tap>
-                <View style={{ flex: 1 }}>
-                  {isEditing ? (
-                    <TextInput
-                      value={editing.value}
-                      onChangeText={(v) => setEditing({ ...editing, value: v })}
-                      autoFocus
-                      autoCorrect={false}
-                      onSubmitEditing={saveEdit}
-                      onBlur={saveEdit}
-                      returnKeyType="done"
-                      style={s.lineInput}
-                      placeholder={vi ? 'Lời của dòng…' : 'Line text…'}
-                      placeholderTextColor={c.text3}
-                      accessibilityLabel={vi ? 'Sửa dòng' : 'Edit line'}
-                    />
-                  ) : singing && r.wordTimed ? (
-                    <LiveLine text={text} line={r.line} offset={offset} isPlaying={isPlaying} />
-                  ) : (
-                    <Text
-                      style={[
-                        s.body,
-                        singing && { color: c.text, fontWeight: '800' },
-                        r.voice === 'v2' && { textAlign: 'right' },
-                        r.voice === 'bg' && { fontStyle: 'italic', opacity: 0.8 },
-                      ]}
-                      numberOfLines={2}
-                    >
-                      {r.body || '♪'}
-                    </Text>
-                  )}
-                </View>
-                {(r.wordTimed || r.voice !== 'main' || r.stamps > 1) && !isEditing && (
-                  <View style={s.badges}>
-                    {r.wordTimed && (
-                      <View style={[s.badge, { backgroundColor: palette.accent + '26' }]}>
-                        <Text style={[s.badgeText, { color: palette.accent }]}>
-                          {vi ? 'chữ' : 'word'}
-                        </Text>
-                      </View>
-                    )}
-                    {r.voice !== 'main' && (
-                      <View style={s.badge}>
-                        <Text style={s.badgeText}>
-                          {r.voice === 'bg' ? (vi ? 'bè' : 'bg') : 'v2'}
-                        </Text>
-                      </View>
-                    )}
-                    {r.stamps > 1 && (
-                      <View style={s.badge}>
-                        <Text style={s.badgeText}>×{r.stamps}</Text>
-                      </View>
-                    )}
-                  </View>
-                )}
-              </Tap>
+              <LineRow
+                r={r}
+                i={i}
+                sel={sel}
+                singing={singing}
+                outOfOrder={bad.has(i)}
+                editValue={isEditing ? editing.value : null}
+                liveRaw={singing && r.wordTimed ? (lines[r.line] ?? '') : null}
+                offset={offset}
+                isPlaying={isPlaying}
+                act={rowAct}
+              />
               {sel && !isEditing && (
                 <View style={s.rowTools}>
                   {r.time !== null && (
@@ -975,14 +904,9 @@ const LinesList: React.FC<{
       </ScrollView>
 
       {/* the big button: press as the selected line starts (press-in, no waiting for the lift) */}
-      <Tap
-        feedback="none"
-        onPressIn={stampNow}
-        style={({ pressed }: { pressed: boolean }) => [
-          s.stamp,
-          { backgroundColor: palette.accent },
-          pressed && { transform: [{ scale: 0.985 }], opacity: 0.9 },
-        ]}
+      <TapPad
+        onDown={(t) => stampNow(t.ageSec)}
+        style={[s.stamp, { backgroundColor: palette.accent }]}
         accessibilityLabel={vi ? 'Gắn giờ cho dòng đang chọn' : 'Time the selected line'}
         accessibilityHint={
           vi ? 'Dùng thời điểm đang phát rồi chuyển sang dòng kế' : 'Uses the playing time'
@@ -1000,30 +924,172 @@ const LinesList: React.FC<{
         <Text style={[s.stampCount, { color: palette.onAccent }]}>
           {at + 1}/{rows.length}
         </Text>
-      </Tap>
+      </TapPad>
     </View>
   );
-};
+});
+
+interface RowActions {
+  select: (i: number) => void;
+  replay: (i: number) => void;
+  setValue: (v: string) => void;
+  saveEdit: () => void;
+}
+
+/** the playing line (re-renders only when it changes, not with every clock tick) */
+function usePlayingRow(rows: LrcRow[], offset: number, isPlaying: boolean): number {
+  const read = useCallback(
+    () => lrcRowAt(rows, PlaybackClock.now(isPlaying) - offset + 0.15),
+    [rows, offset, isPlaying]
+  );
+  const [row, setRow] = useState(read);
+  useEffect(() => {
+    const update = () => setRow(read()); // same row: React skips the render
+    update();
+    const unsub = PlaybackClock.subscribe(update);
+    if (!isPlaying) return unsub;
+    const id = setInterval(update, 100);
+    return () => {
+      clearInterval(id);
+      unsub();
+    };
+  }, [read, isPlaying]);
+  return row;
+}
+
+/** one line of the list */
+const LineRow = React.memo<{
+  r: LrcRow;
+  i: number;
+  sel: boolean;
+  singing: boolean;
+  outOfOrder: boolean;
+  /** the text being typed into it (null = not editing) */
+  editValue: string | null;
+  /** the raw line while it's sung with word timing (its words light up) */
+  liveRaw: string | null;
+  offset: number;
+  isPlaying: boolean;
+  act: RowActions;
+}>(function LineRow({
+  r,
+  i,
+  sel,
+  singing,
+  outOfOrder,
+  editValue,
+  liveRaw,
+  offset,
+  isPlaying,
+  act,
+}) {
+  const c = useUi();
+  const s = useThemedStyles(makeStyles);
+  const { palette, prefs } = useHolySic();
+  const vi = prefs.language === 'vi';
+  const isEditing = editValue !== null;
+  return (
+    <Tap
+      feedback="opacity"
+      onPress={() => act.select(i)}
+      style={[
+        s.row,
+        singing && { backgroundColor: palette.accent + '1F' },
+        sel && { borderColor: palette.accent },
+      ]}
+      accessibilityLabel={`${r.body}${r.time === null ? (vi ? ', chưa có giờ' : ', not timed') : `, ${fmtLrcTime(r.time)}`}`}
+      accessibilityState={{ selected: sel }}
+    >
+      <Tap
+        feedback="opacity"
+        disabled={r.time === null}
+        onPress={() => act.replay(i)}
+        style={[
+          s.time,
+          r.time === null && { borderColor: c.border, borderStyle: 'dashed' },
+          outOfOrder && { borderColor: '#F87171' },
+        ]}
+        accessibilityLabel={vi ? 'Nghe lại từ dòng này' : 'Play from this line'}
+      >
+        <Text
+          style={[
+            s.timeText,
+            r.time === null && { color: c.text3 },
+            outOfOrder && { color: '#F87171' },
+          ]}
+        >
+          {r.time === null ? '–:––.––' : fmtLrcTime(r.time)}
+        </Text>
+      </Tap>
+      <View style={{ flex: 1 }}>
+        {isEditing ? (
+          <TextInput
+            value={editValue}
+            onChangeText={act.setValue}
+            autoFocus
+            autoCorrect={false}
+            onSubmitEditing={act.saveEdit}
+            onBlur={act.saveEdit}
+            returnKeyType="done"
+            style={s.lineInput}
+            placeholder={vi ? 'Lời của dòng…' : 'Line text…'}
+            placeholderTextColor={c.text3}
+            accessibilityLabel={vi ? 'Sửa dòng' : 'Edit line'}
+          />
+        ) : liveRaw !== null ? (
+          <LiveLine raw={liveRaw} offset={offset} isPlaying={isPlaying} />
+        ) : (
+          <Text
+            style={[
+              s.body,
+              singing && { color: c.text, fontWeight: '800' },
+              r.voice === 'v2' && { textAlign: 'right' },
+              r.voice === 'bg' && { fontStyle: 'italic', opacity: 0.8 },
+            ]}
+            numberOfLines={2}
+          >
+            {r.body || '♪'}
+          </Text>
+        )}
+      </View>
+      {(r.wordTimed || r.voice !== 'main' || r.stamps > 1) && !isEditing && (
+        <View style={s.badges}>
+          {r.wordTimed && (
+            <View style={[s.badge, { backgroundColor: palette.accent + '26' }]}>
+              <Text style={[s.badgeText, { color: palette.accent }]}>{vi ? 'chữ' : 'word'}</Text>
+            </View>
+          )}
+          {r.voice !== 'main' && (
+            <View style={s.badge}>
+              <Text style={s.badgeText}>{r.voice === 'bg' ? (vi ? 'bè' : 'bg') : 'v2'}</Text>
+            </View>
+          )}
+          {r.stamps > 1 && (
+            <View style={s.badge}>
+              <Text style={s.badgeText}>×{r.stamps}</Text>
+            </View>
+          )}
+        </View>
+      )}
+    </Tap>
+  );
+});
 
 /** the singing line's words lighting up, right in the list */
-const LiveLine: React.FC<{ text: string; line: number; offset: number; isPlaying: boolean }> = ({
-  text,
-  line,
+const LiveLine: React.FC<{ raw: string; offset: number; isPlaying: boolean }> = ({
+  raw,
   offset,
   isPlaying,
 }) => {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
   const { palette } = useHolySic();
-  const now = useLyricNow(offset, isPlaying, 20);
-  const words = useMemo(() => editWords(parseLrcLine(text.split('\n')[line] ?? '')), [text, line]);
+  const words = useMemo(() => editWords(parseLrcLine(raw)), [raw]);
+  const lit = useLitWords(words, offset, isPlaying);
   return (
     <Text style={[s.body, { fontWeight: '800' }]} numberOfLines={2}>
       {words.map((w, i) => (
-        <Text
-          key={i}
-          style={{ color: w.start !== null && w.start <= now ? palette.accent : c.text }}
-        >
+        <Text key={i} style={{ color: i < lit ? palette.accent : c.text }}>
           {w.text}
           {i < words.length - 1 && !w.joined ? ' ' : ''}
         </Text>
@@ -1031,6 +1097,70 @@ const LiveLine: React.FC<{ text: string; line: number; offset: number; isPlaying
     </Text>
   );
 };
+
+/** the seek bar (it alone redraws with the clock, a few times a second) */
+const SeekBar = React.memo<{
+  dur: number;
+  ticks: { f: number; w: boolean }[];
+  seek: (sec: number) => void;
+}>(function SeekBar({ dur, ticks, seek }) {
+  const s = useThemedStyles(makeStyles);
+  const { palette, prefs, haptic } = useHolySic();
+  const vi = prefs.language === 'vi';
+  const pos = usePositionSec();
+  const [barW, setBarW] = useState(0);
+  return (
+    <Tap
+      feedback="none"
+      onLayout={(e: LayoutChangeEvent) => setBarW(e.nativeEvent.layout.width)}
+      onPress={(e) => {
+        if (!dur || !barW) return;
+        haptic('selection');
+        seek((Math.max(0, Math.min(barW, e.nativeEvent.locationX)) / barW) * dur);
+      }}
+      style={s.bar}
+      accessibilityRole="adjustable"
+      accessibilityLabel={vi ? 'Thanh tua' : 'Seek bar'}
+      accessibilityValue={{ min: 0, max: Math.round(dur), now: Math.round(pos) }}
+      accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+      onAccessibilityAction={(e) =>
+        seek(PlaybackClock.get() + (e.nativeEvent.actionName === 'increment' ? 10 : -10))
+      }
+    >
+      <View style={s.barTrack} pointerEvents="none">
+        <BarTicks ticks={ticks} />
+        <View
+          style={[
+            s.barFill,
+            {
+              width: `${dur ? Math.min(100, (pos / dur) * 100) : 0}%`,
+              backgroundColor: palette.accent,
+            },
+          ]}
+        />
+      </View>
+    </Tap>
+  );
+});
+
+const BarTicks = React.memo<{ ticks: { f: number; w: boolean }[] }>(function BarTicks({ ticks }) {
+  const s = useThemedStyles(makeStyles);
+  const { palette } = useHolySic();
+  return (
+    <>
+      {ticks.map((t, i) => (
+        <View
+          key={i}
+          style={[
+            s.tick,
+            { left: `${t.f * 100}%` },
+            t.w && { backgroundColor: palette.accent, opacity: 0.9 },
+          ]}
+        />
+      ))}
+    </>
+  );
+});
 
 const LiveClock: React.FC<{ offset: number; isPlaying: boolean }> = ({ offset, isPlaying }) => {
   const s = useThemedStyles(makeStyles);

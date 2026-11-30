@@ -10,7 +10,7 @@ import { Animated, Easing, StyleSheet, View, ViewStyle } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { audioEngine } from '../../services/audio/audioEngine';
 import { perfCount } from '../../services/perfProbe';
-import { useAppActive } from '../../services/appActivity';
+import { useOnScreen } from '../../services/appActivity';
 import { withAlpha } from '../../theme/colorMath';
 
 const REST = 0.05;
@@ -18,7 +18,7 @@ const REST = 0.05;
 /** N native-driven 0..1 levels following the real spectrum. */
 export function useSpectrumBars(count: number, activeIn: boolean, isPlaying: boolean, fps = 30) {
   // nothing to draw off screen
-  const active = useAppActive() && activeIn;
+  const active = useOnScreen() && activeIn;
   const vals = useRef<Animated.Value[]>([]).current;
   if (vals.length !== count) {
     vals.length = 0;

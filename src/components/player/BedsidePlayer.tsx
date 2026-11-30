@@ -10,7 +10,7 @@ import { BedsideClockFace, BedsideNightTint } from '../../constants/preferences'
 import { useHolySic } from '../../context/HolySicContext';
 import { useHoldSeek } from '../../hooks/useHoldSeek';
 import { useActiveLyricIndex } from '../../services/lyrics/lyricClock';
-import { useAppActive } from '../../services/appActivity';
+import { useOnScreen } from '../../services/appActivity';
 
 /** `wide`: the phone lies sideways (StandBy-like) — the clock and the music side by side */
 /**
@@ -52,7 +52,7 @@ export const BedsideClockView: React.FC<{ wide?: boolean; minimal?: boolean }> =
 
   // only hours:minutes are shown, so wake exactly on each minute boundary (not every second),
   // and not at all while the app is in the background; resync on return
-  const active = useAppActive();
+  const active = useOnScreen();
   useEffect(() => {
     if (!active) return;
     let t: ReturnType<typeof setTimeout>;

@@ -31,7 +31,7 @@ import { SpectrumBars, useSpectrumBars } from './SpectrumBars';
 import { MediaBackdrop } from './MediaBackdrop';
 import { useMotionReach, useTilt } from '../motion/TiltLayers';
 import { perfCount } from '../../services/perfProbe';
-import { useAppActive } from '../../services/appActivity';
+import { useAppActive, useOnScreen } from '../../services/appActivity';
 
 const STRENGTH = { low: 0.55, medium: 0.8, high: 1 } as const;
 
@@ -52,7 +52,7 @@ export const AppBackdrop: React.FC = () => {
     useHolySic();
   const ui = useUi();
   const colors = useAmbientColors();
-  const appActive = useAppActive();
+  const appActive = useOnScreen();
 
   const mode = prefs.pureBlack ? 'plain' : prefs.appBackdrop || 'plain';
   const s = STRENGTH[prefs.appBgStrength] ?? 0.8;

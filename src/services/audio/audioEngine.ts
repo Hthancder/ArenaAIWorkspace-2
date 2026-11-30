@@ -2,7 +2,7 @@
 // - Native iOS/Android: expo-audio (AVPlayer background session, silent switch override, native Lock Screen & Dynamic Island controls!)
 // - Web: HTML5 Audio + WebAudio 10-Band Parametric EQ, Bass Boost, Reverb & 8D Spatial Panning + MediaSession Lock Screen API
 
-import { AppActivity } from '../appActivity';
+import { AppActivity, ScreenCover } from '../appActivity';
 import { PlaybackClock } from './playbackClock';
 import { perfCount } from '../perfProbe';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
@@ -412,8 +412,11 @@ class HolySicAudioEngine {
       this.appActiveHooked = true;
       // off screen nobody sees the visualizer: stop the FFT and the 30–60 events/s to JS
       AppActivity.subscribe(() => this.updateSampling());
+      ScreenCover.subscribe(() => this.updateSampling());
     }
-    const want = this.spectrumListeners.size > 0 && AppActivity.isActive();
+    // nothing visible to feed while the app is in the background or covered by the editor
+    const want =
+      this.spectrumListeners.size > 0 && AppActivity.isActive() && !ScreenCover.isCovered();
     if (Platform.OS !== 'web' && HolySicDSP) {
       // native FFT on the processed audio — only 32 numbers per frame reach JS
       this.ensureNativeDsp();

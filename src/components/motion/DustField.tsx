@@ -18,7 +18,7 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { Animated, Easing, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Tilt } from '../../services/motion/tilt';
-import { useAppActive } from '../../services/appActivity';
+import { useOnScreen } from '../../services/appActivity';
 import { useMotionReach } from './TiltLayers';
 
 interface Layer {
@@ -214,7 +214,7 @@ const DustFieldImpl: React.FC<{
   sparse?: boolean;
 }> = ({ on, colors, energy, sparse }) => {
   const { width, height } = useWindowDimensions();
-  const active = useAppActive();
+  const active = useOnScreen();
   // a wide tilt range: the depths separate further
   const travel = useMotionReach();
   const layers = useMemo(

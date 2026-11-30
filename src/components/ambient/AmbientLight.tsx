@@ -9,7 +9,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Defs, Ellipse, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { normalizeArtworkUrl } from '../ArtworkImage';
 import { perfCount } from '../../services/perfProbe';
-import { useAppActive } from '../../services/appActivity';
+import { useOnScreen } from '../../services/appActivity';
 import { audioEngine } from '../../services/audio/audioEngine';
 import { useHolySic } from '../../context/HolySicContext';
 import { getUi } from '../../theme/ui';
@@ -34,7 +34,7 @@ const useIds = (n: number) =>
  * can tap PCM; otherwise a slow, natural breath. Calm when paused, steady when breathing is off.
  */
 export function useAmbientEnergy(activeIn: boolean, breathing: boolean, isPlaying: boolean) {
-  const active = useAppActive() && activeIn;
+  const active = useOnScreen() && activeIn;
   const energy = useRef(new Animated.Value(0.35)).current;
   // Everything here runs on the native driver: JS only picks a target ~30×/s from the real
   // spectrum, the UI thread does the easing at full frame rate.

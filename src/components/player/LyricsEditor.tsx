@@ -4,7 +4,15 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -18,6 +26,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHolySic } from '../../context/HolySicContext';
+import { ScreenCover } from '../../services/appActivity';
 import { PlaybackClock } from '../../services/audio/playbackClock';
 import { isLocalTrack } from '../../services/local/localLibrary';
 import { lyricsFromText } from '../../services/lyrics/lyricsService';
@@ -99,6 +108,9 @@ export const LyricsEditor: React.FC = () => {
     if (tg) setLast(tg);
   }, [tg]);
   const shown = tg || last;
+  // the sheet hides the app: its moving decoration rests meanwhile (the editor gets the CPU)
+  const open = !!tg;
+  useEffect(() => (open ? ScreenCover.push() : undefined), [open]);
   if (!shown) return null;
   return (
     <Modal
@@ -218,54 +230,83 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   const future = useRef<string[]>([]);
   const lastType = useRef(0);
   const [, bumpHistory] = useState(0);
+  // the latest text, for callbacks that stay the same between renders (the timing pane is
+  // memoised: a tap re-renders only what changed)
+  const textNow = useRef(shownText);
+  textNow.current = shownText;
+  // a run of the same kind of quick edit (tapping a line word by word, nudging) is one undo step
+  const lastKind = useRef<{ kind: string; at: number } | null>(null);
   const push = (prev: string) => {
     history.current.push(prev);
-    if (history.current.length > 120) history.current.shift();
+    if (history.current.length > 150) history.current.shift();
     future.current = [];
   };
-  const change = (next: string) => {
-    if (next === shownText) return;
-    push(shownText);
+  const changeRef = useRef<(next: string, kind?: string) => void>(() => {});
+  changeRef.current = (next: string, kind?: string) => {
+    const prev = textNow.current;
+    if (next === prev) return;
+    const now = Date.now();
+    const lk = lastKind.current;
+    const same = !!kind && !!lk && lk.kind === kind && now - lk.at < 1500;
+    if (!same) push(prev);
+    lastKind.current = kind ? { kind, at: now } : null;
     lastType.current = 0;
+    textNow.current = next;
     bumpHistory((n) => n + 1);
     setTextRaw(next);
   };
+  const change = useCallback((next: string, kind?: string) => changeRef.current(next, kind), []);
   const type = (next: string) => {
     const now = Date.now();
     if (now - lastType.current > 1200) push(shownText);
     lastType.current = now;
+    lastKind.current = null;
     bumpHistory((n) => n + 1);
     setTextRaw(next);
   };
-  const undo = () => {
+  const undoRef = useRef(() => {});
+  undoRef.current = () => {
     const prev = history.current.pop();
     if (prev === undefined) return;
-    future.current.push(shownText);
+    future.current.push(textNow.current);
     lastType.current = 0;
+    lastKind.current = null;
+    textNow.current = prev;
     bumpHistory((n) => n + 1);
     setTextRaw(prev);
   };
-  const redo = () => {
+  const redoRef = useRef(() => {});
+  redoRef.current = () => {
     const next = future.current.pop();
     if (next === undefined) return;
-    history.current.push(shownText);
+    history.current.push(textNow.current);
     lastType.current = 0;
+    lastKind.current = null;
+    textNow.current = next;
     bumpHistory((n) => n + 1);
     setTextRaw(next);
   };
+  const undo = useCallback(() => undoRef.current(), []);
+  const redo = useCallback(() => redoRef.current(), []);
+  // Reading the whole song through the real parser takes a while on a phone: it runs on the
+  // settled text, after the screen has answered the finger (a tap never waits for it). Saving
+  // reads the exact text again.
+  const settledText = useDeferredValue(shownText);
   // lines without a time are kept (spread between their timed neighbours) — never dropped
   const parsed = useMemo(
     () =>
-      shownText.trim() ? lyricsFromText(shownText, track.durationSec, { keepUntimed: true }) : null,
-    [shownText, track.durationSec]
+      settledText.trim()
+        ? lyricsFromText(settledText, track.durationSec, { keepUntimed: true })
+        : null,
+    [settledText, track.durationSec]
   );
   const untimedCount = useMemo(
     () => (parsed?.synced ? parsed.lines.filter((l) => l.estimated).length : 0),
     [parsed]
   );
   const wordLines = useMemo(
-    () => lrcRows(shownText).filter((r) => r.wordTimed).length,
-    [shownText]
+    () => lrcRows(settledText).filter((r) => r.wordTimed).length,
+    [settledText]
   );
   const dirty = text !== null && text !== initialText;
   // keep the draft while it differs from what is saved
@@ -274,6 +315,11 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
     else if (current) drafts.delete(track.id);
   }, [text, initialText, current, track.id]);
   const saveText = async () => {
+    // the exact text as it is now (not the settled copy used for the screen)
+    const parsed = shownText.trim()
+      ? lyricsFromText(shownText, track.durationSec, { keepUntimed: true })
+      : null;
+    const untimedCount = parsed?.synced ? parsed.lines.filter((l) => l.estimated).length : 0;
     if (!parsed || !parsed.lines.length) {
       showToast(vi ? 'Chưa có lời để lưu' : 'Nothing to save yet');
       return;
