@@ -97,6 +97,16 @@ export const LyricsView: React.FC = () => {
   // lines are taller, and re-fetched lyrics with identical rows don't report their layout again.)
   // The list is re-mounted for every new lyrics object, so each one measures itself afresh.
   const lineYs = useRef(new Map<string, number>());
+  const lineHs = useRef(new Map<string, number>());
+  const fitK = useRef(new Map<string, number>());
+  const [, setFitVer] = useState(0);
+  // a new text size: measured afresh
+  const sizeKey = prefs.lyricsSize || 'M';
+  const fitFor = useRef(sizeKey);
+  if (fitFor.current !== sizeKey) {
+    fitFor.current = sizeKey;
+    fitK.current = new Map();
+  }
   const viewH = useRef(0);
   const handUntil = useRef(0);
   const pendingFollow = useRef(false);
@@ -105,6 +115,10 @@ export const LyricsView: React.FC = () => {
   const lastY = useRef(0);
   const [detached, setDetached] = useState(false);
   const [padB, setPadB] = useState(90);
+  // a narrow toolbar (phones, the landscape column): the delay chip drops its ± buttons (the
+  // panel it opens has finer steps) so the lyrics source keeps its name
+  const [barW, setBarW] = useState(0);
+  const roomyBar = barW === 0 || barW >= 390;
   // minimal player: the toolbar folds into one quiet button; open, it folds again after 6 s idle
   const compactTools = !!prefs.playerMinimal && !minimalHas(prefs.minimalShow, 'lyricsTools');
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -125,7 +139,10 @@ export const LyricsView: React.FC = () => {
   if (seenKey.current !== listKey) {
     seenKey.current = listKey;
     pendingFollow.current = true;
-    if (lineYs.current.size > 3000) lineYs.current = new Map();
+    if (lineYs.current.size > 3000) {
+      lineYs.current = new Map();
+      lineHs.current = new Map();
+    }
   }
 
   // plain (untimed) lyrics have no "current line": no highlight, no follow — like Music
@@ -155,7 +172,10 @@ export const LyricsView: React.FC = () => {
       return;
     }
     pendingFollow.current = false;
-    const to = Math.max(0, y - viewH.current * 0.3);
+    // ~⅓ from the top — but a tall (long, wrapped) line rises higher so all of it fits below
+    const h = lineHs.current.get(`${keyRef.current}|${ls[idx].id}`) ?? 0;
+    const anchor = Math.min(viewH.current * 0.3, Math.max(8, viewH.current - h - 16));
+    const to = Math.max(0, y - anchor);
     autoScroll.current = { from: lastY.current, y: to, until: Date.now() + 900 };
     scrollRef.current.scrollTo({ y: to, animated });
   };
@@ -201,12 +221,35 @@ export const LyricsView: React.FC = () => {
   // stable row callbacks (rows are memoized: a line change re-renders only the rows it touches)
   const rowCtx = useRef({ listKey, seekTo, haptic, lyricsOffsetSec, follow });
   rowCtx.current = { listKey, seekTo, haptic, lyricsOffsetSec, follow };
-  const onRowLayout = useCallback((id: string, idx: number, y: number) => {
-    lineYs.current.set(`${rowCtx.current.listKey}|${id}`, y);
+  // a line taller than the whole lyrics view (a long verse in big type on a small pane) would be
+  // cut wherever it scrolls: it gets a smaller type, just enough to fit (once; never below 70%)
+  const fitTall = useCallback((key: string, h: number) => {
+    const room = viewH.current - 24;
+    if (room > 80 && h > room && !fitK.current.has(key)) {
+      fitK.current.set(key, Math.max(0.7, (room / h) * 0.98));
+      setFitVer((n) => n + 1);
+    }
+  }, []);
+  const onRowLayout = useCallback((id: string, idx: number, y: number, h: number) => {
+    const key = `${rowCtx.current.listKey}|${id}`;
+    const oldH = lineHs.current.get(key);
+    // a line taller than the whole lyrics view (a long verse in big type on a small pane) would be
+    // cut wherever it scrolls: it gets a smaller type, just enough to fit (once; never below 70%)
+    fitTall(key, h);
+    lineYs.current.set(key, y);
+    lineHs.current.set(key, h);
     // the line we were waiting for has its place now
     if (pendingFollow.current && idx === activeRef.current && Date.now() >= handUntil.current)
       rowCtx.current.follow(false);
-  }, []);
+    // the sung line grew (it wrapped, or a long line became the active one): keep it in view
+    else if (
+      idx === activeRef.current &&
+      oldH !== undefined &&
+      Math.abs(oldH - h) > 6 &&
+      Date.now() >= handUntil.current
+    )
+      rowCtx.current.follow(true);
+  }, [fitTall]);
   const onRowPress = useCallback((line: LyricLine) => {
     const c = rowCtx.current;
     c.haptic('selection');
@@ -317,6 +360,10 @@ export const LyricsView: React.FC = () => {
     <View style={styles.container}>
       <View
         style={styles.toolbar}
+        onLayout={(e) => {
+          const w = Math.round(e.nativeEvent.layout.width);
+          if (Math.abs(w - barW) > 4) setBarW(w);
+        }}
         // any touch on the open toolbar restarts its fold clock
         onStartShouldSetResponderCapture={() => {
           if (compactTools && toolsOpen) setToolsTouch((n) => n + 1);
@@ -381,47 +428,64 @@ export const LyricsView: React.FC = () => {
         )}
 
         {!folded && lyrics.synced && (
-          <View style={styles.offsetGroup}>
-            <Tap
-              feedback="opacity"
-              onPress={() => nudgeLyricsOffset(-500)}
-              hitSlop={6}
-              style={styles.offsetBtn}
-              accessibilityLabel={vi ? 'Lời sớm hơn 0,5 giây' : 'Lyrics 0.5s earlier'}
-            >
-              <Ionicons name="remove" size={14} color="#FFF" />
-            </Tap>
+          <View style={[styles.offsetGroup, !roomyBar && styles.offsetGroupTight]}>
+            {roomyBar && (
+              <Tap
+                feedback="opacity"
+                onPress={() => nudgeLyricsOffset(-500)}
+                hitSlop={6}
+                style={styles.offsetBtn}
+                accessibilityLabel={vi ? 'Lời sớm hơn 0,5 giây' : 'Lyrics 0.5s earlier'}
+              >
+                <Ionicons name="remove" size={14} color="#FFF" />
+              </Tap>
+            )}
             <Tap
               onPress={() => {
                 haptic('selection');
                 setOffsetOpen((v) => !v);
               }}
               onLongPress={() => nudgeLyricsOffset('reset')}
-              style={styles.offsetLabelWrap}
+              style={[styles.offsetLabelWrap, !roomyBar && styles.offsetLabelTight]}
               accessibilityLabel={vi ? 'Chỉnh lệch lời' : 'Adjust the lyrics delay'}
               accessibilityHint={vi ? 'Giữ để về 0' : 'Hold to reset'}
             >
+              {!roomyBar && (
+                <Ionicons
+                  name="timer-outline"
+                  size={13}
+                  color={lyricsOffsetSec !== 0 ? palette.accent : '#FFF'}
+                />
+              )}
               <Text
-                style={[styles.offsetLabel, lyricsOffsetSec !== 0 && { color: palette.accent }]}
+                style={[
+                  styles.offsetLabel,
+                  !roomyBar && styles.offsetLabelNarrow,
+                  lyricsOffsetSec !== 0 && { color: palette.accent },
+                ]}
               >
                 {lyricsOffsetSec === 0
-                  ? vi
-                    ? 'Lệch 0s'
-                    : 'Sync 0s'
+                  ? !roomyBar
+                    ? '0s'
+                    : vi
+                      ? 'Lệch 0s'
+                      : 'Sync 0s'
                   : Math.abs(lyricsOffsetSec) >= 60
                     ? fmtOffset(lyricsOffsetSec).replace(/\.\d+$/, '')
                     : `${lyricsOffsetSec > 0 ? '+' : ''}${lyricsOffsetSec.toFixed(Math.round(Math.abs(lyricsOffsetSec) * 1000) % 100 ? 2 : 1)}s`}
               </Text>
             </Tap>
-            <Tap
-              feedback="opacity"
-              onPress={() => nudgeLyricsOffset(500)}
-              hitSlop={6}
-              style={styles.offsetBtn}
-              accessibilityLabel={vi ? 'Lời trễ hơn 0,5 giây' : 'Lyrics 0.5s later'}
-            >
-              <Ionicons name="add" size={14} color="#FFF" />
-            </Tap>
+            {roomyBar && (
+              <Tap
+                feedback="opacity"
+                onPress={() => nudgeLyricsOffset(500)}
+                hitSlop={6}
+                style={styles.offsetBtn}
+                accessibilityLabel={vi ? 'Lời trễ hơn 0,5 giây' : 'Lyrics 0.5s later'}
+              >
+                <Ionicons name="add" size={14} color="#FFF" />
+              </Tap>
+            )}
           </View>
         )}
 
@@ -476,7 +540,20 @@ export const LyricsView: React.FC = () => {
         contentContainerStyle={[styles.scrollContent, { paddingBottom: padB }]}
         onLayout={(e) => {
           const first = viewH.current <= 0;
+          const prevH = viewH.current;
           viewH.current = e.nativeEvent.layout.height;
+          // another pane height (rotation, minimal ↔ full): long lines are fitted afresh
+          if (Math.abs(prevH - viewH.current) > 40) {
+            // shrunk lines go back to full size and report their height again; the others are
+            // checked against the new room right away
+            const was = fitK.current;
+            fitK.current = new Map();
+            const pre = `${listKey}|`;
+            lineHs.current.forEach((lh, k) => {
+              if (k.startsWith(pre) && !was.has(k)) fitTall(k, lh);
+            });
+            if (was.size) setFitVer((n) => n + 1);
+          }
           const want = Math.max(90, Math.round(viewH.current * 0.5));
           if (Math.abs(want - padB) > 8) setPadB(want);
           if (first || pendingFollow.current) follow(false);
@@ -561,8 +638,8 @@ export const LyricsView: React.FC = () => {
               playing={isActive ? isPlaying && seen : false}
               baseAlign={baseAlign}
               fontFamily={fontFamily}
-              font={size.font}
-              lineH={size.line}
+              font={size.font * (fitK.current.get(`${listKey}|${line.id}`) ?? 1)}
+              lineH={size.line * (fitK.current.get(`${listKey}|${line.id}`) ?? 1)}
               onRowLayout={onRowLayout}
               onRowPress={onRowPress}
               tilt={lyricsTilt.on && dist <= 1}
@@ -2312,7 +2389,7 @@ const LyricRow: React.FC<{
   fontFamily: string | undefined;
   font: number;
   lineH: number;
-  onRowLayout: (id: string, idx: number, y: number) => void;
+  onRowLayout: (id: string, idx: number, y: number, h: number) => void;
   onRowPress: (line: LyricLine) => void;
   /** Settings › Motion › Lyrics depth: the sung line floats in front of the others. Only the
    *  lines next to it are bound to the tilt (≤ 3 views per sensor sample — binding every row
@@ -2365,7 +2442,9 @@ const LyricRow: React.FC<{
     return (
       <Tap
         feedback="opacity"
-        onLayout={(e) => onRowLayout(line.id, idx, e.nativeEvent.layout.y)}
+        onLayout={(e) =>
+          onRowLayout(line.id, idx, e.nativeEvent.layout.y, e.nativeEvent.layout.height)
+        }
         onPress={() => onRowPress(line)}
         style={[
           styles.lineWrap,
@@ -2585,6 +2664,15 @@ const styles = StyleSheet.create({
   },
   offsetBtn: { width: 28, height: 26, alignItems: 'center', justifyContent: 'center' },
   offsetLabelWrap: { paddingHorizontal: 2 },
+  offsetGroupTight: { marginLeft: 6, marginRight: 6 },
+  offsetLabelTight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    height: 26,
+  },
+  offsetLabelNarrow: { minWidth: 0 },
   offsetLabel: {
     color: '#FFF',
     fontSize: 11.5,

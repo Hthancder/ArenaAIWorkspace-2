@@ -5,7 +5,7 @@
  */
 
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { Suspense, use, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Animated,
   Appearance,
@@ -410,6 +410,17 @@ const TabPane: React.FC<{ active: boolean; children: React.ReactNode }> = ({
   const v = useRef(new Animated.Value(1)).current;
   const [moving, setMoving] = useState(false);
   const first = useRef(true);
+  // frozen a moment after it hides (its live bits get "not seen" first and settle), thawed in the
+  // very render that shows it again
+  const [frozen, setFrozen] = useState(false);
+  useEffect(() => {
+    if (active) {
+      setFrozen(false);
+      return;
+    }
+    const t = setTimeout(() => setFrozen(true), 400);
+    return () => clearTimeout(t);
+  }, [active]);
   useEffect(() => {
     if (first.current) {
       // the first tab simply appears
@@ -437,7 +448,30 @@ const TabPane: React.FC<{ active: boolean; children: React.ReactNode }> = ({
         },
       ]}
     >
-      <TabSeenContext.Provider value={active}>{children}</TabSeenContext.Provider>
+      <TabSeenContext.Provider value={active}>
+        <Freeze frozen={frozen && !active}>{children}</Freeze>
+      </TabSeenContext.Provider>
     </Animated.View>
   );
 };
+
+// ── a hidden tab holds still ──
+// Every app-wide change (play / pause, a new song, a like, a setting) used to re-render all the
+// tabs ever visited, hidden ones included — Library, Search and Settings rebuilt for nothing.
+// A tab that has been hidden for a moment is now "frozen": it suspends on a promise that never
+// settles, so React skips it entirely until it is shown again, then catches it up in one render.
+// Its state, scroll position and native views are kept; its timers keep their own pace (their
+// visuals already rest through useTabSeen, which reaches the tab before it freezes).
+const NEVER = new Promise<never>(() => undefined);
+const Suspender: React.FC<{ frozen: boolean; children: React.ReactNode }> = ({
+  frozen,
+  children,
+}) => {
+  if (frozen) use(NEVER);
+  return <>{children}</>;
+};
+const Freeze: React.FC<{ frozen: boolean; children: React.ReactNode }> = ({ frozen, children }) => (
+  <Suspense fallback={null}>
+    <Suspender frozen={frozen}>{children}</Suspender>
+  </Suspense>
+);
