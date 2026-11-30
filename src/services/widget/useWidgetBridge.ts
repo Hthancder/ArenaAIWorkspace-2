@@ -88,7 +88,8 @@ function widgetLine(
     words.forEach((w, i) => {
       const txt = w.text.replace(/\s+/g, ' ');
       const next = words[i + 1]?.text || '';
-      const gap = i < words.length - 1 && !/\s$/.test(txt) && !/^\s/.test(next) ? ' ' : '';
+      const gap =
+        i < words.length - 1 && !w.joined && !/\s$/.test(txt) && !/^\s/.test(next) ? ' ' : '';
       ws.push(r2(Math.max(l.startSec, w.startSec) + offset));
       wt.push(txt + gap);
     });

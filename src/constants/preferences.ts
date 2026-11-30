@@ -373,6 +373,8 @@ export interface HolySicPreferences {
   // ── Performance (Settings › Performance) ──
   /** the motion sensor's rate: 60 Hz (smoothest) or 30 Hz (lighter) */
   motionRate: 'smooth' | 'eco';
+  /** lyrics editor: seconds taken off every tap (fingers land a little after the sound) */
+  lyricsTapLead: number;
   /** a small meter on screen: real fps · CPU · memory */
   perfHud: boolean;
   /** turn the heaviest effects down while iOS Low Power Mode is on */
@@ -547,6 +549,7 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   trackBannerKeep: false,
   trackBannerLocked: false,
   motionRate: 'smooth',
+  lyricsTapLead: 0.05,
   perfHud: false,
   perfAutoLowPower: true,
   perfAutoThermal: true,

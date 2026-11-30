@@ -91,7 +91,7 @@ export function runLyricClock(
   const now = () => {
     if (!isPlaying()) return basePos - offsetSec;
     // never run more than a second past the last report (a stalled stream stops reporting)
-    const dt = Math.min(1, (Date.now() - baseAt) / 1000);
+    const dt = Math.min(1, (Date.now() - baseAt) / 1000) * PlaybackClock.rate();
     return basePos + dt - offsetSec;
   };
   const step = () => {

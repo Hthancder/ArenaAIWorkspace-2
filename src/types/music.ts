@@ -127,6 +127,9 @@ export interface LyricWord {
   text: string;
   startSec: number;
   endSec: number;
+  /** written straight onto the next one, no space between (a syllable of a longer word —
+   *  "beau·ti·ful" lights up piece by piece but reads as one word) */
+  joined?: boolean;
 }
 
 export interface LyricLine {

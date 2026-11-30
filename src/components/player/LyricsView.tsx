@@ -27,6 +27,7 @@ import { HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
 import { storedLyricsInfo, useStoredLyrics } from '../../services/lyrics/lyricsStore';
 import { openLyricsEditor, providerLabel } from './LyricsEditor';
+import { joinWords, wordSep } from '../../services/lyrics/lyricWords';
 import { PlaybackClock } from '../../services/audio/playbackClock';
 import { AppActivity } from '../../services/appActivity';
 import { luminance, spectrumColor } from '../../theme/colorMath';
@@ -1186,7 +1187,7 @@ const ActiveWords: React.FC<React.ComponentProps<typeof ActiveLine>> = ({
           {words.map((w, i) => (
             <Text key={i} style={{ color: i < lit ? ink : inkDim }}>
               {w.text}
-              {i < words.length - 1 ? ' ' : ''}
+              {wordSep(words, i)}
             </Text>
           ))}
         </Text>
@@ -1215,7 +1216,7 @@ const ActiveWords: React.FC<React.ComponentProps<typeof ActiveLine>> = ({
             accent={accent}
             settled={w.endSec + 0.4 < shownAt}
             textStyle={textStyle}
-            gap={gap}
+            gap={w.joined ? 0 : gap}
           />
         ))}
       </View>
@@ -1245,7 +1246,7 @@ const ActiveWords: React.FC<React.ComponentProps<typeof ActiveLine>> = ({
             tint={effect === 'spectrum' ? spectrumColor(accent, i) : accent}
             settled={w.endSec + 0.4 < shownAt}
             textStyle={textStyle}
-            gap={gap}
+            gap={w.joined ? 0 : gap}
           />
         ))}
       </View>
@@ -1267,7 +1268,7 @@ const ActiveWords: React.FC<React.ComponentProps<typeof ActiveLine>> = ({
       {words.map((w, i) => (
         <Text key={i} style={i < lit ? on : off}>
           {w.text}
-          {i < words.length - 1 ? ' ' : ''}
+          {wordSep(words, i)}
         </Text>
       ))}
     </Text>
@@ -1285,7 +1286,7 @@ const TypeLine: React.FC<{
   accent: string;
 }> = ({ words, offset, playing, textStyle, accent }) => {
   perfCount('render:TypeLine');
-  const full = useMemo(() => words.map((w) => w.text).join(' '), [words]);
+  const full = useMemo(() => joinWords(words), [words]);
   const typed = useCallback(() => {
     const t = PlaybackClock.now(playing) - offset + 0.08;
     let shown = 0;
@@ -1296,7 +1297,7 @@ const TypeLine: React.FC<{
       const f = Math.max(0, Math.min(1, (t - w.startSec) / span));
       if (f <= 0) break;
       shown = pos + Math.ceil(w.text.length * f);
-      pos += w.text.length + 1;
+      pos += w.text.length + wordSep(words, i).length;
       if (f < 1) break;
       shown = Math.min(full.length, pos); // the space after a finished word
     }
@@ -1727,7 +1728,7 @@ function typedChars(words: LyricWord[], t: number, len: number): number {
     const f = Math.max(0, Math.min(1, (t - w.startSec) / span));
     if (f <= 0) break;
     shown = pos + Math.ceil(w.text.length * f);
-    pos += w.text.length + 1;
+    pos += w.text.length + wordSep(words, i).length;
     if (f < 1) break;
     shown = Math.min(len, pos);
   }
@@ -1765,7 +1766,7 @@ const ScrambleLine: React.FC<{
   accent: string;
 }> = ({ words, offset, playing, textStyle, accent }) => {
   perfCount('render:ScrambleLine');
-  const full = useMemo(() => words.map((w) => w.text).join(' '), [words]);
+  const full = useMemo(() => joinWords(words), [words]);
   const read = useCallback(() => {
     const now = PlaybackClock.now(playing);
     const shown = typedChars(words, now - offset + 0.08, full.length);
@@ -1964,7 +1965,7 @@ const BallLine: React.FC<{
       {words.map((w, i) => (
         <View
           key={i}
-          style={{ marginRight: gap }}
+          style={{ marginRight: w.joined ? 0 : gap }}
           onLayout={(e) => {
             const l = e.nativeEvent.layout;
             onWord(i, l.x, l.y, l.width);

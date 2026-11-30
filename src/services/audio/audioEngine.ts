@@ -3,6 +3,7 @@
 // - Web: HTML5 Audio + WebAudio 10-Band Parametric EQ, Bass Boost, Reverb & 8D Spatial Panning + MediaSession Lock Screen API
 
 import { AppActivity } from '../appActivity';
+import { PlaybackClock } from './playbackClock';
 import { perfCount } from '../perfProbe';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import { HolySicDSP } from '../../../modules/holysic-dsp';
@@ -72,6 +73,8 @@ type RemoteActionCallback = (action: 'next' | 'prev' | 'toggle') => void;
 
 class HolySicAudioEngine {
   private nativePlayer: AudioPlayer | null = null;
+  /** the lyrics editor's slow-down (null = none) */
+  private tempRate: number | null = null;
   /** the song on the Lock Screen card (its own title / artist / cover), for the lyric line */
   private lockTrack: Track | null = null;
   private lockText: { title: string; artist: string; album?: string } | null = null;
@@ -632,13 +635,11 @@ class HolySicAudioEngine {
 
       player.volume = Math.max(0, Math.min(1, volume));
       if (this.spectrumListeners.size > 0) this.updateSampling();
-      if (this.currentLab) {
-        player.shouldCorrectPitch = this.currentLab.preservePitch;
-        player.setPlaybackRate(
-          this.currentLab.enabled && !this.bitPerfect ? this.currentLab.playbackRate || 1.0 : 1.0,
-          'high'
-        );
+      if (this.currentLab || this.tempRate) {
+        player.shouldCorrectPitch = this.effPitch();
+        player.setPlaybackRate(this.effRate(), 'high');
       }
+      PlaybackClock.setRate(this.effRate());
 
       try {
         this.lockTrack = track;
@@ -893,11 +894,11 @@ class HolySicAudioEngine {
     el.src = url;
     el.volume = Math.max(0, Math.min(1, volume));
 
-    if (this.currentLab) {
-      el.playbackRate =
-        this.currentLab.enabled && !this.bitPerfect ? this.currentLab.playbackRate || 1.0 : 1.0;
-      (el as any).preservesPitch = this.currentLab.preservePitch;
+    if (this.currentLab || this.tempRate) {
+      el.playbackRate = this.effRate();
+      (el as any).preservesPitch = this.effPitch();
     }
+    PlaybackClock.setRate(this.effRate());
 
     this.webAudio = el;
     this.lockTrack = track;
@@ -1299,14 +1300,63 @@ class HolySicAudioEngine {
     }
   }
 
+  /** the speed the song plays at: the editor's slow-down while timing lyrics, else Audio Lab's */
+  private effRate(): number {
+    if (this.tempRate) return this.tempRate;
+    const lab = this.currentLab;
+    return lab && lab.enabled && !this.bitPerfect ? lab.playbackRate || 1.0 : 1.0;
+  }
+
+  private effPitch(): boolean {
+    // slowed down to time lyrics: the voice keeps its pitch (words stay easy to hear)
+    if (this.tempRate) return true;
+    return this.currentLab?.preservePitch ?? true;
+  }
+
+  /**
+   * A temporary speed for the lyrics editor (0.5 / 0.75 to time fast words), null = back to
+   * normal. Not saved, not shown in Audio Lab; the playback clock follows it.
+   */
+  setTempRate(rate: number | null): void {
+    const next = rate && rate > 0 && rate !== 1 ? rate : null;
+    if (next === this.tempRate) return;
+    this.tempRate = next;
+    const r = this.effRate();
+    if (Platform.OS !== 'web') {
+      if (this.nativePlayer) {
+        this.nativePlayer.shouldCorrectPitch = this.effPitch();
+        this.nativePlayer.setPlaybackRate(r, 'high');
+      }
+    } else if (this.webAudio) {
+      this.webAudio.playbackRate = r;
+      (this.webAudio as any).preservesPitch = this.effPitch();
+    }
+    PlaybackClock.setRate(r);
+  }
+
+  getTempRate(): number {
+    return this.tempRate || 1;
+  }
+
+  /** the player's own position right now (exact, for stamping lyrics), null without a player */
+  positionNow(): number | null {
+    try {
+      const t = Platform.OS !== 'web' ? this.nativePlayer?.currentTime : this.webAudio?.currentTime;
+      return typeof t === 'number' && Number.isFinite(t) ? t : null;
+    } catch {
+      return null;
+    }
+  }
+
   applyAudioLab(input: AudioLabSettings): void {
     this.currentLab = input;
     const lab = this.bitPerfect ? { ...input, enabled: false } : input;
-    const rate = lab.enabled ? lab.playbackRate : 1.0;
+    const rate = this.effRate();
+    PlaybackClock.setRate(rate);
 
     if (Platform.OS !== 'web') {
       if (this.nativePlayer) {
-        this.nativePlayer.shouldCorrectPitch = lab.preservePitch;
+        this.nativePlayer.shouldCorrectPitch = this.effPitch();
         this.nativePlayer.setPlaybackRate(rate, 'high');
       }
       if (HolySicDSP) {
@@ -1333,7 +1383,7 @@ class HolySicAudioEngine {
 
     if (this.webAudio) {
       this.webAudio.playbackRate = rate;
-      (this.webAudio as any).preservesPitch = lab.preservePitch;
+      (this.webAudio as any).preservesPitch = this.effPitch();
     }
 
     if (this.bassNode) {

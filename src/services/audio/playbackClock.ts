@@ -10,6 +10,8 @@ import { AppActivity } from '../appActivity';
 
 let pos = 0;
 let at = 0;
+/** playback speed (Audio Lab / the lyrics editor's slow-down): the position moves this fast */
+let rate = 1;
 const subs = new Set<() => void>();
 
 export const PlaybackClock = {
@@ -17,7 +19,19 @@ export const PlaybackClock = {
   /** the position right now: the last report moved on by the time since (≤ 1 s) when playing */
   now(playing: boolean): number {
     if (!playing || !at) return pos;
-    return pos + Math.min(1, (Date.now() - at) / 1000);
+    return pos + Math.min(1, (Date.now() - at) / 1000) * rate;
+  },
+  /** how fast the position moves (1 = normal) */
+  rate: (): number => rate,
+  setRate(r: number): void {
+    const next = Number.isFinite(r) && r > 0 ? r : 1;
+    if (next === rate) return;
+    // re-anchor so the extrapolation doesn't jump
+    if (at) {
+      pos = pos + Math.min(1, (Date.now() - at) / 1000) * rate;
+      at = Date.now();
+    }
+    rate = next;
   },
   set(v: number): void {
     const next = Number.isFinite(v) ? Math.max(0, v) : 0;

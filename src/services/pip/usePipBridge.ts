@@ -4,6 +4,7 @@
 // seek only — the iOS module reads the time straight from the AVPlayer (and the web canvas
 // extrapolates), so nothing here runs per position tick except a comparison.
 
+import { groupJoined } from '../lyrics/lyricWords';
 import { useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 import { liveLyricsEffect } from '../../constants/preferences';
@@ -124,10 +125,12 @@ export function usePipBridge(): void {
     );
     // real word timing where the lyrics have it (karaoke, typewriter… follow the voice exactly)
     const has = main.some((l) => l.words && l.words.length);
+    // syllables written together (beau·ti·ful) go as one word: PiP spaces every word it draws
+    const ws = main.map((l) => (has && l.words ? groupJoined(l.words) : []));
     Pip.setWords(
-      main.map((l) => (has && l.words ? l.words.map((w) => w.text) : [])),
-      main.map((l) => (has && l.words ? l.words.map((w) => w.startSec) : [])),
-      main.map((l) => (has && l.words ? l.words.map((w) => w.endSec) : []))
+      ws.map((w) => w.map((x) => x.text)),
+      ws.map((w) => w.map((x) => x.startSec)),
+      ws.map((w) => w.map((x) => x.endSec))
     );
   }, [supported, songLyrics, lyricsOffsetSec]);
 

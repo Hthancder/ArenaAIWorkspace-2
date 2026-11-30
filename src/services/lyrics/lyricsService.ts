@@ -1,6 +1,7 @@
 // Synchronized Lyrics Engine — ported from LrcLib.kt, YouLyPlus.kt & BetterLyrics.kt in realidkroo/Mochy-Music
 
 import { LyricLine, LyricsData, LyricWord } from '../../types/music';
+import { joinWords } from './lyricWords';
 
 const TITLE_CLEANUP_PATTERNS = [
   /\s*\(.*?(official|video|audio|lyrics|lyric|visualizer|hd|hq|4k|remaster|remix|live|acoustic|version|edit|extended|radio|clean|explicit).*?\)/gi,
@@ -64,6 +65,7 @@ export function parseLrcText(rawLrc: string): { lines: LyricLine[]; wordSynced: 
   const rawLines = rawLrc.split(/\r?\n/);
   const parsed: LyricLine[] = [];
   let hasWords = false;
+  const explicitEnd = new Set<LyricWord>();
 
   const lineTimeRegex = /^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\](.*)$/;
   const inlineWordRegex = /<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>([^<]*)/g;
@@ -91,27 +93,52 @@ export function parseLrcText(rawLrc: string): { lines: LyricLine[]; wordSynced: 
       }
     }
 
+    // word timing (enhanced LRC): <mm:ss.cc>word … An empty tag after a word is where that word
+    // ends (otherwise it lasts until the next one). Text written straight onto the next word, with
+    // no space between, is a syllable of it (`joined`): "<…>beau<…>ti<…>ful" reads "beautiful".
     const words: LyricWord[] = [];
+    const raws: string[] = [];
+    const ends = new Set<LyricWord>();
+    const firstTag = content.search(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/);
+    if (firstTag > 0) {
+      // text before the first tag starts with the line
+      const lead = content.slice(0, firstTag);
+      if (lead.trim()) {
+        words.push({ text: lead.trim(), startSec, endSec: startSec + 0.45 });
+        raws.push(lead);
+      }
+    }
     let wordMatch: RegExpExecArray | null;
     inlineWordRegex.lastIndex = 0;
-    while ((wordMatch = inlineWordRegex.exec(content)) !== null) {
-      const wStart = parseTimestampToSec(wordMatch[1], wordMatch[2], wordMatch[3]);
-      const wText = wordMatch[4].trim();
-      if (wText) {
-        words.push({
-          text: wText,
-          startSec: wStart,
-          endSec: wStart + 0.45,
-        });
+    if (firstTag >= 0) {
+      while ((wordMatch = inlineWordRegex.exec(content)) !== null) {
+        const wStart = parseTimestampToSec(wordMatch[1], wordMatch[2], wordMatch[3]);
+        const raw = wordMatch[4];
+        const wText = raw.trim();
+        if (wText) {
+          words.push({ text: wText, startSec: wStart, endSec: wStart + 0.45 });
+          raws.push(raw);
+        } else if (words.length) {
+          const last = words[words.length - 1];
+          last.endSec = Math.max(last.startSec + 0.05, wStart);
+          ends.add(last);
+          // "word<end> <next>": the space after the end tag still separates them
+          if (raw.length) raws[raws.length - 1] += raw;
+        }
       }
     }
 
     if (words.length > 0) {
       hasWords = true;
       for (let w = 0; w < words.length - 1; w++) {
-        words[w].endSec = Math.max(words[w].startSec + 0.08, words[w + 1].startSec);
+        const next = words[w + 1].startSec;
+        if (ends.has(words[w]))
+          words[w].endSec = Math.min(words[w].endSec, Math.max(next, words[w].startSec + 0.05));
+        else words[w].endSec = Math.max(words[w].startSec + 0.08, next);
+        if (!/\s$/.test(raws[w]) && !/^\s/.test(raws[w + 1])) words[w].joined = true;
       }
-      content = words.map((w) => w.text).join(' ');
+      if (ends.has(words[words.length - 1])) explicitEnd.add(words[words.length - 1]);
+      content = joinWords(words);
     }
 
     // Skip empty metadata lines at 0:00 if no words
@@ -133,7 +160,11 @@ export function parseLrcText(rawLrc: string): { lines: LyricLine[]; wordSynced: 
     parsed[i].endSec = nextStart !== undefined ? nextStart : parsed[i].startSec + 6;
     if (parsed[i].words && parsed[i].words!.length > 0) {
       const lastW = parsed[i].words![parsed[i].words!.length - 1];
-      lastW.endSec = Math.min(parsed[i].endSec!, Math.max(lastW.startSec + 0.35, lastW.endSec));
+      // a written end is kept as it is (it is what the singer does); a guessed one lasts ≥ 0.35 s
+      lastW.endSec = Math.min(
+        Math.max(parsed[i].endSec!, lastW.startSec + 0.05),
+        explicitEnd.has(lastW) ? lastW.endSec : Math.max(lastW.startSec + 0.35, lastW.endSec)
+      );
     }
   }
 
@@ -268,11 +299,25 @@ function expandLrc(text: string): string {
       times.push(Number(m[1]) * 60 + Number(m[2]) + frac - offMs / 1000); // +offset = earlier
       rest = rest.slice(m[0].length);
     }
+    // word timing follows each copy of the line: the file's [offset] moves it, and a line sung
+    // several times ([00:30][01:40]<00:30.2>…) has its words written for the first time
+    const shiftTags = (str: string, d: number) =>
+      !d || !str.includes('<')
+        ? str
+        : str.replace(/<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g, (_m, a, b, f) => {
+            const frac = f ? Number(f) / Math.pow(10, f.length) : 0;
+            const c = Math.max(0, Number(a) * 60 + Number(b) + frac + d);
+            const mm = Math.floor(c / 60);
+            return `<${String(mm).padStart(2, '0')}:${(c - mm * 60).toFixed(2).padStart(5, '0')}>`;
+          });
+    const first = times[0];
     for (const t of times) {
       const c = Math.max(0, t);
       const mm = Math.floor(c / 60);
       const ss = (c - mm * 60).toFixed(2).padStart(5, '0');
-      out.push({ t: c, line: `[${String(mm).padStart(2, '0')}:${ss}]${rest}` });
+      // (t - first) for the repeat, −offset for the file's offset (already in t)
+      const body = shiftTags(rest, t - first - offMs / 1000);
+      out.push({ t: c, line: `[${String(mm).padStart(2, '0')}:${ss}]${body}` });
     }
   }
   out.sort((x, y) => x.t - y.t);

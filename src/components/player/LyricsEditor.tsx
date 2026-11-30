@@ -21,6 +21,7 @@ import { useHolySic } from '../../context/HolySicContext';
 import { PlaybackClock } from '../../services/audio/playbackClock';
 import { isLocalTrack } from '../../services/local/localLibrary';
 import { lyricsFromText } from '../../services/lyrics/lyricsService';
+import { cleanLrcText, lrcRows, stripAllTimes } from '../../services/lyrics/lrcEdit';
 import {
   LYRICS_SOURCES,
   LyricsCandidate,
@@ -65,7 +66,7 @@ export const useLyricsEditorTarget = () =>
     () => target
   );
 
-type Tab = 'search' | 'write';
+type Tab = 'search' | 'write' | 'sync';
 
 // Unsaved edits per song, kept while the app runs: closing the editor to find a spot in the
 // player and coming back picks up exactly where you left off.
@@ -212,23 +213,46 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   const shownText = text ?? initialText;
   const sel = useRef({ start: 0, end: 0 });
   const [selection, setSelection] = useState<{ start: number; end: number } | undefined>();
-  // undo for timing changes (typing has the keyboard's own undo)
+  // undo / redo for every change — typing too (a burst of typing is one step)
   const history = useRef<string[]>([]);
+  const future = useRef<string[]>([]);
+  const lastType = useRef(0);
   const [, bumpHistory] = useState(0);
+  const push = (prev: string) => {
+    history.current.push(prev);
+    if (history.current.length > 120) history.current.shift();
+    future.current = [];
+  };
   const change = (next: string) => {
     if (next === shownText) return;
-    history.current.push(shownText);
-    if (history.current.length > 80) history.current.shift();
+    push(shownText);
+    lastType.current = 0;
+    bumpHistory((n) => n + 1);
+    setTextRaw(next);
+  };
+  const type = (next: string) => {
+    const now = Date.now();
+    if (now - lastType.current > 1200) push(shownText);
+    lastType.current = now;
     bumpHistory((n) => n + 1);
     setTextRaw(next);
   };
   const undo = () => {
     const prev = history.current.pop();
     if (prev === undefined) return;
+    future.current.push(shownText);
+    lastType.current = 0;
     bumpHistory((n) => n + 1);
     setTextRaw(prev);
   };
-  const [mode, setMode] = useState<'text' | 'timing'>('text');
+  const redo = () => {
+    const next = future.current.pop();
+    if (next === undefined) return;
+    history.current.push(shownText);
+    lastType.current = 0;
+    bumpHistory((n) => n + 1);
+    setTextRaw(next);
+  };
   // lines without a time are kept (spread between their timed neighbours) — never dropped
   const parsed = useMemo(
     () =>
@@ -238,6 +262,10 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   const untimedCount = useMemo(
     () => (parsed?.synced ? parsed.lines.filter((l) => l.estimated).length : 0),
     [parsed]
+  );
+  const wordLines = useMemo(
+    () => lrcRows(shownText).filter((r) => r.wordTimed).length,
+    [shownText]
   );
   const dirty = text !== null && text !== initialText;
   // keep the draft while it differs from what is saved
@@ -274,6 +302,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
     setCurrent({ ...data, origin: 'override' });
     setTextRaw(null);
     history.current = [];
+    future.current = [];
     bumpHistory((n) => n + 1);
   };
   const paste = async () => {
@@ -357,8 +386,16 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
             <Tap feedback="opacity" onPress={close} hitSlop={10}>
               <Text style={s.topBtn}>{vi ? 'Đóng' : 'Close'}</Text>
             </Tap>
-            <Text style={s.topTitle}>{vi ? 'Lời bài hát' : 'Lyrics'}</Text>
-            {tab === 'write' ? (
+            <View style={{ flex: 1, alignItems: 'center', paddingHorizontal: 8 }}>
+              <Text style={s.topTitle}>{vi ? 'Lời bài hát' : 'Lyrics'}</Text>
+              {tab !== 'search' && (
+                <Text style={s.topSub} numberOfLines={1}>
+                  {track.title}
+                  {track.artist ? ` · ${track.artist}` : ''}
+                </Text>
+              )}
+            </View>
+            {tab !== 'search' ? (
               <Tap
                 feedback="opacity"
                 onPress={saveText}
@@ -380,98 +417,103 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
             )}
           </View>
 
-          {/* song */}
-          <View style={s.songRow}>
-            <ArtworkImage
-              source={{ uri: track.artworkUrl }}
-              style={s.art}
-              fallbackSeed={track.title}
-            />
-            <View style={{ flex: 1 }}>
-              <Text style={s.songTitle} numberOfLines={1}>
-                {track.title}
-              </Text>
-              <Text style={s.songArtist} numberOfLines={1}>
-                {track.artist}
-                {track.durationSec ? ` · ${fmtDur(track.durationSec)}` : ''}
-              </Text>
-              <Text
-                style={[s.status, { color: info ? palette.accent : c.text2 }]}
-                numberOfLines={2}
-              >
-                {status}
-              </Text>
-            </View>
-          </View>
-
-          {/* quick actions */}
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={{ marginHorizontal: -18, flexGrow: 0 }}
-            contentContainerStyle={s.actions}
-          >
-            {info && (
-              <Tap
-                onPress={async () => {
-                  await clearStoredLyrics(track);
-                  applied(vi ? 'Đã quay về lời tự động' : 'Back to automatic lyrics');
-                }}
-                style={s.chip}
-              >
-                <Ionicons name="sparkles-outline" size={14} color={c.icon} />
-                <Text style={s.chipText}>
-                  {info.kind === 'saved'
-                    ? vi
-                      ? 'Xoá bản offline'
-                      : 'Remove offline copy'
-                    : vi
-                      ? 'Về tự động'
-                      : 'Automatic'}
-                </Text>
-              </Tap>
-            )}
-            {canKeepOffline && current && (
-              <Tap
-                onPress={async () => {
-                  await saveLyricsOffline(track, current);
-                  haptic('light');
-                  showToast(vi ? 'Đã lưu lời để nghe offline' : 'Lyrics saved for offline');
-                }}
-                style={s.chip}
-              >
-                <Ionicons name="cloud-download-outline" size={14} color={c.icon} />
-                <Text style={s.chipText}>{vi ? 'Lưu lời offline' : 'Keep offline'}</Text>
-              </Tap>
-            )}
-            {info?.kind !== 'none' && (
-              <Tap
-                onPress={async () => {
-                  await markNoLyrics(track);
-                  applied(vi ? 'Đã tắt lời cho bài này' : 'Lyrics turned off for this song');
-                }}
-                style={s.chip}
-              >
-                <Ionicons name="eye-off-outline" size={14} color={c.icon} />
-                <Text style={s.chipText}>{vi ? 'Không có lời' : 'No lyrics'}</Text>
-              </Tap>
-            )}
-            {!offlineSong && !info && (
-              <View style={[s.chip, { opacity: 0.6 }]}>
-                <Ionicons name="information-circle-outline" size={14} color={c.icon} />
-                <Text style={s.chipText}>
-                  {vi ? 'Bài tải về sẽ tự lưu lời' : 'Downloads keep lyrics automatically'}
-                </Text>
+          {/* song + where its lyrics come from (only while choosing: writing gets the room) */}
+          {tab === 'search' && (
+            <>
+              <View style={s.songRow}>
+                <ArtworkImage
+                  source={{ uri: track.artworkUrl }}
+                  style={s.art}
+                  fallbackSeed={track.title}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={s.songTitle} numberOfLines={1}>
+                    {track.title}
+                  </Text>
+                  <Text style={s.songArtist} numberOfLines={1}>
+                    {track.artist}
+                    {track.durationSec ? ` · ${fmtDur(track.durationSec)}` : ''}
+                  </Text>
+                  <Text
+                    style={[s.status, { color: info ? palette.accent : c.text2 }]}
+                    numberOfLines={2}
+                  >
+                    {status}
+                  </Text>
+                </View>
               </View>
-            )}
-          </ScrollView>
+
+              {/* quick actions */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ marginHorizontal: -18, flexGrow: 0 }}
+                contentContainerStyle={s.actions}
+              >
+                {info && (
+                  <Tap
+                    onPress={async () => {
+                      await clearStoredLyrics(track);
+                      applied(vi ? 'Đã quay về lời tự động' : 'Back to automatic lyrics');
+                    }}
+                    style={s.chip}
+                  >
+                    <Ionicons name="sparkles-outline" size={14} color={c.icon} />
+                    <Text style={s.chipText}>
+                      {info.kind === 'saved'
+                        ? vi
+                          ? 'Xoá bản offline'
+                          : 'Remove offline copy'
+                        : vi
+                          ? 'Về tự động'
+                          : 'Automatic'}
+                    </Text>
+                  </Tap>
+                )}
+                {canKeepOffline && current && (
+                  <Tap
+                    onPress={async () => {
+                      await saveLyricsOffline(track, current);
+                      haptic('light');
+                      showToast(vi ? 'Đã lưu lời để nghe offline' : 'Lyrics saved for offline');
+                    }}
+                    style={s.chip}
+                  >
+                    <Ionicons name="cloud-download-outline" size={14} color={c.icon} />
+                    <Text style={s.chipText}>{vi ? 'Lưu lời offline' : 'Keep offline'}</Text>
+                  </Tap>
+                )}
+                {info?.kind !== 'none' && (
+                  <Tap
+                    onPress={async () => {
+                      await markNoLyrics(track);
+                      applied(vi ? 'Đã tắt lời cho bài này' : 'Lyrics turned off for this song');
+                    }}
+                    style={s.chip}
+                  >
+                    <Ionicons name="eye-off-outline" size={14} color={c.icon} />
+                    <Text style={s.chipText}>{vi ? 'Không có lời' : 'No lyrics'}</Text>
+                  </Tap>
+                )}
+                {!offlineSong && !info && (
+                  <View style={[s.chip, { opacity: 0.6 }]}>
+                    <Ionicons name="information-circle-outline" size={14} color={c.icon} />
+                    <Text style={s.chipText}>
+                      {vi ? 'Bài tải về sẽ tự lưu lời' : 'Downloads keep lyrics automatically'}
+                    </Text>
+                  </View>
+                )}
+              </ScrollView>
+            </>
+          )}
 
           {/* tabs */}
           <View style={s.segments} accessibilityRole="tablist">
             {(
               [
-                ['search', 'search', vi ? 'Tìm lời khác' : 'Find lyrics'],
-                ['write', 'create-outline', vi ? 'Tự nhập / sửa' : 'Write / edit'],
+                ['search', 'search', vi ? 'Tìm lời' : 'Find'],
+                ['write', 'create-outline', vi ? 'Soạn lời' : 'Write'],
+                ['sync', 'pulse', vi ? 'Đồng bộ' : 'Sync'],
               ] as const
             ).map(([id, icon, label]) => {
               const on = tab === id;
@@ -650,35 +692,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
             </>
           ) : (
             <>
-              {/* write: the text itself · time: stamp lines while the song plays */}
-              <View style={s.modeRow} accessibilityRole="tablist">
-                {(
-                  [
-                    ['text', 'document-text-outline', vi ? 'Văn bản' : 'Text'],
-                    ['timing', 'timer-outline', vi ? 'Gắn giờ' : 'Timing'],
-                  ] as const
-                ).map(([id, icon, label]) => {
-                  const on = mode === id;
-                  return (
-                    <Tap
-                      key={id}
-                      feedback="opacity"
-                      onPress={() => {
-                        haptic('selection');
-                        setMode(id);
-                      }}
-                      style={[s.modeBtn, on && { borderColor: palette.accent }]}
-                      accessibilityRole="tab"
-                      accessibilityState={{ selected: on }}
-                    >
-                      <Ionicons name={icon} size={13} color={on ? palette.accent : c.text2} />
-                      <Text style={[s.modeText, { color: on ? palette.accent : c.text2 }]}>
-                        {label}
-                      </Text>
-                    </Tap>
-                  );
-                })}
-              </View>
+              {/* write: the text itself · sync: time lines and words while the song plays */}
               {restored && dirty && (
                 <View style={[s.draftNote, { borderColor: palette.accent + '55' }]}>
                   <Ionicons name="document-lock-outline" size={14} color={palette.accent} />
@@ -700,13 +714,15 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                   </Tap>
                 </View>
               )}
-              {mode === 'timing' ? (
+              {tab === 'sync' ? (
                 isCurrent ? (
                   <LyricsTimingPane
                     text={shownText}
                     onChange={change}
                     canUndo={history.current.length > 0}
                     onUndo={undo}
+                    canRedo={future.current.length > 0}
+                    onRedo={redo}
                     durationSec={track.durationSec || 0}
                   />
                 ) : (
@@ -733,7 +749,13 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                 )
               ) : (
                 <>
-                  <View style={s.writeTools}>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={{ marginHorizontal: -18, flexGrow: 0, marginBottom: 8 }}
+                    contentContainerStyle={s.writeTools}
+                    keyboardShouldPersistTaps="always"
+                  >
                     <Tap onPress={paste} style={s.chip}>
                       <Ionicons name="clipboard-outline" size={14} color={c.icon} />
                       <Text style={s.chipText}>{vi ? 'Dán' : 'Paste'}</Text>
@@ -752,17 +774,61 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                         </Text>
                       </Tap>
                     )}
-                    {history.current.length > 0 && (
+                    <Tap
+                      onPress={() => {
+                        haptic('selection');
+                        undo();
+                      }}
+                      disabled={!history.current.length}
+                      style={[s.chip, !history.current.length && { opacity: 0.4 }]}
+                      accessibilityLabel={vi ? 'Hoàn tác' : 'Undo'}
+                    >
+                      <Ionicons name="arrow-undo" size={14} color={c.icon} />
+                    </Tap>
+                    <Tap
+                      onPress={() => {
+                        haptic('selection');
+                        redo();
+                      }}
+                      disabled={!future.current.length}
+                      style={[s.chip, !future.current.length && { opacity: 0.4 }]}
+                      accessibilityLabel={vi ? 'Làm lại' : 'Redo'}
+                    >
+                      <Ionicons name="arrow-redo" size={14} color={c.icon} />
+                    </Tap>
+                    {shownText.length > 0 && (
                       <Tap
                         onPress={() => {
                           haptic('selection');
-                          undo();
+                          const next = cleanLrcText(shownText);
+                          if (next === shownText)
+                            showToast(vi ? 'Lời đã gọn gàng' : 'Already tidy');
+                          else change(next);
                         }}
                         style={s.chip}
-                        accessibilityLabel={vi ? 'Hoàn tác' : 'Undo'}
+                        accessibilityLabel={
+                          vi ? 'Dọn khoảng trắng và dòng trống thừa' : 'Tidy spaces and blank lines'
+                        }
                       >
-                        <Ionicons name="arrow-undo" size={14} color={c.icon} />
-                        <Text style={s.chipText}>{vi ? 'Hoàn tác' : 'Undo'}</Text>
+                        <Ionicons name="color-wand-outline" size={14} color={c.icon} />
+                        <Text style={s.chipText}>{vi ? 'Dọn gọn' : 'Tidy'}</Text>
+                      </Tap>
+                    )}
+                    {parsed?.synced && (
+                      <Tap
+                        onPress={() => {
+                          haptic('selection');
+                          change(stripAllTimes(shownText));
+                          showToast(
+                            vi
+                              ? 'Đã bỏ hết giờ · Hoàn tác để lấy lại'
+                              : 'Times removed · Undo to bring back'
+                          );
+                        }}
+                        style={s.chip}
+                      >
+                        <Ionicons name="timer-outline" size={14} color={c.icon} />
+                        <Text style={s.chipText}>{vi ? 'Bỏ hết giờ' : 'Remove times'}</Text>
                       </Tap>
                     )}
                     {shownText.length > 0 && (
@@ -777,10 +843,10 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                         <Text style={s.chipText}>{vi ? 'Xoá hết' : 'Clear'}</Text>
                       </Tap>
                     )}
-                  </View>
+                  </ScrollView>
                   <TextInput
                     value={shownText}
-                    onChangeText={setTextRaw}
+                    onChangeText={type}
                     selection={selection}
                     onSelectionChange={(e) => {
                       sel.current = e.nativeEvent.selection;
@@ -801,23 +867,25 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                   />
                 </>
               )}
-              <Text style={s.hint}>
-                {parsed
-                  ? parsed.synced
-                    ? untimedCount
-                      ? vi
-                        ? `${parsed.lines.length} dòng · ${untimedCount} dòng chưa có giờ — vẫn được lưu, tạm xếp giữa hai dòng có giờ`
-                        : `${parsed.lines.length} lines · ${untimedCount} not timed yet — kept, placed between their timed neighbours`
+              {tab !== 'sync' && (
+                <Text style={s.hint}>
+                  {parsed
+                    ? parsed.synced
+                      ? untimedCount
+                        ? vi
+                          ? `${parsed.lines.length} dòng · ${untimedCount} dòng chưa có giờ — vẫn được lưu, tạm xếp giữa hai dòng có giờ`
+                          : `${parsed.lines.length} lines · ${untimedCount} not timed yet — kept, placed between their timed neighbours`
+                        : vi
+                          ? `${parsed.lines.length} dòng · đồng bộ${wordLines ? ` · ${wordLines} dòng nhảy chữ` : ' — sang “Đồng bộ › Theo chữ” để chữ nhảy theo nhạc'}`
+                          : `${parsed.lines.length} lines · synced${wordLines ? ` · ${wordLines} word-synced` : ' — “Sync › Words” makes words jump with the music'}`
                       : vi
-                        ? `${parsed.lines.length} dòng · đồng bộ theo thời gian`
-                        : `${parsed.lines.length} lines · time-synced`
+                        ? `${parsed.lines.length} dòng · chưa có thời gian${isCurrent ? ' — mở “Đồng bộ”, phát nhạc và chạm khi mỗi câu bắt đầu' : ''}`
+                        : `${parsed.lines.length} lines · not timed${isCurrent ? ' — open “Sync”, play and tap as each line starts' : ''}`
                     : vi
-                      ? `${parsed.lines.length} dòng · chưa có thời gian${isCurrent ? ' — mở “Gắn giờ”, phát nhạc và chạm khi mỗi câu bắt đầu' : ''}`
-                      : `${parsed.lines.length} lines · not timed${isCurrent ? ' — open “Timing”, play and tap as each line starts' : ''}`
-                  : vi
-                    ? 'Lời sẽ được nhớ cho bài này, kể cả khi offline.'
-                    : 'Remembered for this song, offline too.'}
-              </Text>
+                      ? 'Lời sẽ được nhớ cho bài này, kể cả khi offline.'
+                      : 'Remembered for this song, offline too.'}
+                </Text>
+              )}
             </>
           )}
         </View>
@@ -866,6 +934,7 @@ const makeStyles = (c: UiColors) => ({
   topBtn: { color: c.text2, fontSize: 16, fontWeight: '600' as const, minWidth: 48 },
   saveBtn: { textAlign: 'right' as const, fontWeight: '800' as const },
   topTitle: { color: c.text, fontSize: 16, fontWeight: '800' as const },
+  topSub: { color: c.text3, fontSize: 11.5, fontWeight: '600' as const, marginTop: 1 },
   songRow: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
@@ -984,7 +1053,7 @@ const makeStyles = (c: UiColors) => ({
   },
   draftText: { flex: 1, color: c.text2, fontSize: 12 },
   draftBtn: { fontSize: 12.5, fontWeight: '800' as const },
-  writeTools: { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 8, marginBottom: 8 },
+  writeTools: { flexDirection: 'row' as const, gap: 8, paddingHorizontal: 18 },
   editor: {
     flex: 1,
     color: c.text,
