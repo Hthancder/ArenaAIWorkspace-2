@@ -230,26 +230,29 @@ export const LyricsView: React.FC = () => {
       setFitVer((n) => n + 1);
     }
   }, []);
-  const onRowLayout = useCallback((id: string, idx: number, y: number, h: number) => {
-    const key = `${rowCtx.current.listKey}|${id}`;
-    const oldH = lineHs.current.get(key);
-    // a line taller than the whole lyrics view (a long verse in big type on a small pane) would be
-    // cut wherever it scrolls: it gets a smaller type, just enough to fit (once; never below 70%)
-    fitTall(key, h);
-    lineYs.current.set(key, y);
-    lineHs.current.set(key, h);
-    // the line we were waiting for has its place now
-    if (pendingFollow.current && idx === activeRef.current && Date.now() >= handUntil.current)
-      rowCtx.current.follow(false);
-    // the sung line grew (it wrapped, or a long line became the active one): keep it in view
-    else if (
-      idx === activeRef.current &&
-      oldH !== undefined &&
-      Math.abs(oldH - h) > 6 &&
-      Date.now() >= handUntil.current
-    )
-      rowCtx.current.follow(true);
-  }, [fitTall]);
+  const onRowLayout = useCallback(
+    (id: string, idx: number, y: number, h: number) => {
+      const key = `${rowCtx.current.listKey}|${id}`;
+      const oldH = lineHs.current.get(key);
+      // a line taller than the whole lyrics view (a long verse in big type on a small pane) would be
+      // cut wherever it scrolls: it gets a smaller type, just enough to fit (once; never below 70%)
+      fitTall(key, h);
+      lineYs.current.set(key, y);
+      lineHs.current.set(key, h);
+      // the line we were waiting for has its place now
+      if (pendingFollow.current && idx === activeRef.current && Date.now() >= handUntil.current)
+        rowCtx.current.follow(false);
+      // the sung line grew (it wrapped, or a long line became the active one): keep it in view
+      else if (
+        idx === activeRef.current &&
+        oldH !== undefined &&
+        Math.abs(oldH - h) > 6 &&
+        Date.now() >= handUntil.current
+      )
+        rowCtx.current.follow(true);
+    },
+    [fitTall]
+  );
   const onRowPress = useCallback((line: LyricLine) => {
     const c = rowCtx.current;
     c.haptic('selection');

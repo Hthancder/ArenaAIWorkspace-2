@@ -39,7 +39,6 @@ import {
   lrcRows,
   mergeWithNext,
   parseLrcLine,
-  setLineBody,
   setLineVoice,
   setLineWords,
   setLrcTime,
@@ -52,6 +51,7 @@ import { Tap } from '../ui/Tap';
 import { LyricsDraftPreview } from './LyricsDraftPreview';
 import { LyricsWordPane } from './LyricsWordPane';
 import { TapPad } from './TapPad';
+import { setLineText } from '../../services/lyrics/lyricsTextView';
 import { useLitWords, useLyricNow } from './useLyricNow';
 
 const mmss = (s: number) => {
@@ -65,6 +65,8 @@ export type NowLyr = (tap?: boolean, ageSec?: number) => number;
 // remembered while the app runs
 let lastLevel: Level = 'lines';
 let lastPreview = true;
+// the selected line's less-used tools shown (remembered while the app runs)
+let lastMoreTools = false;
 const SPEEDS = [1, 0.75, 0.5] as const;
 const LEADS = [0, 0.03, 0.05, 0.08, 0.12, 0.16] as const;
 
@@ -650,13 +652,20 @@ const LinesList = React.memo<{
 }) {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
-  const { palette, prefs, haptic } = useHolySic();
+  const { palette, prefs, haptic, showToast } = useHolySic();
   const vi = prefs.language === 'vi';
   const row = rows[at];
   const playingRow = usePlayingRow(rows, offset, isPlaying);
   const lines = useMemo(() => text.split('\n'), [text]);
   const [ripple, setRipple] = useState(false);
   const [editing, setEditing] = useState<{ line: number; value: string } | null>(null);
+  const [moreTools, setMoreToolsRaw] = useState(lastMoreTools);
+  const setMoreTools = (v: boolean) => {
+    lastMoreTools = v;
+    setMoreToolsRaw(v);
+  };
+  // "Cancel" is pressed while the field still has focus: its blur must not save
+  const cancelEdit = useRef(false);
   const bad = useMemo(
     () => new Set(issues.filter((x) => x.kind !== 'untimed').map((x) => x.row)),
     [issues]
@@ -711,11 +720,29 @@ const LinesList = React.memo<{
     haptic('selection');
     playRange(r.time - 0.5, lineEndOf(rows, i, dur) + 0.25);
   };
+  const saved = useRef<object | null>(null);
   const saveEdit = () => {
-    if (!editing) return;
+    // (the field's blur and the Done button can both arrive for one edit: once is enough)
+    if (!editing || saved.current === editing) return;
+    saved.current = editing;
+    if (cancelEdit.current) {
+      cancelEdit.current = false;
+      setEditing(null);
+      return;
+    }
     const v = editing.value.trim();
     if (!v) onChange(deleteLine(text, editing.line));
-    else onChange(setLineBody(text, editing.line, v));
+    else {
+      // the line keeps its time; word timing follows the words (a new word gets an estimate)
+      const r = setLineText(text, editing.line, v);
+      if (r.text !== text) onChange(r.text);
+      if (r.guessed)
+        showToast(
+          vi
+            ? `${r.guessed} chữ mới có giờ ước tính — chỉnh ở “Theo chữ”`
+            : `${r.guessed} new word(s) got an estimated time — fine-tune in “Words”`
+        );
+    }
     setEditing(null);
   };
   // the rows' actions, the same functions every render (rows are memoised: a change redraws only
@@ -729,7 +756,11 @@ const LinesList = React.memo<{
   actNow.current = {
     select: (i: number) => {
       haptic('selection');
-      if (i !== at) setEditing(null);
+      if (i !== at) {
+        // another line picked while typing: what was typed is kept
+        if (editing) saveEdit();
+        setEditing(null);
+      }
       setCursor(i);
     },
     replay,
@@ -742,6 +773,8 @@ const LinesList = React.memo<{
       replay: (i) => actNow.current.replay(i),
       setValue: (v) => actNow.current.setValue(v),
       saveEdit: () => actNow.current.saveEdit(),
+      // leaving the field saves too — a moment later, so a "Cancel" pressed right then wins
+      blurSave: () => setTimeout(() => actNow.current.saveEdit(), 160),
     }),
     []
   );
@@ -777,6 +810,36 @@ const LinesList = React.memo<{
                 isPlaying={isPlaying}
                 act={rowAct}
               />
+              {isEditing && (
+                <View style={s.editBar}>
+                  <Text style={s.editHint} numberOfLines={2}>
+                    {vi ? 'Đổi chữ, giữ nguyên giờ của dòng' : 'The line keeps its time'}
+                  </Text>
+                  <Tap
+                    feedback="opacity"
+                    onPressIn={() => (cancelEdit.current = true)}
+                    onPress={() => {
+                      cancelEdit.current = false;
+                      setEditing(null);
+                    }}
+                    style={s.editCancel}
+                    accessibilityLabel={vi ? 'Huỷ sửa dòng' : 'Cancel editing'}
+                  >
+                    <Text style={s.editCancelText}>{vi ? 'Huỷ' : 'Cancel'}</Text>
+                  </Tap>
+                  <Tap
+                    feedback="opacity"
+                    onPress={saveEdit}
+                    style={[s.editDone, { backgroundColor: palette.accent }]}
+                    accessibilityLabel={vi ? 'Xong sửa dòng' : 'Done editing'}
+                  >
+                    <Ionicons name="checkmark" size={15} color={palette.onAccent} />
+                    <Text style={[s.editDoneText, { color: palette.onAccent }]}>
+                      {vi ? 'Xong' : 'Done'}
+                    </Text>
+                  </Tap>
+                </View>
+              )}
               {sel && !isEditing && (
                 <View style={s.rowTools}>
                   {r.time !== null && (
@@ -831,14 +894,11 @@ const LinesList = React.memo<{
                       </Tap>
                     </View>
                   )}
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={s.toolLine}
-                  >
+                  {/* the everyday tools; the rest one tap away (nothing scrolls out of sight) */}
+                  <View style={s.toolWrap}>
                     <MiniTool
                       icon="text"
-                      label={vi ? 'Gắn chữ' : 'Words'}
+                      label={vi ? 'Theo chữ' : 'Words'}
                       accent
                       onPress={toWords}
                     />
@@ -851,82 +911,98 @@ const LinesList = React.memo<{
                     )}
                     <MiniTool
                       icon="pencil"
-                      label={vi ? 'Sửa' : 'Edit'}
-                      onPress={() => setEditing({ line: r.line, value: r.body })}
-                    />
-                    <MiniTool
-                      icon={
-                        r.voice === 'main'
-                          ? 'person-outline'
-                          : r.voice === 'v2'
-                            ? 'people-outline'
-                            : 'musical-note-outline'
-                      }
-                      label={
-                        vi
-                          ? VOICES.find((v) => v.id === r.voice)!.vi
-                          : VOICES.find((v) => v.id === r.voice)!.en
-                      }
+                      label={vi ? 'Sửa chữ' : 'Edit text'}
                       onPress={() => {
-                        haptic('selection');
-                        const k = VOICES.findIndex((v) => v.id === r.voice);
-                        onChange(setLineVoice(text, r.line, VOICES[(k + 1) % VOICES.length].id));
+                        cancelEdit.current = false;
+                        setEditing({ line: r.line, value: r.body });
                       }}
                     />
                     <MiniTool
-                      icon="add"
-                      label={vi ? 'Thêm dòng dưới' : 'Line below'}
+                      icon={moreTools ? 'chevron-up' : 'ellipsis-horizontal'}
+                      label={moreTools ? (vi ? 'Ẩn bớt' : 'Less') : vi ? 'Thêm' : 'More'}
                       onPress={() => {
                         haptic('selection');
-                        const res = insertLine(text, r.line, '');
-                        // an empty line isn't a row yet: give it a placeholder note to edit
-                        const withNote = res.text.split('\n');
-                        withNote[res.line] = '♪';
-                        onChange(withNote.join('\n'));
-                        setCursor(i + 1);
-                        setEditing({ line: res.line, value: '' });
+                        setMoreTools(!moreTools);
                       }}
                     />
-                    {i < rows.length - 1 && (
+                  </View>
+                  {moreTools && (
+                    <View style={[s.toolWrap, s.toolMore]}>
                       <MiniTool
-                        icon="git-merge-outline"
-                        label={vi ? 'Gộp dòng dưới' : 'Merge below'}
+                        icon={
+                          r.voice === 'main'
+                            ? 'person-outline'
+                            : r.voice === 'v2'
+                              ? 'people-outline'
+                              : 'musical-note-outline'
+                        }
+                        label={
+                          vi
+                            ? VOICES.find((v) => v.id === r.voice)!.vi
+                            : VOICES.find((v) => v.id === r.voice)!.en
+                        }
                         onPress={() => {
                           haptic('selection');
-                          onChange(mergeWithNext(text, r.line));
+                          const k = VOICES.findIndex((v) => v.id === r.voice);
+                          onChange(setLineVoice(text, r.line, VOICES[(k + 1) % VOICES.length].id));
                         }}
                       />
-                    )}
-                    {r.stamps > 1 && (
                       <MiniTool
-                        icon="copy-outline"
-                        label={vi ? 'Tách lần lặp' : 'Split repeats'}
+                        icon="add"
+                        label={vi ? 'Thêm dòng dưới' : 'Line below'}
                         onPress={() => {
                           haptic('selection');
-                          onChange(splitRepeats(text, r.line));
+                          const res = insertLine(text, r.line, '');
+                          // an empty line isn't a row yet: give it a placeholder note to edit
+                          const withNote = res.text.split('\n');
+                          withNote[res.line] = '♪';
+                          onChange(withNote.join('\n'));
+                          setCursor(i + 1);
+                          cancelEdit.current = false;
+                          setEditing({ line: res.line, value: '' });
                         }}
                       />
-                    )}
-                    {r.time !== null && (
+                      {i < rows.length - 1 && (
+                        <MiniTool
+                          icon="git-merge-outline"
+                          label={vi ? 'Gộp dòng dưới' : 'Merge below'}
+                          onPress={() => {
+                            haptic('selection');
+                            onChange(mergeWithNext(text, r.line));
+                          }}
+                        />
+                      )}
+                      {r.stamps > 1 && (
+                        <MiniTool
+                          icon="copy-outline"
+                          label={vi ? 'Tách lần lặp' : 'Split repeats'}
+                          onPress={() => {
+                            haptic('selection');
+                            onChange(splitRepeats(text, r.line));
+                          }}
+                        />
+                      )}
+                      {r.time !== null && (
+                        <MiniTool
+                          icon="close"
+                          label={vi ? 'Bỏ giờ' : 'Clear time'}
+                          onPress={() => {
+                            haptic('selection');
+                            onChange(setLrcTime(text, r.line, null));
+                          }}
+                        />
+                      )}
                       <MiniTool
-                        icon="close"
-                        label={vi ? 'Bỏ giờ' : 'Clear time'}
+                        icon="trash-outline"
+                        label={vi ? 'Xoá dòng' : 'Delete'}
+                        danger
                         onPress={() => {
                           haptic('selection');
-                          onChange(setLrcTime(text, r.line, null));
+                          onChange(deleteLine(text, r.line));
                         }}
                       />
-                    )}
-                    <MiniTool
-                      icon="trash-outline"
-                      label={vi ? 'Xoá dòng' : 'Delete'}
-                      danger
-                      onPress={() => {
-                        haptic('selection');
-                        onChange(deleteLine(text, r.line));
-                      }}
-                    />
-                  </ScrollView>
+                    </View>
+                  )}
                 </View>
               )}
             </View>
@@ -965,6 +1041,7 @@ interface RowActions {
   replay: (i: number) => void;
   setValue: (v: string) => void;
   saveEdit: () => void;
+  blurSave: () => void;
 }
 
 /** the playing line (re-renders only when it changes, not with every clock tick) */
@@ -1060,7 +1137,7 @@ const LineRow = React.memo<{
             autoFocus
             autoCorrect={false}
             onSubmitEditing={act.saveEdit}
-            onBlur={act.saveEdit}
+            onBlur={act.blurSave}
             returnKeyType="done"
             style={s.lineInput}
             placeholder={vi ? 'Lời của dòng…' : 'Line text…'}
@@ -1399,7 +1476,39 @@ const makeStyles = (c: UiColors) => ({
   badgeText: { color: c.text2, fontSize: 9.5, fontWeight: '800' as const },
   rowTools: { gap: 6, paddingTop: 6, paddingBottom: 4 },
   nudges: { flexDirection: 'row' as const, gap: 6, paddingHorizontal: 8 },
-  toolLine: { gap: 6, paddingHorizontal: 8 },
+  toolWrap: {
+    flexDirection: 'row' as const,
+    flexWrap: 'wrap' as const,
+    gap: 6,
+    paddingHorizontal: 8,
+  },
+  toolMore: {
+    marginHorizontal: 8,
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    borderRadius: 12,
+    backgroundColor: c.field,
+  },
+  editBar: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
+    paddingHorizontal: 8,
+    paddingTop: 6,
+    paddingBottom: 4,
+  },
+  editHint: { flex: 1, color: c.text3, fontSize: 11.5, lineHeight: 15 },
+  editCancel: { paddingHorizontal: 12, height: 32, justifyContent: 'center' as const },
+  editCancelText: { color: c.text2, fontSize: 13, fontWeight: '700' as const },
+  editDone: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 4,
+    paddingHorizontal: 14,
+    height: 32,
+    borderRadius: 16,
+  },
+  editDoneText: { fontSize: 13, fontWeight: '800' as const },
   mini: {
     flexDirection: 'row' as const,
     gap: 3,

@@ -54,6 +54,8 @@ const LEAD_STAMPS = /^\s*((?:\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+)\s*/;
 const FIRST_STAMP = /^\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/;
 const ANY_STAMP = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
 const META = /^\s*\[[a-z]+:.*\]\s*$/i;
+/** an [ar:] / [offset:]-style tag line (not a line to sing) */
+export const isMetaLine = (raw: string) => META.test(raw);
 const VOICE_TAG = /^\s*(\{bg\}|\{agent:[^}]*\})\s*/i;
 const WORD_TAG = /<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
 const HAS_WORD_TAG = /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/;

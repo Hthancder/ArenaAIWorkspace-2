@@ -3,7 +3,6 @@
 // offline copy, or go back to automatic. Choices are remembered for next time.
 
 import { Ionicons } from '@expo/vector-icons';
-import * as Clipboard from 'expo-clipboard';
 import React, {
   useCallback,
   useDeferredValue,
@@ -27,10 +26,9 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHolySic } from '../../context/HolySicContext';
 import { ScreenCover } from '../../services/appActivity';
-import { PlaybackClock } from '../../services/audio/playbackClock';
 import { isLocalTrack } from '../../services/local/localLibrary';
 import { lyricsFromText } from '../../services/lyrics/lyricsService';
-import { cleanLrcText, lrcRows, stripAllTimes } from '../../services/lyrics/lrcEdit';
+import { lrcRows } from '../../services/lyrics/lrcEdit';
 import {
   LYRICS_SOURCES,
   LyricsCandidate,
@@ -53,6 +51,7 @@ import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
 import { TapFlush } from '../../services/lyrics/tapBatch';
 import { LyricsTimingPane } from './LyricsTimingPane';
+import { LyricsWritePane } from './LyricsWritePane';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
 // ---------- open/close store ----------
@@ -86,12 +85,6 @@ const sourceName = (id: string) => LYRICS_SOURCES.find((s) => s.id === id)?.name
 
 const fmtDur = (s?: number) =>
   s ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : '';
-
-const stamp = (s: number) => {
-  const c = Math.max(0, s);
-  const m = Math.floor(c / 60);
-  return `[${String(m).padStart(2, '0')}:${(c - m * 60).toFixed(2).padStart(5, '0')}]`;
-};
 
 export function providerLabel(d: LyricsData, vi: boolean): string {
   if (d.provider === 'Local') return vi ? 'Tệp trên máy' : 'Local file';
@@ -140,8 +133,6 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
     reloadLyrics,
     downloads,
     playTrack,
-    isPlaying,
-    lyricsOffsetSec,
   } = useHolySic();
   const vi = prefs.language === 'vi';
   useStoredLyrics();
@@ -224,8 +215,6 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   const [text, setTextRaw] = useState<string | null>(() => drafts.get(track.id) ?? null);
   const [restored] = useState(() => drafts.has(track.id));
   const shownText = text ?? initialText;
-  const sel = useRef({ start: 0, end: 0 });
-  const [selection, setSelection] = useState<{ start: number; end: number } | undefined>();
   // undo / redo for every change — typing too (a burst of typing is one step)
   const history = useRef<string[]>([]);
   const future = useRef<string[]>([]);
@@ -361,33 +350,6 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
     future.current = [];
     bumpHistory((n) => n + 1);
   };
-  const paste = async () => {
-    const clip = await Clipboard.getStringAsync().catch(() => '');
-    if (!clip.trim()) {
-      showToast(vi ? 'Bộ nhớ tạm đang trống' : 'Clipboard is empty');
-      return;
-    }
-    haptic('selection');
-    change(clip.replace(/\r\n/g, '\n'));
-  };
-  /** stamp the line under the cursor with the playing time and move to the next line */
-  const tapTime = () => {
-    if (!isCurrent) return;
-    const t = shownText;
-    const at = Math.min(sel.current.start, t.length);
-    const ls = t.lastIndexOf('\n', at - 1) + 1;
-    let le = t.indexOf('\n', ls);
-    if (le < 0) le = t.length;
-    const body = t.slice(ls, le).replace(/^\s*(\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+\s*/, '');
-    const line = stamp(PlaybackClock.now(isPlaying) - lyricsOffsetSec) + body;
-    const next = t.slice(0, ls) + line + t.slice(le);
-    haptic('light');
-    change(next);
-    const nextLine = Math.min(ls + line.length + 1, next.length);
-    sel.current = { start: nextLine, end: nextLine };
-    setSelection({ start: nextLine, end: nextLine });
-  };
-
   // ── status line ──
   const status = (() => {
     if (info?.kind === 'none')
@@ -814,143 +776,36 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                   </View>
                 )
               ) : (
-                <>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    style={{ marginHorizontal: -18, flexGrow: 0, marginBottom: 8 }}
-                    contentContainerStyle={s.writeTools}
-                    keyboardShouldPersistTaps="always"
-                  >
-                    <Tap onPress={paste} style={s.chip}>
-                      <Ionicons name="clipboard-outline" size={14} color={c.icon} />
-                      <Text style={s.chipText}>{vi ? 'Dán' : 'Paste'}</Text>
-                    </Tap>
-                    {isCurrent && (
-                      <Tap
-                        onPress={tapTime}
-                        style={[s.chip, { borderColor: palette.accent + '66' }]}
-                        accessibilityLabel={
-                          vi ? 'Gắn giờ cho dòng có con trỏ' : 'Time the line at the cursor'
+                <LyricsWritePane
+                  text={shownText}
+                  onType={type}
+                  onChange={change}
+                  canUndo={history.current.length > 0}
+                  onUndo={undo}
+                  canRedo={future.current.length > 0}
+                  onRedo={redo}
+                  isCurrent={isCurrent}
+                  stats={
+                    parsed
+                      ? {
+                          lines: parsed.lines.length,
+                          synced: !!parsed.synced,
+                          untimed: untimedCount,
+                          wordLines,
                         }
-                      >
-                        <Ionicons name="timer-outline" size={14} color={palette.accent} />
-                        <Text style={[s.chipText, { color: palette.accent }]}>
-                          {vi ? 'Gắn giờ dòng này' : 'Time this line'}
-                        </Text>
-                      </Tap>
-                    )}
-                    <Tap
-                      onPress={() => {
-                        haptic('selection');
-                        undo();
-                      }}
-                      disabled={!history.current.length}
-                      style={[s.chip, !history.current.length && { opacity: 0.4 }]}
-                      accessibilityLabel={vi ? 'Hoàn tác' : 'Undo'}
-                    >
-                      <Ionicons name="arrow-undo" size={14} color={c.icon} />
-                    </Tap>
-                    <Tap
-                      onPress={() => {
-                        haptic('selection');
-                        redo();
-                      }}
-                      disabled={!future.current.length}
-                      style={[s.chip, !future.current.length && { opacity: 0.4 }]}
-                      accessibilityLabel={vi ? 'Làm lại' : 'Redo'}
-                    >
-                      <Ionicons name="arrow-redo" size={14} color={c.icon} />
-                    </Tap>
-                    {shownText.length > 0 && (
-                      <Tap
-                        onPress={() => {
-                          haptic('selection');
-                          const next = cleanLrcText(shownText);
-                          if (next === shownText)
-                            showToast(vi ? 'Lời đã gọn gàng' : 'Already tidy');
-                          else change(next);
-                        }}
-                        style={s.chip}
-                        accessibilityLabel={
-                          vi ? 'Dọn khoảng trắng và dòng trống thừa' : 'Tidy spaces and blank lines'
-                        }
-                      >
-                        <Ionicons name="color-wand-outline" size={14} color={c.icon} />
-                        <Text style={s.chipText}>{vi ? 'Dọn gọn' : 'Tidy'}</Text>
-                      </Tap>
-                    )}
-                    {parsed?.synced && (
-                      <Tap
-                        onPress={() => {
-                          haptic('selection');
-                          change(stripAllTimes(shownText));
-                          showToast(
-                            vi
-                              ? 'Đã bỏ hết giờ · Hoàn tác để lấy lại'
-                              : 'Times removed · Undo to bring back'
-                          );
-                        }}
-                        style={s.chip}
-                      >
-                        <Ionicons name="timer-outline" size={14} color={c.icon} />
-                        <Text style={s.chipText}>{vi ? 'Bỏ hết giờ' : 'Remove times'}</Text>
-                      </Tap>
-                    )}
-                    {shownText.length > 0 && (
-                      <Tap
-                        onPress={() => {
-                          haptic('selection');
-                          change('');
-                        }}
-                        style={s.chip}
-                      >
-                        <Ionicons name="trash-outline" size={14} color={c.icon} />
-                        <Text style={s.chipText}>{vi ? 'Xoá hết' : 'Clear'}</Text>
-                      </Tap>
-                    )}
-                  </ScrollView>
-                  <TextInput
-                    value={shownText}
-                    onChangeText={type}
-                    selection={selection}
-                    onSelectionChange={(e) => {
-                      sel.current = e.nativeEvent.selection;
-                      if (selection) setSelection(undefined);
-                    }}
-                    multiline
-                    autoCorrect={false}
-                    autoCapitalize="none"
-                    placeholder={
-                      vi
-                        ? 'Dán lời LRC ([00:12.50] Câu hát…) hoặc gõ lời thường, mỗi câu một dòng.'
-                        : 'Paste LRC ([00:12.50] A line…) or type plain lyrics, one line each.'
-                    }
-                    placeholderTextColor={c.text3}
-                    style={s.editor}
-                    scrollEnabled
-                    accessibilityLabel={vi ? 'Lời bài hát' : 'Lyrics text'}
-                  />
-                </>
-              )}
-              {tab !== 'sync' && (
-                <Text style={s.hint}>
-                  {parsed
-                    ? parsed.synced
-                      ? untimedCount
-                        ? vi
-                          ? `${parsed.lines.length} dòng · ${untimedCount} dòng chưa có giờ — vẫn được lưu, tạm xếp giữa hai dòng có giờ`
-                          : `${parsed.lines.length} lines · ${untimedCount} not timed yet — kept, placed between their timed neighbours`
-                        : vi
-                          ? `${parsed.lines.length} dòng · đồng bộ${wordLines ? ` · ${wordLines} dòng nhảy chữ` : ' — sang “Đồng bộ › Theo chữ” để chữ nhảy theo nhạc'}`
-                          : `${parsed.lines.length} lines · synced${wordLines ? ` · ${wordLines} word-synced` : ' — “Sync › Words” makes words jump with the music'}`
-                      : vi
-                        ? `${parsed.lines.length} dòng · chưa có thời gian${isCurrent ? ' — mở “Đồng bộ”, phát nhạc và chạm khi mỗi câu bắt đầu' : ''}`
-                        : `${parsed.lines.length} lines · not timed${isCurrent ? ' — open “Sync”, play and tap as each line starts' : ''}`
-                    : vi
-                      ? 'Lời sẽ được nhớ cho bài này, kể cả khi offline.'
-                      : 'Remembered for this song, offline too.'}
-                </Text>
+                      : null
+                  }
+                  dirty={dirty}
+                  onSave={saveText}
+                  onGoSync={() => {
+                    haptic('selection');
+                    setTab('sync');
+                  }}
+                  onGoSearch={() => {
+                    haptic('selection');
+                    setTab('search');
+                  }}
+                />
               )}
             </>
           )}

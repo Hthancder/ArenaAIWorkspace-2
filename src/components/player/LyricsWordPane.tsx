@@ -565,6 +565,14 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
   );
   const nextLineAt = rows.slice(at + 1).find((r) => r.time !== null)?.time ?? null;
 
+  const saveWordEdit = () => {
+    if (!editing) return;
+    const v = editing.value.trim();
+    // a space typed: the word becomes words lighting up together
+    if (v) setWord(editing.i, { text: v.replace(/\s+/g, ' ') });
+    setEditing(null);
+  };
+
   if (!row) return null;
   const wordOrderBad = words.some(
     (x, k) =>
@@ -869,29 +877,39 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
       {w && sel !== null ? (
         <View style={s.wordBox}>
           {editing ? (
-            <View style={s.editRow}>
-              <TextInput
-                value={editing.value}
-                onChangeText={(v) => setEditing({ ...editing, value: v })}
-                autoFocus
-                autoCorrect={false}
-                autoCapitalize="none"
-                style={s.editInput}
-                returnKeyType="done"
-                onSubmitEditing={() => {
-                  const v = editing.value.trim();
-                  if (v && !/\s/.test(v)) setWord(editing.i, { text: v });
-                  else if (v) {
-                    // typed a space: the word becomes words lighting up together
-                    setWord(editing.i, { text: v.replace(/\s+/g, ' ') });
-                  }
-                  setEditing(null);
-                }}
-                accessibilityLabel={vi ? 'Sửa chữ' : 'Edit word'}
-              />
-              <Tap feedback="opacity" onPress={() => setEditing(null)} hitSlop={8}>
-                <Text style={[s.linkText, { color: c.text2 }]}>{vi ? 'Huỷ' : 'Cancel'}</Text>
-              </Tap>
+            <View>
+              <Text style={s.smallHint}>
+                {vi
+                  ? 'Sửa chữ này — giờ của nó được giữ. Gõ dấu cách để thành nhiều chữ sáng cùng lúc.'
+                  : 'Edit this word — it keeps its time. A space makes words that light up together.'}
+              </Text>
+              <View style={s.editRow}>
+                <TextInput
+                  value={editing.value}
+                  onChangeText={(v) => setEditing({ ...editing, value: v })}
+                  autoFocus
+                  autoCorrect={false}
+                  autoCapitalize="none"
+                  style={s.editInput}
+                  returnKeyType="done"
+                  onSubmitEditing={saveWordEdit}
+                  accessibilityLabel={vi ? 'Sửa chữ' : 'Edit word'}
+                />
+                <Tap feedback="opacity" onPress={() => setEditing(null)} hitSlop={8}>
+                  <Text style={[s.linkText, { color: c.text2 }]}>{vi ? 'Huỷ' : 'Cancel'}</Text>
+                </Tap>
+                <Tap
+                  feedback="opacity"
+                  onPress={saveWordEdit}
+                  style={[s.wordDone, { backgroundColor: palette.accent }]}
+                  accessibilityLabel={vi ? 'Xong sửa chữ' : 'Done editing the word'}
+                >
+                  <Ionicons name="checkmark" size={15} color={palette.onAccent} />
+                  <Text style={[s.wordDoneText, { color: palette.onAccent }]}>
+                    {vi ? 'Xong' : 'Done'}
+                  </Text>
+                </Tap>
+              </View>
             </View>
           ) : splitting ? (
             <View>
@@ -1398,13 +1416,13 @@ const WordStage = React.memo<{
         <Text style={[s.stripHeadText, shortCount > 0 && { color: '#F87171' }]} numberOfLines={1}>
           {shortCount > 0
             ? vi
-              ? `${shortCount} chữ quá ngắn (< 0.1s) — khó thấy chữ nhảy`
+              ? `${shortCount} chữ quá ngắn (< 0.1s)`
               : `${shortCount} word${shortCount > 1 ? 's' : ''} too short (< 0.1s)`
             : drag
               ? `${fmtLrcTime(drag.t)}`
               : ghosts.length
                 ? vi
-                  ? 'Mờ = giờ tự đoán · chạm nút dưới để gắn thật'
+                  ? 'Mờ = giờ đoán · chạm nút lớn để gắn'
                   : 'Faint = guessed · tap the pad to time it'
                 : vi
                   ? 'Dải thời gian · kéo khối để dời'
@@ -2119,6 +2137,15 @@ const TapMarks: React.FC<{
 };
 
 const makeStyles = (c: UiColors) => ({
+  wordDone: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 4,
+    paddingHorizontal: 12,
+    height: 34,
+    borderRadius: 17,
+  },
+  wordDoneText: { fontSize: 13, fontWeight: '800' as const },
   nav: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 6, marginBottom: 5 },
   navBtn: {
     width: 34,
@@ -2447,6 +2474,7 @@ const makeStyles = (c: UiColors) => ({
   editRow: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 10 },
   editInput: {
     flex: 1,
+    minWidth: 0,
     color: c.text,
     fontSize: 15,
     fontWeight: '700' as const,
