@@ -708,6 +708,20 @@ export const FullPlayerModal: React.FC = () => {
             icon: 'video',
             section: 3,
           },
+          // a wrong video is fixed from here in two taps (also from the video's badge)
+          ...(!currentTrack.id.startsWith('ytv-')
+            ? [
+                {
+                  id: 'p:mvPick',
+                  title: vi ? 'Sai MV? Chọn MV khác…' : 'Wrong Video? Pick Another…',
+                  subtitle: vi
+                    ? 'Tìm, dán link, hoặc không có MV'
+                    : 'Search, paste a link, or none',
+                  icon: 'arrow.left.arrow.right',
+                  section: 3,
+                },
+              ]
+            : []),
         ]
       : []),
     ...(!minimal
@@ -763,9 +777,9 @@ export const FullPlayerModal: React.FC = () => {
       setTimeout(() => AudioOutput.showRoutePicker(), 380);
       return;
     }
-    if (id === 'p:mv') {
+    if (id === 'p:mv' || id === 'p:mvPick') {
       const tr = currentTrack;
-      setTimeout(() => openMvOptions(tr), 380);
+      setTimeout(() => openMvOptions(tr, id === 'p:mvPick' ? 'pick' : 'main'), 380);
       return;
     }
     trackMenu.select(currentTrack, id);
@@ -1554,6 +1568,7 @@ export const FullPlayerModal: React.FC = () => {
                         vi={vi}
                         style={styles.videoInCard}
                         onBadgePress={() => openMvOptions(currentTrack)}
+                        onPick={() => openMvOptions(currentTrack, 'pick')}
                         hideBadge={cleanHides(prefs.cleanHide, 'mvBadge')}
                         onExpand={openMvFull}
                         lyricsOn={mvLyricsOn}

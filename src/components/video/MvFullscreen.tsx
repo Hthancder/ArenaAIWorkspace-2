@@ -103,7 +103,11 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   }, [trackIdNow]);
 
   // what to say while there is no picture (and the button that goes with it)
-  const note: { text: string; action?: { label: string; go: () => void } } = loading
+  const note: {
+    text: string;
+    action?: { label: string; go: () => void };
+    more?: { label: string; go: () => void };
+  } = loading
     ? {
         text:
           st.status === 'loading' && !stale
@@ -125,6 +129,10 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       : st.status === 'error'
         ? {
             text: vi ? 'Không tải được MV' : 'Couldn’t load the video',
+            more: {
+              label: vi ? 'Chọn MV khác' : 'Pick another',
+              go: () => currentTrack && openMvOptions(currentTrack, 'pick'),
+            },
             action: {
               label: vi ? 'Thử lại' : 'Try again',
               go: () => VideoStore.retry(currentTrack?.id),
@@ -139,8 +147,8 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               : {
                   text: vi ? 'Không tìm thấy MV cho bài này' : 'No video found for this song',
                   action: {
-                    label: vi ? 'Tìm lại' : 'Search again',
-                    go: () => VideoStore.retry(currentTrack?.id),
+                    label: vi ? 'Chọn MV' : 'Choose a video',
+                    go: () => currentTrack && openMvOptions(currentTrack, 'pick'),
                   },
                 };
   const fit = prefs.mvFullFit === 'cover' ? 'cover' : 'contain';
@@ -459,22 +467,51 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
             {loading && <ActivityIndicator color="#fff" size="small" />}
             <Text style={styles.waitText}>{note.text}</Text>
           </View>
-          {note.action && (
-            <Tap
-              hitSlop={8}
-              onPress={() => {
-                haptic('selection');
-                poke();
-                note.action?.go();
-              }}
-              style={[styles.noteBtn, { backgroundColor: palette.accent }]}
-              accessibilityRole="button"
-            >
-              <Ionicons name="refresh" size={14} color={palette.onAccent} />
-              <Text style={[styles.noteBtnText, { color: palette.onAccent }]}>
-                {note.action.label}
-              </Text>
-            </Tap>
+          {(note.action || note.more) && (
+            <View style={styles.noteBtns}>
+              {note.action && (
+                <Tap
+                  hitSlop={8}
+                  onPress={() => {
+                    haptic('selection');
+                    poke();
+                    note.action?.go();
+                  }}
+                  style={[styles.noteBtn, { backgroundColor: palette.accent }]}
+                  accessibilityRole="button"
+                >
+                  <Ionicons
+                    name={
+                      st.status === 'idle'
+                        ? 'play'
+                        : st.status === 'error'
+                          ? 'refresh'
+                          : 'swap-horizontal'
+                    }
+                    size={14}
+                    color={palette.onAccent}
+                  />
+                  <Text style={[styles.noteBtnText, { color: palette.onAccent }]}>
+                    {note.action.label}
+                  </Text>
+                </Tap>
+              )}
+              {note.more && (
+                <Tap
+                  hitSlop={8}
+                  onPress={() => {
+                    haptic('selection');
+                    poke();
+                    note.more?.go();
+                  }}
+                  style={[styles.noteBtn, styles.noteBtnGhost]}
+                  accessibilityRole="button"
+                >
+                  <Ionicons name="swap-horizontal" size={14} color="#fff" />
+                  <Text style={[styles.noteBtnText, { color: '#fff' }]}>{note.more.label}</Text>
+                </Tap>
+              )}
+            </View>
           )}
         </Animated.View>
       )}
@@ -783,6 +820,12 @@ const styles = StyleSheet.create({
     borderRadius: 99,
   },
   noteBtnText: { fontSize: 13, fontWeight: '800' },
+  noteBtns: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', justifyContent: 'center' },
+  noteBtnGhost: {
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.3)',
+  },
   waitText: { color: 'rgba(255,255,255,0.7)', fontSize: 13.5, fontWeight: '600' },
   topShade: { position: 'absolute', left: 0, right: 0, top: 0 },
   bottomShade: { position: 'absolute', left: 0, right: 0, bottom: 0 },

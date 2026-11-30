@@ -104,7 +104,7 @@ import { SleepClock } from '../services/audio/sleepClock';
 import { Instruments } from '../services/audio/sf/instruments';
 import { formatBytes } from '../services/storage/storageUsage';
 import { formatSleepLength } from '../services/audio/sleepClock';
-import { peekMusicVideo, videoHitToTrack } from '../services/video/videoService';
+import { peekMusicVideo, mvChoiceOf, videoHitToTrack } from '../services/video/videoService';
 import { searchYouTubeVideos } from '../services/providers/innertubeProvider';
 import {
   AlbumSummary,
@@ -211,7 +211,8 @@ interface HolySicExtras {
   /** put downloads in one of your Downloads folders (null = take them out) */
   setDownloadsFolder: (trackIds: string[], folder: string | null) => void;
   /** music video found for the playing song: take the audio from that video (picture in sync) */
-  switchToVideoAudio: (mvId: string) => void;
+  /** the song's sound from this video (null: back to the song's own sound) */
+  switchToVideoAudio: (mvId: string | null) => void;
   /** delete several downloads at once */
   removeDownloads: (trackIds: string[]) => Promise<void>;
   /** turn downloads into Local Files in a folder (likes, playlists and history follow) */
@@ -1002,6 +1003,10 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // the old song stops now, not when (or if) the new one's stream has been found
       if (!keepOld) audioEngine.releaseForSwitch();
       // music video mode: a video found earlier (prefetched) lets the audio come from it at once
+      // the user's own pick for the song wins over a video remembered on the queue entry
+      const pick = mvChoiceOf(track);
+      if (pick && (track.mvId || null) !== pick.id)
+        track = { ...track, mvId: pick.id || undefined };
       if (prefsRef.current.musicVideo && prefsRef.current.videoAudio && !track.mvId) {
         const mv = peekMusicVideo(track);
         if (mv) track = { ...track, mvId: mv };
@@ -2845,10 +2850,10 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const switchToVideoAudio = useCallback(
-    (mvId: string) => {
+    (mvId: string | null) => {
       const cur = currentTrackRef.current;
-      if (!cur || cur.mvId === mvId) return;
-      const next = { ...cur, mvId };
+      if (!cur || (cur.mvId || null) === mvId) return;
+      const next = { ...cur, mvId: mvId || undefined };
       setQueue((prev) => prev.map((t) => (t.id === cur.id ? next : t)));
       // same song, sound from the video instead: keep the old stream going until it takes over
       internalStartTrack(next, PlaybackClock.get(), true);

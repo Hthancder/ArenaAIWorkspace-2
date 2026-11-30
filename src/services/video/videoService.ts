@@ -1,6 +1,9 @@
 // Music videos: find the official video for a song and a stream the iPhone can decode.
 //
 //   findMusicVideo(track)      → YouTube video id (InnerTube search, Piped fallback), cached
+//   setMvChoice(track, …)      → the user's own pick for a song (another video / no video /
+//                                automatic again); it beats the search, always
+//   searchMvCandidates(track)  → the videos to choose from, best match first
 //   resolveVideoStream(id, h)  → H.264 MP4 (video-only, hardware decoded) ≤ h, or the HLS master,
 //                                range-probed like the audio links; Piped / Invidious as fallbacks
 //
@@ -53,8 +56,77 @@ async function loadCache() {
   } catch {
     cache = {};
   }
+  await loadPicks();
   return cache!;
 }
+
+// ── the user's own choice per song ("this video" / "no video"), kept until changed ──
+const PICKS_KEY = '@holysic/mv_picks_v1';
+export interface MvPick {
+  /** the chosen video (null = the song has no music video) */
+  id: string | null;
+  at: number;
+  /** shown in the picker: what was chosen */
+  title?: string;
+  channel?: string;
+}
+let picks: Record<string, MvPick> | null = null;
+const pickSubs = new Set<() => void>();
+async function loadPicks() {
+  if (picks) return picks;
+  try {
+    picks = JSON.parse((await AsyncStorage.getItem(PICKS_KEY)) || '{}') || {};
+  } catch {
+    picks = {};
+  }
+  return picks!;
+}
+function savePicks() {
+  if (!picks) return;
+  const entries = Object.entries(picks)
+    .sort((a, b) => b[1].at - a[1].at)
+    .slice(0, 1500);
+  picks = Object.fromEntries(entries);
+  AsyncStorage.setItem(PICKS_KEY, JSON.stringify(picks)).catch(() => {});
+  pickSubs.forEach((f) => f());
+}
+
+/** a song that is itself a video (Search › Video MV): its video is the song, nothing to pick */
+export const isVideoSong = (track: Pick<Track, 'id'>) => track.id.startsWith('ytv-');
+
+/** the user's pick for a song: a video id, null = "no video", undefined = automatic */
+export function mvChoiceOf(track: Pick<Track, 'id'>): MvPick | undefined {
+  if (isVideoSong(track)) return undefined;
+  return picks?.[track.id];
+}
+
+/** choose the song's video: a video, `null` (it has none) or 'auto' (search again by itself) */
+export async function setMvChoice(
+  track: Pick<Track, 'id'>,
+  pick: { id: string; title?: string; channel?: string } | null | 'auto'
+): Promise<void> {
+  const p = await loadPicks();
+  const c = await loadCache();
+  if (pick === 'auto') {
+    delete p[track.id];
+    // what the search found before is what was wrong: look again from scratch
+    delete c[track.id];
+    saveCache();
+  } else
+    p[track.id] = pick
+      ? { id: pick.id, at: Date.now(), title: pick.title, channel: pick.channel }
+      : { id: null, at: Date.now() };
+  savePicks();
+}
+
+export const MvPicks = {
+  subscribe(f: () => void) {
+    pickSubs.add(f);
+    return () => {
+      pickSubs.delete(f);
+    };
+  },
+};
 function saveCache() {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
@@ -112,6 +184,8 @@ export function scoreVideo(track: Track, v: YouTubeVideoHit): number {
 
 /** Known video id for a song, without any network (undefined = not looked up yet) */
 export function peekMusicVideo(track: Track): string | null | undefined {
+  const pick = mvChoiceOf(track);
+  if (pick) return pick.id;
   if (track.mvId) return track.mvId;
   const hit = cache?.[track.id];
   return hit ? hit.id : undefined;
@@ -125,9 +199,13 @@ export async function findMusicVideo(
   track: Track,
   opts?: { fresh?: boolean }
 ): Promise<string | null> {
-  if (track.mvId) return track.mvId;
+  if (isVideoSong(track) && track.mvId) return track.mvId;
   if (track.isLive || track.source === 'radio' || track.source === 'synth') return null;
   const c = await loadCache();
+  // the user's own pick comes first (the search got it wrong once already)
+  const pick = mvChoiceOf(track);
+  if (pick) return pick.id;
+  if (track.mvId) return track.mvId;
   const hit = c[track.id];
   // `fresh` (the "search again" button): a remembered "no video" doesn't count
   if (hit && (hit.id || (!opts?.fresh && Date.now() - hit.at < NONE_TTL))) return hit.id;
@@ -152,6 +230,58 @@ export async function findMusicVideo(
     saveCache();
   }
   return id;
+}
+
+export interface MvCandidate {
+  hit: YouTubeVideoHit;
+  /** 0..1, as the automatic choice scores it */
+  score: number;
+}
+
+/** The videos a user can pick from for a song: best match first. With `query` (the picker's own
+ *  search box) just that search; otherwise the same two wordings the automatic search uses plus
+ *  the plain title, merged. Nothing is thrown away: a weak match may still be the right one. */
+export async function searchMvCandidates(track: Track, query?: string): Promise<MvCandidate[]> {
+  const artist = (track.artists?.[0] || track.artist || '').replace(/Không rõ nghệ sĩ/i, '');
+  const title = coreTitle(track.title) || track.title;
+  const q = query?.trim();
+  const lists = await Promise.all(
+    (q
+      ? [q]
+      : [`${artist} ${title} official music video`, `${artist} ${title} MV`, `${artist} ${title}`]
+    ).map((x) => searchYouTubeVideos(x.trim(), 15).catch(() => [] as YouTubeVideoHit[]))
+  );
+  const seen = new Map<string, MvCandidate>();
+  // interleaved, so each wording's best hits come before any one's tail
+  const longest = Math.max(0, ...lists.map((l) => l.length));
+  for (let i = 0; i < longest; i++)
+    for (const l of lists) {
+      const v = l[i];
+      if (v && !seen.has(v.videoId)) seen.set(v.videoId, { hit: v, score: scoreVideo(track, v) });
+    }
+  const all = [...seen.values()];
+  // own search: YouTube's order is what was asked for; a scored sort only floats real matches up
+  return all
+    .map((x, i) => ({ x, i }))
+    .sort((a, b) =>
+      q
+        ? Number(b.x.score >= 0.6) - Number(a.x.score >= 0.6) || a.i - b.i
+        : b.x.score - a.x.score || (b.x.hit.views || 0) - (a.x.hit.views || 0) || a.i - b.i
+    )
+    .map((y) => y.x)
+    .slice(0, 30);
+}
+
+/** a YouTube link (watch, youtu.be, shorts, music, embed, live) or a bare id → the video id */
+export function parseYouTubeId(text: string): string | null {
+  const t = text.trim();
+  // a bare id: 11 characters with a digit, - or _ in them (not a typed 11-letter word)
+  if (/^[A-Za-z0-9_-]{11}$/.test(t) && /[0-9_-]/.test(t)) return t;
+  const m =
+    t.match(
+      /(?:youtube\.com|youtube-nocookie\.com)\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/|v\/)([A-Za-z0-9_-]{11})/i
+    ) || t.match(/youtu\.be\/([A-Za-z0-9_-]{11})/i);
+  return m ? m[1] : null;
 }
 
 const streamCache = new Map<string, { s: VideoStream; at: number }>();

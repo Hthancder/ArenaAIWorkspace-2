@@ -28,6 +28,8 @@ import {
   findMusicVideo,
   resolveVideoStream,
   warmVideoCache,
+  mvChoiceOf,
+  MvPicks,
 } from '../../services/video/videoService';
 import { useAppActive } from '../../services/appActivity';
 
@@ -75,7 +77,7 @@ export const MusicVideoHost: React.FC = () => {
     }
   });
   VideoStore.player = player;
-  const { videoId, requested, attempt } = useVideoState();
+  const { videoId, requested, attempt, status: vStatus, trackId: vTrack } = useVideoState();
 
   const live = useRef({
     isPlaying,
@@ -94,6 +96,16 @@ export const MusicVideoHost: React.FC = () => {
     warmVideoCache();
     MvCache.ready();
   }, []);
+  // the user picked another video (or none) for a song: its sound may follow the new one again
+  const curId = useRef<string | undefined>(undefined);
+  curId.current = currentTrack?.id;
+  useEffect(
+    () =>
+      MvPicks.subscribe(() => {
+        if (curId.current) switched.current.delete(curId.current);
+      }),
+    []
+  );
 
   const enabled = videoWanted(prefs.musicVideo, currentTrack);
   const appActive = useAppActive();
@@ -169,8 +181,18 @@ export const MusicVideoHost: React.FC = () => {
     (async () => {
       await MvCache.ready();
       if (cancelled) return;
-      // 1) a copy saved for this song: no lookup, no network
-      const direct = await savedCopy(MvCache.byTrack(tr.id), isOnline);
+      // the user said this song has no video: nothing to look up (not even a saved copy)
+      const pick = mvChoiceOf(tr);
+      if (pick && !pick.id) {
+        off({ status: 'none', trackId: tr.id, videoId: null });
+        return;
+      }
+      // 1) a copy saved for this song: no lookup, no network (not if another video was picked)
+      const own = MvCache.byTrack(tr.id);
+      const direct = await savedCopy(
+        own && (!pick || pick.id === own.videoId) ? own : undefined,
+        isOnline
+      );
       if (cancelled) return;
       if (direct) {
         VideoStore.set({
@@ -262,8 +284,9 @@ export const MusicVideoHost: React.FC = () => {
     const st = VideoStore.get();
     const tr = currentTrack;
     if (!tr || !st.videoId || st.trackId !== tr.id) return;
+    // the sound is from THIS video (not from one picked before it, which was the wrong one)
     const fromVideo =
-      streamLabel === 'YouTube MV' ||
+      (streamLabel === 'YouTube MV' && (tr.mvId === st.videoId || tr.id.startsWith('ytv-'))) ||
       (resolvedStream?.source === 'innertube' && tr.videoId === st.videoId);
     VideoStore.set({ synced: fromVideo });
     if (
@@ -281,6 +304,15 @@ export const MusicVideoHost: React.FC = () => {
     switchToVideoAudio(st.videoId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [streamLabel, mvId, prefs.videoAudio, isPlaying, videoId]);
+
+  // the song turned out to have no video (the user said so, or a new search found none) while its
+  // sound still came from the old, wrong one: back to the song's own sound
+  useEffect(() => {
+    const tr = currentTrack;
+    if (!tr || !tr.mvId || tr.id.startsWith('ytv-') || vTrack !== tr.id) return;
+    if (vStatus === 'none' && streamLabel === 'YouTube MV') switchToVideoAudio(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vStatus, vTrack, mvId, streamLabel]);
 
   // ── follow the audio ── (only while the app is on screen: the picture is muted and unseen
   // in the background, so it rests instead of being kept in sync)

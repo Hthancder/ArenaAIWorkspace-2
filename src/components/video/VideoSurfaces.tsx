@@ -46,6 +46,8 @@ export const MusicVideoStage: React.FC<{
    *  the video plays — a tap on the picture shows it for a few seconds (like a video app's
    *  controls), so nothing sits on top of the scenes */
   onBadgePress?: () => void;
+  /** "choose a video" on the no-video / failed notice (a wrong or missing match is fixable) */
+  onPick?: () => void;
   /** the full-screen button (bottom-right; always there, faint until the picture is tapped) */
   onExpand?: () => void;
   /** lyrics under the video: the quick switch shown with the badge */
@@ -63,6 +65,7 @@ export const MusicVideoStage: React.FC<{
   vi,
   style,
   onBadgePress,
+  onPick,
   onExpand,
   lyricsOn,
   onToggleLyrics,
@@ -205,6 +208,27 @@ export const MusicVideoStage: React.FC<{
           <Text style={styles.waitText} numberOfLines={2}>
             {notice.sub}
           </Text>
+          {onPick && (st.status === 'none' || st.status === 'error') && (
+            <Tap
+              feedback="opacity"
+              hitSlop={6}
+              onPress={onPick}
+              style={styles.pickBtn}
+              accessibilityRole="button"
+              accessibilityHint={vi ? 'Chọn MV khác cho bài này' : 'Choose a video for this song'}
+            >
+              <Ionicons name="swap-horizontal" size={14} color="#fff" />
+              <Text style={styles.pickText}>
+                {st.status === 'none'
+                  ? vi
+                    ? 'Chọn MV'
+                    : 'Choose a video'
+                  : vi
+                    ? 'Chọn MV khác'
+                    : 'Pick another video'}
+              </Text>
+            </Tap>
+          )}
         </View>
       )}
       {!ready && !notice && (
@@ -447,6 +471,19 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.14)',
   },
   badgeWrap: { position: 'absolute', top: 10, left: 10 },
+  pickBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 10,
+    paddingHorizontal: 14,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+  },
+  pickText: { color: '#fff', fontSize: 13, fontWeight: '700' },
   cornerRow: {
     position: 'absolute',
     right: 8,
