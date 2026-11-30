@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>HolySic · Halo Noir · Bản xem thử 2</title>
+<title>HolySic · Halo Noir Aura · Bản xem thử 3</title>
 <link rel="stylesheet" href="fonts/fonts.css" />
 <style>
   :root {
@@ -42,7 +42,7 @@
   .bar a { color: var(--ivory3); font-size: 12px; font-weight: 600; text-decoration: none; border-bottom: 1px solid var(--hair); }
   .note { color: var(--ivory3); font-size: 12px; text-align: center; max-width: 580px; line-height: 1.55; }
 
-  .phone { position: relative; width: 390px; height: 844px; border-radius: 48px; overflow: hidden; background: var(--ink);
+  .phone { position: relative; width: 390px; height: 844px; border-radius: 48px; overflow: hidden; overflow: clip; background: var(--ink);
     box-shadow: 0 0 0 10px #17140f, 0 0 0 11px #2c271f, 0 40px 90px rgba(0,0,0,.7); }
   .phone.small { width: 320px; height: 640px; border-radius: 30px; }
   @media (max-width: 520px) {
@@ -59,7 +59,7 @@
   .grain { position: absolute; inset: 0; z-index: 35; pointer-events: none; opacity: .07; mix-blend-mode: overlay;
     background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
 
-  .status { position: absolute; z-index: 30; top: 0; left: 0; right: 0; height: 46px; display: flex; align-items: center; justify-content: space-between; padding: 0 28px; font-size: 14px; font-weight: 600; pointer-events: none;
+  .status { position: absolute; z-index: 36; top: 0; left: 0; right: 0; height: 46px; display: flex; align-items: center; justify-content: space-between; padding: 0 28px; font-size: 14px; font-weight: 600; pointer-events: none;
     background: linear-gradient(to bottom, rgba(13,11,9,.92) 50%, rgba(13,11,9,0)); }
   .phone.small .status { height: 24px; font-size: 11px; padding: 0 14px; }
   .screen { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; padding-bottom: 190px; scrollbar-width: none; }
@@ -67,6 +67,7 @@
   .screen.hidden { display: none; }
   .safe { height: 54px; }
   .phone.small .safe { height: 30px; }
+  @media (max-width: 520px) { .phone .safe, .phone.small .safe { height: 62px; } }
   .glow { position: absolute; left: -30%; right: -30%; top: -120px; height: 520px; pointer-events: none; overflow: hidden; }
   .glow img { width: 100%; height: 100%; object-fit: cover; filter: blur(70px) saturate(1.5); opacity: .42; transform: scale(1.2); }
   .glow::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to bottom, rgba(13,11,9,0) 30%, var(--ink) 92%); }
@@ -78,6 +79,8 @@
   .phone.small .mast h1 { font-size: 28px; }
   @media (max-width: 350px) { .mast h1 { font-size: 28px; } }
   .mast p { margin: 8px 0 0; color: var(--ivory2); font-size: 13.5px; }
+  .phone.small .mast p { font-size: 12.5px; white-space: nowrap; letter-spacing: -.1px; }
+  @media (max-width: 350px) { .mast p { font-size: 12.5px; white-space: nowrap; letter-spacing: -.1px; } }
   .halo-btn { position: relative; width: 42px; height: 42px; border-radius: 50%; flex-shrink: 0; margin-top: 2px; }
   .halo-btn img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
   .halo-btn::before { content: ''; position: absolute; inset: -5px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); }
@@ -174,7 +177,9 @@
   .phone.small .lead .t b { font-size: 22px; }
   .lead .t small { display: block; margin-top: 4px; color: var(--ivory2); font-size: 12.5px; }
   .lead .t .d { display: inline-block; margin-top: 8px; font-size: 11px; font-weight: 700; }
-  .pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .pills { display: flex; gap: 8px; margin: 14px -20px 0; padding: 0 20px; overflow-x: auto; scrollbar-width: none; }
+  .pills::-webkit-scrollbar { display: none; }
+  .pill { flex-shrink: 0; white-space: nowrap; }
   .pill { height: 34px; padding: 0 14px; border-radius: 17px; border: 1px solid var(--hair); font-size: 12.5px; font-weight: 600; color: var(--ivory2); display: inline-flex; align-items: center; gap: 6px; }
   .pill.solid { background: var(--ivory); color: var(--ink); border-color: var(--ivory); }
 
@@ -311,6 +316,8 @@
   .scrim.on { opacity: 1; pointer-events: auto; }
   .sheet { position: absolute; z-index: 41; left: 0; right: 0; bottom: 0; max-height: 86%; display: flex; flex-direction: column; background: #16130f; border-radius: 28px 28px 0 0; border-top: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); transform: translateY(105%); transition: transform .32s cubic-bezier(.2,.8,.2,1); padding: 10px 0 28px; }
   .sheet.on { transform: none; }
+  .sheet.tall { height: 82%; }
+  .sheet.tall #sheetIn { display: flex; flex-direction: column; min-height: 0; flex: 1; }
   .sheet .handle { width: 36px; height: 4px; border-radius: 2px; background: rgba(244,238,229,.2); margin: 0 auto 14px; }
   .shead { display: flex; align-items: center; gap: 14px; padding: 0 22px 14px; border-bottom: 1px solid var(--hair); }
   .shead img, .shead .ph, .shead .arch { width: 50px; height: 50px; border-radius: 12px; flex-shrink: 0; object-fit: cover; }
@@ -352,12 +359,211 @@
   .medal:not(.on) .m.mono { color: var(--ivory2); }
   .ctry .fl.mono { font-size: 15px; width: 30px; text-align: center; display: inline-block; }
   .mini-arch .fl.mono { font-size: 26px; }
+
+  /* ═══ v3 · Aura ═══ */
+  .phone { --a1: #7a2a3a; --a2: #3a2a6b; --a3: #6b4a20; }
+  .aura { position: absolute; left: 0; right: 0; top: 0; height: 660px; pointer-events: none; overflow: hidden; }
+  .aura i { position: absolute; border-radius: 50%; filter: blur(64px); transition: background-color 1.4s ease; will-change: transform; }
+  .aura .b1 { width: 320px; height: 320px; left: -90px; top: -80px; background: var(--a1); opacity: .62; animation: dr1 19s ease-in-out infinite alternate; }
+  .aura .b2 { width: 280px; height: 280px; right: -100px; top: 30px; background: var(--a2); opacity: .55; animation: dr2 23s ease-in-out infinite alternate; }
+  .aura .b3 { width: 260px; height: 260px; left: 50px; top: 250px; background: var(--a3); opacity: .32; animation: dr3 27s ease-in-out infinite alternate; }
+  .aura::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to bottom, rgba(13,11,9,.05) 10%, rgba(13,11,9,.35) 55%, var(--ink) 96%); }
+  @keyframes dr1 { to { transform: translate(70px, 50px) scale(1.18); } }
+  @keyframes dr2 { to { transform: translate(-60px, 80px) scale(.9); } }
+  @keyframes dr3 { to { transform: translate(40px, -60px) scale(1.25); } }
+  @media (prefers-reduced-motion: reduce) { .aura i, .np .aura i { animation: none !important; } }
+  .sheen { background: linear-gradient(100deg, var(--ivory) 38%, var(--accent) 50%, var(--ivory) 62%); background-size: 260% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: sheen 2.6s cubic-bezier(.3,.6,.2,1) .35s both; padding-right: .08em; }
+  @keyframes sheen { from { background-position: 100% 0; } to { background-position: 0 0; } }
+
+  /* compact header that appears while scrolling Home */
+  .hbwrap { position: sticky; top: 0; height: 0; z-index: 12; }
+  .hbwrap .topbar { position: absolute; left: 0; right: 0; top: 0; opacity: 0; pointer-events: none; transition: opacity .25s; }
+  .hbwrap.on .topbar { opacity: 1; pointer-events: auto; }
+  .hbwrap .ttl { opacity: 1 !important; text-align: left; padding-left: 6px; font-size: 22px; }
+  .hbwrap .ttl i { color: var(--accent); }
+
+  /* "Hỏi HolySic": one smart box for search, paste link and paste a whole list */
+  .ask { position: relative; display: flex; align-items: center; gap: 10px; margin: 18px 20px 0; height: 50px; padding: 0 6px 0 16px; border-radius: 25px; width: calc(100% - 40px); text-align: left;
+    background: rgba(244,238,229,.06); border: 1px solid rgba(244,238,229,.13); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); color: var(--ivory3); font-size: 13.5px; transition: transform .15s, border-color .2s; }
+  .ask:active { transform: scale(.985); }
+  .ask .q { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ask .chip { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 13px; border-radius: 19px; font-size: 12px; font-weight: 600; color: var(--onAccent); background: var(--accent); flex-shrink: 0; }
+  .phone.small .ask { height: 46px; font-size: 12.5px; }
+  .phone.small .ask .chip { height: 34px; padding: 0 10px; }
+
+  /* doors + the drawer that holds every other tool */
+  .door.more .c { color: var(--ivory); border-color: color-mix(in srgb, var(--accent) 40%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .door.more .c svg { transition: transform .35s cubic-bezier(.2,.8,.2,1); }
+  .door.more.open .c svg { transform: rotate(45deg); }
+  .drawer { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .42s cubic-bezier(.2,.8,.2,1); }
+  .drawer.open { grid-template-rows: 1fr; }
+  .drawer > div { overflow: hidden; min-height: 0; }
+  .dpanel { margin: 16px 14px 0; padding: 16px 4px 12px; border-radius: 26px; background: rgba(244,238,229,.035); border: 1px solid var(--hair); }
+  .dgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px 4px; }
+  .dgrid .door .c { width: 50px; height: 50px; }
+  .phone.small .dgrid .door .c { width: 44px; height: 44px; }
+  .dgrid .door span { font-size: 11.5px; }
+  .drawer.open .dgrid .door { animation: pop .42s cubic-bezier(.2,.9,.3,1.2) both; animation-delay: calc(var(--i) * 28ms); }
+  @keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.9); } to { opacity: 1; transform: none; } }
+  .dnote { text-align: center; color: var(--ivory3); font-size: 11.5px; margin-top: 14px; }
+  .dnote b { color: var(--ivory2); font-weight: 600; }
+  .dnote, .shead small { white-space: normal; text-wrap: balance; overflow-wrap: anywhere; }
+  .shead > div { min-width: 0; }
+  .shead small { display: block; margin-top: 3px; line-height: 1.4; }
+  .hint { position: absolute; z-index: 5; right: 12px; top: calc(100% + 10px); width: 206px; padding: 11px 34px 11px 13px; border-radius: 16px; background: var(--accent); color: var(--onAccent); font-size: 12px; font-weight: 600; line-height: 1.4; box-shadow: 0 12px 30px rgba(0,0,0,.45); animation: fd .5s .8s both; }
+  .hint::before { content: ''; position: absolute; right: 34px; top: -6px; width: 12px; height: 12px; background: var(--accent); transform: rotate(45deg); border-radius: 2px; }
+  .hint button { position: absolute; right: 6px; top: 6px; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 14px; color: var(--onAccent); }
+
+  /* section heads that can fold away */
+  .sa { display: flex; align-items: center; gap: 12px; }
+  .fold { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: var(--ivory3); border: 1px solid var(--hair); flex-shrink: 0; transition: transform .3s, color .2s; }
+  .sec.folded { padding-top: 22px; padding-bottom: 0; cursor: pointer; }
+  .sec.folded h2 { font-size: 21px; color: var(--ivory2); }
+  .phone.small .sec.folded h2 { font-size: 19px; }
+  .sec.folded .fold { transform: rotate(180deg); color: var(--accent); }
+  .sec.folded .sa a { display: none; }
+  .sec.folded + .sbox { display: none; }
+  .sec .fsub { display: none; margin-top: 4px; color: var(--ivory3); font-size: 11.5px; }
+  .sec.folded .sub { display: none; }
+  .sec.folded .fsub { display: block; }
+
+  /* small text segmented control (inside sections) */
+  .mseg { display: inline-flex; padding: 3px; border-radius: 16px; background: rgba(244,238,229,.06); gap: 2px; }
+  .mseg button { padding: 6px 11px; border-radius: 13px; font-size: 11.5px; font-weight: 600; color: var(--ivory3); white-space: nowrap; }
+  .mseg button.on { background: var(--ivory); color: var(--ink); }
+  .subtabs { padding-top: 0; padding-bottom: 14px; gap: 20px; }
+
+  /* square cards (library, indie) */
+  .sqc { width: 128px; text-align: left; }
+  .sqc .im { position: relative; width: 128px; height: 128px; border-radius: 20px; overflow: hidden; box-shadow: 0 12px 26px rgba(0,0,0,.38); }
+  .sqc .im img, .sqc .im .ph { width: 100%; height: 100%; object-fit: cover; }
+  .sqc .im .tag { position: absolute; left: 8px; bottom: 8px; font-size: 10px; font-weight: 700; padding: 3px 8px; border-radius: 10px; background: rgba(13,11,9,.62); backdrop-filter: blur(8px); color: var(--ivory); }
+  .sqc b { display: block; margin-top: 9px; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sqc small { display: block; color: var(--ivory3); font-size: 11.5px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .plays { color: var(--ivory3); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+
+  /* radio stations */
+  .st { position: relative; width: 168px; height: 108px; border-radius: 22px; overflow: hidden; text-align: left; padding: 12px 14px; display: flex; flex-direction: column; justify-content: space-between; box-shadow: 0 12px 26px rgba(0,0,0,.35); }
+  .st b { position: relative; display: block; font: 600 22px/1.05 var(--serif); color: #fff; }
+  .st small { position: relative; display: block; margin-top: 3px; color: rgba(255,255,255,.72); font-size: 11.5px; }
+  .live { position: relative; display: inline-flex; align-items: center; gap: 6px; font-size: 9.5px; font-weight: 800; letter-spacing: .14em; color: #fff; }
+  .live::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #ff5a5a; box-shadow: 0 0 0 0 rgba(255,90,90,.6); animation: pulse 1.6s infinite; }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 7px rgba(255,90,90,0); } 100% { box-shadow: 0 0 0 0 rgba(255,90,90,0); } }
+
+  /* genre tiles */
+  .gtiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 0 20px; }
+  .gt { position: relative; height: 84px; border-radius: 20px; overflow: hidden; text-align: left; padding: 12px 14px; }
+  .gt b { position: relative; z-index: 1; font: 600 22px/1 var(--serif); color: #fff; }
+  .gt .cv { position: absolute; right: -14px; bottom: -10px; width: 70px; height: 70px; border-radius: 12px; overflow: hidden; transform: rotate(18deg); box-shadow: 0 8px 20px rgba(0,0,0,.4); }
+  .gt .cv img, .gt .cv .ph { width: 100%; height: 100%; object-fit: cover; }
+  .gmore { display: block; margin: 12px auto 0; }
+
+  .foldnote { display: flex; justify-content: center; gap: 8px; margin-top: 12px; color: var(--ivory3); font-size: 11.5px; }
+  .foldnote button { color: var(--accent); font-weight: 600; font-size: 11.5px; }
+
+  /* the command sheet */
+  .cmdbox { display: flex; align-items: flex-start; gap: 10px; margin: 0 18px; padding: 12px 8px 12px 14px; border-radius: 22px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: rgba(244,238,229,.04); }
+  .cmdbox textarea { flex: 1; min-width: 0; resize: none; background: none; border: 0; outline: 0; color: var(--ivory); font: 15px/1.45 var(--sans); max-height: 120px; padding: 2px 0; }
+  .cmdbox .pst { height: 32px; padding: 0 12px; border-radius: 16px; background: var(--accent); color: var(--onAccent); font-size: 12px; font-weight: 700; flex-shrink: 0; }
+  .cmdhelp { color: var(--ivory3); font-size: 11.5px; padding: 8px 22px 0; }
+  .qtiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 4px 12px 0; }
+  .qt { text-align: left; padding: 13px; border-radius: 18px; border: 1px solid var(--hair); background: rgba(244,238,229,.03); }
+  .qt .ic { color: var(--accent); }
+  .qt b { display: block; margin-top: 10px; font-size: 13.5px; font-weight: 600; }
+  .qt small { display: block; margin-top: 2px; color: var(--ivory3); font-size: 11.5px; line-height: 1.35; }
+  .smart { margin: 6px 12px 0; padding: 14px; border-radius: 20px; background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+  .smart .caps { color: var(--accent); }
+  .smart b { display: block; margin-top: 6px; font: 600 22px/1.1 var(--serif); }
+  .smart small { display: block; margin-top: 4px; color: var(--ivory2); font-size: 12px; line-height: 1.45; word-break: break-all; }
+  .smart ol { margin: 8px 0 0; padding-left: 20px; color: var(--ivory2); font-size: 12.5px; line-height: 1.6; }
+  .smart .acts { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 12px 0; }
+
+  /* mini player extras */
+  .mini { cursor: pointer; }
+  .eqb { display: inline-flex; gap: 2px; align-items: flex-end; height: 10px; margin-right: 6px; vertical-align: -1px; }
+  .eqb i { width: 2px; height: 3px; background: var(--accent); border-radius: 1px; }
+  .mini.playing .eqb i { animation: eqb .9s ease-in-out infinite alternate; }
+  .mini.playing .eqb i:nth-child(2) { animation-delay: -.3s; } .mini.playing .eqb i:nth-child(3) { animation-delay: -.6s; }
+  @keyframes eqb { from { height: 3px; } to { height: 10px; } }
+
+  /* ── Now playing: the stage ── */
+  .np { position: absolute; inset: 0; z-index: 34; background: var(--ink); overflow-y: auto; overflow-x: hidden; scrollbar-width: none; transform: translateY(102%); transition: transform .45s cubic-bezier(.2,.85,.2,1); padding-bottom: 40px; }
+  .np::-webkit-scrollbar { display: none; }
+  .np { visibility: hidden; transition: transform .45s cubic-bezier(.2,.85,.2,1), visibility 0s .45s; }
+  .np.on { transform: none; visibility: visible; transition: transform .45s cubic-bezier(.2,.85,.2,1); }
+  .np .aura { height: 100%; position: absolute; }
+  .np .aura::after { background: linear-gradient(to bottom, rgba(13,11,9,.1), rgba(13,11,9,.55) 60%, var(--ink)); }
+  .nptop { position: relative; display: flex; align-items: center; gap: 10px; padding: 0 16px; }
+  .nptop .mid { flex: 1; text-align: center; min-width: 0; }
+  .nptop .mid .caps { color: var(--ivory3); font-size: 9.5px; }
+  .nptop .mid b { display: block; margin-top: 3px; font: italic 600 17px/1.1 var(--serif); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .npstage { position: relative; height: 330px; margin-top: 18px; }
+  .phone.small .npstage { height: 236px; margin-top: 8px; }
+  .vinyl { position: absolute; top: 34px; left: 50%; width: 262px; height: 262px; margin-left: -150px; border-radius: 50%;
+    background: radial-gradient(circle, transparent 0 28%, rgba(255,255,255,.04) 28.5%, transparent 29.5%), repeating-radial-gradient(circle, #0b0a09 0 1.5px, #1a1714 1.5px 3px); box-shadow: 0 20px 50px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.05);
+    transition: transform .8s cubic-bezier(.2,.8,.2,1); }
+  .vinyl .lbl { position: absolute; left: 50%; top: 50%; width: 92px; height: 92px; margin: -46px; border-radius: 50%; overflow: hidden; animation: spin 6s linear infinite; animation-play-state: paused; }
+  .vinyl .lbl img, .vinyl .lbl .ph { width: 100%; height: 100%; object-fit: cover; font-size: 22px; }
+  .vinyl::after { content: ''; position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px; border-radius: 50%; background: var(--ink); }
+  .np.playing .vinyl { transform: translateX(92px) rotate(30deg); }
+  .np.playing .vinyl .lbl { animation-play-state: running; }
+  .npart { position: absolute; left: 50%; top: 0; width: 240px; height: 318px; margin-left: -150px; box-shadow: 0 30px 60px rgba(0,0,0,.55); transition: transform .8s cubic-bezier(.2,.8,.2,1); }
+  .np:not(.playing) .npart { transform: translateX(30px) scale(.96); }
+  .npart::before { content: ''; position: absolute; inset: -9px; border-radius: 999px 999px 22px 22px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); pointer-events: none; z-index: 2; }
+  .phone.small .vinyl { width: 186px; height: 186px; margin-left: -108px; top: 26px; }
+  .phone.small .vinyl .lbl { width: 66px; height: 66px; margin: -33px; }
+  .phone.small .np.playing .vinyl { transform: translateX(64px) rotate(30deg); }
+  .phone.small .npart { width: 172px; height: 228px; margin-left: -108px; }
+  .npmeta { position: relative; display: flex; align-items: flex-end; gap: 12px; padding: 26px 24px 0; }
+  .npmeta .t { flex: 1; min-width: 0; }
+  .npmeta b { display: block; font: 600 32px/1.02 var(--serif); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .phone.small .npmeta b { font-size: 26px; }
+  .npmeta small { display: block; margin-top: 6px; color: var(--ivory2); font-size: 14px; }
+  .npmeta .lk { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--hair); color: var(--ivory2); flex-shrink: 0; transition: transform .2s; }
+  .npmeta .lk.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+  .npmeta .lk.on svg { fill: currentColor; }
+  .npmeta .lk:active { transform: scale(.88); }
+  .npbar { position: relative; padding: 22px 24px 0; }
+  .npbar .trk { position: relative; height: 3px; border-radius: 2px; background: rgba(244,238,229,.16); cursor: pointer; }
+  .npbar .trk i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 2px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 60%, transparent), var(--accent)); }
+  .npbar .trk em { position: absolute; top: 50%; width: 13px; height: 13px; margin: -6.5px 0 0 -6.5px; border-radius: 50%; background: var(--ivory); box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 22%, transparent); left: 0; }
+  .npbar .tm { display: flex; justify-content: space-between; margin-top: 10px; color: var(--ivory3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .npctl { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 12px 22px 0; }
+  .npctl button { width: 48px; height: 48px; display: grid; place-items: center; color: var(--ivory); border-radius: 50%; }
+  .npctl .sm { color: var(--ivory3); }
+  .npctl .sm.on { color: var(--accent); }
+  .npctl .big { width: 76px; height: 76px; background: var(--ivory); color: var(--ink); position: relative; transition: transform .15s; }
+  .npctl .big::before { content: ''; position: absolute; inset: -8px; border-radius: 50%; border: 1px solid rgba(244,238,229,.25); }
+  .npctl .big:active { transform: scale(.94); }
+  .phone.small .npctl .big { width: 62px; height: 62px; }
+  .npdeck { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); margin: 22px 18px 0; padding: 8px; border-radius: 24px; background: rgba(244,238,229,.05); border: 1px solid var(--hair); backdrop-filter: blur(14px); }
+  .npdeck button { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 8px 0; border-radius: 16px; color: var(--ivory2); font-size: 11px; font-weight: 600; }
+  .npdeck button .ic { color: var(--ivory); }
+  .npdeck button.on { background: rgba(244,238,229,.08); color: var(--accent); }
+  .npdeck button.on .ic { color: var(--accent); }
+  .lyr { position: relative; margin: 18px 18px 0; padding: 18px 20px; border-radius: 26px; background: color-mix(in srgb, var(--a1) 45%, rgba(13,11,9,.6)); border: 1px solid var(--hair); overflow: hidden; }
+  .lyr .caps { color: var(--ivory2); display: flex; justify-content: space-between; }
+  .lyr p { margin: 10px 0 0; font: 600 24px/1.22 var(--serif); color: rgba(244,238,229,.35); transition: color .4s, transform .4s; transform-origin: left; }
+  .phone.small .lyr p { font-size: 20px; }
+  .lyr p.on { color: var(--ivory); transform: scale(1.02); }
+  .lyr p.done { color: rgba(244,238,229,.6); }
+  .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 6px 14px 0; }
+  .tool { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 13px 12px; border-radius: 18px; border: 1px solid var(--hair); background: rgba(244,238,229,.03); text-align: left; font-size: 12.5px; font-weight: 600; line-height: 1.25; }
+  .tool .ic { color: var(--accent); }
+  .tool small { color: var(--ivory3); font-size: 10.5px; font-weight: 500; margin-top: -4px; }
+  .tool:active, .qt:active, .gt:active, .st:active, .sqc:active, .cur:active, .rd:active, .tall:active, .mini-arch:active { transform: scale(.97); }
+  .tool, .qt, .gt, .st, .sqc, .cur, .rd, .tall, .mini-arch { transition: transform .18s cubic-bezier(.2,.8,.2,1); }
+  section.reveal { position: relative; }
+  section[data-s="doors"] { z-index: 6; }
+  .reveal { opacity: 0; transform: translateY(14px); transition: opacity .6s cubic-bezier(.2,.8,.2,1), transform .6s cubic-bezier(.2,.8,.2,1); }
+  .reveal.in { opacity: 1; transform: none; }
 </style>
 </head>
 <body>
 <div class="stage">
   <div class="bar">
-    <h1>Halo Noir <small>HolySic · bản xem thử 2</small></h1>
+    <h1>Halo Noir <i style="color:var(--accent)">Aura</i> <small>HolySic · bản xem thử 3</small></h1>
     <div class="seg" id="segScreen">
       <button data-go="home" class="on">Trang chủ</button>
       <button data-go="hub">Bảng xếp hạng</button>
@@ -368,7 +574,7 @@
       <button data-size="small">Màn nhỏ 320</button>
     </div>
     <div class="dots" id="dots" title="Màu nhấn"></div>
-    <a href="v1/">Xem lại bản 1</a>
+    <a href="v2/">Bản 2</a> <a href="v1/">Bản 1</a>
   </div>
 
   <div class="phone" id="phone">
@@ -376,7 +582,10 @@
 
     <!-- HOME -->
     <div class="screen" id="home">
-      <div class="glow" id="homeGlow"></div>
+      <div class="aura" id="homeAura"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div>
+      <div class="hbwrap" id="homeBar"><div class="topbar solid"><div class="ttl">Holy<i>Sic</i></div>
+        <button class="ring-btn" data-ask aria-label="Tìm hoặc dán link" style="margin:0"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16" y2="16"/></svg></button>
+        <button class="ring-btn" data-studio aria-label="Thêm" style="margin:0"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button></div></div>
       <div class="safe"></div>
       <div class="mast">
         <div style="flex:1;min-width:0">
@@ -384,12 +593,15 @@
           <h1 id="greet">Chào buổi tối</h1>
           <p>Hôm nay bạn muốn nghe gì?</p>
         </div>
-        <button class="ring-btn" id="homeMore" aria-label="Thêm"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
-        <button class="halo-btn" data-toast="Thẻ ID & thống kê nghe nhạc" aria-label="Thống kê"><img src="icon.jpg" alt="" /></button>
+        <button class="ring-btn" id="homeMore" data-studio aria-label="Thêm"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
+        <button class="halo-btn" data-toast="Mở Thẻ ID & thống kê nghe nhạc" aria-label="Thẻ ID và thống kê"><img src="icon.jpg" alt="" /></button>
       </div>
+      <button class="ask" data-ask id="ask"><span style="color:var(--accent)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16" y2="16"/></svg></span><span class="q" id="askQ">Tìm bài, dán link hay cả danh sách…</span>
+        <span class="chip" data-ask="paste"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>Dán</span></button>
       <div class="tabsx" id="moods"></div>
       <div id="homeBody"></div>
       <button class="edit-home" id="editHome"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>Sửa trang chủ</button>
+      <div class="foldnote" id="foldNote"></div>
     </div>
 
     <!-- HUB -->
@@ -445,7 +657,7 @@
     <div class="dock">
       <div class="mini" id="mini" style="display:none">
         <div class="disc" id="miniArt"></div>
-        <div class="t"><b id="miniT"></b><small id="miniA"></small></div>
+        <div class="t"><b id="miniT"></b><small><span class="eqb"><i></i><i></i><i></i></span><span id="miniA"></span></small></div>
         <button class="ring-btn" style="border:0;margin:0;width:36px" data-toast="Đã thích ♥" aria-label="Thích"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></button>
         <button class="pp" id="miniPlay" aria-label="Phát / tạm dừng"></button>
         <i class="prog" id="miniProg"></i>
@@ -456,6 +668,29 @@
         <button data-tab="lib"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="3" width="5" height="18" rx="1.5"/><rect x="10" y="3" width="5" height="18" rx="1.5"/><path d="M17.5 4.5l3.5 15"/></svg><span>Thư viện</span></button>
         <button data-tab="me"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><ellipse cx="12" cy="5" rx="6" ry="2"/><path d="M10 20.5a3 3 0 1 1-3-3 3 3 0 0 1 3 3zM10 20.5V9l8-1.5v10"/><circle cx="15" cy="17.5" r="3"/></svg><span>HolySic</span></button>
       </div>
+    </div>
+
+    <!-- NOW PLAYING -->
+    <div class="np" id="np">
+      <div class="aura"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div>
+      <div class="safe"></div>
+      <div class="nptop">
+        <button class="ring-btn" id="npClose" aria-label="Thu nhỏ" style="margin:0"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></button>
+        <div class="mid"><div class="caps">Đang phát từ</div><b id="npFrom">Top 50 · Việt Nam</b></div>
+        <button class="ring-btn" id="npMore" aria-label="Công cụ bài hát" style="margin:0"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
+      </div>
+      <div class="npstage"><div class="vinyl"><div class="lbl" id="npLbl"></div></div><div class="arch npart" id="npArt"></div></div>
+      <div class="npmeta"><div class="t"><b id="npT">—</b><small id="npA"></small></div><button class="lk" id="npLike" aria-label="Thích"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></button></div>
+      <div class="npbar"><div class="trk" id="npTrk"><i id="npProg"></i><em id="npKnob"></em></div><div class="tm"><span id="npCur">0:00</span><span id="npDur">0:30</span></div></div>
+      <div class="npctl">
+        <button class="sm" id="npShuf" aria-label="Trộn bài"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg></button>
+        <button id="npPrev" aria-label="Bài trước"><svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><polygon points="19 20 9 12 19 4"/><rect x="5" y="4" width="2.4" height="16" rx="1"/></svg></button>
+        <button class="big" id="npPlay" aria-label="Phát / tạm dừng"></button>
+        <button id="npNext" aria-label="Bài sau"><svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20"/><rect x="16.6" y="4" width="2.4" height="16" rx="1"/></svg></button>
+        <button class="sm" id="npRep" aria-label="Lặp lại"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg></button>
+      </div>
+      <div class="npdeck" id="npDeck"></div>
+      <div class="lyr" id="npLyr"></div>
     </div>
 
     <div class="grain"></div>
@@ -469,7 +704,8 @@
   <button data-go="home" class="on">Chủ</button>
   <button data-go="hub">BXH</button>
   <button data-go="chart">Bảng</button>
-  <a href="v1/">Bản 1</a>
+  <button data-go="np">Phát</button>
+  <a href="v2/">B2</a>
 </div>
 <audio id="audio" preload="none"></audio>
 
@@ -493,7 +729,26 @@
     edit: ic('<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
     next: ic('<polyline points="9 18 15 12 9 6"/>', 18),
     user: ic('<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'),
+    folder: ic('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+    chart: ic('<line x1="6" y1="20" x2="6" y2="12"/><line x1="12" y1="20" x2="12" y2="5"/><line x1="18" y1="20" x2="18" y2="9"/>'),
+    id: ic('<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="9" cy="11" r="2.2"/><path d="M6 16c.6-1.4 1.7-2 3-2s2.4.6 3 2"/><line x1="14.5" y1="10" x2="18" y2="10"/><line x1="14.5" y1="13.5" x2="17" y2="13.5"/>'),
+    link: ic('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'),
+    list: ic('<line x1="9" y1="6" x2="20" y2="6"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="9" y1="18" x2="15" y2="18"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/><circle cx="18.5" cy="18.5" r="2.5"/><line x1="22" y1="22" x2="20.3" y2="20.3"/>'),
+    history: ic('<path d="M3 12a9 9 0 1 0 3-6.7"/><polyline points="3 4 3 9 8 9"/><polyline points="12 7 12 12 15.5 14"/>'),
+    grid: ic('<rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/>'),
+    lyrics: ic('<path d="M4 6h12M4 11h16M4 16h9"/><path d="M18 14v6"/><circle cx="16.5" cy="20" r="1.5"/>'),
+    video: ic('<rect x="2.5" y="5" width="14" height="14" rx="3"/><polygon points="21.5 8 16.5 12 21.5 16"/>'),
+    timer: ic('<circle cx="12" cy="13" r="8"/><polyline points="12 9 12 13 14.5 15"/><line x1="9.5" y1="2.5" x2="14.5" y2="2.5"/>'),
+    speed: ic('<path d="M4.5 18a9 9 0 1 1 15 0"/><line x1="12" y1="14" x2="16" y2="9"/>'),
+    offset: ic('<line x1="4" y1="8" x2="14" y2="8"/><line x1="10" y1="16" x2="20" y2="16"/><polyline points="17 5 20 8 17 11"/><polyline points="7 13 4 16 7 19"/>'),
+    hide: ic('<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>'),
+    search: ic('<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16" y2="16"/>'),
+    palette: ic('<circle cx="12" cy="12" r="9"/><circle cx="8" cy="10" r="1.3"/><circle cx="12" cy="7.5" r="1.3"/><circle cx="16" cy="10" r="1.3"/><path d="M12 21a2 2 0 0 1 0-4h1.5a2 2 0 0 0 0-4"/>'),
   };
+  const CHEV = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>';
+  const PLAY_I = (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 3 21 12 7 21"/></svg>`;
+  const PAUSE_I = (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`;
+  const norm = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
 
   // ── data (same sources as the app) ──
   const COUNTRIES = [
@@ -575,16 +830,20 @@
   }
 
   // ── state ──
-  const DEFAULT_ORDER = ['resume', 'doors', 'curated', 'quick', 'charts', 'recent', 'explore'];
-  const SECTIONS = { resume: 'Tiếp tục nghe', doors: 'Lối tắt', curated: 'Tuyển chọn cho bạn', quick: 'Chọn nhanh', charts: 'Bảng xếp hạng', recent: 'Nghe gần đây', explore: 'Khám phá thêm' };
+  const DEFAULT_ORDER = ['resume', 'doors', 'curated', 'quick', 'library', 'charts', 'discover'];
+  const SECTIONS = { resume: 'Tiếp tục nghe', doors: 'Lối tắt', curated: 'Tuyển chọn cho bạn', quick: 'Chọn nhanh', library: 'Thư viện của bạn', charts: 'Bảng xếp hạng', discover: 'Khám phá' };
+  const LS = (k, d) => { try { return JSON.parse(localStorage.getItem('p51c_' + k)) ?? d; } catch { return d; } };
+  const SS = (k, v) => localStorage.setItem('p51c_' + k, JSON.stringify(v));
   const state = {
-    screen: 'home', from: 'home', cc: localStorage.getItem('p51b_cc') || 'vn', genre: null, chartCc: null, global: false,
-    current: null, playing: false, saved: new Set(), auto: new Set(), mood: 0,
-    recent: JSON.parse(localStorage.getItem('p51b_recent') || '["vn","kr","us"]'),
-    order: JSON.parse(localStorage.getItem('p51b_order') || 'null') || DEFAULT_ORDER.slice(),
-    hidden: new Set(JSON.parse(localStorage.getItem('p51b_hidden') || '[]')),
+    screen: 'home', from: 'home', cc: LS('cc', 'vn'), genre: null, chartCc: null, global: false,
+    current: null, playing: false, saved: new Set(), auto: new Set(), mood: 0, liked: new Set(),
+    recent: LS('recent', ['vn', 'kr', 'us']),
+    order: LS('order', null) || DEFAULT_ORDER.slice(),
+    hidden: new Set(LS('hidden', [])), folded: new Set(LS('folded', [])),
+    drawer: false, hintSeen: LS('hint', false), libTab: 0, homeChart: 'l', discTab: 0, indieG: 0, gAll: false,
+    shuffle: false, repeat: false, fake: 0, fromLabel: 'Trang chủ',
   };
-  if (state.order.length !== DEFAULT_ORDER.length) state.order = DEFAULT_ORDER.slice();
+  if (state.order.length !== DEFAULT_ORDER.length || state.order.some((x) => !SECTIONS[x])) state.order = DEFAULT_ORDER.slice();
   const ctry = (cc) => COUNTRIES.find((c) => c.code === cc) || COUNTRIES[0];
   const gmeta = (id) => GENRES.find((g) => g.id === id) || GENRES[0];
   const clock = (s) => (s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '');
@@ -595,12 +854,14 @@
   // ── toast / sheet ──
   let toastT;
   function toast(m) { const el = $('#toast'); el.textContent = m; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 2200); }
-  function sheet(html) { $('#sheetIn').innerHTML = html; $('#sheet').classList.add('on'); $('#scrim').classList.add('on'); }
+  function sheet(html, cls = '') { $('#sheetIn').innerHTML = html; $('#sheet').className = 'sheet on ' + cls; $('#scrim').classList.add('on'); }
   function closeSheet() { $('#sheet').classList.remove('on'); $('#scrim').classList.remove('on'); }
   $('#scrim').onclick = closeSheet;
 
   // ── navigation ──
   function go(screen, opts = {}) {
+    if (screen === 'np') return openNp();
+    closeNp();
     if (opts.cc !== undefined) state.chartCc = opts.cc;
     if (state.chartCc == null) state.chartCc = state.cc;
     if (opts.genre !== undefined) state.genre = opts.genre;
@@ -615,8 +876,12 @@
     if (screen === 'chart') renderChart();
   }
   document.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-go],[data-toast],[data-back],[data-country],[data-chart]');
+    const b = e.target.closest('[data-go],[data-toast],[data-back],[data-country],[data-chart],[data-ask],[data-studio],[data-fold],[data-act],.sec.folded');
     if (!b) return;
+    if (b.matches('.sec.folded') || b.dataset.fold) { e.stopPropagation(); return toggleFold((b.dataset.fold || b.dataset.sec)); }
+    if (b.dataset.act) return act(b.dataset.act);
+    if (b.hasAttribute('data-ask')) return askSheet(b.dataset.ask);
+    if (b.hasAttribute('data-studio')) return studioSheet();
     if (b.dataset.chart) { const [cc, g, gl] = b.dataset.chart.split('|'); go('chart', { cc, genre: g ? +g : null, global: gl === 'g' }); }
     else if (b.dataset.go) go(b.dataset.go, b.dataset.go === 'chart' ? { cc: state.cc, genre: null, global: false } : {});
     else if (b.dataset.toast) toast(b.dataset.toast);
@@ -631,24 +896,141 @@
 
   // ── playback (30 s previews) ──
   const audio = $('#audio');
-  function play(t, queue) {
-    state.current = t; state.queue = queue || [t];
+  function play(t, queue, from) {
+    state.current = t; state.queue = queue || [t]; state.fake = 0;
+    state.fromLabel = from || (state.screen === 'chart' ? chartTitle() : 'Trang chủ');
     $('#mini').style.display = 'flex';
     $('#miniArt').innerHTML = art(t); $('#miniT').textContent = t.title; $('#miniA').textContent = t.artist;
     if (t.preview) { audio.src = t.preview; audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false)); }
-    else { setPlaying(true); toast('Bài mẫu: không có bản nghe thử'); }
+    else { audio.pause(); audio.removeAttribute('src'); setPlaying(true); }
     $$('.tr').forEach((r) => r.classList.toggle('playing', r.dataset.id === t.id));
+    lyrI = 0; progress(0, t.preview ? 30 : 30);
+    if (state.mood === 0) applyAura(t);
+    if ($('#np').classList.contains('on')) renderNp();
   }
   function setPlaying(on) {
     state.playing = on;
     $('#mini').classList.toggle('playing', on);
-    $('#miniPlay').innerHTML = on
-      ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
-      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 3 21 12 7 21"/></svg>';
+    $('#np').classList.toggle('playing', on);
+    $('#miniPlay').innerHTML = on ? PAUSE_I(16) : PLAY_I(16);
+    $('#npPlay').innerHTML = on ? PAUSE_I(28) : PLAY_I(28);
   }
-  $('#miniPlay').onclick = () => { if (!state.current) return; if (state.playing) { audio.pause(); setPlaying(false); } else { if (audio.src) audio.play().catch(() => {}); setPlaying(true); } };
-  audio.ontimeupdate = () => { $('#miniProg').style.width = (audio.duration ? (audio.currentTime / audio.duration) * 100 : 0) + '%'; };
-  audio.onended = () => { const q = state.queue || []; const i = q.findIndex((x) => x.id === state.current?.id); if (q[i + 1]) play(q[i + 1], q); else setPlaying(false); };
+  function togglePlay() {
+    if (!state.current) return;
+    if (state.playing) { audio.pause(); setPlaying(false); } else { if (audio.getAttribute('src')) audio.play().catch(() => {}); setPlaying(true); }
+  }
+  function step(dir) {
+    const q = state.queue || []; if (!q.length) return;
+    const i = q.findIndex((x) => x.id === state.current?.id);
+    let j = state.shuffle ? Math.floor(Math.random() * q.length) : i + dir;
+    if (j >= q.length) j = state.repeat ? 0 : -1;
+    if (j < 0) { if (dir < 0) j = 0; else return setPlaying(false); }
+    play(q[j], q, state.fromLabel);
+  }
+  function progress(cur, dur) {
+    const k = dur ? Math.min(1, cur / dur) : 0;
+    $('#miniProg').style.width = k * 100 + '%';
+    $('#npProg').style.width = k * 100 + '%'; $('#npKnob').style.left = k * 100 + '%';
+    $('#npCur').textContent = clock(Math.floor(cur)) || '0:00'; $('#npDur').textContent = clock(Math.round(dur)) || '0:30';
+  }
+  $('#miniPlay').onclick = (e) => { e.stopPropagation(); togglePlay(); };
+  $('#npPlay').onclick = togglePlay;
+  $('#npNext').onclick = () => step(1);
+  $('#npPrev').onclick = () => { if ((audio.currentTime || state.fake) > 3) { if (audio.getAttribute('src')) audio.currentTime = 0; state.fake = 0; progress(0, 30); } else step(-1); };
+  $('#npShuf').onclick = () => { state.shuffle = !state.shuffle; $('#npShuf').classList.toggle('on', state.shuffle); toast(state.shuffle ? 'Trộn bài: bật' : 'Trộn bài: tắt'); };
+  $('#npRep').onclick = () => { state.repeat = !state.repeat; $('#npRep').classList.toggle('on', state.repeat); toast(state.repeat ? 'Lặp lại cả danh sách' : 'Tắt lặp lại'); };
+  $('#npTrk').onclick = (e) => {
+    const r = e.currentTarget.getBoundingClientRect(); const k = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    if (audio.getAttribute('src') && audio.duration) audio.currentTime = k * audio.duration; else { state.fake = Math.round(k * 30); progress(state.fake, 30); }
+  };
+  audio.ontimeupdate = () => progress(audio.currentTime, audio.duration || 30);
+  audio.onended = () => step(1);
+  setInterval(() => { // sample tracks have no audio: fake a 30 s clock so the UI still moves
+    if (!state.playing || !state.current || audio.getAttribute('src')) return;
+    state.fake += 1; progress(state.fake, 30); if (state.fake >= 30) step(1);
+  }, 1000);
+  $('#mini').onclick = (e) => { if (e.target.closest('button')) return; openNp(); };
+
+  // ── NOW PLAYING ──
+  const LYR = ['Đêm nay phố vẫn sáng đèn', 'Mình đi qua những con đường quen', 'Giai điệu cũ vang lên thật khẽ', 'Và tim lại hát như lần đầu', 'Cứ thế thôi, nhẹ như mây trôi', 'Mình còn nhau, đâu cần nói thêm'];
+  let lyrI = 0;
+  function openNp() {
+    if (!state.current) { const pool = H.pool || []; if (pool[0]) play(pool[0], pool, 'Trang chủ'); else return toast('Chọn một bài để phát'); }
+    $('#np').classList.add('on'); $('#np').scrollTop = 0; renderNp();
+  }
+  function closeNp() { $('#np').classList.remove('on'); }
+  $('#npClose').onclick = closeNp;
+  function renderNp() {
+    const t = state.current; if (!t) return;
+    $('#npArt').innerHTML = art(t); $('#npLbl').innerHTML = art(t);
+    $('#npT').textContent = t.title; $('#npA').textContent = t.artist; $('#npFrom').textContent = state.fromLabel;
+    $('#npLike').classList.toggle('on', state.liked.has(t.id));
+    const deck = [['Lời bài hát', I.lyrics, 'lyr'], ['Hàng chờ', I.queue, 'queue'], ['MV', I.video, 'mv'], ['Công cụ', I.grid, 'tools']];
+    $('#npDeck').innerHTML = deck.map(([n, i, k]) => `<button data-deck="${k}"><span class="ic">${i}</span>${n}</button>`).join('');
+    $$('#npDeck [data-deck]').forEach((b) => (b.onclick = () => {
+      const k = b.dataset.deck;
+      if (k === 'lyr') $('#np').scrollTo({ top: $('#npLyr').offsetTop - 120, behavior: 'smooth' });
+      if (k === 'queue') queueSheet();
+      if (k === 'mv') { b.classList.toggle('on'); toast(b.classList.contains('on') ? 'Đang mở MV… (MV sai? Công cụ → Chọn MV khác)' : 'Đã tắt MV, chỉ nghe nhạc'); }
+      if (k === 'tools') toolsSheet();
+    }));
+    renderLyr();
+  }
+  function renderLyr() {
+    $('#npLyr').innerHTML = `<div class="caps"><span>Lời bài hát</span><span style="color:var(--ivory3)">lời minh hoạ</span></div>` +
+      LYR.map((l, i) => `<p class="${i === lyrI ? 'on' : i < lyrI ? 'done' : ''}">${esc(l)}</p>`).join('');
+  }
+  setInterval(() => { if (state.playing && $('#np').classList.contains('on')) { lyrI = (lyrI + 1) % LYR.length; renderLyr(); } }, 3200);
+  $('#npLike').onclick = () => { const t = state.current; if (!t) return; const on = !state.liked.has(t.id); on ? state.liked.add(t.id) : state.liked.delete(t.id); $('#npLike').classList.toggle('on', on); toast(on ? 'Đã thêm vào “Đã thích”' : 'Đã bỏ thích'); };
+  $('#npMore').onclick = () => toolsSheet();
+  function toolsSheet() {
+    const t = state.current; if (!t) return;
+    const tile = ([n, i, sm, m]) => `<button class="tool" data-m="${esc(m)}"><span class="ic">${i}</span>${n}${sm ? `<small>${sm}</small>` : ''}</button>`;
+    const now = [['Hẹn giờ ngủ', I.timer, 'Tự tắt nhạc', 'Đã hẹn tắt nhạc sau 30 phút'], ['Tốc độ', I.speed, '1.0×', 'Tốc độ phát: 1.25×'], ['Audio Lab', I.eq, 'EQ · không gian', 'Mở Audio Lab'],
+      ['Sửa lời', I.edit, 'Gõ & canh giờ', 'Mở trình sửa lời'], ['Lệch lời', I.offset, 'Lời nhanh/chậm', 'Lời chậm lại 0.5 giây'], ['Chọn MV khác', I.video, 'Khi MV bị sai', 'Mở danh sách MV để chọn']];
+    const song = [['Thêm vào playlist', I.plus, '', 'Chọn playlist'], ['Tải xuống', I.down, 'Nghe offline', 'Đang tải xuống…'], ['Radio từ bài', I.radio, '', 'Đang tạo radio…'],
+      ['Xem nghệ sĩ', I.user, '', 'Mở trang nghệ sĩ'], ['Chia sẻ', I.share, '', 'Đã chép liên kết'], ['Ẩn bài này', I.hide, 'Không gợi ý nữa', 'Sẽ không gợi ý bài này nữa']];
+    sheet(`<div class="shead">${art(t)}<div style="min-width:0"><b>${esc(t.title)}</b><small>${esc(t.artist)}</small></div></div>
+      <div class="sbody" style="padding:0 0 4px"><div class="slabel caps" style="padding-left:22px">Khi đang nghe</div><div class="tools">${now.map(tile).join('')}</div>
+      <div class="slabel caps" style="padding-left:22px">Bài hát</div><div class="tools">${song.map(tile).join('')}</div></div>`);
+    $$('#sheetIn [data-m]').forEach((b) => (b.onclick = () => { closeSheet(); toast(b.dataset.m); }));
+  }
+  function queueSheet() {
+    const q = state.queue || []; const i = q.findIndex((x) => x.id === state.current?.id); const next = q.slice(i + 1, i + 9);
+    sheet(`<div class="shead" style="border:0;padding-bottom:4px"><div><b>Hàng chờ</b><small>${next.length ? `Tiếp theo từ ${esc(state.fromLabel)}` : 'Hết danh sách'}</small></div></div>
+      <div class="sbody" id="qList" style="padding:0 20px">${next.map((t) => trackRow(t)).join('') || '<div class="foot">Không còn bài nào phía sau.</div>'}</div>`);
+    $$('#qList [data-play]').forEach((b) => (b.onclick = (e) => { const t = q.find((x) => x.id === b.dataset.play); if (!t) return; if (e.target.closest('[data-more]')) return trackSheet(t); closeSheet(); play(t, q, state.fromLabel); }));
+  }
+
+  // ── AURA: colours taken from the cover ──
+  const palCache = new Map();
+  const hsl = (h, s, l) => `hsl(${Math.round(h)} ${Math.round(s * 100)}% ${Math.round(l * 100)}%)`;
+  function hashPal(seed) { let h = 7; for (const ch of String(seed)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; const a = h % 360; return [hsl(a, .55, .38), hsl((a + 48) % 360, .5, .33), hsl((a + 300) % 360, .45, .3)]; }
+  function boost([r, g, b]) {
+    r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b); let h = 0, s = 0; const l = (mx + mn) / 2;
+    if (mx !== mn) { const d = mx - mn; s = l > .5 ? d / (2 - mx - mn) : d / (mx + mn); h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h *= 60; }
+    return hsl(h, Math.max(.42, Math.min(.8, s * 1.2)), Math.max(.26, Math.min(.46, l)));
+  }
+  function palette(t) {
+    return new Promise((res) => {
+      if (!t) return res(hashPal('holysic'));
+      if (palCache.has(t.id)) return res(palCache.get(t.id));
+      let done = false; const fin = (p) => { if (done) return; done = true; palCache.set(t.id, p); res(p); };
+      const fb = () => { const hp = hashPal(t.title); fin([t.ph || hp[0], hp[1], hp[2]]); };
+      if (!t.art) return fb();
+      const img = new Image(); img.crossOrigin = 'anonymous';
+      img.onload = () => { try {
+        const c = document.createElement('canvas'); c.width = c.height = 12; const x = c.getContext('2d'); x.drawImage(img, 0, 0, 12, 12);
+        const d = x.getImageData(0, 0, 12, 12).data; let best = [80, 40, 40], bs = -1; const top = [0, 0, 0], bot = [0, 0, 0];
+        for (let i = 0; i < 144; i++) { const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2]; const mx = Math.max(r, g, b), mn = Math.min(r, g, b); const sat = (mx - mn) * (mx / 255);
+          if (sat > bs) { bs = sat; best = [r, g, b]; } const tg = i < 72 ? top : bot; tg[0] += r; tg[1] += g; tg[2] += b; }
+        fin([boost(best), boost(top.map((v) => v / 72)), boost(bot.map((v) => v / 72))]);
+      } catch { fb(); } };
+      img.onerror = fb; setTimeout(fb, 2500); img.src = t.art;
+    });
+  }
+  function setAura(p) { const ph = $('#phone'); ph.style.setProperty('--a1', p[0]); ph.style.setProperty('--a2', p[1]); ph.style.setProperty('--a3', p[2]); }
+  async function applyAura(t) { const id = t?.id; const p = await palette(t); if (state.mood === 0 && (state.current?.id ?? H.lastT?.id) === id) setAura(p); }
 
   function bindTracks(root, pool) {
     $$('[data-play]', root).forEach((b) => (b.onclick = (e) => {
@@ -657,11 +1039,11 @@
       play(t, pool);
     }));
   }
-  function trackRow(t, rank) {
+  function trackRow(t, rank, right) {
     return `<button class="tr ${state.current?.id === t.id ? 'playing' : ''}" data-id="${esc(t.id)}" data-play="${esc(t.id)}">
       ${rank ? `<div class="num"><b>${rank.n}</b>${rank.d}</div>` : ''}${art(t)}
       <div class="t"><b>${esc(t.title)}</b><small>${sub(t)}</small></div>
-      ${t.dur ? `<span class="dur">${clock(t.dur)}</span>` : ''}
+      ${right ? `<span class="plays">${right}</span>` : t.dur ? `<span class="dur">${clock(t.dur)}</span>` : ''}
       <span class="more" data-more role="button" aria-label="Tuỳ chọn bài"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></span></button>`;
   }
   function trackSheet(t) {
@@ -673,77 +1055,225 @@
   }
 
   // ── HOME ──
-  const MOODS = ['Dành cho bạn', 'V-Pop', 'Thư giãn', 'Tập trung', 'Buồn', 'Tiệc tùng', 'K-Pop', 'Lo-fi'];
+  const MOODS = [['Dành cho bạn', null], ['V-Pop', ['#8f1d2c', '#c2573a', '#5a1f4f']], ['Thư giãn', ['#1f5a5e', '#2a3f7a', '#3f6b4a']], ['Tập trung', ['#24366e', '#1d4a6b', '#3a3a5a']],
+    ['Buồn', ['#2f2f6b', '#45307a', '#1f3a5a']], ['Tiệc tùng', ['#a0306a', '#c26a1f', '#5a2ab0']], ['K-Pop', ['#b0407a', '#3a5ac2', '#7a3ab0']], ['Lo-fi', ['#6b5a3a', '#4a3a6b', '#3a5a4a']]];
   const DAYS = ['CHỦ NHẬT', 'THỨ HAI', 'THỨ BA', 'THỨ TƯ', 'THỨ NĂM', 'THỨ SÁU', 'THỨ BẢY'];
+  const LIB = ['Gần đây', 'Mới thêm', 'Nghe nhiều', 'Lâu chưa nghe', 'Album'];
+  const DISC = ['Radio', 'Indie · Audius', 'Dòng nhạc'];
+  const INDIE = ['Thịnh hành', 'Lo-fi', 'Electronic', 'Hip-Hop', 'Ambient'];
+  const STATIONS = [['VOV3', 'Âm nhạc 24/7', '#8f1d2c'], ['Lofi Girl', 'beats to relax', '#45307a'], ['K-Pop Hits', 'Seoul · 128 kbps', '#1e5675'], ['Jazz FM', 'London', '#6b4513'], ['Chillhop', 'Lo-fi · Hip-hop', '#2d5a33'], ['VOH 99.9', 'TP. Hồ Chí Minh', '#7a2d52']];
+  const H = {}; // data shared by the home sections
+  function secHead(id, title, sub, action = '', foldSub = '') {
+    const f = state.folded.has(id);
+    return `<div class="sec ${f ? 'folded' : ''}" data-sec="${id}"><div style="min-width:0"><h2>${title}</h2>${sub ? `<span class="sub">${sub}</span>` : ''}<span class="fsub">${foldSub || 'Đã thu gọn'} · chạm để mở</span></div>
+      <div class="sa">${action}<button class="fold" data-fold="${id}" aria-label="Thu gọn hoặc mở mục ${esc(SECTIONS[id])}">${CHEV}</button></div></div>`;
+  }
+  const sqCard = (t, tag, attr) => `<button class="sqc" ${attr || `data-play="${esc(t.id)}"`}><div class="im">${art(t)}${tag ? `<span class="tag">${tag}</span>` : ''}</div><b>${esc(t.title)}</b><small>${esc(t.artist)}</small></button>`;
+  const textTabs = (id, list, on) => `<div class="tabsx subtabs" data-tabs="${id}">${list.map((n, i) => `<button class="${i === on ? 'on' : ''}" data-ti="${i}">${esc(n)}</button>`).join('')}</div>`;
+
+  function body(id) {
+    const { T, K, G, lastT } = H;
+    if (id === 'resume') return `
+      <button class="resume" data-play="${esc(lastT.id)}">
+        <div class="bgimg">${art(lastT)}</div>
+        <div class="arch">${art(lastT)}</div>
+        <div class="t"><span class="caps">Tiếp tục nghe</span><b>${esc(lastT.title)}</b><small>${esc(lastT.artist)}</small>
+          <div class="line"><div class="bar2"><i></i></div><span class="playring">${PLAY_I(17)}</span></div></div>
+      </button>`;
+    if (id === 'doors') {
+      const tools = [['Radio', I.radio, 'disc:0'], ['Trên máy', I.folder, 'toast:Mở nhạc trên máy (MP3, FLAC…)'], ['Xếp hạng', I.chart, 'go:hub'], ['Thẻ ID', I.id, 'toast:Mở Thẻ ID & thống kê nghe nhạc'],
+        ['Audio Lab', I.eq, 'toast:Mở Audio Lab'], ['Dán link', I.link, 'ask:paste'], ['Tìm danh sách', I.list, 'ask:list'], ['Lịch sử', I.history, 'toast:Mở lịch sử nghe']];
+      return `<div class="doors">
+        <button class="door" data-toast="Mở “Đã thích” (128 bài)"><span class="c">${I.heart}<em>128</em></span><span>Đã thích</span></button>
+        <button class="door" data-toast="Mở “Đã tải xuống” (42 bài)"><span class="c">${I.down}<em>42</em></span><span>Tải xuống</span></button>
+        <button class="door" data-toast="Mix It: đang tạo danh sách liền mạch…"><span class="c">${I.spark}</span><span>Mix It</span></button>
+        <button class="door more ${state.drawer ? 'open' : ''}" data-act="drawer" aria-expanded="${state.drawer}"><span class="c">${I.plus}</span><span>${state.drawer ? 'Thu gọn' : 'Thêm'}</span></button>
+        ${state.hintSeen ? '' : `<div class="hint" id="hint">Radio, nhạc trên máy, dán link, Audio Lab… đều nằm trong nút “Thêm”.<button data-act="hint" aria-label="Đã hiểu">×</button></div>`}
+      </div>
+      <div class="drawer ${state.drawer ? 'open' : ''}" id="drawer"><div><div class="dpanel"><div class="dgrid">${tools.map(([n, i, a], k) => `<button class="door" style="--i:${k}" data-act="${a}"><span class="c">${i}</span><span>${n}</span></button>`).join('')}</div>
+        <div class="dnote">Mọi công cụ của trang chủ cũ đều ở đây · <b>chạm “Thu gọn” để cất đi</b></div></div></div></div>`;
+    }
+    if (id === 'curated') {
+      const cards = [
+        { k: 'MIX 01', n: 'Mix hằng ngày', d: `${T[0]?.artist}, ${T[4]?.artist} và hơn nữa`, src: [T[0], T[4], T[8], T[12]] },
+        { k: 'MIX IT', n: 'DJ tự động', d: 'Chuyển bài liền mạch theo tâm trạng', src: [T[9]] },
+        { k: 'K-POP', n: 'Của riêng bạn', d: `${K[0]?.artist}, ${K[1]?.artist}…`, src: [K[1]] },
+        { k: 'ĐÊM MUỘN', n: 'Nhẹ nhàng', d: 'Những bài chậm cho cuối ngày', src: [G[3] || T[13]] },
+        { k: 'THẺ ID', n: 'Tháng này', d: 'Bạn đã nghe gì, nghe bao lâu', src: [T[2], T[6], T[10], T[14]] },
+      ];
+      return `<div class="row">${cards.map((c) => `<button class="cur" data-toast="Mở “${esc(c.n)}”"><div class="arch">${c.src.length > 1 ? `<div class="collage">${c.src.map(art).join('')}</div>` : art(c.src[0])}
+        <div class="cap"><span class="caps">${c.k}</span><b>${esc(c.n)}</b></div></div><small>${esc(c.d)}</small></button>`).join('')}</div>`;
+    }
+    if (id === 'quick') {
+      const picks = T.slice(10, 26); const pages = [];
+      for (let i = 0; i < picks.length; i += 4) pages.push(picks.slice(i, i + 4));
+      return `<div class="pages">${pages.map((pg) => `<div class="page">${pg.map((t) => trackRow(t)).join('')}</div>`).join('')}</div>`;
+    }
+    if (id === 'library') {
+      let inner = '';
+      if (state.libTab === 0) inner = `<div class="row">${[T[2], K[0], T[7], G[0], K[3], T[11]].filter(Boolean).map((t) => `<button class="rd" data-play="${esc(t.id)}"><div class="o">${art(t)}</div><b>${esc(t.title)}</b><small>${esc(t.artist)}</small></button>`).join('')}</div>`;
+      if (state.libTab === 1) inner = `<div class="row">${[T[15], K[5], T[17], G[6], T[18]].filter(Boolean).map((t, i) => sqCard(t, i < 2 ? 'Mới · hôm nay' : 'Tuần này')).join('')}</div>`;
+      if (state.libTab === 2) inner = `<div style="padding:0 20px">${[T[1], T[5], T[9], T[13]].filter(Boolean).map((t, i) => trackRow(t, { n: i + 1, d: '' }, `${[86, 64, 51, 37][i]} lần`)).join('')}</div>`;
+      if (state.libTab === 3) inner = `<div class="row">${[G[9], T[19], K[11], G[12], T[3]].filter(Boolean).map((t, i) => sqCard(t, ['3 tháng trước', '5 tháng trước', 'Năm ngoái', '4 tháng trước', '2 tháng trước'][i])).join('')}</div>`;
+      if (state.libTab === 4) inner = `<div class="row">${[T[0], K[4], G[2], T[8], K[7]].filter(Boolean).map((t) => sqCard({ ...t, title: t.album && t.album !== t.title ? t.album.replace(/ - (Single|EP)$/, '') : t.title }, 'Album', `data-toast="Mở album “${esc(t.album || t.title)}”"`)).join('')}</div>`;
+      return textTabs('lib', LIB, state.libTab) + `<div class="swap fade">${inner}</div>`;
+    }
+    if (id === 'charts') {
+      const glob = state.homeChart === 'g', c = ctry(state.cc), L = glob ? G : T, cc = glob ? 'us||g' : `${state.cc}||`;
+      return `<div style="padding:0 20px 14px;display:flex;align-items:center;gap:10px"><div class="mseg"><button class="${glob ? '' : 'on'}" data-act="hc:l">${esc(c.vi)}</button><button class="${glob ? 'on' : ''}" data-act="hc:g">Toàn cầu</button></div>
+          <span class="live" style="color:var(--ivory3)">CẬP NHẬT HÔM NAY</span></div>
+        <div class="ed fade">
+          <button class="lead" data-chart="${cc}"><span class="big">1</span><div class="arch">${art(L[0])}</div>
+            <div class="t"><span class="caps">Số một hôm nay</span><b>${esc(L[0]?.title)}</b><small>${esc(L[0]?.artist)}</small></div></button>
+          ${L.slice(1, 5).map((t, i) => trackRow(t, { n: i + 2, d: deltaHtml([1, 0, -1, 'new'][i]) })).join('')}
+          <div class="pills"><button class="pill solid" data-chart="${cc}">Xem đủ 50 bài</button>
+            <button class="pill" data-chart="${state.cc}|51|">K-Pop</button><button class="pill" data-chart="${state.cc}|18|">Hip-Hop</button>
+            <button class="pill" data-country>${I.globe.replace(/width="20" height="20"/, 'width="14" height="14"')}Đổi quốc gia</button></div>
+        </div>`;
+    }
+    if (id === 'discover') {
+      let inner = '';
+      if (state.discTab === 0) inner = `<div class="row">${STATIONS.map(([n, d, c]) => `<button class="st" data-toast="Đang mở đài ${esc(n)}…" style="background:linear-gradient(150deg, ${c}, #120f0c)"><span class="live">LIVE</span><div><b>${esc(n)}</b><small>${esc(d)}</small></div></button>`).join('')}</div>
+        <div style="padding:14px 20px 0"><button class="pill" data-toast="Mở tất cả đài radio">${I.radio.replace(/width="20" height="20"/, 'width="14" height="14"')}Tất cả 100+ đài</button></div>`;
+      if (state.discTab === 1) inner = `<div class="tabsx subtabs" data-tabs="indie" style="padding-bottom:6px">${INDIE.map((n, i) => `<button class="${i === state.indieG ? 'on' : ''}" data-ti="${i}">${esc(n)}</button>`).join('')}</div>
+        <div style="padding:0 20px">${G.slice(6 + state.indieG * 2, 10 + state.indieG * 2).map((t) => trackRow({ ...t, album: '' })).join('')}</div>`;
+      if (state.discTab === 2) {
+        const gs = GENRES.slice(1, state.gAll ? 12 : 7);
+        inner = `<div class="gtiles">${gs.map((g, i) => `<button class="gt" data-chart="${state.cc}|${g.id}|" style="background:linear-gradient(140deg, ${g.tint}, #15110d)"><b>${esc(g.vi)}</b><span class="cv" data-gcv="${g.id}">${art(T[(i * 3 + 20) % T.length])}</span></button>`).join('')}</div>
+          <button class="pill gmore" data-act="gall">${state.gAll ? 'Thu gọn' : `Xem cả ${GENRES.length - 1} dòng nhạc`}</button>`;
+      }
+      return textTabs('disc', DISC, state.discTab) + `<div class="swap fade">${inner}</div>`;
+    }
+    return '';
+  }
+  function head(id) {
+    const c = ctry(state.cc);
+    if (id === 'curated') return secHead(id, 'Tuyển chọn <i>cho bạn</i>', 'Làm mới mỗi sáng', '', '5 tuyển tập');
+    if (id === 'quick') return secHead(id, 'Chọn <i>nhanh</i>', 'Theo gu nghe gần đây', '<a data-toast="Đã làm mới gợi ý">Làm mới</a>', '16 bài gợi ý');
+    if (id === 'library') return secHead(id, 'Thư viện <i>của bạn</i>', 'Gần đây · nghe nhiều · album', '', '5 ngăn');
+    if (id === 'charts') return secHead(id, 'Bảng <i>xếp hạng</i>', `${state.homeChart === 'g' ? 'Toàn cầu' : esc(c.vi)} · Apple Music`, '<a data-go="hub">Tất cả</a>', 'Top 50 hôm nay');
+    if (id === 'discover') return secHead(id, 'Khám <i>phá</i>', 'Radio · nghệ sĩ indie · dòng nhạc', '', 'Radio, Indie, Dòng nhạc');
+    return '';
+  }
+  function refresh(id) {
+    const box = $(`.sbox[data-box="${id}"]`); if (!box) return;
+    box.innerHTML = body(id); bindBox(box); if (id === 'discover') fillGenreCovers();
+  }
+  function bindBox(box) {
+    bindTracks(box, H.pool);
+    $$('[data-tabs]', box).forEach((tb) => $$('[data-ti]', tb).forEach((b) => (b.onclick = () => {
+      const i = +b.dataset.ti, k = tb.dataset.tabs;
+      if (k === 'lib') { state.libTab = i; refresh('library'); }
+      if (k === 'disc') { state.discTab = i; refresh('discover'); }
+      if (k === 'indie') { state.indieG = i; refresh('discover'); }
+    })));
+  }
+  function fillGenreCovers() {
+    $$('[data-gcv]').forEach(async (el) => { const d = await loadChart(state.cc, +el.dataset.gcv); if (d.live && d.tracks[0]) el.innerHTML = art(d.tracks[0]); });
+  }
+  function act(a) {
+    const [k, v] = a.split(/:(.*)/s);
+    if (k === 'drawer') {
+      state.drawer = !state.drawer; if (!state.hintSeen) { state.hintSeen = true; SS('hint', true); $('#hint')?.remove(); }
+      $('#drawer')?.classList.toggle('open', state.drawer);
+      const d = $('.door.more'); if (d) { d.classList.toggle('open', state.drawer); d.setAttribute('aria-expanded', state.drawer); d.lastElementChild.textContent = state.drawer ? 'Thu gọn' : 'Thêm'; }
+    }
+    if (k === 'hint') { state.hintSeen = true; SS('hint', true); $('#hint')?.remove(); }
+    if (k === 'toast') toast(v);
+    if (k === 'go') go(v);
+    if (k === 'ask') askSheet(v);
+    if (k === 'disc') { state.discTab = +v; state.folded.delete('discover'); SS('folded', [...state.folded]); if (state.hidden.has('discover')) { state.hidden.delete('discover'); SS('hidden', [...state.hidden]); renderHome(); }
+      else { const sec = $('[data-sec="discover"]'); sec?.classList.remove('folded'); refresh('discover'); if (sec) $('#home').scrollTo({ top: sec.closest('section').offsetTop - 90, behavior: 'smooth' }); } }
+    if (k === 'hc') { state.homeChart = v; const box = $('.sbox[data-box="charts"]'); box.previousElementSibling.outerHTML = head('charts'); refresh('charts'); }
+    if (k === 'gall') { state.gAll = !state.gAll; refresh('discover'); }
+    if (k === 'unfold') { state.folded.clear(); SS('folded', []); renderHome(); toast('Đã mở lại mọi mục'); }
+    if (k === 'unhide') { state.hidden.clear(); SS('hidden', []); renderHome(); toast('Đã hiện lại mọi mục'); }
+  }
+  function toggleFold(id) {
+    const on = !state.folded.has(id); on ? state.folded.add(id) : state.folded.delete(id); SS('folded', [...state.folded]);
+    const sec = $(`[data-sec="${id}"]`); if (sec) { sec.classList.toggle('folded', on); const box = sec.nextElementSibling; if (!on && box) { box.classList.remove('fade'); void box.offsetWidth; box.classList.add('fade'); } }
+    footNote(); if (on) toast('Đã thu gọn · chạm tiêu đề để mở lại');
+  }
+  function footNote() {
+    const f = state.folded.size, h = state.hidden.size;
+    $('#foldNote').innerHTML = (f ? `<span>${f} mục đang thu gọn</span><button data-act="unfold">Mở hết</button>` : '') + (f && h ? '<span>·</span>' : '') + (h ? `<span>${h} mục đang ẩn</span><button data-act="unhide">Hiện lại</button>` : '');
+  }
+  let io;
   async function renderHome() {
     const now = new Date(), h = now.getHours();
     $('#date').textContent = `${DAYS[now.getDay()]} · ${now.getDate()} THÁNG ${now.getMonth() + 1}`;
-    $('#greet').textContent = h < 11 ? 'Chào buổi sáng' : h < 13 ? 'Chào buổi trưa' : h < 18 ? 'Chào buổi chiều' : 'Chào buổi tối';
-    $('#moods').innerHTML = MOODS.map((m, i) => `<button class="${i === state.mood ? 'on' : ''}" data-mood="${i}">${esc(m)}</button>`).join('');
-    $$('#moods [data-mood]').forEach((b) => (b.onclick = () => { state.mood = +b.dataset.mood; $$('#moods button').forEach((x) => x.classList.toggle('on', x === b)); toast(`Gợi ý theo “${MOODS[state.mood]}”`); }));
+    const g = h < 11 ? ['Chào buổi', 'sáng'] : h < 13 ? ['Chào buổi', 'trưa'] : h < 18 ? ['Chào buổi', 'chiều'] : ['Chào buổi', 'tối'];
+    $('#greet').innerHTML = `${g[0]} <span class="sheen">${g[1]}</span>`;
+    $('#moods').innerHTML = MOODS.map(([m], i) => `<button class="${i === state.mood ? 'on' : ''}" data-mood="${i}">${esc(m)}</button>`).join('');
+    $$('#moods [data-mood]').forEach((b) => (b.onclick = () => {
+      state.mood = +b.dataset.mood; $$('#moods button').forEach((x) => x.classList.toggle('on', x === b));
+      if (state.mood) { setAura(MOODS[state.mood][1]); toast(`Gợi ý theo “${MOODS[state.mood][0]}”`); } else applyAura(state.current || H.lastT);
+    }));
     const [vn, kp, gl] = await Promise.all([loadChart(state.cc, null), loadChart(state.cc, 51), loadChart('us', null)]);
-    const T = vn.tracks, K = kp.tracks, G = gl.tracks;
-    const lastT = state.current || T[6] || T[0];
-    $('#homeGlow').innerHTML = lastT?.art ? `<img src="${esc(lastT.art)}" alt="" />` : `<div style="position:absolute;inset:0;background:radial-gradient(closest-side, ${lastT?.ph || '#5a3a20'}, transparent)"></div>`;
-    const pool = [lastT, ...T, ...K, ...G];
-    const html = state.order.filter((id) => !state.hidden.has(id)).map((id) => {
-      if (id === 'resume') return `
-        <button class="resume fade" data-play="${esc(lastT.id)}">
-          <div class="bgimg">${art(lastT)}</div>
-          <div class="arch">${art(lastT)}</div>
-          <div class="t"><span class="caps">Tiếp tục nghe</span><b>${esc(lastT.title)}</b><small>${esc(lastT.artist)}</small>
-            <div class="line"><div class="bar2"><i></i></div><span class="playring"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 3 21 12 7 21"/></svg></span></div></div>
-        </button>`;
-      if (id === 'doors') return `<div class="doors fade">
-        <button class="door" data-toast="Mở “Đã thích” (128 bài)"><span class="c">${I.heart}<em>128</em></span><span>Đã thích</span></button>
-        <button class="door" data-toast="Mở “Đã tải xuống”"><span class="c">${I.down}<em>42</em></span><span>Tải xuống</span></button>
-        <button class="door" data-toast="Mix It: đang tạo danh sách liền mạch…"><span class="c">${I.spark}</span><span>Mix It</span></button>
-        <button class="door" data-toast="Mở Radio trực tuyến"><span class="c">${I.radio}</span><span>Radio</span></button></div>`;
-      if (id === 'curated') {
-        const cards = [
-          { k: 'MIX 01', n: 'Mix hằng ngày', d: `${T[0]?.artist}, ${T[4]?.artist} và hơn nữa`, src: [T[0], T[4], T[8], T[12]] },
-          { k: 'MIX IT', n: 'DJ tự động', d: 'Chuyển bài liền mạch theo tâm trạng', src: [T[9]] },
-          { k: 'K-POP', n: 'Của riêng bạn', d: `${K[0]?.artist}, ${K[1]?.artist}…`, src: [K[1]] },
-          { k: 'ĐÊM MUỘN', n: 'Nhẹ nhàng', d: 'Những bài chậm cho cuối ngày', src: [G[3] || T[13]] },
-          { k: 'THẺ ID', n: 'Tháng này', d: 'Bạn đã nghe gì, nghe bao lâu', src: [T[2], T[6], T[10], T[14]] },
-        ];
-        return `<div class="sec"><div><h2>Tuyển chọn <i>cho bạn</i></h2><span class="sub">Làm mới mỗi sáng</span></div></div>
-          <div class="row fade">${cards.map((c) => `<button class="cur" data-toast="Mở “${esc(c.n)}”"><div class="arch">${c.src.length > 1 ? `<div class="collage">${c.src.map(art).join('')}</div>` : art(c.src[0])}
-          <div class="cap"><span class="caps">${c.k}</span><b>${esc(c.n)}</b></div></div><small>${esc(c.d)}</small></button>`).join('')}</div>`;
-      }
-      if (id === 'quick') {
-        const picks = T.slice(10, 26); const pages = [];
-        for (let i = 0; i < picks.length; i += 4) pages.push(picks.slice(i, i + 4));
-        return `<div class="sec"><div><h2>Chọn <i>nhanh</i></h2><span class="sub">Theo gu nghe gần đây</span></div><a data-toast="Đã làm mới gợi ý">Làm mới</a></div>
-          <div class="pages fade">${pages.map((pg) => `<div class="page">${pg.map((t) => trackRow(t)).join('')}</div>`).join('')}</div>`;
-      }
-      if (id === 'charts') {
-        const c = ctry(state.cc);
-        return `<div class="sec"><div><h2>Bảng <i>xếp hạng</i></h2><span class="sub">${c.vi} · hôm nay</span></div><a data-go="hub">Tất cả</a></div>
-          <div class="ed fade">
-            <button class="lead" data-chart="${state.cc}||"><span class="big">01</span><div class="arch">${art(T[0])}</div>
-              <div class="t"><span class="caps">Số một hôm nay</span><b>${esc(T[0]?.title)}</b><small>${esc(T[0]?.artist)}</small></div></button>
-            ${T.slice(1, 5).map((t, i) => trackRow(t, { n: i + 2, d: deltaHtml([1, 0, -1, 'new'][i]) })).join('')}
-            <div class="pills"><button class="pill solid" data-chart="${state.cc}||">Xem đủ 50 bài</button>
-              <button class="pill" data-chart="us||g">Toàn cầu</button><button class="pill" data-chart="${state.cc}|51|">K-Pop</button>
-              <button class="pill" data-chart="${state.cc}|18|">Hip-Hop</button><button class="pill" data-chart="kr||">🇰🇷 Hàn Quốc</button></div>
-          </div>`;
-      }
-      if (id === 'recent') {
-        const rec = [T[2], K[0], T[7], G[0], K[3], T[11]].filter(Boolean);
-        return `<div class="sec"><div><h2>Nghe <i>gần đây</i></h2></div><a data-toast="Mở lịch sử nghe">Lịch sử</a></div>
-          <div class="row fade">${rec.map((t) => `<button class="rd" data-play="${esc(t.id)}"><div class="o">${art(t)}</div><b>${esc(t.title)}</b><small>${esc(t.artist)}</small></button>`).join('')}</div>`;
-      }
-      if (id === 'explore') {
-        const m = [['Radio trực tuyến', 'Hơn 100 đài phát trực tiếp'], ['Indie · Audius', 'Nghệ sĩ độc lập đang lên'], ['Dòng nhạc', 'Pop, Hip-Hop, Jazz, Cổ điển…'],
-          ['Nhạc trên máy', 'MP3, FLAC từ thư mục của bạn'], ['Dán link nhạc', 'YouTube, Spotify, SoundCloud…'], ['Tìm cả danh sách', 'Dán nhiều tên bài một lúc']];
-        return `<div class="sec"><div><h2>Khám phá <i>thêm</i></h2></div></div>
-          <div class="idx fade">${m.map(([n, d], i) => `<button class="ix" data-toast="Mở “${n}”"><span class="n">${String(i + 1).padStart(2, '0')}</span><div class="t"><b>${n}</b><small>${d}</small></div><span class="ar">${I.next}</span></button>`).join('')}</div>`;
-      }
-      return '';
-    }).join('');
-    $('#homeBody').innerHTML = html;
-    bindTracks($('#homeBody'), pool);
+    H.T = vn.tracks; H.K = kp.tracks; H.G = gl.tracks;
+    H.lastT = state.current || H.T[6] || H.T[0];
+    H.pool = [H.lastT, ...H.T, ...H.K, ...H.G];
+    if (state.mood === 0) applyAura(H.lastT);
+    $('#homeBody').innerHTML = state.order.filter((id) => !state.hidden.has(id)).map((id) => `<section class="reveal" data-s="${id}">${head(id)}<div class="sbox" data-box="${id}">${body(id)}</div></section>`).join('');
+    $$('#homeBody .sbox').forEach(bindBox);
+    fillGenreCovers(); footNote();
+    io?.disconnect();
+    io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { root: $('#home'), rootMargin: '0px 0px -40px 0px' });
+    $$('#homeBody .reveal').forEach((el) => io.observe(el));
+  }
+  $('#home').addEventListener('scroll', (e) => $('#homeBar').classList.toggle('on', e.target.scrollTop > 150));
+
+  // ── "Hỏi HolySic": search + paste link + paste a list, in one box ──
+  function askSheet(mode) {
+    sheet(`<div class="shead" style="border:0;padding-bottom:10px"><div><b>Hỏi <i>HolySic</i></b><small>Gõ tên bài, dán link, hoặc dán cả danh sách — mỗi dòng một bài</small></div></div>
+      <div class="cmdbox"><span style="color:var(--accent);padding-top:2px">${I.search}</span><textarea id="cmdQ" rows="1" placeholder="Tên bài, ca sĩ, link…" aria-label="Tìm, dán link hoặc danh sách"></textarea><button class="pst" id="cmdPaste">Dán</button></div>
+      <div class="sbody" id="cmdOut" style="padding:4px 8px 0"></div>`, 'tall');
+    const q = $('#cmdQ');
+    const upd = () => { q.style.height = 'auto'; q.style.height = Math.min(120, q.scrollHeight) + 'px'; drawCmd(q.value); };
+    q.oninput = upd;
+    const pasteDemo = async (demo) => { try { const tx = await navigator.clipboard.readText(); if (tx && tx.trim()) { q.value = tx; return upd(); } } catch {} q.value = demo; upd(); toast('Bản xem thử: dán sẵn một ví dụ'); };
+    $('#cmdPaste').onclick = () => pasteDemo('https://open.spotify.com/playlist/37i9dQZF1DX0F4i7Q9pshJ');
+    H.cmdFill = (v) => { q.value = v; upd(); };
+    if (mode === 'paste') pasteDemo('https://www.youtube.com/watch?v=ekr2nIex040');
+    else if (mode === 'list') { q.value = 'Lowkey - PLAVE\nAPT. - ROSÉ\nGolden - HUNTR/X\nBắc Bling - Hòa Minzy\nSupernova - aespa'; upd(); }
+    else { drawCmd(''); setTimeout(() => q.focus(), 350); }
+  }
+  function drawCmd(v) {
+    const out = $('#cmdOut'); if (!out) return;
+    const lines = v.split(/\n+/).map((x) => x.trim()).filter(Boolean);
+    const url = v.match(/https?:\/\/\S+/);
+    const doneBtn = (label, msg, solid) => `<button class="pill ${solid ? 'solid' : ''}" data-done="${esc(msg)}">${label}</button>`;
+    if (!v.trim()) {
+      const tiles = [['Dán link nhạc', I.link, 'YouTube, Spotify, SoundCloud…', 'paste'], ['Tìm cả danh sách', I.list, 'Mỗi dòng một bài, tìm một lần', 'list'], ['Nhạc trên máy', I.folder, 'MP3, FLAC trong Tệp', 'local'], ['Radio trực tuyến', I.radio, 'Hơn 100 đài phát', 'radio']];
+      out.innerHTML = `<div class="slabel caps">Làm nhanh</div><div class="qtiles">${tiles.map(([n, i, d, k]) => `<button class="qt" data-qk="${k}"><span class="ic">${i}</span><b>${n}</b><small>${d}</small></button>`).join('')}</div>
+        <div class="slabel caps">Tìm gần đây</div><div class="chips">${['Hòa Minzy', 'lofi chill', 'aespa', 'Sơn Tùng M-TP'].map((x) => `<button class="pill" data-fill="${esc(x)}">${esc(x)}</button>`).join('')}</div>`;
+    } else if (url && lines.length <= 1) {
+      const u = url[0]; const src = /youtu/.test(u) ? 'YouTube' : /spotify/.test(u) ? 'Spotify' : /soundcloud/.test(u) ? 'SoundCloud' : /apple\.com/.test(u) ? 'Apple Music' : /tiktok/.test(u) ? 'TikTok' : 'trang web';
+      const kind = /playlist|album|\/sets\//.test(u) ? 'Danh sách phát' : 'Bài hát';
+      out.innerHTML = `<div class="smart fade"><span class="caps">Đã nhận ra link · ${src}</span><b>${kind} từ ${src}</b><small>${esc(u)}</small>
+        <div class="acts">${doneBtn('Phát ngay', `Đang mở ${kind.toLowerCase()} từ ${src}…`, true)}${doneBtn('Thêm vào hàng chờ', 'Đã thêm vào hàng chờ')}${doneBtn(kind === 'Bài hát' ? 'Lưu vào Thư viện' : 'Nhập thành playlist', 'Đã lưu vào Thư viện')}</div></div>`;
+    } else if (lines.length >= 2) {
+      out.innerHTML = `<div class="smart fade"><span class="caps">Danh sách · ${lines.length} bài</span><b>Tìm cả danh sách</b><small>HolySic sẽ tìm từng dòng và gom lại cho bạn.</small>
+        <ol>${lines.slice(0, 5).map((l) => `<li>${esc(l)}</li>`).join('')}</ol>${lines.length > 5 ? `<small>…và ${lines.length - 5} bài nữa</small>` : ''}
+        <div class="acts">${doneBtn('Tìm & phát', `Đang tìm ${lines.length} bài…`, true)}${doneBtn('Tạo playlist', `Đã tạo playlist ${lines.length} bài`)}</div></div>`;
+    } else {
+      const qq = norm(v.trim()); const seen = new Set();
+      const hits = (H.pool || []).filter((t) => { if (seen.has(t.id)) return false; seen.add(t.id); return norm(t.title).includes(qq) || norm(t.artist).includes(qq); }).slice(0, 6);
+      out.innerHTML = (hits.length ? `<div class="slabel caps">Có trong bảng xếp hạng</div><div style="padding:0 12px">${hits.map((t) => trackRow(t)).join('')}</div>` : '') +
+        `<div class="slabel caps">Tìm thêm</div>
+        <button class="mi" data-done="Đang tìm “${esc(v.trim())}” trên YouTube…"><span class="ic">${I.video}</span><div>Tìm “${esc(v.trim())}” trên YouTube<small>Bài hát, MV, bản live</small></div></button>
+        <button class="mi" data-done="Đang tìm trong Thư viện…"><span class="ic">${I.folder}</span><div>Tìm trong Thư viện của bạn<small>Đã thích, đã tải, nhạc trên máy</small></div></button>`;
+      bindTracks(out, hits);
+    }
+    $$('[data-done]', out).forEach((b) => (b.onclick = () => { closeSheet(); toast(b.dataset.done); }));
+    $$('[data-fill]', out).forEach((b) => (b.onclick = () => H.cmdFill(b.dataset.fill)));
+    $$('[data-qk]', out).forEach((b) => (b.onclick = () => {
+      const k = b.dataset.qk;
+      if (k === 'paste') $('#cmdPaste').click();
+      if (k === 'list') H.cmdFill('Lowkey - PLAVE\nAPT. - ROSÉ\nGolden - HUNTR/X');
+      if (k === 'local') { closeSheet(); toast('Mở nhạc trên máy (Tệp)'); }
+      if (k === 'radio') { closeSheet(); act('disc:0'); }
+    }));
   }
 
   // ── HUB ──
@@ -775,8 +1305,8 @@
   }
   $('#hub').addEventListener('scroll', (e) => $('#hubBar').classList.toggle('solid', e.target.scrollTop > 60));
   function setCountry(cc) {
-    state.cc = cc; localStorage.setItem('p51b_cc', cc);
-    state.recent = [cc, ...state.recent.filter((x) => x !== cc)].slice(0, 3); localStorage.setItem('p51b_recent', JSON.stringify(state.recent));
+    state.cc = cc; SS('cc', cc);
+    state.recent = [cc, ...state.recent.filter((x) => x !== cc)].slice(0, 3); SS('recent', state.recent);
     toast(`Bảng xếp hạng: ${ctry(cc).vi}`);
     if (state.screen === 'chart') { state.chartCc = cc; state.global = false; renderChart(); } else go(state.screen);
   }
@@ -825,7 +1355,7 @@
     renderChartBody();
   }
   function computeDeltas(k, tracks) {
-    const prev = JSON.parse(localStorage.getItem('p51b_prev_' + k) || 'null');
+    const prev = JSON.parse(localStorage.getItem('p51c_prev_' + k) || 'null');
     deltas = new Map(); deltasDemo = false;
     if (prev?.ids?.length && prev.ids.join() !== tracks.map((t) => t.id).join()) tracks.forEach((t, i) => { const j = prev.ids.indexOf(t.id); deltas.set(t.id, j < 0 ? 'new' : j - i); });
     else {
@@ -833,7 +1363,7 @@
       const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 4294967296;
       tracks.forEach((t, i) => { const r = rnd(); deltas.set(t.id, i > 2 && r < 0.12 ? 'new' : r < 0.45 ? 0 : Math.round((rnd() - 0.45) * 8) || 0); });
     }
-    if (!prev || Date.now() - prev.at > 20 * 3600e3) localStorage.setItem('p51b_prev_' + k, JSON.stringify({ at: Date.now(), ids: tracks.map((t) => t.id) }));
+    if (!prev || Date.now() - prev.at > 20 * 3600e3) localStorage.setItem('p51c_prev_' + k, JSON.stringify({ at: Date.now(), ids: tracks.map((t) => t.id) }));
   }
   function renderChartBody() {
     if (!chartData) return;
@@ -882,29 +1412,37 @@
     st.classList.toggle('solid', st.getBoundingClientRect().top - $('#phone').getBoundingClientRect().top <= bh + 1);
   });
 
-  // ── home menus ──
-  $('#homeMore').onclick = () => {
-    sheet(`<div class="sbody">
+  // ── studio menu (⋯): the rarely used things ──
+  function studioSheet() {
+    const f = state.folded.size, h = state.hidden.size;
+    sheet(`<div class="shead" style="border:0;padding-bottom:6px"><div><b>Studio</b><small>Những thứ ít dùng, cất gọn ở đây</small></div></div><div class="sbody">
       <button class="mi" data-m="Mở Audio Lab"><span class="ic">${I.eq}</span><div>Âm thanh · Audio Lab<small>EQ, không gian, chất lượng</small></div></button>
+      <button class="mi" data-m="Mở Thẻ ID & thống kê"><span class="ic">${I.id}</span><div>Thẻ ID & thống kê<small>Bạn nghe gì, nghe bao lâu</small></div></button>
       <button class="mi" data-m="Đã làm mới trang chủ"><span class="ic">${I.sync}</span><div>Làm mới<small>Hoặc kéo trang xuống</small></div></button>
-      <button class="mi" id="toEdit"><span class="ic">${I.edit}</span><div>Sửa trang chủ<small>Ẩn, hiện, sắp xếp các mục</small></div></button></div>`);
+      <button class="mi" id="toEdit"><span class="ic">${I.edit}</span><div>Sửa trang chủ<small>Ẩn, hiện, sắp xếp các mục</small></div></button>
+      ${f || h ? `<button class="mi" id="toUnfold"><span class="ic">${I.grid}</span><div>Mở lại mọi mục<small>${f ? f + ' đang thu gọn' : ''}${f && h ? ', ' : ''}${h ? h + ' đang ẩn' : ''}</small></div></button>` : ''}
+      <div class="mi" style="cursor:default"><span class="ic">${I.palette}</span><div>Màu nhấn<small>Đổi màu điểm nhấn của app</small></div><span style="margin-left:auto;display:flex;gap:8px" id="accRow"></span></div>
+    </div>`);
     $$('#sheetIn [data-m]').forEach((b) => (b.onclick = () => { closeSheet(); toast(b.dataset.m); }));
     $('#toEdit').onclick = () => { closeSheet(); setTimeout(editSheet, 260); };
-  };
+    if ($('#toUnfold')) $('#toUnfold').onclick = () => { closeSheet(); state.folded.clear(); state.hidden.clear(); SS('folded', []); SS('hidden', []); renderHome(); toast('Đã mở lại mọi mục'); };
+    $('#accRow').innerHTML = ACCENTS.map(([c, , n], i) => `<button data-acc2="${i}" aria-label="${n}" style="width:24px;height:24px;border-radius:50%;background:${c};border:2px solid ${getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === c ? 'var(--ivory)' : 'transparent'}"></button>`).join('');
+    $$('#accRow [data-acc2]').forEach((b) => (b.onclick = () => { setAccent(+b.dataset.acc2); closeSheet(); }));
+  }
   function editSheet() {
     const draw = () => {
       $('#editList').innerHTML = state.order.map((id, i) => `<div class="er ${state.hidden.has(id) ? 'off' : ''}"><span class="nm">${SECTIONS[id]}</span>
         <button class="mv" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Lên">▲</button><button class="mv" data-down="${i}" ${i === state.order.length - 1 ? 'disabled' : ''} aria-label="Xuống">▼</button>
         <button data-tg="${id}" aria-label="Bật/tắt" style="margin-left:6px"><span class="sw ${state.hidden.has(id) ? '' : 'on'}"></span></button></div>`).join('');
-      const save = () => { localStorage.setItem('p51b_order', JSON.stringify(state.order)); localStorage.setItem('p51b_hidden', JSON.stringify([...state.hidden])); draw(); renderHome(); };
+      const save = () => { SS('order', state.order); SS('hidden', [...state.hidden]); draw(); renderHome(); };
       $$('#editList [data-up]').forEach((b) => (b.onclick = () => { const i = +b.dataset.up; [state.order[i - 1], state.order[i]] = [state.order[i], state.order[i - 1]]; save(); }));
       $$('#editList [data-down]').forEach((b) => (b.onclick = () => { const i = +b.dataset.down; [state.order[i + 1], state.order[i]] = [state.order[i], state.order[i + 1]]; save(); }));
       $$('#editList [data-tg]').forEach((b) => (b.onclick = () => { const id = b.dataset.tg; state.hidden.has(id) ? state.hidden.delete(id) : state.hidden.add(id); save(); }));
     };
-    sheet(`<div class="shead" style="border:0"><div><b>Sửa trang chủ</b><small>Bật/tắt, đổi thứ tự — thấy ngay phía sau</small></div></div><div class="sbody" id="editList"></div>
+    sheet(`<div class="shead" style="border:0"><div><b>Sửa trang chủ</b><small>Bật/tắt, đổi thứ tự — thấy ngay phía sau. Mục tắt vẫn mở lại được.</small></div></div><div class="sbody" id="editList"></div>
       <div style="padding:14px 20px 0;text-align:center"><button class="pill" id="resetHome">Khôi phục mặc định</button></div>`);
     draw();
-    $('#resetHome').onclick = () => { state.order = DEFAULT_ORDER.slice(); state.hidden.clear(); localStorage.removeItem('p51b_order'); localStorage.removeItem('p51b_hidden'); draw(); renderHome(); toast('Đã khôi phục'); };
+    $('#resetHome').onclick = () => { state.order = DEFAULT_ORDER.slice(); state.hidden.clear(); state.folded.clear(); SS('order', state.order); SS('hidden', []); SS('folded', []); draw(); renderHome(); toast('Đã khôi phục'); };
   }
   $('#editHome').onclick = editSheet;
 
@@ -915,7 +1453,8 @@
   $$('#segSize [data-size]').forEach((b) => (b.onclick = () => { $('#phone').classList.toggle('small', b.dataset.size === 'small'); $$('#segSize button').forEach((x) => x.classList.toggle('on', x === b)); }));
   const ACCENTS = [['#d9bf8f', '#1d150a', 'Champagne'], ['#f2a7c0', '#2a0f1a', 'Hồng'], ['#a7e8c9', '#06281a', 'Bạc hà'], ['#b9a6ff', '#160b33', 'Oải hương']];
   $('#dots').innerHTML = ACCENTS.map(([c, , n], i) => `<button data-acc="${i}" style="background:${c}" class="${i ? '' : 'on'}" title="${n}" aria-label="${n}"></button>`).join('');
-  $$('#dots [data-acc]').forEach((b) => (b.onclick = () => { const [c, o] = ACCENTS[+b.dataset.acc]; document.documentElement.style.setProperty('--accent', c); document.documentElement.style.setProperty('--onAccent', o); $$('#dots button').forEach((x) => x.classList.toggle('on', x === b)); }));
+  function setAccent(i) { const [c, o] = ACCENTS[i]; document.documentElement.style.setProperty('--accent', c); document.documentElement.style.setProperty('--onAccent', o); $$('#dots button').forEach((x) => x.classList.toggle('on', +x.dataset.acc === i)); }
+  $$('#dots [data-acc]').forEach((b) => (b.onclick = () => setAccent(+b.dataset.acc)));
   const tick = () => { const d = new Date(); $('#clock').textContent = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
   tick(); setInterval(tick, 30000);
   setPlaying(false);
