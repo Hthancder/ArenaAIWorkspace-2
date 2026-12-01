@@ -25,6 +25,8 @@ import { TrackActionSheet } from '../TrackActionSheet';
 import { TagSheet, useTagSheetTarget } from '../tags/TagSheet';
 import { DownloadOptionsSheet, useDownloadOptionsTarget } from '../download/DownloadOptionsSheet';
 import { MvOptionsSheet, useMvOptionsTarget } from '../video/MvOptionsSheet';
+import { HomeEditor } from '../home/HomeEditor';
+import { useHomeEditorOpen } from '../home/homeEditorStore';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { ToastAction, ToastStore, useToastMessage } from '../../services/ui/toastStore';
 import { PlayerCover } from '../../services/ui/playerStack';
@@ -50,7 +52,8 @@ type SheetId =
   | 'bgEditor'
   | 'tags'
   | 'download'
-  | 'mv';
+  | 'mv'
+  | 'home';
 
 let stack: LayerId[] = ['root'];
 const subs = new Set<() => void>();
@@ -121,6 +124,7 @@ const anchors: Record<SheetId, { layer: LayerId; open: boolean }> = {
   tags: { layer: 'root', open: false },
   download: { layer: 'root', open: false },
   mv: { layer: 'root', open: false },
+  home: { layer: 'root', open: false },
 };
 const OWN_LAYER: Record<SheetId, LayerId | undefined> = {
   collection: 'collection',
@@ -133,6 +137,7 @@ const OWN_LAYER: Record<SheetId, LayerId | undefined> = {
   tags: undefined,
   download: undefined,
   mv: undefined,
+  home: undefined,
 };
 
 function anchorFor(sheet: SheetId, visible: boolean): LayerId {
@@ -168,9 +173,11 @@ export const SheetSlot: React.FC<{ layer: LayerId }> = ({ layer }) => {
   const dls = anchorFor('download', !!dlAsk) === layer;
   const mvOpt = useMvOptionsTarget();
   const mvs = anchorFor('mv', !!mvOpt) === layer;
+  const homeEd = useHomeEditorOpen();
+  const hms = anchorFor('home', homeEd) === layer;
   // over the player: while any sheet (or another layer) is up, the app behind stays drawn
   const anySheet =
-    col || lab || act || ed || ple || lye || bge || tgs || dls || mvs || top !== layer;
+    col || lab || act || ed || ple || lye || bge || tgs || dls || mvs || hms || top !== layer;
   useEffect(() => {
     if (layer !== 'player') return;
     PlayerCover.setSheets(anySheet);
@@ -188,6 +195,7 @@ export const SheetSlot: React.FC<{ layer: LayerId }> = ({ layer }) => {
       {tgs && <TagSheet />}
       {dls && <DownloadOptionsSheet />}
       {mvs && <MvOptionsSheet />}
+      {hms && <HomeEditor />}
       {top === layer && <ToastPill />}
     </>
   );

@@ -13,6 +13,19 @@ import {
   sanitizePlaylists,
   sanitizePrefs,
 } from '../../src/services/storage/sanitize';
+import {
+  applyPreset,
+  DEFAULT_HOME,
+  homeFromLegacy,
+  moveBlock,
+  normalizeHome,
+} from '../../src/services/home/homeLayout';
+import {
+  dateLine,
+  greetingParts,
+  insightLine,
+  listeningFacts,
+} from '../../src/services/home/insight';
 
 class MemKV implements KV {
   m = new Map<string, string>();
@@ -328,6 +341,92 @@ test('installing an older build over a newer one: nothing runs, schema kept', as
   log.length = 0;
   await boot(kv, 'b3', 2, log);
   assert.deepEqual(log, ['chore']);
+});
+
+// ── Home layout ──
+test('home layout: garbage / nothing → the default layout', () => {
+  assert.deepEqual(normalizeHome(undefined), DEFAULT_HOME);
+  assert.deepEqual(normalizeHome('x'), DEFAULT_HOME);
+  assert.deepEqual(normalizeHome({ order: 5, hero: 'neon', insight: 'yes' }), DEFAULT_HOME);
+});
+
+test('home layout: unknown ids dropped, duplicates removed, new blocks slot in after their neighbour', () => {
+  const l = normalizeHome({
+    order: ['charts', 'resume', 'resume', 'podcasts', 'doors'],
+    hidden: ['albums', 'nope', 'albums'],
+    doors: ['liked', 'liked', 'teleport', 'radio', 'lab', 'local', 'charts'],
+  });
+  // every block present exactly once
+  assert.equal(l.order.length, DEFAULT_HOME.order.length);
+  assert.equal(new Set(l.order).size, l.order.length);
+  // the saved order is kept for what was there
+  const saved = l.order.filter((x) => ['charts', 'resume', 'doors'].includes(x));
+  assert.deepEqual(saved, ['charts', 'resume', 'doors']);
+  // a missing block follows its default predecessor: curated after doors, albums after charts
+  assert.equal(l.order[l.order.indexOf('doors') + 1], 'curated');
+  assert.equal(l.order[l.order.indexOf('charts') + 1], 'albums');
+  assert.deepEqual(l.hidden, ['albums']);
+  assert.deepEqual(l.doors, ['liked', 'radio', 'lab', 'local']);
+});
+
+test('home layout: an emptied shortcut row stays empty', () => {
+  assert.deepEqual(normalizeHome({ ...DEFAULT_HOME, doors: [] }).doors, []);
+});
+
+test('home layout: old on/off switches carry over', () => {
+  assert.deepEqual(homeFromLegacy(undefined).hidden, []);
+  const l = homeFromLegacy(['quickActions', 'charts', 'global', 'radio', 'audius']);
+  assert.ok(l.hidden.includes('doors'));
+  assert.ok(l.hidden.includes('charts'));
+  // genres still on → discover stays
+  assert.ok(!l.hidden.includes('discover'));
+  // only the local chart off → charts stay (the global one is still wanted)
+  assert.ok(!homeFromLegacy(['charts']).hidden.includes('charts'));
+});
+
+test('home layout: move and presets', () => {
+  const up = moveBlock(DEFAULT_HOME, 'doors', -1);
+  assert.deepEqual(up.order.slice(0, 2), ['doors', 'resume']);
+  assert.equal(moveBlock(DEFAULT_HOME, 'resume', -1), DEFAULT_HOME);
+  const last = DEFAULT_HOME.order[DEFAULT_HOME.order.length - 1];
+  assert.equal(moveBlock(DEFAULT_HOME, last, 1), DEFAULT_HOME);
+  const calm = applyPreset({ ...DEFAULT_HOME, insight: false }, 'calm');
+  assert.equal(calm.hero, 'calm');
+  assert.equal(calm.insight, false, 'a preset keeps what it does not set');
+  assert.ok(calm.hidden.includes('charts'));
+  assert.equal(applyPreset(DEFAULT_HOME, 'nope'), DEFAULT_HOME);
+});
+
+// ── the line under the greeting ──
+test('greeting, date and the personal line', () => {
+  assert.deepEqual(greetingParts(true, 8), ['Chào buổi', 'sáng']);
+  assert.deepEqual(greetingParts(false, 20), ['Good', 'evening']);
+  assert.equal(dateLine(true, new Date(2026, 11, 1)), 'THỨ BA · 1 THÁNG 12');
+  const now = new Date(2026, 10, 25, 9).getTime();
+  const tr = (artist: string) => ({
+    id: artist + Math.random(),
+    title: 't',
+    artist,
+    durationSec: 200,
+  });
+  const ev = (d: number, artist: string) => ({
+    id: String(Math.random()),
+    track: tr(artist) as any,
+    playedAt: now - d * 86400000 - 60000,
+    listenedSec: 200,
+  });
+  const hist = [0, 0, 0, 1, 1, 2, 3, 3].map((d) => ev(d, 'Sơn Tùng M-TP'));
+  const f = listeningFacts(hist, now);
+  assert.equal(f.streak, 4);
+  assert.equal(f.topArtist, 'Sơn Tùng M-TP');
+  assert.equal(f.todaySec, 600);
+  // the same line all day, another one with a new seed
+  const a = insightLine(hist, true, { now });
+  assert.equal(insightLine(hist, true, { now: now + 3600000 }), a);
+  const lines = new Set([0, 1, 2, 3, 4].map((seed) => insightLine(hist, true, { now, seed })));
+  assert.ok(lines.size > 1);
+  // nothing played yet: a line for the hour
+  assert.match(insightLine([], true, { now }), /buổi sáng/);
 });
 
 (async () => {

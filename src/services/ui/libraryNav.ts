@@ -2,7 +2,7 @@
 // has its own screen: LocalLibrary.open().
 // The Library screen keeps its section in local state; it listens here and switches when asked.
 
-type Section = 'offline';
+type Section = 'offline' | 'playlists' | 'liked' | 'tags' | 'history';
 let pending: Section | null = null;
 const subs = new Set<(s: Section) => void>();
 

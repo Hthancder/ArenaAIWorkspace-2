@@ -2,6 +2,7 @@
 
 import type { CrossfadeCurve } from '../services/audio/crossfadeCurves';
 import type { BgMedia } from '../services/backdrop/backdropMedia';
+import { DEFAULT_HOME, HomeLayout } from '../services/home/homeLayout';
 
 export type MainTab = 'home' | 'search' | 'library' | 'settings';
 
@@ -318,6 +319,8 @@ export interface HolySicPreferences {
   launchAnimation: 'full' | 'quick' | 'off';
   /** what the app calls you (launch greeting, Home) — empty = no name */
   profileName: string;
+  /** Home, arranged your way (order, hidden / folded blocks, shortcuts, top of the page) */
+  homeLayout: HomeLayout;
 
   // ── Music video ──
   /** show the song's music video in the player instead of the cover */
@@ -555,6 +558,7 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   downloadIndicator: 'island',
   launchAnimation: 'full',
   profileName: '',
+  homeLayout: DEFAULT_HOME,
   musicVideo: false,
   videoAmbient: true,
   videoAmbientApp: true,

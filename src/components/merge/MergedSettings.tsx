@@ -6,7 +6,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { ACCENT_PRESETS, HomeSectionId } from '../../constants/preferences';
+import { ACCENT_PRESETS } from '../../constants/preferences';
+import { HomeEditorStore } from '../home/homeEditorStore';
+import { DEFAULT_HOME, HOME_BLOCKS } from '../../services/home/homeLayout';
 import { hexToHue, HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
 import { DataReport, useHolySic } from '../../context/HolySicContext';
 import { AutoBackupInfo, BackupPreview, LibraryBackup } from '../../services/library/libraryTools';
@@ -17,21 +19,6 @@ import { CrossfadeCurvePreview } from '../audio/CrossfadeCurvePreview';
 import { MidiSoundCard } from '../audio/MidiSoundCard';
 import { CROSSFADE_CURVE_META } from '../../services/audio/crossfadeCurves';
 import { Tap } from '../ui/Tap';
-
-const HOME_SECTIONS: { id: HomeSectionId; vi: string; en: string }[] = [
-  { id: 'quickActions', vi: 'Lối tắt nhanh', en: 'Quick actions' },
-  { id: 'quickPicks', vi: 'Gợi ý nhanh', en: 'Quick picks' },
-  { id: 'recent', vi: 'Nghe tiếp', en: 'Keep listening' },
-  { id: 'smartNew', vi: 'Mới thêm', en: 'Recently added' },
-  { id: 'smartTop', vi: 'Nghe nhiều', en: 'Most played' },
-  { id: 'smartForgotten', vi: 'Lâu chưa nghe', en: 'Not played in a while' },
-  { id: 'albums', vi: 'Album nổi bật', en: 'Featured albums' },
-  { id: 'charts', vi: 'Thịnh hành theo quốc gia', en: 'Trending by country' },
-  { id: 'genres', vi: 'Thể loại', en: 'Genres' },
-  { id: 'global', vi: 'Xếp hạng toàn cầu', en: 'Global chart' },
-  { id: 'radio', vi: 'Radio trực tuyến', en: 'Live radio' },
-  { id: 'audius', vi: 'Indie thịnh hành (Audius)', en: 'Indie trending (Audius)' },
-];
 
 export const MergedSettings: React.FC<{
   part?: 'look' | 'playback' | 'scrobble' | 'library' | 'blacklist';
@@ -242,21 +229,27 @@ export const MergedSettings: React.FC<{
             <Text style={[styles.rowTitle, { marginTop: 16 }]}>
               {vi ? 'Mục trên Trang chủ' : 'Home sections'}
             </Text>
-            {HOME_SECTIONS.map((s) => (
-              <React.Fragment key={s.id}>
-                {row(
-                  vi ? s.vi : s.en,
-                  '',
-                  sw(!prefs.hiddenHomeSections.includes(s.id), (on) =>
-                    updatePrefs({
-                      hiddenHomeSections: on
-                        ? prefs.hiddenHomeSections.filter((x) => x !== s.id)
-                        : [...prefs.hiddenHomeSections, s.id],
-                    })
-                  )
-                )}
-              </React.Fragment>
-            ))}
+            {/* the full editor (order, hide / fold, shortcuts, top of the page, presets) */}
+            <Tap
+              onPress={HomeEditorStore.open}
+              style={styles.homeEdit}
+              accessibilityLabel={vi ? 'Sửa trang chủ' : 'Edit Home'}
+            >
+              <Ionicons name="color-wand-outline" size={18} color={palette.accent} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.homeEditTitle}>{vi ? 'Sửa trang chủ' : 'Edit Home'}</Text>
+                <Text numberOfLines={1} style={styles.homeEditSub}>
+                  {(() => {
+                    const L = prefs.homeLayout || DEFAULT_HOME;
+                    const n = HOME_BLOCKS.length - L.hidden.length;
+                    return vi
+                      ? `${n}/${HOME_BLOCKS.length} mục · thứ tự, lối tắt, lời chào`
+                      : `${n}/${HOME_BLOCKS.length} blocks · order, shortcuts, greeting`;
+                  })()}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={UI.text3} />
+            </Tap>
           </View>
         </>
       )}
@@ -1013,4 +1006,16 @@ const styles = themedSheet(() => ({
     borderBottomColor: UI.fg(0.1),
   },
   blText: { color: UI.text, flex: 1, fontSize: 13.5 },
+  homeEdit: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 14,
+    backgroundColor: UI.fg(0.06),
+  },
+  homeEditTitle: { color: UI.text, fontSize: 15, fontWeight: '700' },
+  homeEditSub: { color: UI.text3, fontSize: 12.5, marginTop: 2 },
 }));

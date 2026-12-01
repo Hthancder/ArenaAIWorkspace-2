@@ -23,6 +23,7 @@ import {
   Track,
 } from '../../types/music';
 import { rebaseDocumentUri } from '../library/libraryTools';
+import { homeFromLegacy, normalizeHome } from '../home/homeLayout';
 import { DEFAULT_MONOCHROME_SERVER } from '../providers/monochromeProvider';
 import { DurableEvent, isPlainObject } from './durable';
 import { BootReport, Migration, runBoot } from './migrations';
@@ -135,7 +136,7 @@ let lastPrefRepairs: string[] = [];
 const libraryRepairs: string[] = [];
 
 /** the moduleOrder / lyricsEffect / enabledModules upkeep, on already type-checked settings */
-function upgradePrefs(saved: HolySicPreferences): HolySicPreferences {
+function upgradePrefs(saved: HolySicPreferences, raw?: unknown): HolySicPreferences {
   // modules added in an update join the saved order right after the module they follow in the
   // default order (Zing MP3 after JioSaavn, Invidious after YouTube Music), else before the
   // Apple previews
@@ -161,6 +162,11 @@ function upgradePrefs(saved: HolySicPreferences): HolySicPreferences {
       ...DEFAULT_PREFERENCES.enabledModules,
       ...(saved.enabledModules || {}),
     },
+    // Home: settings from before the arrangeable Home carry their on/off list over (once)
+    homeLayout:
+      isPlainObject(raw) && !('homeLayout' in raw)
+        ? homeFromLegacy(saved.hiddenHomeSections)
+        : normalizeHome(saved.homeLayout),
   };
 }
 
@@ -191,7 +197,7 @@ const MIGRATIONS: Migration[] = [
       await fix(KEYS.DOWNLOADS, {}, sanitizeDownloads);
       await fix(KEYS.PREFS, {}, (raw) => {
         const r = sanitizePrefs(raw, DEFAULT_PREFERENCES, prefEnums());
-        return { value: upgradePrefs(r.value), fixed: r.fixed };
+        return { value: upgradePrefs(r.value, raw), fixed: r.fixed };
       });
     },
   },
@@ -317,7 +323,7 @@ export const StorageService = {
     const saved = await readJson<unknown>(KEYS.PREFS, {});
     const r = sanitizePrefs(saved, DEFAULT_PREFERENCES, prefEnums());
     lastPrefRepairs = r.fixed;
-    return upgradePrefs(r.value);
+    return upgradePrefs(r.value, saved);
   },
 
   savePreferences: (prefs: HolySicPreferences) => writeJson(KEYS.PREFS, prefs),

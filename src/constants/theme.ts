@@ -194,6 +194,15 @@ export function buildPaletteFromArtColors(
   };
 }
 
+/** The display serif of the Halo Noir look (Home greeting, section titles, chart numerals): the
+ *  iOS system serif "New York" — full Vietnamese, a true italic, nothing to bundle. */
+export const DISPLAY_SERIF: string | undefined =
+  Platform.OS === 'ios'
+    ? 'ui-serif'
+    : Platform.OS === 'web'
+      ? '"New York", ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, serif'
+      : 'serif';
+
 export function resolveFontFamily(style: AppFontStyle): string | undefined {
   if (Platform.OS === 'web') {
     switch (style) {
