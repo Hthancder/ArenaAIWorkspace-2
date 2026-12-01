@@ -120,8 +120,12 @@ let reloadTimer: ReturnType<typeof setTimeout> | null = null;
 function reloadNow() {
   if (reloadTimer) clearTimeout(reloadTimer);
   reloadTimer = null;
+  reloadWidgets();
+}
+
+/** Ask WidgetKit to redraw both Home Screen and Lock Screen widgets. */
+export function reloadWidgets() {
   try {
-    // both widgets (Now Playing + Lyrics) read the same snapshot
     mod()?.reload(null);
   } catch {
     // WidgetKit unavailable

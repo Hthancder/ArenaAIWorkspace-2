@@ -297,32 +297,6 @@ extension View {
   }
 }
 
-/// iOS 17 adds content margins around every widget; HolySic draws edge to edge. This is done at
-/// the View level on purpose: an opaque `some WidgetConfiguration` that switches type behind
-/// `if #available` needs a newer Swift runtime than iOS 15 has, and a widget extension that fails
-/// there never shows up in the widget gallery at all.
-struct EdgeToEdge: ViewModifier {
-  @ViewBuilder
-  func body(content: Content) -> some View {
-    if #available(iOSApplicationExtension 17.0, *) {
-      content.modifier(EdgeToEdge17())
-    } else {
-      content
-    }
-  }
-}
-
-@available(iOSApplicationExtension 17.0, *)
-struct EdgeToEdge17: ViewModifier {
-  @Environment(\.widgetContentMargins) var margins
-  func body(content: Content) -> some View {
-    content.padding(
-      EdgeInsets(
-        top: -margins.top, leading: -margins.leading, bottom: -margins.bottom,
-        trailing: -margins.trailing))
-  }
-}
-
 /// The widget writes when iOS last ran it into the App Group, so the app can tell
 /// "the extension really runs on this iPhone" apart from "it is only embedded".
 enum Heartbeat {
@@ -1382,7 +1356,7 @@ struct HolySicLyricsWidget: Widget {
 
   var body: some WidgetConfiguration {
     StaticConfiguration(kind: kind, provider: LyricsProvider()) { entry in
-      HolySicLyricsEntryView(entry: entry).modifier(EdgeToEdge())
+      HolySicLyricsEntryView(entry: entry)
     }
     .configurationDisplayName("HolySic · Lời bài hát")
     .description("Lời bài hát chạy theo nhạc, ngay trên màn hình chính và màn hình khoá.")
@@ -1405,7 +1379,7 @@ struct HolySicWidget: Widget {
 
   var body: some WidgetConfiguration {
     StaticConfiguration(kind: kind, provider: NowPlayingProvider()) { entry in
-      HolySicWidgetEntryView(entry: entry).modifier(EdgeToEdge())
+      HolySicWidgetEntryView(entry: entry)
     }
     .configurationDisplayName("HolySic · Đang phát")
     .description("Bài đang phát, ảnh bìa, tiến độ và hàng chờ — chạm để điều khiển.")

@@ -33,6 +33,7 @@ import { openBackdropEditor } from '../backdrop/BackdropEditor';
 import { MotionPreview } from '../motion/MotionPreview';
 import { LaunchIntroBus } from '../brand/LaunchIntro';
 import { resolveBgUri, styleMeta, sweepBackdropFiles } from '../../services/backdrop/backdropMedia';
+import { WidgetDiagnostics } from './WidgetDiagnostics';
 
 type Opt<T> = readonly (readonly [T, string])[];
 
@@ -981,6 +982,7 @@ export const EffectsSettings: React.FC<{
               vi ? 'Tốc độ khung visualizer' : 'Visualizer frame rate'
             )}
           </View>
+          <WidgetDiagnostics vi={vi} />
         </>
       )}
     </>

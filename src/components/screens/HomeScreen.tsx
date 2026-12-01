@@ -190,11 +190,12 @@ export const HomeScreen: React.FC = () => {
   // ── Kỷ niệm: on this day a year / month / week ago (stable for the day) ──
   const [memHidden, setMemHidden] = useState(() => memoryHiddenDay === localDay());
   const memDay = localDay();
+  // Anchor the memory window at local noon: same card all day, but refresh when history changes.
+  const memNow = (memDay + 0.5) * 86400000 + new Date().getTimezoneOffset() * 60000;
+  const memoriesVisible = !L.hidden.includes('memories');
   const memory = useMemo(
-    () => (shown('memories') && !memHidden ? memoryFor(history) : null),
-    // the day, not every history write: the windows are days back
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [memDay, memHidden, history.length > 0, L.hidden.includes('memories')]
+    () => (memoriesVisible && !memHidden ? memoryFor(history, memNow) : null),
+    [history, memNow, memHidden, memoriesVisible]
   );
 
   // ── what Home may say about you: only from real listening, only above its threshold ──
@@ -456,7 +457,14 @@ export const HomeScreen: React.FC = () => {
     if (!list.length) return;
     playTrack(list[i], list);
   };
-  const shuffled = (list: Track[]) => [...list].sort(() => Math.random() - 0.5);
+  const shuffled = (list: Track[]) => {
+    const out = [...list];
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  };
 
   // ── Dành riêng cho bạn: each card says why it is here; none claims what the data can't show ──
   const day = localDay();
