@@ -56,6 +56,7 @@ import {
   HeadLink,
   homeStyles,
   LibraryCircles,
+  MemoryCard,
   QuickPages,
   ResumeHero,
   SectionHead,
@@ -63,6 +64,19 @@ import {
   StartHero,
 } from '../home/HomeParts';
 import { HomeEditorStore } from '../home/homeEditorStore';
+import { memoryFor, memoryKicker, memoryLine } from '../../services/home/memories';
+import { appDurable } from '../../services/storage/store';
+
+// "Kỷ niệm" closed for today (× on the card) — the local day number; survives a relaunch
+const MEMORY_HIDDEN_KEY = '@holysic/memory_hidden_v1';
+let memoryHiddenDay = -1;
+appDurable
+  .read<number>(MEMORY_HIDDEN_KEY, { fallback: -1, validate: (v) => typeof v === 'number' })
+  .then((r) => {
+    memoryHiddenDay = r.value;
+  })
+  .catch(() => undefined);
+const localDay = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 60000) / 86400000);
 
 const ago = (ts: number, vi: boolean) => {
   const m = Math.max(1, Math.round((Date.now() - ts) / 60000));
@@ -136,6 +150,7 @@ export const HomeScreen: React.FC = () => {
     likedTracks,
     downloads,
     playlists,
+    showToast,
   } = useHolySic();
 
   const ambientColors = useAmbientColors();
@@ -149,6 +164,15 @@ export const HomeScreen: React.FC = () => {
   };
   const live = (id: HomeBlockId) => shown(id) && !isFolded(id);
   const fontFamily = resolveFontFamily(prefs.fontStyle);
+  // ── Kỷ niệm: on this day a year / month / week ago (stable for the day) ──
+  const [memHidden, setMemHidden] = useState(() => memoryHiddenDay === localDay());
+  const memDay = localDay();
+  const memory = useMemo(
+    () => (shown('memories') && !memHidden ? memoryFor(history) : null),
+    // the day, not every history write: the windows are days back
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [memDay, memHidden, history.length > 0, L.hidden.includes('memories')]
+  );
   const hour = useHour();
   const { width: winW } = useWindowDimensions();
 
@@ -581,6 +605,52 @@ export const HomeScreen: React.FC = () => {
               ))}
           </>
         );
+      case 'memories': {
+        if (!memory) return null;
+        const d = new Date(memory.at);
+        const date = vi
+          ? `${['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'][d.getDay()]}, ${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`
+          : d.toDateString();
+        return (
+          <MemoryCard
+            kicker={memoryKicker(memory, vi)}
+            title={
+              memory.kind === 'year'
+                ? vi
+                  ? ['Một năm', 'trước']
+                  : ['One year', 'ago']
+                : vi
+                  ? ['Bạn đã', 'nghe']
+                  : ['You were', 'playing']
+            }
+            line={memoryLine(memory, vi)}
+            date={date}
+            tracks={memory.tracks}
+            accent={palette.accent}
+            vi={vi}
+            onPlay={() => {
+              haptic('light');
+              playTrack(memory.tracks[0], memory.tracks);
+            }}
+            onShuffle={() => {
+              haptic('light');
+              const s = [...memory.tracks].sort(() => Math.random() - 0.5);
+              playTrack(s[0], s);
+            }}
+            onDismiss={() => {
+              haptic('selection');
+              memoryHiddenDay = localDay();
+              appDurable.write(MEMORY_HIDDEN_KEY, memoryHiddenDay).catch(() => undefined);
+              setMemHidden(true);
+              showToast(
+                vi
+                  ? 'Đã ẩn kỷ niệm hôm nay · tắt hẳn trong Sửa trang chủ'
+                  : 'Hidden for today · turn off in Edit Home'
+              );
+            }}
+          />
+        );
+      }
       case 'library':
         if (!libTabs.length) return null;
         return (

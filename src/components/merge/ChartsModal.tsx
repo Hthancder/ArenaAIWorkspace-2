@@ -208,9 +208,13 @@ const Hub: React.FC<{
   vi: boolean;
 }> = ({ home, globalCode, recent, onClose, onChart, onHome, onPicker, accent, vi }) => {
   const insets = useSafeAreaInsets();
-  const { prefs } = useHolySic();
+  const { prefs, playlists } = useHolySic();
   const fontFamily = resolveFontFamily(prefs.fontStyle);
   const genres = CHART_GENRES.filter((g) => g.id !== null);
+  // the charts you follow (Save › Follow): one tap back into each
+  const following = playlists
+    .map((p) => ({ p, c: chartSourceOf(p) }))
+    .filter((x): x is { p: (typeof playlists)[number]; c: NonNullable<typeof x.c> } => !!x.c);
   const keys = useMemo(
     () => [
       { cc: home.code, genre: null },
@@ -316,6 +320,45 @@ const Hub: React.FC<{
             <Text style={styles.medalName}>{vi ? 'Tất cả' : 'All'}</Text>
           </Tap>
         </ScrollView>
+
+        {following.length > 0 && (
+          <>
+            <Section
+              title={vi ? ['Đang', 'theo dõi'] : ['You', 'follow']}
+              sub={vi ? 'Playlist tự cập nhật theo bảng' : 'Playlists that keep up with the chart'}
+              accent={accent}
+            />
+            <View style={styles.index}>
+              {following.map(({ p, c }, i) => {
+                const d = new Date(c.syncedAt || p.updatedAt);
+                const when = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+                return (
+                  <Tap
+                    key={p.id}
+                    onPress={() => onChart(c.cc, c.genre)}
+                    style={[styles.followRow, i > 0 && styles.followSep]}
+                    accessibilityLabel={`${p.name}, ${vi ? 'cập nhật' : 'updated'} ${when}`}
+                  >
+                    <View style={[styles.followIcon, { backgroundColor: accent + '22' }]}>
+                      <Ionicons name="sync" size={16} color={accent} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text numberOfLines={1} style={styles.followName}>
+                        {p.name}
+                      </Text>
+                      <Text numberOfLines={1} style={styles.followSub}>
+                        {vi
+                          ? `Cập nhật ${when} · ${p.tracks.length} bài`
+                          : `Updated ${when} · ${p.tracks.length} songs`}
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={16} color={UI.text3} />
+                  </Tap>
+                );
+              })}
+            </View>
+          </>
+        )}
 
         <Section title={vi ? ['Nổi', 'bật'] : ['Head', 'lines']} accent={accent} />
         <View style={styles.twin}>
@@ -681,7 +724,14 @@ const OneChart: React.FC<{
               {!global && <Text style={styles.h1caret}> ▾</Text>}
             </Text>
           </Tap>
-          <Text style={[styles.lede, { fontFamily }]}>{info}</Text>
+          <Text style={[styles.lede, { fontFamily }]}>
+            {info}
+            {followed && tracks.length ? (
+              <Text style={{ color: UI.gold, fontWeight: '700' }}>
+                {vi ? ' · ⟳ Đang theo dõi' : ' · ⟳ Following'}
+              </Text>
+            ) : null}
+          </Text>
         </View>
 
         <View style={styles.acts}>
@@ -1136,6 +1186,17 @@ const CountryPicker: React.FC<{
 };
 
 const styles = themedSheet(() => ({
+  followRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12 },
+  followSep: { borderTopWidth: 0.5, borderTopColor: UI.fg(0.1) },
+  followIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  followName: { color: UI.text, fontSize: 15, fontWeight: '700' },
+  followSub: { color: UI.text3, fontSize: 12, marginTop: 2 },
   saveList: { gap: 10, paddingHorizontal: 16, paddingTop: 14 },
   saveOpt: {
     flexDirection: 'row',

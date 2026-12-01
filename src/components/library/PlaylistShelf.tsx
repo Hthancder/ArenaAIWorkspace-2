@@ -300,21 +300,28 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
     );
   };
 
-  const pinBadge = (pl: Playlist) =>
-    pl.pinnedAt ? (
-      <Ionicons
-        name="pin"
-        size={12}
-        color={palette.accent}
-        style={{ transform: [{ rotate: '45deg' }], marginRight: 4 }}
-      />
-    ) : null;
+  const pinBadge = (pl: Playlist) => (
+    <>
+      {pl.pinnedAt ? (
+        <Ionicons
+          name="pin"
+          size={12}
+          color={palette.accent}
+          style={{ transform: [{ rotate: '45deg' }], marginRight: 4 }}
+        />
+      ) : null}
+      {pl.chartSource ? (
+        // follows a chart (Charts › Save › Follow)
+        <Ionicons name="sync" size={12} color={UI.gold} style={{ marginRight: 4 }} />
+      ) : null}
+    </>
+  );
 
   const row = (pl: Playlist) => {
     const compact = view === 'compact';
     const grid = view === 'grid';
     const open = () => !swipedRecently() && openCollection({ kind: 'playlist', playlistId: pl.id });
-    const a11y = `${pl.name}${pl.pinnedAt ? (vi ? ', đã ghim' : ', pinned') : ''}, ${subLine(pl)}`;
+    const a11y = `${pl.name}${pl.pinnedAt ? (vi ? ', đã ghim' : ', pinned') : ''}${pl.chartSource ? (vi ? ', tự cập nhật' : ', auto-updating') : ''}, ${subLine(pl)}`;
     const body = grid ? (
       <Tap
         onPress={open}
@@ -332,6 +339,11 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
                 color={palette.onAccent}
                 style={{ transform: [{ rotate: '45deg' }] }}
               />
+            </View>
+          ) : null}
+          {pl.chartSource ? (
+            <View style={[styles.gridPin, styles.gridSync]}>
+              <Ionicons name="sync" size={11} color="#1A1206" />
             </View>
           ) : null}
         </View>
@@ -660,6 +672,7 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  gridSync: { left: undefined, right: 6, backgroundColor: '#FCD34D' },
   gridName: { color: UI.text, fontSize: 14, fontWeight: '700', marginTop: 8 },
   gridSub: { color: UI.text2, fontSize: 11.5, marginTop: 2 },
   coverFallback: { alignItems: 'center', justifyContent: 'center' },

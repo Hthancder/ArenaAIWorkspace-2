@@ -694,7 +694,7 @@ export const SettingsHome: React.FC<{
       </View>
       {shown.map((g, gi) => (
         <View key={gi}>
-          {g.title ? <Text style={[styles.groupTitle, { fontFamily }]}>{g.title}</Text> : null}
+          {g.title ? <Text style={styles.groupTitle}>{g.title}</Text> : null}
           <View style={[styles.group, !g.title && { marginTop: 18 }]}>
             {g.rows.map((r, i) => {
               const m = PAGES[r.id];
@@ -779,12 +779,13 @@ const styles = themedSheet(() => ({
   modeOpt: { flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center' },
   modeText: { fontSize: 14, fontWeight: '700' },
   modeHint: { color: UI.fg(0.5), fontSize: 12.5, lineHeight: 17, marginTop: 8, marginLeft: 4 },
+  // Halo Noir: small gold capitals, like the kickers on Home
   groupTitle: {
-    color: UI.fg(0.5),
-    fontSize: 13,
-    fontWeight: '600',
+    color: UI.gold,
+    fontSize: 11,
+    fontWeight: '800',
     textTransform: 'uppercase',
-    letterSpacing: 0.4,
+    letterSpacing: 1.3,
     marginTop: 22,
     marginBottom: 8,
     marginLeft: 16,

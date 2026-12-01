@@ -190,8 +190,12 @@ export const LibraryAll: React.FC<{
       <Text numberOfLines={1} style={[styles.plName, { fontFamily }]}>
         {p.name}
       </Text>
-      <Text numberOfLines={1} style={styles.plSub}>
-        {p.tracks.length} {vi ? 'bài' : 'songs'}
+      <Text numberOfLines={1} style={[styles.plSub, p.chartSource && { color: UI.gold }]}>
+        {p.chartSource
+          ? vi
+            ? '⟳ Tự cập nhật'
+            : '⟳ Auto-updating'
+          : `${p.tracks.length} ${vi ? 'bài' : 'songs'}`}
       </Text>
     </Tap>
   );

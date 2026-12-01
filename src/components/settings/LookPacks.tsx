@@ -5,7 +5,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import React, { useState } from 'react';
-import { ScrollView, Switch, Text, View } from 'react-native';
+import { Animated, ScrollView, Switch, Text, View } from 'react-native';
 import { AppFontStyle } from '../../constants/preferences';
 import { DISPLAY_SERIF, resolveFontFamily, SERIF_FAMILY } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
@@ -20,6 +20,7 @@ import {
 import { T as UI, themedSheet } from '../../theme/ui';
 import { HALO_GOLD } from '../brand/HaloGlow';
 import { Tap } from '../ui/Tap';
+import { useDragReorder } from '../ui/useDragReorder';
 
 const BODY_FONTS: { id: AppFontStyle; label: string }[] = [
   { id: 'inter', label: 'SF Pro' },
@@ -243,6 +244,8 @@ export const TypeSettings: React.FC = () => {
   );
 };
 
+const TAB_ROW_H = 52;
+
 const TAB_META = {
   home: { vi: 'Trang chủ', en: 'Home', icon: 'home' },
   search: { vi: 'Tìm kiếm', en: 'Search', icon: 'search' },
@@ -254,6 +257,21 @@ export const TabBarSettings: React.FC = () => {
   const vi = prefs.language === 'vi';
   const order = normalizeTabOrder(prefs.tabOrder);
   const labels = prefs.tabLabels !== false;
+  const orderNow = React.useRef(order);
+  orderNow.current = order;
+  // hold ≡ and drag a tab (the arrows stay: one tap, and VoiceOver)
+  const drag = useDragReorder({
+    count: order.length,
+    rowH: TAB_ROW_H,
+    orderKey: order.join(),
+    onMove: (from, to) => {
+      const next = [...orderNow.current];
+      const [id] = next.splice(from, 1);
+      next.splice(to, 0, id);
+      updatePrefs({ tabOrder: next });
+    },
+    haptic,
+  });
   return (
     <>
       <Head
@@ -298,7 +316,29 @@ export const TabBarSettings: React.FC = () => {
         {order.map((id, i) => {
           const m = TAB_META[id];
           return (
-            <View key={id} style={[styles.orderRow, i > 0 && styles.divider]}>
+            <Animated.View
+              key={id}
+              style={[
+                styles.orderRow,
+                i > 0 && styles.divider,
+                drag.dragFrom === i && [
+                  styles.orderLifted,
+                  { borderColor: palette.accent + '66', borderTopColor: palette.accent + '66' },
+                ],
+                drag.rowStyle(i),
+              ]}
+            >
+              <View
+                {...drag.grip(i)}
+                style={styles.grip}
+                accessibilityLabel={vi ? `Kéo để đổi chỗ ${m.vi}` : `Drag to move ${m.en}`}
+              >
+                <Ionicons
+                  name="reorder-three"
+                  size={20}
+                  color={drag.dragFrom === i ? palette.accent : UI.text3}
+                />
+              </View>
               <Text style={styles.orderNum}>{i + 1}</Text>
               <Ionicons name={`${m.icon}-outline` as any} size={18} color={UI.text2} />
               <Text style={styles.orderName}>{vi ? m.vi : m.en}</Text>
@@ -326,7 +366,7 @@ export const TabBarSettings: React.FC = () => {
               >
                 <Ionicons name="arrow-forward" size={16} color={UI.text} />
               </Tap>
-            </View>
+            </Animated.View>
           );
         })}
         <Text style={styles.hint}>
@@ -508,7 +548,31 @@ const styles = themedSheet(() => ({
     borderRadius: 20,
   },
   previewLabel: { fontSize: 10.5, fontWeight: '700' },
-  orderRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48 },
+  orderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    height: TAB_ROW_H,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    marginHorizontal: -8,
+    paddingHorizontal: 8,
+  },
+  orderLifted: {
+    borderRadius: 14,
+    backgroundColor: UI.surface('#1C1A24'),
+    shadowColor: '#000',
+    shadowOpacity: 0.3,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 5 },
+  },
+  grip: {
+    width: 28,
+    height: TAB_ROW_H,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: -4,
+  },
   divider: { borderTopWidth: 0.5, borderTopColor: UI.fg(0.1) },
   orderNum: { width: 14, color: UI.text3, fontSize: 13, fontWeight: '800', textAlign: 'center' },
   orderName: { flex: 1, color: UI.text, fontSize: 15.5, fontWeight: '600' },

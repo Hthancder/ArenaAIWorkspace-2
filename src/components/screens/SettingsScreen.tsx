@@ -189,6 +189,25 @@ const SettingsScreenInner: React.FC = () => {
             ],
           }}
         >
+          {page === null && !searching && (
+            // Halo Noir head: a gold kicker with your name, then the serif title
+            <View style={styles.homeHead}>
+              <Text numberOfLines={1} style={styles.homeKick}>
+                {(prefs.profileName?.trim()
+                  ? `${prefs.profileName.trim()} · ${vi ? 'cá nhân hoá' : 'personalise'}`
+                  : vi
+                    ? 'Cá nhân hoá · HolySic'
+                    : 'Personalise · HolySic'
+                ).toUpperCase()}
+              </Text>
+              <Text numberOfLines={1} style={styles.homeTitle} accessibilityRole="header">
+                {vi ? 'Theo ý ' : 'Make it '}
+                <Text style={{ fontStyle: 'italic', color: palette.accent }}>
+                  {vi ? 'bạn' : 'yours'}
+                </Text>
+              </Text>
+            </View>
+          )}
           {page === null && (
             <View style={styles.searchBox}>
               <Ionicons name="search" size={16} color={UI.fg(0.45)} />
@@ -227,7 +246,10 @@ const SettingsScreenInner: React.FC = () => {
                   accessibilityIgnoresInvertColors
                 />
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.brandName, { fontFamily }]}>HolySic · iOS</Text>
+                  <Text style={styles.brandName}>
+                    Holy<Text style={{ fontStyle: 'italic', color: palette.accent }}>Sic</Text>
+                    <Text style={styles.brandOs}> · iOS</Text>
+                  </Text>
                   <Text style={styles.brandSub}>
                     {vi
                       ? 'Nghe nhạc lossless trên iPhone · dựa trên Mochy Music của realidkroo (GPL-3.0)'
@@ -1081,8 +1103,22 @@ const styles = themedSheet(() => ({
   },
   brandName: {
     color: UI.text,
-    fontSize: 19,
-    fontWeight: '800',
+    fontSize: 22,
+    fontWeight: '600',
+    fontFamily: DISPLAY_SERIF,
+    letterSpacing: -0.2,
+  },
+  brandOs: { color: UI.text3, fontSize: 15, fontStyle: 'normal' },
+  homeHead: { paddingTop: 4, paddingBottom: 12, paddingHorizontal: 2 },
+  homeKick: { color: UI.gold, fontSize: 10.5, fontWeight: '800', letterSpacing: 1.3 },
+  homeTitle: {
+    color: UI.text,
+    fontSize: 31,
+    lineHeight: 37,
+    fontWeight: '500',
+    letterSpacing: -0.4,
+    fontFamily: DISPLAY_SERIF,
+    marginTop: 2,
   },
   brandSub: {
     color: UI.text2,

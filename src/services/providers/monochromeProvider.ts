@@ -208,7 +208,7 @@ export async function searchMonochromeCatalog(
           artists: c.artist.split(/,\s*/),
           album: c.album,
           artworkUrl: c.artworkUrl || '',
-          durationSec: c.durationSec || 210,
+          durationSec: c.durationSec || 0,
           isrc: c.isrc,
           streamUrl: srv.kind === 'streamer' ? `${base}/track/${c.id}` : undefined,
           source: 'monochrome',

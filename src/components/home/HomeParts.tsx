@@ -13,6 +13,7 @@ import {
   StyleProp,
   Text,
   View,
+  useWindowDimensions,
   ViewStyle,
 } from 'react-native';
 import { DISPLAY_SERIF } from '../../constants/theme';
@@ -40,48 +41,52 @@ export const SectionHead: React.FC<{
   right?: React.ReactNode;
   accent: string;
   vi: boolean;
-}> = ({ title, sub, folded, onToggle, right, accent, vi }) => (
-  <View style={styles.head}>
-    <Tap
-      onPress={() => {
-        ease();
-        onToggle?.();
-      }}
-      disabled={!onToggle}
-      style={styles.headL}
-      accessibilityRole="button"
-      accessibilityState={{ expanded: !folded }}
-      accessibilityLabel={`${title.join(' ')}${folded ? (vi ? ', đang thu gọn' : ', folded') : ''}`}
-    >
-      <Text numberOfLines={1} style={styles.headTitle}>
-        {title[0]} <Text style={[styles.headItalic, { color: accent }]}>{title[1]}</Text>
-      </Text>
-      {sub ? (
-        <Text numberOfLines={1} style={styles.headSub}>
-          {sub}
-        </Text>
-      ) : null}
-    </Tap>
-    {!folded && right}
-    {onToggle && (
+}> = ({ title, sub, folded, onToggle, right, accent, vi }) => {
+  // 4" phones: one size down so "Thư viện của bạn" fits beside its link
+  const narrow = useWindowDimensions().width < 360;
+  return (
+    <View style={styles.head}>
       <Tap
         onPress={() => {
           ease();
-          onToggle();
+          onToggle?.();
         }}
-        hitSlop={8}
-        style={styles.fold}
-        accessibilityLabel={folded ? (vi ? 'Mở rộng' : 'Expand') : vi ? 'Thu gọn' : 'Fold'}
+        disabled={!onToggle}
+        style={styles.headL}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: !folded }}
+        accessibilityLabel={`${title.join(' ')}${folded ? (vi ? ', đang thu gọn' : ', folded') : ''}`}
       >
-        <Ionicons
-          name={folded ? 'chevron-forward' : 'chevron-down'}
-          size={15}
-          color={folded ? accent : UI.text3}
-        />
+        <Text numberOfLines={1} style={[styles.headTitle, narrow && { fontSize: 20.5 }]}>
+          {title[0]} <Text style={[styles.headItalic, { color: accent }]}>{title[1]}</Text>
+        </Text>
+        {sub ? (
+          <Text numberOfLines={1} style={styles.headSub}>
+            {sub}
+          </Text>
+        ) : null}
       </Tap>
-    )}
-  </View>
-);
+      {!folded && right}
+      {onToggle && (
+        <Tap
+          onPress={() => {
+            ease();
+            onToggle();
+          }}
+          hitSlop={8}
+          style={styles.fold}
+          accessibilityLabel={folded ? (vi ? 'Mở rộng' : 'Expand') : vi ? 'Thu gọn' : 'Fold'}
+        >
+          <Ionicons
+            name={folded ? 'chevron-forward' : 'chevron-down'}
+            size={15}
+            color={folded ? accent : UI.text3}
+          />
+        </Tap>
+      )}
+    </View>
+  );
+};
 
 export const HeadLink: React.FC<{ label: string; onPress: () => void; color: string }> = ({
   label,
@@ -184,6 +189,103 @@ export const ResumeHero: React.FC<{
     </Tap>
   </Tap>
 );
+
+/** "Kỷ niệm": a fan of three arches from that day, a serif line, play */
+export const MemoryCard: React.FC<{
+  kicker: string;
+  title: [string, string];
+  line: string;
+  date: string;
+  tracks: Track[];
+  accent: string;
+  onPlay: () => void;
+  onShuffle: () => void;
+  onDismiss: () => void;
+  vi: boolean;
+}> = ({ kicker, title, line, date, tracks, accent, onPlay, onShuffle, onDismiss, vi }) => {
+  const fan = tracks.slice(0, 3);
+  // 4" phones: a tighter fan so the kicker fits
+  const narrow = useWindowDimensions().width < 360;
+  const aw = narrow ? 40 : 46;
+  const step = narrow ? 12 : 17;
+  return (
+    <View style={styles.memWrap}>
+      <LinearGradient
+        colors={[accent + '33', accent + '0A', 'transparent']}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={styles.memGlow}
+        pointerEvents="none"
+      />
+      <Tap
+        onPress={onPlay}
+        style={styles.memBody}
+        accessibilityLabel={`${kicker}. ${title.join(' ')}. ${line}`}
+      >
+        <View style={[styles.memFan, { width: aw + step * 2 }, narrow && { marginRight: -4 }]}>
+          {fan.map((t, i) => (
+            <Arch
+              key={t.id}
+              uri={t.artworkUrl}
+              seed={t.title + t.artist}
+              w={aw}
+              h={Math.round(aw * 1.22)}
+              style={[
+                styles.memArch,
+                {
+                  left: i * step,
+                  top: i === 1 ? 0 : 7,
+                  zIndex: i === 1 ? 3 : 2 - i,
+                  transform: [{ rotate: `${(i - 1) * 7}deg` }],
+                },
+              ]}
+            />
+          ))}
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text numberOfLines={1} style={[styles.kicker, styles.memKick, { color: UI.gold }]}>
+            {kicker}
+          </Text>
+          <Text numberOfLines={1} style={styles.heroTitle}>
+            {title[0]} <Text style={{ fontStyle: 'italic', color: accent }}>{title[1]}</Text>
+          </Text>
+          <Text numberOfLines={2} style={styles.heroSub}>
+            {line}
+          </Text>
+          <Text numberOfLines={1} style={styles.memDate}>
+            {date}
+          </Text>
+        </View>
+      </Tap>
+      <View style={styles.memActs}>
+        <Tap
+          onPress={onPlay}
+          style={[styles.memBtn, { backgroundColor: accent }]}
+          accessibilityLabel={vi ? 'Nghe lại' : 'Play again'}
+        >
+          <Ionicons name="play" size={14} color="#fff" />
+          <Text style={styles.memBtnText}>{vi ? 'Nghe lại' : 'Play again'}</Text>
+        </Tap>
+        <Tap
+          onPress={onShuffle}
+          style={[styles.memBtn, styles.memBtnGhost]}
+          accessibilityLabel={vi ? 'Trộn bài' : 'Shuffle'}
+        >
+          <Ionicons name="shuffle" size={15} color={UI.text} />
+        </Tap>
+        <View style={{ flex: 1 }} />
+        <Tap
+          onPress={onDismiss}
+          hitSlop={8}
+          style={styles.memClose}
+          accessibilityLabel={vi ? 'Ẩn kỷ niệm hôm nay' : 'Hide today’s memory'}
+        >
+          <Ionicons name="close" size={15} color={UI.text3} />
+        </Tap>
+      </View>
+    </View>
+  );
+};
 
 /** First run / nothing played yet: a warm start instead of an empty card */
 export const StartHero: React.FC<{
@@ -625,6 +727,51 @@ const styles = themedSheet(() => ({
   link: { paddingHorizontal: 4, paddingVertical: 4, maxWidth: 120 },
   linkText: { fontSize: 13, fontWeight: '700' },
   kicker: { fontSize: 10.5, fontWeight: '800', letterSpacing: 1.3, marginBottom: 3 },
+  // memories
+  memWrap: {
+    marginHorizontal: 16,
+    marginTop: 18,
+    borderRadius: 24,
+    overflow: 'hidden',
+    backgroundColor: UI.fg(0.045),
+    borderWidth: 1,
+    borderColor: UI.fg(0.08),
+  },
+  memGlow: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  memBody: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 14, paddingBottom: 8 },
+  memFan: { height: 66 },
+  memArch: {
+    position: 'absolute',
+    borderWidth: 2,
+    borderColor: UI.surface('#121018'),
+  },
+  memKick: { letterSpacing: 0.8 },
+  memDate: { color: UI.text3, fontSize: 11.5, marginTop: 3, letterSpacing: 0.2 },
+  memActs: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingBottom: 14,
+  },
+  memBtn: {
+    height: 34,
+    paddingHorizontal: 14,
+    borderRadius: 17,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  memBtnGhost: { paddingHorizontal: 11, backgroundColor: UI.fg(0.08) },
+  memBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
+  memClose: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: UI.fg(0.06),
+  },
   // hero
   hero: {
     flexDirection: 'row',

@@ -948,13 +948,6 @@ export const EffectsSettings: React.FC<{
               sw(!!prefs.keepAwakeLyrics, (v) => set({ keepAwakeLyrics: v }))
             )}
             {row(
-              vi ? 'Tên tab' : 'Tab labels',
-              vi
-                ? 'Tắt để thanh tab gọn hơn, chỉ còn biểu tượng'
-                : 'Off = a slimmer, icons-only tab bar',
-              sw(prefs.tabLabels !== false, (v) => set({ tabLabels: v }))
-            )}
-            {row(
               vi ? 'Thông báo ngoại tuyến' : 'Offline notice',
               vi
                 ? 'Viên “Ngoại tuyến” nhỏ khi mất mạng'

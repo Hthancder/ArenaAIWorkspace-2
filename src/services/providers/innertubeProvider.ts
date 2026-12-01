@@ -363,7 +363,7 @@ export function parseMusicListItems(root: any, limit = 200): Track[] {
           artist,
           artists: [artist],
           artworkUrl: art.replace(/=w\d+-h\d+/g, '=w600-h600'),
-          durationSec: dur || 210,
+          durationSec: dur || 0,
           source: 'innertube',
           qualityBadge: 'InnerTube AAC',
         });

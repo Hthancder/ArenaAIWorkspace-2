@@ -3,6 +3,7 @@
 import {
   chartPlaylistDue,
   chartSourceOf,
+  detachChart,
   refreshChartPlaylist,
   sameChart,
 } from '../services/discovery/chartPlaylist';
@@ -686,6 +687,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   // the pill reads ToastStore directly — a toast no longer re-renders the app
   const showToast = useCallback((msg: string) => ToastStore.show(msg), []);
+  // a hand edit of a playlist that follows a chart: say once that it stopped following
+  const chartEditNoticeRef = useRef<(id: string) => void>(() => undefined);
 
   // Real cover colours (ambient light + accent). Cached per artwork URL.
   const [artColors, setArtColors] = useState<ArtColors | null>(null);
@@ -2299,13 +2302,14 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const addTrackToPlaylist = useCallback(
     (playlistId: string, track: Track) => {
       triggerHaptic('light');
+      chartEditNoticeRef.current(playlistId);
       setPlaylists((prev) => {
         const next = prev.map((pl) => {
           if (pl.id !== playlistId) return pl;
           if (pl.trackIds.includes(track.id)) return pl;
           const updatedTracks = [...pl.tracks, track];
           return {
-            ...pl,
+            ...detachChart(pl),
             trackIds: updatedTracks.map((t) => t.id),
             tracks: updatedTracks,
             coverUrl: pl.coverUrl || track.artworkUrl,
@@ -2323,12 +2327,13 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const removeTrackFromPlaylist = useCallback((playlistId: string, trackId: string) => {
+    chartEditNoticeRef.current(playlistId);
     setPlaylists((prev) => {
       const next = prev.map((pl) => {
         if (pl.id !== playlistId) return pl;
         const updatedTracks = pl.tracks.filter((t) => t.id !== trackId);
         return {
-          ...pl,
+          ...detachChart(pl),
           trackIds: updatedTracks.map((t) => t.id),
           tracks: updatedTracks,
           updatedAt: Date.now(),
@@ -2612,6 +2617,14 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // ── playlists that follow a chart ──
   const playlistsNow = useRef<Playlist[]>([]);
   playlistsNow.current = playlists;
+  chartEditNoticeRef.current = (id: string) => {
+    if (!playlistsNow.current.find((p) => p.id === id)?.chartSource) return;
+    ToastStore.show(
+      prefsRef.current.language === 'vi'
+        ? 'Đã sửa tay nên playlist ngừng tự cập nhật theo bảng xếp hạng'
+        : 'Edited by hand, so this playlist stopped following the chart'
+    );
+  };
   const followChart = useCallback(
     (name: string, tracks: Track[], cc: string, genre: number | null): Playlist => {
       const had = playlistsNow.current.find((p) => {
@@ -2923,13 +2936,14 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const addTracksToPlaylist = useCallback(
     (playlistId: string, tracks: Track[]) => {
+      chartEditNoticeRef.current(playlistId);
       setPlaylists((prev) => {
         const next = prev.map((pl) => {
           if (pl.id !== playlistId) return pl;
           const have = new Set(pl.trackIds);
           const merged = [...pl.tracks, ...tracks.filter((t) => !have.has(t.id))];
           return {
-            ...pl,
+            ...detachChart(pl),
             tracks: merged,
             trackIds: merged.map((t) => t.id),
             coverUrl: pl.coverUrl || merged[0]?.artworkUrl,
@@ -2950,11 +2964,17 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const removeTracksFromPlaylist = useCallback((playlistId: string, trackIds: string[]) => {
     const drop = new Set(trackIds);
+    chartEditNoticeRef.current(playlistId);
     setPlaylists((prev) => {
       const next = prev.map((pl) => {
         if (pl.id !== playlistId) return pl;
         const kept = pl.tracks.filter((t) => !drop.has(t.id));
-        return { ...pl, tracks: kept, trackIds: kept.map((t) => t.id), updatedAt: Date.now() };
+        return {
+          ...detachChart(pl),
+          tracks: kept,
+          trackIds: kept.map((t) => t.id),
+          updatedAt: Date.now(),
+        };
       });
       StorageService.savePlaylists(next);
       return next;
@@ -2985,8 +3005,15 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             out.coverUrl = patch.coverUrl || undefined;
           }
           if (patch.tracks) {
+            const same =
+              patch.tracks.length === pl.trackIds.length &&
+              patch.tracks.every((t, i) => t.id === pl.trackIds[i]);
             out.tracks = patch.tracks;
             out.trackIds = patch.tracks.map((t) => t.id);
+            if (!same && out.chartSource) {
+              chartEditNoticeRef.current(pl.id);
+              return detachChart(out);
+            }
           }
           return out;
         });
@@ -3030,6 +3057,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const movePlaylistTrack = useCallback((id: string, from: number, to: number) => {
+    if (from !== to) chartEditNoticeRef.current(id);
     setPlaylists((prev) => {
       const next = prev.map((pl) => {
         if (pl.id !== id || from === to) return pl;
@@ -3037,7 +3065,12 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const tracks = [...pl.tracks];
         const [t] = tracks.splice(from, 1);
         tracks.splice(Math.max(0, Math.min(tracks.length, to)), 0, t);
-        return { ...pl, tracks, trackIds: tracks.map((x) => x.id), updatedAt: Date.now() };
+        return {
+          ...detachChart(pl),
+          tracks,
+          trackIds: tracks.map((x) => x.id),
+          updatedAt: Date.now(),
+        };
       });
       StorageService.savePlaylists(next);
       return next;

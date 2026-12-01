@@ -234,7 +234,7 @@ export async function youtubeVideoTrack(videoId: string): Promise<Track> {
     artist,
     artists: [artist],
     artworkUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-    durationSec: 210,
+    durationSec: 0, // unknown until it plays (rows hide an unknown length)
     source: 'innertube',
     qualityBadge: 'YouTube link',
   };

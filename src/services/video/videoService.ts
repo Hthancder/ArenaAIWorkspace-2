@@ -420,7 +420,7 @@ export function videoHitToTrack(v: YouTubeVideoHit): Track {
     artist,
     artists: [artist],
     artworkUrl: v.thumbnail || `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
-    durationSec: v.durationSec || 210,
+    durationSec: v.durationSec || 0,
     source: 'innertube',
     qualityBadge: 'MV · YouTube',
   };

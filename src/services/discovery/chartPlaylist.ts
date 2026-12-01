@@ -63,3 +63,10 @@ export function refreshChartPlaylist(
     chartSource: { ...c, syncedAt: now },
   };
 }
+
+/** you edited the songs by hand: keep them, stop following (else the next refresh undoes you) */
+export function detachChart(pl: Playlist): Playlist {
+  if (!pl.chartSource) return pl;
+  const { chartSource: _drop, ...rest } = pl;
+  return rest;
+}

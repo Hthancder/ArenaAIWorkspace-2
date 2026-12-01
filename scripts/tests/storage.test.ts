@@ -32,8 +32,10 @@ import {
 import {
   chartPlaylistDue,
   chartSourceOf,
+  detachChart,
   refreshChartPlaylist,
 } from '../../src/services/discovery/chartPlaylist';
+import { memoryFor, memoryLine } from '../../src/services/home/memories';
 import {
   dateLine,
   greetingParts,
@@ -546,6 +548,49 @@ test('chart playlist: refreshes when due, never empties, rejects bad shapes', ()
   assert.equal(refreshChartPlaylist(base, [], now, true), base);
   const plain = { ...base, chartSource: undefined };
   assert.equal(refreshChartPlaylist(plain, [mk('z')], now, true), plain);
+});
+
+test('chart playlist: a hand edit detaches it', () => {
+  const pl: any = {
+    id: 'p',
+    name: 'x',
+    trackIds: [],
+    tracks: [],
+    createdAt: 1,
+    updatedAt: 1,
+    chartSource: { cc: 'vn', genre: null, syncedAt: 1 },
+  };
+  const d = detachChart(pl);
+  assert.equal(chartSourceOf(d), null);
+  assert.equal('chartSource' in d, false);
+  assert.equal(detachChart(d), d);
+});
+
+test('memories: a year ago wins, then a month, then a week; needs 3 songs', () => {
+  const DAY = 86400000;
+  const now = 1000 * DAY;
+  const ev = (id: string, daysAgo: number, artist = 'A', sec = 120) => ({
+    id: id + daysAgo,
+    track: { id, title: id, artist } as any,
+    playedAt: now - daysAgo * DAY,
+    listenedSec: sec,
+  });
+  assert.equal(memoryFor([], now), null);
+  // only two songs a week ago → nothing
+  assert.equal(memoryFor([ev('a', 7), ev('b', 7)], now), null);
+  const week = [ev('a', 7), ev('b', 7.2), ev('c', 6.9), ev('a', 7.1)];
+  const w = memoryFor(week, now)!;
+  assert.equal(w.kind, 'week');
+  assert.equal(w.tracks[0].id, 'a'); // played twice
+  assert.equal(w.minutes, 8);
+  assert.equal(w.topArtist, 'A');
+  const month = [ev('m1', 30), ev('m2', 31), ev('m3', 29, 'B')];
+  assert.equal(memoryFor([...week, ...month], now)!.kind, 'month');
+  const year = [ev('y1', 365), ev('y2', 366), ev('y3', 363)];
+  assert.equal(memoryFor([...week, ...month, ...year], now)!.kind, 'year');
+  // outside every window
+  assert.equal(memoryFor([ev('a', 20), ev('b', 20), ev('c', 20)], now), null);
+  assert.match(memoryLine(w, true), /Nhiều nhất là A · 8 phút/);
 });
 
 (async () => {

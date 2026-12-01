@@ -3,7 +3,15 @@
 // storage tests can check the normalising and the migration from the old on/off list.
 
 export type HomeBlockId =
-  'resume' | 'doors' | 'curated' | 'quick' | 'library' | 'charts' | 'albums' | 'discover';
+  | 'resume'
+  | 'doors'
+  | 'curated'
+  | 'quick'
+  | 'memories'
+  | 'library'
+  | 'charts'
+  | 'albums'
+  | 'discover';
 
 export type DoorId =
   | 'liked'
@@ -76,6 +84,14 @@ export const HOME_BLOCKS: {
     icon: 'flash',
   },
   {
+    id: 'memories',
+    vi: 'Kỷ niệm',
+    en: 'Memories',
+    descVi: 'Ngày này năm / tháng / tuần trước bạn nghe gì',
+    descEn: 'What you played a year, month or week ago',
+    icon: 'hourglass',
+  },
+  {
     id: 'library',
     vi: 'Thư viện của bạn',
     en: 'Your library',
@@ -125,7 +141,17 @@ export const DOORS: { id: DoorId; vi: string; en: string; icon: string; tint: st
 ];
 
 export const DEFAULT_HOME: HomeLayout = {
-  order: ['resume', 'doors', 'curated', 'quick', 'library', 'charts', 'albums', 'discover'],
+  order: [
+    'resume',
+    'doors',
+    'curated',
+    'quick',
+    'memories',
+    'library',
+    'charts',
+    'albums',
+    'discover',
+  ],
   hidden: [],
   folded: [],
   doors: ['liked', 'downloads', 'mixit', 'radio'],
@@ -161,8 +187,18 @@ export const HOME_PRESETS: {
     descEn: 'Just resume, shortcuts and quick picks',
     icon: 'leaf',
     layout: {
-      order: ['resume', 'doors', 'quick', 'curated', 'library', 'charts', 'albums', 'discover'],
-      hidden: ['curated', 'library', 'charts', 'albums', 'discover'],
+      order: [
+        'resume',
+        'doors',
+        'quick',
+        'curated',
+        'memories',
+        'library',
+        'charts',
+        'albums',
+        'discover',
+      ],
+      hidden: ['curated', 'memories', 'library', 'charts', 'albums', 'discover'],
       folded: [],
       hero: 'calm',
       moods: false,
@@ -176,7 +212,17 @@ export const HOME_PRESETS: {
     descEn: 'Your library first, less discovery',
     icon: 'heart',
     layout: {
-      order: ['resume', 'library', 'doors', 'quick', 'curated', 'albums', 'charts', 'discover'],
+      order: [
+        'resume',
+        'memories',
+        'library',
+        'doors',
+        'quick',
+        'curated',
+        'albums',
+        'charts',
+        'discover',
+      ],
       hidden: ['charts', 'discover'],
       folded: [],
       doors: ['liked', 'downloads', 'local', 'playlists'],
@@ -190,7 +236,17 @@ export const HOME_PRESETS: {
     descEn: 'Charts, radio and indie first',
     icon: 'compass',
     layout: {
-      order: ['resume', 'charts', 'discover', 'curated', 'doors', 'quick', 'albums', 'library'],
+      order: [
+        'resume',
+        'charts',
+        'discover',
+        'curated',
+        'doors',
+        'quick',
+        'albums',
+        'library',
+        'memories',
+      ],
       hidden: [],
       folded: [],
       doors: ['charts', 'radio', 'mixit', 'list'],
