@@ -1,17 +1,19 @@
 // Home, the way you arrange it: which blocks show, in what order, which are folded, which four
-// shortcuts sit up front, and how the top of the page looks. Pure (no React Native), so the
-// storage tests can check the normalising and the migration from the old on/off list.
+// shortcuts are pinned under the greeting, and how the top of the page looks (aura, motion, the
+// personal line, mood tabs). Pure (no React Native), so the storage tests can check the
+// normalising and the migrations (the old on/off list, and the block ids of builds before 52).
 
 export type HomeBlockId =
   | 'resume'
-  | 'doors'
-  | 'curated'
-  | 'quick'
-  | 'memories'
+  | 'picks'
   | 'library'
+  | 'quick'
+  | 'mixes'
+  | 'memories'
   | 'charts'
   | 'albums'
-  | 'discover';
+  | 'radio'
+  | 'explore';
 
 export type DoorId =
   | 'liked'
@@ -33,10 +35,12 @@ export interface HomeLayout {
   order: HomeBlockId[];
   hidden: HomeBlockId[];
   folded: HomeBlockId[];
-  /** the shortcuts in the front row (up to 4); the rest wait behind "Thêm" */
+  /** shortcuts pinned under the greeting (up to 4; none = no row). All 12 live in the ⋯ sheet */
   doors: DoorId[];
-  /** top of the page: the cover's colours, your accent, or calm (no glow) */
+  /** the aura behind the top of the page: your music's colours, your accent, or calm (none) */
   hero: HomeHero;
+  /** slow drift of the aura, blocks easing in as you scroll (Reduce Motion always wins) */
+  motion: boolean;
   /** a line about your own listening under the greeting */
   insight: boolean;
   /** mood chips under the greeting */
@@ -55,25 +59,25 @@ export const HOME_BLOCKS: {
     id: 'resume',
     vi: 'Tiếp tục nghe',
     en: 'Keep listening',
-    descVi: 'Bài dở dang, chạm là phát tiếp',
+    descVi: 'Bài đang nghe dở, chạm là phát tiếp',
     descEn: 'Pick up where you left off',
     icon: 'play-circle',
   },
   {
-    id: 'doors',
-    vi: 'Lối tắt',
-    en: 'Shortcuts',
-    descVi: 'Bốn nút bạn chọn + “Thêm”',
-    descEn: 'Four buttons you pick + “More”',
-    icon: 'apps',
+    id: 'picks',
+    vi: 'Dành riêng cho bạn',
+    en: 'Top picks for you',
+    descVi: 'Thẻ lớn: mix hằng ngày, nghệ sĩ, Mix It…',
+    descEn: 'Big cards: daily mix, artist, Mix It…',
+    icon: 'sparkles',
   },
   {
-    id: 'curated',
-    vi: 'Tuyển chọn cho bạn',
-    en: 'Made for you',
-    descVi: 'Mix hằng ngày, Mix It, theo giờ',
-    descEn: 'Daily mix, Mix It, for the hour',
-    icon: 'sparkles',
+    id: 'library',
+    vi: 'Thư viện của bạn',
+    en: 'Your library',
+    descVi: 'Gần đây · nghe nhiều · mới thêm · lâu chưa nghe',
+    descEn: 'Recent · most played · new · forgotten',
+    icon: 'library',
   },
   {
     id: 'quick',
@@ -84,20 +88,20 @@ export const HOME_BLOCKS: {
     icon: 'flash',
   },
   {
+    id: 'mixes',
+    vi: 'Mix của bạn',
+    en: 'Your mixes',
+    descVi: 'Yêu thích · khám phá · thư giãn · đêm khuya',
+    descEn: 'Favourites · discovery · chill · late night',
+    icon: 'color-palette',
+  },
+  {
     id: 'memories',
     vi: 'Kỷ niệm',
     en: 'Memories',
     descVi: 'Ngày này năm / tháng / tuần trước bạn nghe gì',
     descEn: 'What you played a year, month or week ago',
     icon: 'hourglass',
-  },
-  {
-    id: 'library',
-    vi: 'Thư viện của bạn',
-    en: 'Your library',
-    descVi: 'Gần đây · mới thêm · nghe nhiều',
-    descEn: 'Recent · new · most played',
-    icon: 'library',
   },
   {
     id: 'charts',
@@ -116,11 +120,19 @@ export const HOME_BLOCKS: {
     icon: 'disc',
   },
   {
-    id: 'discover',
-    vi: 'Khám phá',
-    en: 'Discover',
-    descVi: 'Radio · indie · dòng nhạc',
-    descEn: 'Radio · indie · genres',
+    id: 'radio',
+    vi: 'Radio trực tiếp',
+    en: 'Live radio',
+    descVi: 'Đài bạn lưu ở đầu, giữ lâu để lưu',
+    descEn: 'Your saved stations first',
+    icon: 'radio',
+  },
+  {
+    id: 'explore',
+    vi: 'Khám phá thêm',
+    en: 'Explore',
+    descVi: 'Thể loại · indie · nhạc trên máy',
+    descEn: 'Genres · indie · on this iPhone',
     icon: 'compass',
   },
 ];
@@ -143,19 +155,21 @@ export const DOORS: { id: DoorId; vi: string; en: string; icon: string; tint: st
 export const DEFAULT_HOME: HomeLayout = {
   order: [
     'resume',
-    'doors',
-    'curated',
-    'quick',
-    'memories',
+    'picks',
     'library',
+    'quick',
+    'mixes',
+    'memories',
     'charts',
     'albums',
-    'discover',
+    'radio',
+    'explore',
   ],
   hidden: [],
   folded: [],
   doors: ['liked', 'downloads', 'mixit', 'radio'],
   hero: 'aura',
+  motion: true,
   insight: true,
   moods: true,
 };
@@ -183,24 +197,26 @@ export const HOME_PRESETS: {
     id: 'calm',
     vi: 'Tối giản',
     en: 'Minimal',
-    descVi: 'Chỉ tiếp tục nghe, lối tắt, chọn nhanh',
-    descEn: 'Just resume, shortcuts and quick picks',
+    descVi: 'Tiếp tục nghe, thẻ cho bạn, chọn nhanh',
+    descEn: 'Resume, top picks and quick picks',
     icon: 'leaf',
     layout: {
       order: [
         'resume',
-        'doors',
+        'picks',
         'quick',
-        'curated',
-        'memories',
         'library',
+        'mixes',
+        'memories',
         'charts',
         'albums',
-        'discover',
+        'radio',
+        'explore',
       ],
-      hidden: ['curated', 'memories', 'library', 'charts', 'albums', 'discover'],
+      hidden: ['library', 'mixes', 'memories', 'charts', 'albums', 'radio', 'explore'],
       folded: [],
       hero: 'calm',
+      motion: false,
       moods: false,
     },
   },
@@ -214,16 +230,17 @@ export const HOME_PRESETS: {
     layout: {
       order: [
         'resume',
-        'memories',
         'library',
-        'doors',
+        'memories',
+        'picks',
+        'mixes',
         'quick',
-        'curated',
         'albums',
         'charts',
-        'discover',
+        'radio',
+        'explore',
       ],
-      hidden: ['charts', 'discover'],
+      hidden: ['charts', 'radio', 'explore'],
       folded: [],
       doors: ['liked', 'downloads', 'local', 'playlists'],
     },
@@ -232,18 +249,19 @@ export const HOME_PRESETS: {
     id: 'explore',
     vi: 'Khám phá',
     en: 'Explorer',
-    descVi: 'Bảng xếp hạng, radio, indie lên trước',
-    descEn: 'Charts, radio and indie first',
+    descVi: 'Bảng xếp hạng, radio, thể loại lên trước',
+    descEn: 'Charts, radio and genres first',
     icon: 'compass',
     layout: {
       order: [
         'resume',
         'charts',
-        'discover',
-        'curated',
-        'doors',
-        'quick',
+        'explore',
+        'radio',
+        'picks',
         'albums',
+        'quick',
+        'mixes',
         'library',
         'memories',
       ],
@@ -260,6 +278,16 @@ const isBlock = (x: unknown): x is HomeBlockId => BLOCK_IDS.includes(x as HomeBl
 const isDoor = (x: unknown): x is DoorId => DOOR_IDS.includes(x as DoorId);
 const uniq = <T>(a: T[]) => [...new Set(a)];
 
+/** block ids of builds before 52 → today's ("discover" became radio + explore; the shortcut
+ *  row is no longer a block — it is the pinned row under the greeting) */
+const RENAMED: Record<string, HomeBlockId[]> = {
+  curated: ['picks'],
+  discover: ['radio', 'explore'],
+  memory: ['memories'],
+};
+const upgradeIds = (list: unknown[]): unknown[] =>
+  list.flatMap((x) => (typeof x === 'string' && RENAMED[x] ? RENAMED[x] : [x]));
+
 /** Any saved value (or none) → a complete, valid layout. Blocks added by a newer build appear
  *  in their default place; unknown ids from an older / newer build are dropped. */
 export function normalizeHome(raw: unknown): HomeLayout {
@@ -267,7 +295,8 @@ export function normalizeHome(raw: unknown): HomeLayout {
     Record<keyof HomeLayout, unknown>
   >;
   const arr = (v: unknown) => (Array.isArray(v) ? v : []);
-  let order = uniq(arr(r.order).filter(isBlock));
+  const oldOrder = arr(r.order);
+  let order = uniq(upgradeIds(oldOrder).filter(isBlock));
   // blocks this layout doesn't know yet: slot each after its default predecessor
   for (const id of BLOCK_IDS) {
     if (order.includes(id)) continue;
@@ -280,14 +309,18 @@ export function normalizeHome(raw: unknown): HomeLayout {
       : [id, ...order];
   }
   const doorsRaw = arr(r.doors);
-  const doors = uniq(doorsRaw.filter(isDoor)).slice(0, 4);
+  const hiddenRaw = arr(r.hidden);
+  // a hidden shortcut row (old builds) = nothing pinned
+  const rowHidden = oldOrder.includes('doors') && hiddenRaw.includes('doors');
+  const doors = rowHidden ? [] : uniq(doorsRaw.filter(isDoor)).slice(0, 4);
   return {
     order,
-    hidden: uniq(arr(r.hidden).filter(isBlock)),
-    folded: uniq(arr(r.folded).filter(isBlock)),
+    hidden: uniq(upgradeIds(hiddenRaw).filter(isBlock)),
+    folded: uniq(upgradeIds(arr(r.folded)).filter(isBlock)),
     doors: doorsRaw.length || Array.isArray(r.doors) ? doors : DEFAULT_HOME.doors,
     hero:
       r.hero === 'accent' || r.hero === 'calm' || r.hero === 'aura' ? r.hero : DEFAULT_HOME.hero,
+    motion: typeof r.motion === 'boolean' ? r.motion : DEFAULT_HOME.motion,
     insight: typeof r.insight === 'boolean' ? r.insight : DEFAULT_HOME.insight,
     moods: typeof r.moods === 'boolean' ? r.moods : DEFAULT_HOME.moods,
   };
@@ -298,14 +331,14 @@ export function homeFromLegacy(hidden: string[] | undefined): HomeLayout {
   const h = new Set(hidden || []);
   const all = (...ids: string[]) => ids.every((x) => h.has(x));
   const out: HomeBlockId[] = [];
-  if (h.has('quickActions')) out.push('doors');
   if (h.has('quickPicks')) out.push('quick');
   if (h.has('recent')) out.push('resume');
   if (all('recent', 'smartNew', 'smartTop', 'smartForgotten')) out.push('library');
   if (h.has('albums')) out.push('albums');
   if (all('charts', 'global')) out.push('charts');
-  if (all('radio', 'audius', 'genres')) out.push('discover');
-  return { ...DEFAULT_HOME, hidden: out };
+  if (h.has('radio')) out.push('radio');
+  if (all('audius', 'genres')) out.push('explore');
+  return { ...DEFAULT_HOME, hidden: out, doors: h.has('quickActions') ? [] : DEFAULT_HOME.doors };
 }
 
 export function applyPreset(cur: HomeLayout, presetId: string): HomeLayout {
@@ -330,6 +363,18 @@ export function moveBlockTo(cur: HomeLayout, from: number, to: number): HomeLayo
   const [id] = order.splice(from, 1);
   order.splice(to, 0, id);
   return { ...cur, order };
+}
+
+/** pin / unpin a shortcut. With four pinned, a new one takes the last slot (`replaced` says which
+ *  one left, for the toast). */
+export function pinDoor(cur: HomeLayout, id: DoorId): { layout: HomeLayout; replaced?: DoorId } {
+  if (cur.doors.includes(id))
+    return { layout: { ...cur, doors: cur.doors.filter((d) => d !== id) } };
+  if (cur.doors.length >= 4) {
+    const replaced = cur.doors[cur.doors.length - 1];
+    return { layout: { ...cur, doors: [...cur.doors.slice(0, -1), id] }, replaced };
+  }
+  return { layout: { ...cur, doors: [...cur.doors, id] } };
 }
 
 export const toggleIn = <T>(list: T[], id: T, on: boolean): T[] =>

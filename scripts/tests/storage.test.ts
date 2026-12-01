@@ -28,7 +28,18 @@ import {
   moveBlock,
   moveBlockTo,
   normalizeHome,
+  pinDoor,
 } from '../../src/services/home/homeLayout';
+import {
+  forgottenLiked,
+  peakHourOf,
+  primaryArtist,
+  repeatsOf,
+  resumeOf,
+  revisitOf,
+  tasteLine,
+  tasteOf,
+} from '../../src/services/home/tasteSignals';
 import {
   chartPlaylistDue,
   chartSourceOf,
@@ -368,7 +379,7 @@ test('home layout: garbage / nothing → the default layout', () => {
 
 test('home layout: unknown ids dropped, duplicates removed, new blocks slot in after their neighbour', () => {
   const l = normalizeHome({
-    order: ['charts', 'resume', 'resume', 'podcasts', 'doors'],
+    order: ['charts', 'resume', 'resume', 'podcasts', 'picks'],
     hidden: ['albums', 'nope', 'albums'],
     doors: ['liked', 'liked', 'teleport', 'radio', 'lab', 'local', 'charts'],
   });
@@ -376,42 +387,177 @@ test('home layout: unknown ids dropped, duplicates removed, new blocks slot in a
   assert.equal(l.order.length, DEFAULT_HOME.order.length);
   assert.equal(new Set(l.order).size, l.order.length);
   // the saved order is kept for what was there
-  const saved = l.order.filter((x) => ['charts', 'resume', 'doors'].includes(x));
-  assert.deepEqual(saved, ['charts', 'resume', 'doors']);
-  // a missing block follows its default predecessor: curated after doors, albums after charts
-  assert.equal(l.order[l.order.indexOf('doors') + 1], 'curated');
+  const saved = l.order.filter((x) => ['charts', 'resume', 'picks'].includes(x));
+  assert.deepEqual(saved, ['charts', 'resume', 'picks']);
+  // a missing block follows its default predecessor: library after picks, albums after charts
+  assert.equal(l.order[l.order.indexOf('picks') + 1], 'library');
   assert.equal(l.order[l.order.indexOf('charts') + 1], 'albums');
   assert.deepEqual(l.hidden, ['albums']);
   assert.deepEqual(l.doors, ['liked', 'radio', 'lab', 'local']);
+  assert.equal(l.motion, true);
+});
+
+test('home layout: a layout from before build 52 is upgraded', () => {
+  const l = normalizeHome({
+    order: [
+      'resume',
+      'doors',
+      'curated',
+      'quick',
+      'memories',
+      'library',
+      'charts',
+      'albums',
+      'discover',
+    ],
+    hidden: ['discover', 'curated'],
+    folded: ['quick', 'discover'],
+    doors: ['liked', 'search'],
+    hero: 'accent',
+  });
+  assert.equal(l.order.length, DEFAULT_HOME.order.length);
+  assert.ok(!(l.order as string[]).includes('doors'));
+  // curated → picks, in its old place; discover → radio + explore
+  assert.deepEqual(l.order.slice(0, 3), ['resume', 'picks', 'quick']);
+  assert.deepEqual(l.order.slice(-2), ['radio', 'explore']);
+  assert.deepEqual([...l.hidden].sort(), ['explore', 'picks', 'radio']);
+  assert.deepEqual(l.folded, ['quick', 'radio', 'explore']);
+  assert.deepEqual(l.doors, ['liked', 'search']);
+  assert.equal(l.hero, 'accent');
+  // the new block (mixes) slots in after quick, its default predecessor
+  assert.equal(l.order[l.order.indexOf('quick') + 1], 'mixes');
+  // a hidden shortcut row = nothing pinned
+  const off = normalizeHome({ order: ['doors', 'resume'], hidden: ['doors'], doors: ['liked'] });
+  assert.deepEqual(off.doors, []);
+  assert.deepEqual(off.hidden, []);
 });
 
 test('home layout: an emptied shortcut row stays empty', () => {
   assert.deepEqual(normalizeHome({ ...DEFAULT_HOME, doors: [] }).doors, []);
 });
 
+test('home layout: pinning a fifth shortcut replaces the fourth', () => {
+  const full = { ...DEFAULT_HOME, doors: ['liked', 'downloads', 'mixit', 'radio'] as any };
+  const r = pinDoor(full, 'search');
+  assert.deepEqual(r.layout.doors, ['liked', 'downloads', 'mixit', 'search']);
+  assert.equal(r.replaced, 'radio');
+  assert.deepEqual(pinDoor(full, 'mixit').layout.doors, ['liked', 'downloads', 'radio']);
+  assert.deepEqual(pinDoor({ ...full, doors: [] }, 'lab').layout.doors, ['lab']);
+});
+
 test('home layout: old on/off switches carry over', () => {
   assert.deepEqual(homeFromLegacy(undefined).hidden, []);
   const l = homeFromLegacy(['quickActions', 'charts', 'global', 'radio', 'audius']);
-  assert.ok(l.hidden.includes('doors'));
+  assert.deepEqual(l.doors, []);
   assert.ok(l.hidden.includes('charts'));
-  // genres still on → discover stays
-  assert.ok(!l.hidden.includes('discover'));
+  assert.ok(l.hidden.includes('radio'));
+  // genres still on → explore stays
+  assert.ok(!l.hidden.includes('explore'));
   // only the local chart off → charts stay (the global one is still wanted)
   assert.ok(!homeFromLegacy(['charts']).hidden.includes('charts'));
 });
 
 test('home layout: move and presets', () => {
-  const up = moveBlock(DEFAULT_HOME, 'doors', -1);
-  assert.deepEqual(up.order.slice(0, 2), ['doors', 'resume']);
+  const up = moveBlock(DEFAULT_HOME, 'picks', -1);
+  assert.deepEqual(up.order.slice(0, 2), ['picks', 'resume']);
   assert.equal(moveBlock(DEFAULT_HOME, 'resume', -1), DEFAULT_HOME);
   const last = DEFAULT_HOME.order[DEFAULT_HOME.order.length - 1];
   assert.equal(moveBlock(DEFAULT_HOME, last, 1), DEFAULT_HOME);
   const calm = applyPreset({ ...DEFAULT_HOME, insight: false }, 'calm');
   assert.equal(calm.hero, 'calm');
+  assert.equal(calm.motion, false);
   assert.equal(calm.insight, false, 'a preset keeps what it does not set');
   assert.ok(calm.hidden.includes('charts'));
   assert.equal(applyPreset(DEFAULT_HOME, 'nope'), DEFAULT_HOME);
+  assert.equal(moveBlockTo(DEFAULT_HOME, 0, 0), DEFAULT_HOME);
 });
+
+// ── what Home may say about you ──
+{
+  const NOW = new Date(2026, 10, 25, 21, 30).getTime();
+  const D = 86400000;
+  let n = 0;
+  const T = (id: string, artist: string, dur = 200) => ({
+    id,
+    title: id,
+    artist,
+    durationSec: dur,
+    artworkUrl: '',
+    source: 'youtube' as any,
+  });
+  const E = (t: any, ago: number, sec = t.durationSec) => ({
+    id: String(++n),
+    track: t,
+    playedAt: NOW - ago,
+    listenedSec: sec,
+  });
+  const a1 = T('a1', 'Vũ.');
+  const a2 = T('a2', 'Vũ., Hoàng Dũng');
+  const b1 = T('b1', 'Ngọt');
+  const c1 = T('c1', 'tlinh & MCK');
+
+  test('taste: nothing below 20 plays or 3 artists, a week when it is enough, else 30 days', () => {
+    assert.equal(tasteOf([], NOW), null);
+    const few = Array.from({ length: 19 }, (_, i) => E([a1, b1, c1][i % 3], i * 3600e3));
+    assert.equal(tasteOf(few, NOW), null);
+    assert.equal(tasteLine(null, true)[0], 'Hôm nay bạn muốn nghe gì?');
+    // 20 plays but two artists only → still nothing
+    const two = Array.from({ length: 24 }, (_, i) => E([a1, b1][i % 2], i * 3600e3));
+    assert.equal(tasteOf(two, NOW), null);
+    const week = Array.from({ length: 24 }, (_, i) => E([a1, a2, b1, c1][i % 4], i * 3600e3));
+    const t = tasteOf(week, NOW)!;
+    assert.equal(t.windowDays, 7);
+    // "Vũ., Hoàng Dũng" counts for Vũ. — ranked by seconds
+    assert.equal(t.artists[0].name, 'Vũ.');
+    assert.equal(t.artists[0].tracks.length, 2);
+    assert.equal(t.plays, 24);
+    assert.deepEqual(tasteLine(t, true).slice(0, 2), ['Tuần này bạn nghe ', 'Vũ.']);
+    // spread over a month → the 30-day window
+    const month = Array.from({ length: 24 }, (_, i) => E([a1, b1, c1][i % 3], i * D));
+    assert.equal(tasteOf(month, NOW)!.windowDays, 30);
+    assert.equal(primaryArtist(c1 as any), 'tlinh');
+  });
+
+  test('repeat, peak hour, forgotten, resume and revisit need real evidence', () => {
+    // repeat: 3 plays of at least half the song; short skips don't count
+    const rep = [E(a1, 1e6), E(a1, 2e6), E(a1, 3e6, 120), E(b1, 1e6), E(b1, 2e6), E(b1, 3e6, 30)];
+    assert.deepEqual(
+      repeatsOf(rep, NOW).map((r) => [r.track.id, r.count]),
+      [['a1', 3]]
+    );
+    // peak: 40 plays over 7+ days, mostly 22–24h
+    const late: any[] = [];
+    for (let d = 0; d < 10; d++)
+      for (let k = 0; k < 5; k++) {
+        const at = new Date(NOW - d * D);
+        at.setHours(k < 4 ? 22 : 9, 10 + k, 0, 0);
+        late.push({ ...E(b1, 0), playedAt: at.getTime() - (at.getTime() > NOW ? D : 0) });
+      }
+    const p = peakHourOf(late, NOW)!;
+    assert.equal(p.hour, 22);
+    assert.ok(p.share >= 0.25);
+    assert.equal(peakHourOf(late.slice(0, 39), NOW), null);
+    // forgotten: liked, 3+ plays, quiet for 30+ days
+    const old = [E(a1, 40 * D), E(a1, 41 * D), E(a1, 42 * D), E(b1, 40 * D), E(b1, 41 * D)];
+    assert.deepEqual(
+      forgottenLiked(old, [a1, b1] as any, NOW).map((f) => f.track.id),
+      ['a1']
+    );
+    assert.deepEqual(forgottenLiked(old, [b1] as any, NOW), []);
+    assert.deepEqual(forgottenLiked([E(a1, 1e5), ...old], [a1] as any, NOW), []);
+    // resume: stopped part-way only
+    assert.equal(resumeOf([E(a1, 1e5, 96)])!.track.id, 'a1');
+    assert.equal(resumeOf([E(a1, 1e5, 10)]), null);
+    assert.equal(resumeOf([E(a1, 1e5, 190)]), null);
+    assert.equal(resumeOf([]), null);
+    // revisit: loved 1–6 months ago, quiet for 3 weeks
+    assert.deepEqual(
+      revisitOf(old, NOW).map((t) => t.id),
+      ['a1']
+    );
+    assert.deepEqual(revisitOf([E(a1, 2 * D), ...old], NOW), []);
+  });
+}
 
 // ── the line under the greeting ──
 test('greeting, date and the personal line', () => {

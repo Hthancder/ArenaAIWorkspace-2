@@ -38,7 +38,16 @@ import { HomeEditorStore, useHomeEditorOpen } from './homeEditorStore';
 const BLOCK_ROW_H = 56;
 
 /** blocks without a header can't fold */
-const FOLDABLE: HomeBlockId[] = ['curated', 'quick', 'library', 'charts', 'albums', 'discover'];
+const FOLDABLE: HomeBlockId[] = [
+  'picks',
+  'library',
+  'quick',
+  'mixes',
+  'charts',
+  'albums',
+  'radio',
+  'explore',
+];
 
 export const HomeEditor: React.FC = () => {
   const open = useHomeEditorOpen();
