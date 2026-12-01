@@ -12,7 +12,7 @@
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#0B0B0F"
+      "backgroundColor": "#0A0708"
     },
     "ios": {
       "supportsTablet": true,
@@ -45,7 +45,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#120A24"
+        "backgroundColor": "#170A10"
       },
       "package": "com.holysic.music"
     },

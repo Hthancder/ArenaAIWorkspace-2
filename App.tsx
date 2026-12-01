@@ -377,7 +377,7 @@ export default function App() {
 }
 
 const styles = themedSheet(() => ({
-  launch: { flex: 1, backgroundColor: '#0B0B0F', alignItems: 'center', justifyContent: 'center' },
+  launch: { flex: 1, backgroundColor: '#0A0708', alignItems: 'center', justifyContent: 'center' },
   launchIcon: { width: 200, height: 200 },
   outerFrame: {
     flex: 1,

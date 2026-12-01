@@ -1,11 +1,13 @@
-// HolySic app icon skins — same artwork and layout as assets/icon-source.svg (gradient field,
-// calligraphic eighth note, tilted halo); only the materials change.
+// HolySic app icon skins — same artwork and layout as assets/icon-source.svg ("Halo Noir":
+// aura field, beamed eighth notes, floating halo); only the materials change.
 //
 //   NODE_PATH=/path/to/node_modules node scripts/icons/render-skins.js
 //   (needs @resvg/resvg-js and pngjs)
 //
-// Writes assets/app-icons/<id>.png (1024², opaque — iOS alternate icons) and
-// assets/app-icons/preview/<id>.png (180², for the picker in Settings).
+// Writes assets/app-icons/<id>.png (1024², opaque — iOS alternate icons),
+// assets/app-icons/preview/<id>.png (180², for the picker in Settings), and the brand assets
+// that follow the primary icon: assets/icon.png, favicon.png, and the transparent glyph-only
+// splash-icon.png, adaptive-icon.png and widget-mark.png.
 
 const fs = require('fs');
 const path = require('path');
@@ -17,12 +19,12 @@ const SRC = fs.readFileSync(path.join(ROOT, 'assets', 'icon-source.svg'), 'utf8'
 
 // every colour of the original, by role
 const BASE = {
-  bg: ['#341A66', '#170B30', '#07050D'],
-  bloom: ['#9A6BE0', '#5B2FA0', '#2A1452'],
-  gold: ['#FFF6D6', '#FCE29A', '#F2B843', '#B9761A'],
-  halo: ['#E9A93A', '#FFF4CF', '#FDE68A', '#D48F22'],
+  bg: ['#3A1424', '#170A10', '#0A0708'],
+  bloom: ['#B8345A', '#6A1C34', '#220A12'],
+  gold: ['#FFF7E4', '#F3DFB2', '#D9B67F', '#9C7645'],
+  halo: ['#C79E62', '#FFF6DE', '#EFD9A6', '#A9824C'],
   shadow: '#05030A',
-  hi: ['#FFF8E1', '#FFFBEA'],
+  hi: ['#FFF9E6', '#FFFBEE'],
 };
 
 const GOLD = BASE.gold;
@@ -30,6 +32,14 @@ const HALO = BASE.halo;
 
 /** id → material overrides (anything left out keeps the original) */
 const SKINS = {
+  // the original HolySic icon colours (royal purple + bright gold)
+  amethyst: {
+    bg: ['#341A66', '#170B30', '#07050D'],
+    bloom: ['#9A6BE0', '#5B2FA0', '#2A1452'],
+    gold: ['#FFF6D6', '#FCE29A', '#F2B843', '#B9761A'],
+    halo: ['#E9A93A', '#FFF4CF', '#FDE68A', '#D48F22'],
+    hi: ['#FFF8E1', '#FFFBEA'],
+  },
   midnight: {
     bg: ['#1C2645', '#0C1126', '#04050A'],
     bloom: ['#7088CC', '#33437A', '#151C38'],
@@ -47,6 +57,8 @@ const SKINS = {
   emerald: {
     bg: ['#0F4C3B', '#07271F', '#030B08'],
     bloom: ['#52D3A8', '#1F7A5E', '#0B3328'],
+    gold: ['#FFF6D6', '#FCE29A', '#F2B843', '#B9761A'],
+    halo: ['#E9A93A', '#FFF4CF', '#FDE68A', '#D48F22'],
   },
   ocean: {
     bg: ['#0F3D69', '#071D37', '#03080F'],
@@ -59,6 +71,7 @@ const SKINS = {
     bg: ['#6C2C11', '#351306', '#0D0502'],
     bloom: ['#FF9C5C', '#C4541F', '#5A200A'],
     gold: ['#FFF9E8', '#FFE4AA', '#F8BA56', '#BE781F'],
+    halo: ['#E9A93A', '#FFF4CF', '#FDE68A', '#D48F22'],
   },
   ivory: {
     bg: ['#FFFBF1', '#F1E8D3', '#DACCAF'],
@@ -71,6 +84,7 @@ const SKINS = {
   oled: {
     bg: ['#0B0B0C', '#050505', '#000000'],
     bloom: ['#8C6A2C', '#3B2A10', '#000000'],
+    shadow: '#000000',
   },
 };
 
@@ -121,3 +135,22 @@ for (const [id, over] of Object.entries(all)) {
   fs.writeFileSync(path.join(outDir, 'preview', `${id}.png`), small);
   console.log(id, full.length, small.length);
 }
+
+// ── brand assets that follow the primary icon ──
+const A = (f) => path.join(ROOT, 'assets', f);
+const png = (svg, w) => new Resvg(svg, { fitTo: { mode: 'width', value: w } }).render().asPng();
+fs.writeFileSync(A('icon.png'), opaque(png(SRC, 1024)));
+fs.writeFileSync(A('favicon.png'), opaque(png(SRC, 48)));
+
+// glyph only (note + halo, no field) on transparent, re-framed into a viewBox
+const glyph = SRC.split('\n')
+  .filter((l) => !/url\(#(bg|bloom|vig|grain)\)|filter="url\(#haze\)"/.test(l))
+  .join('\n');
+const framed = (vb) => glyph.replace('viewBox="0 0 1024 1024"', `viewBox="${vb}"`);
+// splash + in-app launch screen: glyph ~40% of the canvas, centred on the artwork
+fs.writeFileSync(A('splash-icon.png'), png(framed('-70 -60 1164 1164'), 1024));
+// Android adaptive foreground: keep inside the 66% safe zone
+fs.writeFileSync(A('adaptive-icon.png'), png(framed('-200 -200 1424 1424'), 1024));
+// widget mark: tight crop
+fs.writeFileSync(A('widget-mark.png'), png(framed('262 218 500 600'), 192));
+console.log('brand assets written');

@@ -1,5 +1,5 @@
-// HolySic app icon skins. Same artwork and layout as the original icon (gradient field,
-// calligraphic eighth note, tilted halo) — only the materials change. The native side compiles
+// HolySic app icon skins. Same artwork and layout as the primary icon ("Halo Noir": aura field,
+// beamed eighth notes, floating halo) — only the materials change. The native side compiles
 // them as alternate icons named "AppIcon-<id>" (plugins/withAppIconSkins.js).
 
 import type { ImageSourcePropType } from 'react-native';
@@ -15,9 +15,15 @@ export interface AppIconSkin {
 export const APP_ICON_SKINS: AppIconSkin[] = [
   {
     id: 'default',
-    vi: 'Hoàng kim',
-    en: 'Royal gold',
+    vi: 'Halo Noir',
+    en: 'Halo Noir',
     preview: require('../../assets/app-icons/preview/default.png'),
+  },
+  {
+    id: 'amethyst',
+    vi: 'Thạch anh tím',
+    en: 'Amethyst',
+    preview: require('../../assets/app-icons/preview/amethyst.png'),
   },
   {
     id: 'midnight',

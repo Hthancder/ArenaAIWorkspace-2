@@ -917,6 +917,57 @@
   .mini { transition: transform .18s; }
   .mini.hold { transform: scale(.97); }
   .mini .nx.ff { color: var(--accent); }
+
+  /* ═══ v3.3 · biểu tượng, liên kết, thanh cuộn ═══ */
+  .hbwrap.eb .ttl { text-align: center; padding-left: 0; font-size: 17px; font-family: var(--sans); font-weight: 700; letter-spacing: .01em; }
+  .sico { width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0; box-shadow: 0 0 0 1px rgba(255,255,255,.08), 0 4px 10px rgba(0,0,0,.35); }
+  .srow .rgt { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .icstage { position: relative; margin: 6px 16px 4px; height: 168px; border-radius: 22px; overflow: hidden; display: grid; place-items: center;
+    background: radial-gradient(90% 120% at 20% 0%, color-mix(in srgb, var(--accent) 38%, #1b1420), #0c0a0b 70%); border: 1px solid var(--hair); }
+  .icstage::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(115deg, rgba(255,255,255,.025) 0 2px, transparent 2px 9px); pointer-events: none; }
+  .icstage .apps { display: flex; gap: 22px; align-items: flex-start; position: relative; z-index: 1; }
+  .icstage .app { display: flex; flex-direction: column; align-items: center; gap: 7px; font-size: 11.5px; color: rgba(255,255,255,.88); text-shadow: 0 1px 2px rgba(0,0,0,.6); }
+  .icstage .app i { display: block; width: 52px; height: 52px; border-radius: 12px; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.06); }
+  .icstage .app img { width: 76px; height: 76px; border-radius: 17px; box-shadow: 0 10px 26px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.06); transition: transform .35s cubic-bezier(.2,.9,.3,1.3); }
+  .icstage .app.main { margin-top: -12px; }
+  .icstage .app.pop img { transform: scale(1.08); }
+  .icgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 8px; padding: 14px 14px 6px; }
+  .icgrid button { display: flex; flex-direction: column; align-items: center; gap: 7px; min-width: 0; font-size: 12px; color: var(--ivory2); }
+  .icgrid .ring { padding: 3px; border-radius: 19px; border: 2px solid transparent; transition: border-color .2s; }
+  .icgrid img { display: block; width: 62px; height: 62px; border-radius: 14px; }
+  .icgrid button.on .ring { border-color: var(--accent); }
+  .icgrid button.on { color: var(--accent); font-weight: 700; }
+  .icgrid span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .phone.small .icgrid img { width: 52px; height: 52px; border-radius: 12px; }
+  .phone.small .icstage { height: 150px; }
+  .phone.small .icstage .app img { width: 64px; height: 64px; border-radius: 15px; }
+  .phone.small .icstage .app i { width: 44px; height: 44px; border-radius: 10px; }
+  .icnote { padding: 2px 22px 10px; font-size: 12px; color: var(--ivory3); line-height: 1.45; }
+  .codecard { display: flex; gap: 14px; align-items: flex-start; margin: 8px 16px 6px; padding: 14px; border-radius: 18px; background: rgba(255,255,255,.04); border: 1px solid var(--hair); }
+  .codecard img { width: 54px; height: 54px; border-radius: 13px; flex-shrink: 0; }
+  .codecard b { font: 600 20px/1.1 var(--serif); }
+  .codecard p { margin: 6px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--ivory2); }
+  .codecard p.en { color: var(--ivory3); font-size: 11.5px; }
+  .licl { margin: 4px 18px 8px; padding: 0; list-style: none; display: grid; gap: 10px; }
+  .licl li { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; line-height: 1.4; color: var(--ivory2); }
+  .licl li em { font-style: normal; flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 800; color: #120f0c; background: var(--accent); }
+  .lnkcard { position: relative; display: flex; align-items: center; gap: 12px; width: calc(100% - 40px); margin: 0 20px; padding: 13px 14px; border-radius: 18px; text-align: left;
+    background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 16%, rgba(255,255,255,.03)), rgba(255,255,255,.02)); border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent); }
+  .lnkcard .ic { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; flex-shrink: 0; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .lnkcard .tx { flex: 1; min-width: 0; }
+  .lnkcard b { display: block; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lnkcard small { display: block; margin-top: 3px; font-size: 11.5px; color: var(--ivory3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lnkcard .pill { flex-shrink: 0; pointer-events: none; }
+  .lrow { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--hair); }
+  .lrow:last-child { border-bottom: 0; }
+  .lrow .sb { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; flex-shrink: 0; font: 800 10.5px/1 var(--sans); letter-spacing: .02em; color: #fff; }
+  .lrow .tx { flex: 1; min-width: 0; }
+  .lrow .tx b { display: block; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lrow .tx small { display: block; font-size: 11.5px; color: var(--ivory3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .lrow .pill { flex-shrink: 0; }
+  #chartDl.on { color: var(--accent); }
+  .dlprog { height: 4px; margin: 2px 22px 12px; border-radius: 3px; background: rgba(255,255,255,.08); overflow: hidden; }
+  .dlprog i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
 </style>
 </head>
 <body>
@@ -954,7 +1005,7 @@
           <p>Hôm nay bạn muốn nghe gì?</p>
         </div>
         <button class="ring-btn" id="homeMore" data-studio aria-label="Thêm"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
-        <button class="halo-btn" data-act="recap" aria-label="Thẻ ID và thống kê"><img src="icon.jpg" alt="" /></button>
+        <button class="halo-btn" data-act="recap" aria-label="Thẻ ID và thống kê"><img src="icons/default.png" data-logo alt="" /></button>
       </div>
       <button class="ask" data-ask id="ask"><span style="color:var(--accent)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16" y2="16"/></svg></span><span class="q" id="askQ">Tìm bài, dán link hay cả danh sách…</span>
         <span class="chip" data-ask="paste"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>Dán</span></button>
@@ -1007,7 +1058,7 @@
         <div style="flex:1"></div>
         <button class="ib" id="shuffleBtn" aria-label="Trộn bài"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg></button>
         <button class="ib" id="saveBtn" aria-label="Lưu"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></button>
-        <button class="ib" data-toast="Đang tải cả bảng (50 bài)…" aria-label="Tải xuống"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><polyline points="8 12 12 16 16 12"/><line x1="12" y1="4" x2="12" y2="16"/><line x1="5" y1="20" x2="19" y2="20"/></svg></button>
+        <button class="ib" id="chartDl" aria-label="Tải cả bảng"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><polyline points="8 12 12 16 16 12"/><line x1="12" y1="4" x2="12" y2="16"/><line x1="5" y1="20" x2="19" y2="20"/></svg></button>
         <button class="ib" id="chartMore" aria-label="Thêm"><svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
       </div>
       <div class="stick" id="stick"><div class="tabsx" id="gtabs"></div></div>
@@ -1024,9 +1075,9 @@
     </div>
 
     <!-- SEARCH · LIBRARY · SETTINGS tabs -->
-    <div class="screen hidden" id="search"><div class="aura soft"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div><div class="safe"></div><div id="searchIn"></div></div>
-    <div class="screen hidden" id="lib"><div class="aura soft"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div><div class="safe"></div><div id="libIn"></div></div>
-    <div class="screen hidden" id="settings"><div class="aura soft"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div><div class="safe"></div><div id="settingsIn"></div></div>
+    <div class="screen hidden" id="search"><div class="aura soft"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div><div class="hbwrap eb" id="searchBar"><div class="topbar solid"><div class="ttl">Tìm kiếm</div></div></div><div class="safe"></div><div id="searchIn"></div></div>
+    <div class="screen hidden" id="lib"><div class="aura soft"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div><div class="hbwrap eb" id="libBar"><div class="topbar solid"><div class="ttl">Thư viện</div></div></div><div class="safe"></div><div id="libIn"></div></div>
+    <div class="screen hidden" id="settings"><div class="aura soft"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div><div class="hbwrap eb" id="settingsBar"><div class="topbar solid"><div class="ttl">Cài đặt</div></div></div><div class="safe"></div><div id="settingsIn"></div></div>
 
     <div class="dock">
       <div class="mini" id="mini" style="display:none">
@@ -1719,6 +1770,8 @@
     if (k === 'artist') openColl({ kind: 'artist', name: v });
     if (k === 'album') openColl({ kind: 'album', id: v });
     if (k === 'coll') openColl({ kind: v });
+    if (k === 'lnk') { const u = state.links[+v]; if (u) { askSheet(); setTimeout(() => H.cmdFill(u), 30); } }
+    if (k === 'lnkclear') { state.links = []; SS('links', []); toast('Đã xoá các liên kết gần đây'); renderSearch(); }
     if (k === 'pl') openColl({ kind: 'pl', name: v });
     if (k === 'folder') { const [n, m] = v.split('|'); openColl({ kind: 'folder', name: n, meta: m }); }
     if (k === 'lab' || k === 'recap') { const open = $('#sheet').classList.contains('on'); closeSheet(); setTimeout(k === 'lab' ? labSheet : recapSheet, open ? 260 : 0); }
@@ -1840,7 +1893,7 @@
         <button class="mi" data-done="Đang tìm trong Thư viện…"><span class="ic">${I.folder}</span><div>Tìm trong Thư viện của bạn<small>Đã thích, đã tải, nhạc trên máy</small></div></button>`;
       bindTracks(out, hits);
     }
-    $$('[data-done]', out).forEach((b) => (b.onclick = () => { if (!url && lines.length < 2 && v.trim()) addSearch(v.trim()); closeSheet(); toast(b.dataset.done); }));
+    $$('[data-done]', out).forEach((b) => (b.onclick = () => { if (!url && lines.length < 2 && v.trim()) addSearch(v.trim()); if (url && lines.length <= 1) addLink(url[0]); closeSheet(); toast(b.dataset.done); if (state.screen === 'search') renderSearch(); }));
     $$('[data-fill]', out).forEach((b) => (b.onclick = () => H.cmdFill(b.dataset.fill)));
     $$('[data-qk]', out).forEach((b) => (b.onclick = () => {
       const k = b.dataset.qk;
@@ -1956,6 +2009,7 @@
     $('#clist').innerHTML = tip + `<div class="label caps">Hạng 4 – ${T.length}</div>` + T.slice(3).map((t, i) => trackRow(t, { n: i + 4, d: deltaHtml(deltas.get(t.id)) })).join('');
     $('#chartFoot').textContent = deltasDemo ? 'Lần mở đầu tiên, các mũi tên lên/xuống chỉ là minh hoạ. Bản thật so với bảng lần trước bạn mở (app tự lưu trên máy).' : 'Lên/xuống hạng so với lần trước bạn mở bảng này.';
     bindTracks($('#podium'), T); bindTracks($('#clist'), T);
+    if (typeof chartDlState === 'function') chartDlState();
   }
   $('#playAll').onclick = () => chartData && play(chartData.tracks[0], chartData.tracks);
   $('#chartPlaySmall').onclick = () => $('#playAll').click();
@@ -1966,14 +2020,17 @@
     sheet(`<div class="shead"><div class="arch" style="background:linear-gradient(160deg, ${chartTint()}, #120f0c);width:50px">${chartData?.tracks[0] ? art(chartData.tracks[0]) : ''}</div>
       <div style="min-width:0"><b>${esc(chartTitle())}</b><small>${chartData?.tracks.length || 50} bài · Apple Music</small></div></div>
       <div class="sbody">
-        <button class="mi" data-m="Đã lưu thành playlist “${esc(chartTitle())} · ${new Date().toLocaleDateString('vi-VN')}”"><span class="ic">${I.plus}</span><div>Lưu thành playlist<small>Một bản cố định của bảng hôm nay</small></div></button>
+        <button class="mi" id="cmSave"><span class="ic">${I.plus}</span><div>Lưu thành playlist<small>Một bản cố định của bảng hôm nay</small></div></button>
         <button class="mi" id="autoRow"><span class="ic">${I.sync}</span><div>Playlist tự cập nhật<small>Luôn khớp với bảng mới nhất</small></div><span class="sw ${auto ? 'on' : ''}"></span></button>
-        <button class="mi" data-m="Đã thêm cả bảng vào hàng chờ"><span class="ic">${I.queue}</span><div>Thêm cả bảng vào hàng chờ</div></button>
-        <button class="mi" data-m="Đang tải cả bảng…"><span class="ic">${I.down}</span><div>Tải cả bảng<small>Nghe khi không có mạng</small></div></button>
+        <button class="mi" id="cmQueue"><span class="ic">${I.queue}</span><div>Thêm cả bảng vào hàng chờ</div></button>
+        <button class="mi" id="cmDl"><span class="ic">${I.down}</span><div>${chartDlState() ? 'Xoá bản tải của bảng<small>Lấy lại dung lượng</small>' : 'Tải cả bảng<small>Nghe khi không có mạng</small>'}</div></button>
         <button class="mi" id="ctryRow"><span class="ic">${I.globe}</span><div>Đổi quốc gia<small>${esc(ctry(state.chartCc ?? state.cc).vi)}</small></div></button>
-        <button class="mi" data-m="Đã chép liên kết bảng xếp hạng"><span class="ic">${I.share}</span><div>Chia sẻ</div></button>
+        <button class="mi" id="cmShare"><span class="ic">${I.share}</span><div>Chia sẻ</div></button>
       </div>`);
-    $$('#sheetIn [data-m]').forEach((b) => (b.onclick = () => { closeSheet(); toast(b.dataset.m); }));
+    $('#cmSave').onclick = () => { closeSheet(); chartSavePl(); };
+    $('#cmQueue').onclick = () => { closeSheet(); chartQueue(); };
+    $('#cmDl').onclick = () => { closeSheet(); setTimeout(chartDownload, 260); };
+    $('#cmShare').onclick = () => { closeSheet(); chartShare(); };
     $('#autoRow').onclick = () => { const on = !state.auto.has(k); on ? state.auto.add(k) : state.auto.delete(k); $('#autoRow .sw').classList.toggle('on', on); toast(on ? 'Playlist sẽ tự làm mới theo bảng mới' : 'Đã tắt tự cập nhật'); };
     $('#ctryRow').onclick = () => { closeSheet(); setTimeout(countrySheet, 260); };
   };
@@ -2044,12 +2101,12 @@
     toast(on ? `Đang tải “${t.title}” kèm lời…` : 'Đã xoá bản tải');
   }
   function playNext(t) {
-    if (!state.current) return play(t, [t]);
+    if (!state.current) { play(t, [t]); return toast(`Đang phát: ${t.title}`); }
     const q = (state.queue || []).filter((x) => x.id !== t.id); const i = q.findIndex((x) => x.id === state.current.id);
     q.splice(i + 1, 0, t); state.queue = q; toast(`Phát kế tiếp: ${t.title}`);
   }
   function playLast(t) {
-    if (!state.current) return play(t, [t]);
+    if (!state.current) { play(t, [t]); return toast(`Đang phát: ${t.title}`); }
     const q = (state.queue || []).filter((x) => x.id !== t.id); q.push(t); state.queue = q; toast('Đã thêm vào cuối hàng chờ');
   }
   function syncRepeat() { $('#npRep').classList.toggle('on', state.repeat > 0); $('#npRep').classList.toggle('one', state.repeat === 2); }
@@ -2252,11 +2309,13 @@
     const { T, K, G } = H; const all = [...T, ...K, ...G];
     const arts = [], seenA = new Set();
     for (const t of all) { const a = t.artist.split(/ & |, | feat\. | x /i)[0]; if (!seenA.has(a)) { seenA.add(a); arts.push({ ...t, artist: a }); } if (arts.length >= 10) break; }
-    const albums = [T[0], K[4], G[2], T[8], K[7], G[5]].filter(Boolean).map((t) => sqCard({ ...t, title: t.album && t.album !== t.title ? t.album.replace(/ - (Single|EP)$/, '') : t.title }, 'Album', `data-act="album:${esc(t.id)}"`)).join('');
+    const seenAl = new Set();
+    const albums = [T[0], K[4], G[2], T[8], K[7], G[5], T[12], K[11], G[9], T[15]].filter(Boolean).filter((t) => { const k = norm((t.album && t.album !== t.title ? t.album.replace(/ - (Single|EP)$/, '') : t.title) + '|' + t.artist); if (seenAl.has(k)) return false; seenAl.add(k); return true; }).slice(0, 6).map((t) => sqCard({ ...t, title: t.album && t.album !== t.title ? t.album.replace(/ - (Single|EP)$/, '') : t.title }, 'Album', `data-act="album:${esc(t.id)}"`)).join('');
     $('#searchIn').innerHTML = `<div class="ptitle"><h1>Tìm <i>kiếm</i></h1></div>
       <button class="ask" data-ask aria-label="Tìm, dán link hoặc danh sách"><span style="color:var(--accent)">${sz(I.search, 18)}</span><span class="q">Bài hát, nghệ sĩ, link, danh sách…</span><span class="chip" data-ask="paste">${sz(I.link, 14)}Dán</span></button>
       ${state.searches.length ? `<div class="sec"><div><h2>Gần <i>đây</i></h2></div><div class="sa"><a data-act="sclear">Xoá hết</a></div></div>
         <div class="lsec">${state.searches.slice(0, 5).map((q, i) => `<div class="rrow"><button class="rq" data-act="sq:${esc(q)}">${I.history}<span>${esc(q)}</span></button><button class="rx" data-act="sdel:${i}" aria-label="Xoá “${esc(q)}” khỏi lịch sử">×</button></div>`).join('')}</div>` : ''}
+      ${linksBlock()}
       <div class="sec"><div><h2>Thẻ <i>của bạn</i></h2><span class="sub">Nhóm bài theo cách của riêng bạn</span></div></div>
       <div class="tagchips">${TAGS.map(([n, c, k]) => `<button class="tagc" data-act="tag:${esc(n)}"><i style="background:${c}"></i>#${esc(n)}<em>${k}</em></button>`).join('')}</div>
       <div class="sec"><div><h2>Tâm trạng & <i>dòng nhạc</i></h2><span class="sub">Top 50 mỗi dòng · ${esc(ctry(state.cc).vi)}</span></div></div>
@@ -2308,6 +2367,7 @@
     return [
       ['Giao diện', [
         { k: 'acc', ic: I.palette, t: 'Màu nhấn', s: 'Màu điểm nhấn của cả app', right: `<span class="swts">${acc}</span>` },
+        { k: 'icon', ic: I.grid, t: 'Biểu tượng ứng dụng', s: iconName(), right: `<span class="rgt"><img class="sico" src="${logoSrc()}" alt="" /><span class="chev">${I.next}</span></span>` },
         { k: 'amb', ic: I.spark, t: 'Ánh sáng nền', s: 'Màu ảnh bìa lan ra nền, như YouTube', val: AMB[state.amb] },
         { k: 'beat', ic: I.pulse, t: 'Ánh sáng nhịp theo nhạc', s: 'Nền khẽ đập theo bài đang phát', tg: 'beat' },
         { k: 'grain', ic: I.dots, t: 'Vân giấy', s: 'Lớp hạt mịn như giấy in', tg: 'grain' },
@@ -2354,7 +2414,7 @@
       <div class="search" style="margin:18px 20px 0"><span style="color:var(--ivory3)">${sz(I.search, 16)}</span><input id="setQ" placeholder="Tìm cài đặt" aria-label="Tìm cài đặt" value="${esc(q0)}" /></div>
       ${settingsGroups().map(([g, rows]) => `<div class="sgroup"><span class="caps">${g}</span><div class="card">${rows.map(row).join('')}</div></div>`).join('')}
       <div class="sempty" id="setEmpty" hidden>Không có cài đặt nào khớp</div>
-      <div class="credit"><b>Holy<span style="color:var(--accent)">Sic</span></b>Nghe nhạc lossless trên iPhone · dựa trên Mochy Music của realidkroo (GPL-3.0)<br /><span style="opacity:.75">Bản xem thử giao diện 3.2 · Halo Noir Aura</span></div>`;
+      <div class="credit"><b>Holy<span style="color:var(--accent)">Sic</span></b>Nghe nhạc lossless trên iPhone · dựa trên Mochy Music của realidkroo (GPL-3.0)<br /><span style="opacity:.75">Bản xem thử giao diện 3.3 · Halo Noir Aura</span></div>`;
     const filter = () => { const q = norm($('#setQ').value.trim()); let any = false; $$('#settingsIn .sgroup').forEach((g) => { let n = 0; $$('.srow', g).forEach((r) => { const ok = !q || r.dataset.q.includes(q); r.hidden = !ok; if (ok) n++; }); g.hidden = !n; any = any || n > 0; }); $('#setEmpty').hidden = any; };
     $('#setQ').oninput = filter; if (q0) filter();
     $$('#settingsIn [data-acc3]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); setAccent(+b.dataset.acc3); renderSettings(); }));
@@ -2662,7 +2722,7 @@
     const mins = 2340 + state.hist.length * 3, month = 'tháng ' + (new Date().getMonth() + 1);
     sheet(`<div class="shead" style="border:0;padding-bottom:4px"><div><b>Thẻ ID của bạn</b><small>Bạn nghe gì, nghe bao lâu · chỉ lưu trên máy này</small></div></div>
       <div class="sbody" style="padding:0 0 8px">
-      <div class="idcard"><div class="idh"><img src="icon.jpg" alt="" /><div><b>HolySic · ${month}</b><small>Người nghe từ 2024</small></div></div>
+      <div class="idcard"><div class="idh"><img src="${logoSrc()}" data-logo alt="" /><div><b>HolySic · ${month}</b><small>Người nghe từ 2024</small></div></div>
         <div class="big">${mins.toLocaleString('vi-VN')}<small>phút đã nghe</small></div>
         <div class="row3"><div><b>${esc(arts[0]?.artist || '—')}</b><small>Nghệ sĩ số 1</small></div><div><b>K-Pop</b><small>Dòng nhạc</small></div><div><b>12 ngày</b><small>Liên tục</small></div></div></div>
       <div class="slabel caps" style="padding-left:20px">Bài nghe nhiều nhất</div>
@@ -2752,6 +2812,8 @@
   const AMB = ['Tắt', 'Nhẹ', 'Vừa', 'Mạnh'];
   const FLAC = { auto: 'Tự động', cd: '16-bit · 44,1 kHz', hr: '24-bit · Hi-Res' };
   function settingTap2(k) {
+    if (k === 'icon') return iconSheet();
+    if (k === 'code') return codeSheet();
     if (k === 'acc') { setAccent((state.acc + 1) % ACCENTS.length); renderSettings(); return toast(`Màu nhấn: ${ACCENTS[state.acc][2]}`); }
     if (k === 'amb') return choiceSheet('Ánh sáng nền', 'Màu ảnh bìa lan ra nền, như YouTube', AMB.map((t, v) => ({ t, v, ic: I.spark, s: ['Nền tối trơn', 'Thoáng màu', 'Cân bằng · mặc định', 'Rực rỡ'][v] })), state.amb, (o) => { state.amb = o.v; state.opts.aura = o.v > 0; SS('amb', o.v); SS('opts', state.opts); applyOpts(); closeSheet(); toast(`Ánh sáng nền: ${o.t}`); renderSettings(); });
     if (k === 'inv') return invSheet();
@@ -2780,6 +2842,101 @@
     ['pointerup', 'pointerleave', 'pointercancel'].forEach((k) => nx.addEventListener(k, stop));
     nx.addEventListener('click', (e) => { if (ff) { e.stopImmediatePropagation(); ff = false; } }, true);
   })();
+  // ═══ v3.3 · Biểu tượng ứng dụng, mã nguồn, liên kết nhạc, bảng xếp hạng ═══
+  const APP_ICONS = [['default', 'Halo Noir'], ['amethyst', 'Thạch anh tím'], ['midnight', 'Bạch kim'], ['rose', 'Vàng hồng'], ['emerald', 'Lục bảo'], ['ocean', 'Ngọc trai'], ['ember', 'Hoàng hôn'], ['ivory', 'Ngà sáng'], ['oled', 'Đen OLED']];
+  state.icon = LS('icon', 'default'); if (!APP_ICONS.some(([id]) => id === state.icon)) state.icon = 'default';
+  const iconName = (id = state.icon) => (APP_ICONS.find((x) => x[0] === id) || APP_ICONS[0])[1];
+  function logoSrc(id = state.icon) { return `icons/${id}.png`; }
+  function applyLogo() { $$('img[data-logo]').forEach((im) => (im.src = logoSrc())); }
+  function iconSheet() {
+    const draw = (pop) => {
+      sheet(`<div class="shead" style="border:0;padding-bottom:6px"><div><b>Biểu tượng ứng dụng</b><small>Cùng một biểu tượng HolySic, khác chất liệu</small></div></div>
+        <div class="icstage"><div class="apps"><span class="app"><i></i>Ảnh</span><span class="app main ${pop ? 'pop' : ''}"><img src="${logoSrc()}" alt="" />HolySic</span><span class="app"><i></i>Tệp</span></div></div>
+        <div class="icgrid" role="radiogroup" aria-label="Chọn biểu tượng">${APP_ICONS.map(([id, n]) => `<button class="${id === state.icon ? 'on' : ''}" data-ico="${id}" role="radio" aria-checked="${id === state.icon}" aria-label="${n}"><span class="ring"><img src="${logoSrc(id)}" alt="" /></span><span>${n}</span></button>`).join('')}</div>
+        <div class="icnote">iOS sẽ hiện một thông báo xác nhận khi đổi. Logo trong app cũng đổi theo.</div>`);
+      $$('#sheetIn [data-ico]').forEach((b) => (b.onclick = () => {
+        if (b.dataset.ico === state.icon) return;
+        state.icon = b.dataset.ico; SS('icon', state.icon); applyLogo(); draw(true);
+        toast(`Đã đổi biểu tượng: ${iconName()}`); if (state.screen === 'settings') renderSettings();
+      }));
+    };
+    draw(false);
+  }
+  const GH = 'https://github.com/realidkroo/mochy-music';
+  function codeSheet() {
+    sheet(`<div class="shead" style="border:0;padding-bottom:4px"><div><b>Mã nguồn & giấy phép</b><small>HolySic là phần mềm tự do, mã nguồn mở</small></div></div>
+      <div class="codecard"><img src="${logoSrc()}" alt="" /><div><b>Holy<span style="color:var(--accent)">Sic</span></b>
+        <p>Nghe nhạc lossless trên iPhone · dựa trên Mochy Music của realidkroo (GPL-3.0)</p><p class="en">Lossless listening on iPhone · built on Mochy Music by realidkroo (GPL-3.0)</p></div></div>
+      <div class="sbody">
+        <button class="mi" id="cdOpen"><span class="ic">${I.code}</span><div>Mở mã nguồn gốc<small>github.com/realidkroo/mochy-music</small></div></button>
+        <button class="mi" id="cdCopy"><span class="ic">${I.link}</span><div>Chép liên kết</div></button>
+        <button class="mi" id="cdLic"><span class="ic">${I.lyrics}</span><div>Giấy phép GPL-3.0<small>Bạn được làm gì với HolySic</small></div><span class="chev">${I.next}</span></button>
+      </div>`);
+    $('#cdOpen').onclick = () => { try { window.open(GH, '_blank', 'noopener'); } catch {} toast('Đang mở GitHub…'); };
+    $('#cdCopy').onclick = () => { navigator.clipboard?.writeText(GH).catch(() => {}); toast('Đã chép liên kết mã nguồn'); };
+    $('#cdLic').onclick = () => {
+      sheet(`<div class="shead" style="border:0;padding-bottom:8px"><button class="ring-btn" id="licBack" aria-label="Quay lại" style="margin:0 6px 0 0;width:34px;height:34px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button><div><b>GPL-3.0 nói gì?</b><small>Tóm tắt dễ hiểu, không thay cho bản đầy đủ</small></div></div>
+        <ol class="licl">${['Dùng HolySic cho mọi mục đích, miễn phí.', 'Xem và sửa mã nguồn theo ý bạn.', 'Chia sẻ lại bản gốc hoặc bản đã sửa.', 'Bản chia sẻ lại phải giữ GPL-3.0, công khai mã nguồn và ghi công tác giả gốc.'].map((t, i) => `<li><em>${i + 1}</em><span>${t}</span></li>`).join('')}</ol>
+        <div class="sbody"><button class="mi" id="licFull"><span class="ic">${I.globe}</span><div>Đọc bản đầy đủ<small>gnu.org/licenses/gpl-3.0</small></div></button></div>`);
+      $('#licBack').onclick = codeSheet;
+      $('#licFull').onclick = () => { try { window.open('https://www.gnu.org/licenses/gpl-3.0.html', '_blank', 'noopener'); } catch {} toast('Đang mở gnu.org…'); };
+    };
+  }
+
+  // ── liên kết nhạc (Tìm kiếm) ──
+  const LSRC = [[/youtu/, 'YouTube', 'YT', '#c4302b'], [/spotify/, 'Spotify', 'SP', '#1db954'], [/soundcloud/, 'SoundCloud', 'SC', '#ff5500'], [/apple\.com/, 'Apple Music', 'AM', '#fa2d48'], [/tiktok/, 'TikTok', 'TT', '#222'], [/./, 'Trang web', 'WEB', '#4a4038']];
+  function linkInfo(u) { const s = LSRC.find(([r]) => r.test(u)); return { src: s[1], ab: s[2], col: s[3], kind: /playlist|album|\/sets\//.test(u) ? 'Danh sách phát' : 'Bài hát' }; }
+  state.links = LS('links', []);
+  function addLink(u) { state.links = [u, ...state.links.filter((x) => x !== u)].slice(0, 6); SS('links', state.links); }
+  const shortUrl = (u) => u.replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '').slice(0, 46);
+  function linksBlock() {
+    const L = state.links.slice(0, 3);
+    return `<div class="sec"><div><h2>Liên kết <i>nhạc</i></h2><span class="sub">Dán link là mở được ngay</span></div>${L.length ? '<div class="sa"><a data-act="lnkclear">Xoá</a></div>' : ''}</div>
+      <button class="lnkcard" data-ask="paste" aria-label="Dán link nhạc"><span class="ic">${I.link}</span><span class="tx"><b>Dán link nhạc để mở</b><small>YouTube · Spotify · SoundCloud · Apple Music · TikTok</small></span><span class="pill solid">Dán</span></button>
+      ${L.length ? `<div class="lsec" style="padding-top:6px">${L.map((u, i) => { const f = linkInfo(u); return `<div class="lrow"><span class="sb" style="background:${f.col}">${f.ab}</span><span class="tx"><b>${f.kind} · ${f.src}</b><small>${esc(shortUrl(u))}</small></span><button class="pill" data-act="lnk:${i}">Mở</button></div>`; }).join('')}</div>` : ''}`;
+  }
+
+  // ── bảng xếp hạng: các nút thật ──
+  const chartTracks = () => chartData?.tracks || [];
+  function chartDlState() { const T = chartTracks(); const all = T.length && T.every((t) => state.dl.has(t.id)); $('#chartDl')?.classList.toggle('on', !!all); return all; }
+  function chartDownload() {
+    const T = chartTracks(); if (!T.length) return toast('Bảng chưa tải xong, thử lại sau giây lát');
+    if (chartDlState()) return confirmSheet(`Xoá bản tải của “${chartTitle()}”?`, `${T.length} bài sẽ không nghe được khi mất mạng nữa.`, 'Xoá bản tải', () => { T.forEach((t) => state.dl.delete(t.id)); syncLike(); $$('#chart .tr[data-id]').forEach((r) => { const t = T.find((x) => String(x.id) === r.dataset.id); if (t) updDlRow(r, t); }); chartDlState(); toast('Đã xoá bản tải của bảng'); });
+    choiceSheet('Tải cả bảng', `${T.length} bài · ${esc(chartTitle())}`, [
+      { t: 'Chất lượng cao', s: `AAC 256 kbps · khoảng ${Math.round(T.length * 8)} MB`, v: 'high', ic: I.down },
+      { t: 'Lossless', s: `FLAC 16-bit · khoảng ${(T.length * 32 / 1024).toFixed(1).replace('.', ',')} GB`, v: 'lossless', ic: I.wave },
+      { t: 'Tiết kiệm', s: `AAC 128 kbps · khoảng ${Math.round(T.length * 4)} MB`, v: 'save', ic: I.down },
+    ], undefined, (o) => {
+      closeSheet(); let n = 0;
+      const tick = () => {
+        const step = Math.max(1, Math.ceil(T.length / 8));
+        T.slice(n, n + step).forEach((t) => state.dl.add(t.id)); n += step;
+        $$('#chart .tr[data-id]').forEach((r) => { const t = T.find((x) => String(x.id) === r.dataset.id); if (t) updDlRow(r, t); });
+        if (n < T.length) { toast(`Đang tải ${Math.min(n, T.length)}/${T.length} bài · ${QNAME[o.v]}`); setTimeout(tick, 380); }
+        else { syncLike(); chartDlState(); toast(`Đã tải xong ${T.length} bài${state.opts.lyrOffline ? ' · kèm lời' : ''}`); }
+      };
+      tick();
+    });
+  }
+  function chartSavePl() {
+    const T = chartTracks(); const n = `${chartTitle()} · ${(() => { const d = new Date(); return String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0'); })()}`;
+    if (state.playlists.some((p) => p.name === n)) return toast(`Đã có “${n}” trong Thư viện`);
+    state.playlists.unshift({ name: n, n: T.length || 50, desc: 'Bản lưu cố định của bảng xếp hạng' }); SS('pls', state.playlists);
+    toast(`Đã lưu “${n}” · xem ở Thư viện › Playlist`);
+  }
+  function chartQueue() {
+    const T = chartTracks(); if (!T.length) return toast('Bảng chưa tải xong');
+    if (!state.current) { play(T[0], T); return toast(`Đang phát ${T.length} bài của bảng`); }
+    const q = state.queue || []; const add = T.filter((t) => !q.some((x) => x.id === t.id)); state.queue = [...q, ...add];
+    toast(add.length ? `Đã thêm ${add.length} bài vào cuối hàng chờ` : 'Cả bảng đã có trong hàng chờ');
+  }
+  function chartShare() { const u = `https://holysic.app/chart/${key().replace('|', '/')}`; navigator.clipboard?.writeText(u).catch(() => {}); toast('Đã chép liên kết bảng xếp hạng'); }
+  $('#chartDl').onclick = chartDownload;
+
+  // ── thanh tiêu đề khi cuộn (ScrollEdgeBar) cho Tìm kiếm, Thư viện, Cài đặt ──
+  ['search', 'lib', 'settings'].forEach((s) => $('#' + s).addEventListener('scroll', (e) => $('#' + s + 'Bar').classList.toggle('on', e.target.scrollTop > 56), { passive: true }));
+  applyLogo();
+
   // ── preview controls ──
   $$('#segScreen [data-go], .fab [data-go]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const s = b.dataset.go; go(s, s === 'chart' ? { cc: state.cc, genre: state.genre, global: false } : {}); }));
   // full-screen on a narrow phone (iPhone SE / 320 px): use the compact layout automatically
