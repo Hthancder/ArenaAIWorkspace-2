@@ -26,8 +26,12 @@ import { MOOD_CATEGORIES } from '../../data/curatedCatalog';
 import { Track } from '../../types/music';
 import { CHART_COUNTRIES, CHART_GENRES } from '../../services/discovery/chartsService';
 import { TrackRow } from '../TrackRow';
-import { HaloGlow } from '../brand/HaloGlow';
-import { AmbientSpill, useAmbientColors } from '../ambient/AmbientLight';
+import { HALO_GOLD } from '../brand/HaloGlow';
+import { mix } from '../../theme/colorMath';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { HomeAura, Reveal, RevealProvider, useRevealHub } from '../home/HomeMotion';
+import { useCoverColors } from '../home/useCoverTint';
+import { useOpenDoor } from '../home/useOpenDoor';
 import { searchStations } from '../../services/discovery/radioBrowser';
 import { AUDIUS_GENRES, fetchAudiusTrending } from '../../services/providers/audiusProvider';
 import { LocalLibrary } from '../../services/local/localLibrary';
@@ -55,7 +59,6 @@ import {
   tasteLine,
   tasteOf,
 } from '../../services/home/tasteSignals';
-import { LibraryNav } from '../../services/ui/libraryNav';
 import { ChartMove } from '../../services/discovery/chartMoves';
 import { chartKey, chartMovesFor } from '../../services/discovery/chartMovesStore';
 import {
@@ -151,7 +154,6 @@ export const HomeScreen: React.FC = () => {
     durationSec,
     startInstantMix,
     openCollection,
-    setIsAudioLabOpen,
     setIsRecapOpen,
     setIsPlayerOpen,
     setActiveTab,
@@ -168,8 +170,8 @@ export const HomeScreen: React.FC = () => {
     playlists,
     showToast,
   } = useHolySic();
-
-  const ambientColors = useAmbientColors();
+  const openDoor = useOpenDoor();
+  const insets = useSafeAreaInsets();
   const vi = prefs.language === 'vi';
   const L = prefs.homeLayout || DEFAULT_HOME;
   const shown = (id: HomeBlockId) => !L.hidden.includes(id);
@@ -209,6 +211,40 @@ export const HomeScreen: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [history, likedTracks, hour]);
   const { taste, peak } = sig;
+
+  // ── the aura: what's playing, else the covers of what you play most, else the house colours ──
+  const tasteC1 = useCoverColors(L.hero === 'aura' ? taste?.topTracks[0]?.artworkUrl : null);
+  const tasteC2 = useCoverColors(L.hero === 'aura' ? taste?.topTracks[1]?.artworkUrl : null);
+  const tasteC3 = useCoverColors(L.hero === 'aura' ? taste?.topTracks[2]?.artworkUrl : null);
+  const auraColors: [string, string, string] | null =
+    L.hero === 'calm'
+      ? null
+      : L.hero === 'accent'
+        ? [
+            palette.accent,
+            mix(palette.accent, HALO_GOLD, 0.45),
+            mix(palette.accent, '#2A1030', 0.5),
+          ]
+        : currentTrack && artColors
+          ? [artColors.primary, artColors.secondary, artColors.corners[3]]
+          : tasteC1 && tasteC2 && tasteC3
+            ? [tasteC1.primary, tasteC2.primary, tasteC3.primary]
+            : ['#3F6F6A', '#5B4F8F', '#7A3B5C'];
+
+  // ── keep listening folds into the mini player when you press play (and back on pause) ──
+  const resumeAllowed = !(currentTrack && isPlaying);
+  const [resumeShown, setResumeShown] = useState(resumeAllowed);
+  useEffect(() => {
+    if (resumeAllowed === resumeShown) return;
+    if (!still)
+      LayoutAnimation.configureNext({
+        duration: 520,
+        update: { type: 'easeInEaseOut' },
+        create: { type: 'easeInEaseOut', property: 'scaleXY' },
+        delete: { type: 'easeInEaseOut', property: 'scaleXY' },
+      });
+    setResumeShown(resumeAllowed);
+  }, [resumeAllowed, resumeShown, still]);
 
   // ── your library, on the device ──
   const localState = useLocalLibrary();
@@ -357,6 +393,27 @@ export const HomeScreen: React.FC = () => {
 
   const scrollRef = useTabScrollToTop('home');
   const scrollY = useRef(new Animated.Value(0)).current;
+  const { height: winH } = useWindowDimensions();
+  const reveal = useRevealHub(!still, winH);
+  // the greeting drifts up and fades as the page scrolls (the bar's "Trang chủ" takes over)
+  const helloStyle = still
+    ? null
+    : {
+        opacity: scrollY.interpolate({
+          inputRange: [0, 170],
+          outputRange: [1, 0],
+          extrapolate: 'clamp',
+        }),
+        transform: [
+          {
+            translateY: scrollY.interpolate({
+              inputRange: [0, 200],
+              outputRange: [0, -30],
+              extrapolate: 'clamp',
+            }),
+          },
+        ],
+      };
   const pageW = Math.min(380, Math.max(250, winW - 64));
 
   const [pulling, setPulling] = useState(false);
@@ -367,44 +424,6 @@ export const HomeScreen: React.FC = () => {
     refreshHomeFeeds()
       .catch(() => {})
       .finally(() => setPulling(false));
-  };
-
-  // ── glow at the top: the cover's colour, your accent, or none ──
-  const glow =
-    L.hero === 'calm'
-      ? null
-      : L.hero === 'aura' && currentTrack && artColors
-        ? artColors.primary
-        : palette.accent;
-
-  const openDoor = (id: DoorId) => {
-    haptic('light');
-    switch (id) {
-      case 'liked':
-        return openCollection({ kind: 'liked' });
-      case 'downloads':
-        return openCollection({ kind: 'offline' });
-      case 'mixit':
-        return startInstantMix();
-      case 'radio':
-        return openRadio();
-      case 'local':
-        return LocalLibrary.open();
-      case 'charts':
-        return openCharts();
-      case 'recap':
-        return setIsRecapOpen(true);
-      case 'lab':
-        return setIsAudioLabOpen(true);
-      case 'history':
-      case 'playlists':
-        LibraryNav.open(id);
-        return setActiveTab('library');
-      case 'list':
-        return openImport('list');
-      case 'search':
-        return setActiveTab('search');
-    }
   };
 
   const play = (list: Track[], i = 0) => {
@@ -715,8 +734,8 @@ export const HomeScreen: React.FC = () => {
     switch (id) {
       case 'resume': {
         // playing: it lives in the mini player; paused or left part-way: pick it up here
+        if (!resumeShown) return null;
         if (currentTrack) {
-          if (isPlaying) return null;
           return (
             <ResumeCard
               track={currentTrack}
@@ -1072,190 +1091,193 @@ export const HomeScreen: React.FC = () => {
   };
 
   return (
-    <View style={{ flex: 1 }}>
-      <Animated.ScrollView
-        ref={scrollRef as any}
-        style={{ flex: 1 }}
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-        scrollEventThrottle={16}
-        onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
-          useNativeDriver: true,
-        })}
-        refreshControl={
-          <RefreshControl
-            refreshing={pulling}
-            onRefresh={pullRefresh}
-            tintColor={palette.accent}
-            colors={[palette.accent]}
-            progressBackgroundColor="#1A1A24"
+    <RevealProvider value={reveal}>
+      <View style={{ flex: 1 }}>
+        {auraColors && (
+          <HomeAura
+            colors={auraColors}
+            scrollY={scrollY}
+            still={still || ambient.lowPower}
+            top={insets.top}
           />
-        }
-      >
-        {currentTrack &&
-          L.hero === 'aura' &&
-          ambient.spill &&
-          !prefs.pureBlack &&
-          (prefs.appBackdrop === 'plain' || prefs.appBackdrop === 'color') && (
-            <AmbientSpill
-              variant="wash"
-              colors={ambientColors}
-              level={ambient.level * 0.85}
-              style={styles.homeWash}
-            />
-          )}
-        {glow && <HaloGlow color={glow} height={380} intensity={currentTrack ? 0.75 : 1} />}
-
-        {/* ── masthead: date · greeting · what you've been playing ── */}
-        <View style={styles.mast}>
-          <View style={styles.mastTop}>
-            <Text numberOfLines={1} style={styles.date}>
-              {dateLine(vi)}
-            </Text>
-            <Tap
-              onPress={HomeEditorStore.open}
-              style={styles.iconBtn}
-              hitSlop={6}
-              accessibilityLabel={
-                vi ? 'Lối tắt và tuỳ chỉnh trang chủ' : 'Shortcuts and Home options'
-              }
-            >
-              <Ionicons name="ellipsis-horizontal" size={19} color={UI.text} />
-            </Tap>
-            <Tap
-              onPress={() => setIsRecapOpen(true)}
-              onLongPress={HomeEditorStore.open}
-              style={styles.avatar}
-              hitSlop={6}
-              accessibilityLabel={vi ? 'Thẻ nghe nhạc của bạn' : 'Your listening card'}
-            >
-              {name ? (
-                <Text style={styles.avatarText}>{name[0].toUpperCase()}</Text>
-              ) : (
-                <Ionicons name="person" size={15} color={UI.gold} />
-              )}
-            </Tap>
-          </View>
-          <Text style={[styles.greet, winW < 360 && styles.greetNarrow]} accessibilityRole="header">
-            {g1} <Text style={{ color: palette.accent }}>{g2}</Text>
-            {name ? `, ${name}` : ''}
-          </Text>
-          {line ? (
-            <Text numberOfLines={2} style={styles.insight}>
-              {line[0]}
-              {line[1] ? <Text style={styles.insightBold}>{line[1]}</Text> : null}
-              {line[2]}
-            </Text>
-          ) : null}
-        </View>
-
-        {L.moods && (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.moodRow}
-          >
-            {[{ id: null as string | null, vi: 'Dành cho bạn', en: 'For you' }]
-              .concat(MOOD_CATEGORIES.map((m) => ({ id: m.id, vi: m.labelVi, en: m.labelEn })))
-              .map((m) => {
-                const on = mood === m.id;
-                return (
-                  <Tap
-                    key={m.id || 'you'}
-                    feedback="opacity"
-                    onPress={() => pickMood(m.id)}
-                    style={styles.mood}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: on }}
-                  >
-                    <Text style={[styles.moodText, on && { color: UI.text }]}>
-                      {vi ? m.vi : m.en}
-                    </Text>
-                    <View
-                      style={[
-                        styles.moodDot,
-                        { backgroundColor: palette.accent },
-                        !on && { opacity: 0, transform: [{ scale: 0 }] },
-                      ]}
-                    />
-                  </Tap>
-                );
-              })}
-          </ScrollView>
         )}
-        {L.moods && moodCat && (
-          <View style={styles.moodStrip}>
-            <View style={styles.moodHead}>
-              <Text numberOfLines={1} style={styles.moodTitle}>
-                {vi ? moodCat.labelVi : moodCat.labelEn}
+        <Animated.ScrollView
+          ref={scrollRef as any}
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.content}
+          showsVerticalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+            useNativeDriver: true,
+            listener: reveal
+              ? (e: any) => reveal.onScroll(e.nativeEvent.contentOffset.y)
+              : undefined,
+          })}
+          refreshControl={
+            <RefreshControl
+              refreshing={pulling}
+              onRefresh={pullRefresh}
+              tintColor={palette.accent}
+              colors={[palette.accent]}
+              progressBackgroundColor="#1A1A24"
+            />
+          }
+        >
+          {/* ── masthead: date · greeting · what you've been playing ── */}
+          <Animated.View style={[styles.mast, helloStyle]}>
+            <View style={styles.mastTop}>
+              <Text numberOfLines={1} style={styles.date}>
+                {dateLine(vi)}
               </Text>
-              {moodTracks.length > 0 && (
-                <HeadLink
-                  label={vi ? 'Phát tất cả' : 'Play all'}
-                  onPress={() => play(moodTracks)}
-                />
-              )}
               <Tap
-                onPress={() => pickMood(null)}
-                hitSlop={8}
-                style={styles.iconBtnSm}
-                accessibilityLabel={vi ? 'Đóng' : 'Close'}
+                onPress={HomeEditorStore.open}
+                style={styles.iconBtn}
+                hitSlop={6}
+                accessibilityLabel={
+                  vi ? 'Lối tắt và tuỳ chỉnh trang chủ' : 'Shortcuts and Home options'
+                }
               >
-                <Ionicons name="close" size={15} color={UI.text2} />
+                <Ionicons name="ellipsis-horizontal" size={19} color={UI.text} />
+              </Tap>
+              <Tap
+                onPress={() => setIsRecapOpen(true)}
+                onLongPress={HomeEditorStore.open}
+                style={styles.avatar}
+                hitSlop={6}
+                accessibilityLabel={vi ? 'Thẻ nghe nhạc của bạn' : 'Your listening card'}
+              >
+                {name ? (
+                  <Text style={styles.avatarText}>{name[0].toUpperCase()}</Text>
+                ) : (
+                  <Ionicons name="person" size={15} color={UI.gold} />
+                )}
               </Tap>
             </View>
-            {loadingMood ? (
-              <ActivityIndicator style={{ marginVertical: 40 }} color={palette.accent} />
-            ) : moodTracks.length ? (
-              <CoverStrip tracks={moodTracks} onPlay={(i) => play(moodTracks, i)} />
-            ) : (
-              <Text style={styles.empty}>{vi ? 'Chưa tìm được bài nào' : 'Nothing found'}</Text>
-            )}
-          </View>
-        )}
+            <Text
+              style={[styles.greet, winW < 360 && styles.greetNarrow]}
+              accessibilityRole="header"
+            >
+              {g1} <Text style={{ color: palette.accent }}>{g2}</Text>
+              {name ? `, ${name}` : ''}
+            </Text>
+            {line ? (
+              <Text numberOfLines={2} style={styles.insight}>
+                {line[0]}
+                {line[1] ? <Text style={styles.insightBold}>{line[1]}</Text> : null}
+                {line[2]}
+              </Text>
+            ) : null}
+          </Animated.View>
 
-        <Pins doors={L.doors} badges={badges} onDoor={openDoor} vi={vi} />
+          {L.moods && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.moodRow}
+            >
+              {[{ id: null as string | null, vi: 'Dành cho bạn', en: 'For you' }]
+                .concat(MOOD_CATEGORIES.map((m) => ({ id: m.id, vi: m.labelVi, en: m.labelEn })))
+                .map((m) => {
+                  const on = mood === m.id;
+                  return (
+                    <Tap
+                      key={m.id || 'you'}
+                      feedback="opacity"
+                      onPress={() => pickMood(m.id)}
+                      style={styles.mood}
+                      accessibilityRole="tab"
+                      accessibilityState={{ selected: on }}
+                    >
+                      <Text style={[styles.moodText, on && { color: UI.text }]}>
+                        {vi ? m.vi : m.en}
+                      </Text>
+                      <View
+                        style={[
+                          styles.moodDot,
+                          { backgroundColor: palette.accent },
+                          !on && { opacity: 0, transform: [{ scale: 0 }] },
+                        ]}
+                      />
+                    </Tap>
+                  );
+                })}
+            </ScrollView>
+          )}
+          {L.moods && moodCat && (
+            <View style={styles.moodStrip}>
+              <View style={styles.moodHead}>
+                <Text numberOfLines={1} style={styles.moodTitle}>
+                  {vi ? moodCat.labelVi : moodCat.labelEn}
+                </Text>
+                {moodTracks.length > 0 && (
+                  <HeadLink
+                    label={vi ? 'Phát tất cả' : 'Play all'}
+                    onPress={() => play(moodTracks)}
+                  />
+                )}
+                <Tap
+                  onPress={() => pickMood(null)}
+                  hitSlop={8}
+                  style={styles.iconBtnSm}
+                  accessibilityLabel={vi ? 'Đóng' : 'Close'}
+                >
+                  <Ionicons name="close" size={15} color={UI.text2} />
+                </Tap>
+              </View>
+              {loadingMood ? (
+                <ActivityIndicator style={{ marginVertical: 40 }} color={palette.accent} />
+              ) : moodTracks.length ? (
+                <CoverStrip tracks={moodTracks} onPlay={(i) => play(moodTracks, i)} />
+              ) : (
+                <Text style={styles.empty}>{vi ? 'Chưa tìm được bài nào' : 'Nothing found'}</Text>
+              )}
+            </View>
+          )}
 
-        {visible.map((id) => (
-          <React.Fragment key={id}>{block(id)}</React.Fragment>
-        ))}
+          <Pins doors={L.doors} badges={badges} onDoor={openDoor} vi={vi} />
 
-        {allHidden && (
-          <Tap onPress={HomeEditorStore.open} style={styles.emptyCard}>
-            <Ionicons name="eye-off-outline" size={20} color={UI.text3} />
-            <Text style={styles.empty}>
-              {vi
-                ? 'Bạn đã ẩn mọi mục — chạm để chọn lại'
-                : 'Every block is hidden — tap to choose'}
+          {visible.map((id) => (
+            <Reveal key={id} id={id}>
+              {block(id)}
+            </Reveal>
+          ))}
+
+          {allHidden && (
+            <Tap onPress={HomeEditorStore.open} style={styles.emptyCard}>
+              <Ionicons name="eye-off-outline" size={20} color={UI.text3} />
+              <Text style={styles.empty}>
+                {vi
+                  ? 'Bạn đã ẩn mọi mục — chạm để chọn lại'
+                  : 'Every block is hidden — tap to choose'}
+              </Text>
+            </Tap>
+          )}
+
+          <Tap onPress={HomeEditorStore.open} style={styles.editFoot}>
+            <Ionicons name="color-wand-outline" size={14} color={UI.text2} />
+            <Text style={styles.editFootText}>
+              {vi ? 'Sửa trang chủ' : 'Edit Home'}
+              <Text style={{ color: UI.text3, fontWeight: '500' }}>
+                {'  ·  '}
+                {visible.length}/{HOME_BLOCKS.length} {vi ? 'mục' : 'blocks'}
+              </Text>
             </Text>
           </Tap>
-        )}
-
-        <Tap onPress={HomeEditorStore.open} style={styles.editFoot}>
-          <Ionicons name="color-wand-outline" size={14} color={UI.text2} />
-          <Text style={styles.editFootText}>
-            {vi ? 'Sửa trang chủ' : 'Edit Home'}
-            <Text style={{ color: UI.text3, fontWeight: '500' }}>
-              {'  ·  '}
-              {visible.length}/{HOME_BLOCKS.length} {vi ? 'mục' : 'blocks'}
-            </Text>
-          </Text>
-        </Tap>
-      </Animated.ScrollView>
-      <ScrollEdgeBar
-        scrollY={scrollY}
-        title={vi ? 'Trang chủ' : 'Home'}
-        from={80}
-        to={130}
-        fontFamily={DISPLAY_SERIF}
-      />
-    </View>
+        </Animated.ScrollView>
+        <ScrollEdgeBar
+          scrollY={scrollY}
+          title={vi ? 'Trang chủ' : 'Home'}
+          from={80}
+          to={130}
+          fontFamily={DISPLAY_SERIF}
+        />
+      </View>
+    </RevealProvider>
   );
 };
 
 const styles = themedSheet(() => ({
   content: { paddingBottom: 180 },
-  homeWash: { position: 'absolute', top: -40, left: -40, right: -40, height: 440 },
   center: { textAlign: 'center', paddingVertical: 16 },
   mast: { paddingHorizontal: 20, paddingTop: 8 },
   mastTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },

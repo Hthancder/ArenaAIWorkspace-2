@@ -241,8 +241,8 @@ export const MergedSettings: React.FC<{
                     const L = prefs.homeLayout || DEFAULT_HOME;
                     const n = HOME_BLOCKS.length - L.hidden.length;
                     return vi
-                      ? `${n}/${HOME_BLOCKS.length} mục · thứ tự, lối tắt, lời chào`
-                      : `${n}/${HOME_BLOCKS.length} blocks · order, shortcuts, greeting`;
+                      ? `${n}/${HOME_BLOCKS.length} mục · lối tắt, ghim, thứ tự, hiệu ứng`
+                      : `${n}/${HOME_BLOCKS.length} blocks · shortcuts, pins, order, effects`;
                   })()}
                 </Text>
               </View>
