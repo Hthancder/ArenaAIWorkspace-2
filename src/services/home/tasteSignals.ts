@@ -127,8 +127,12 @@ export interface PeakHour {
   share: number;
 }
 
+/** the hours that count: the last 60 days (a habit of last spring isn't "you listen at…" now) */
+export const PEAK_WINDOW_DAYS = 60;
+
 export function peakHourOf(history: ListeningEvent[], now = Date.now()): PeakHour | null {
-  const h = history.filter((e) => usable(e) && e.playedAt <= now);
+  const since = now - PEAK_WINDOW_DAYS * DAY;
+  const h = history.filter((e) => usable(e) && e.playedAt <= now && e.playedAt >= since);
   if (h.length < PEAK_MIN_PLAYS) return null;
   const days = new Set(h.map((e) => new Date(e.playedAt).toDateString()));
   if (days.size < PEAK_MIN_DAYS) return null;

@@ -537,6 +537,14 @@ test('home layout: move and presets', () => {
     assert.equal(p.hour, 22);
     assert.ok(p.share >= 0.25);
     assert.equal(peakHourOf(late.slice(0, 39), NOW), null);
+    // only the last 60 days count: the same habit four months ago says nothing about now
+    assert.equal(
+      peakHourOf(
+        late.map((e) => ({ ...e, playedAt: e.playedAt - 120 * D })),
+        NOW
+      ),
+      null
+    );
     // forgotten: liked, 3+ plays, quiet for 30+ days
     const old = [E(a1, 40 * D), E(a1, 41 * D), E(a1, 42 * D), E(b1, 40 * D), E(b1, 41 * D)];
     assert.deepEqual(

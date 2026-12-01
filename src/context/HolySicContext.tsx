@@ -27,6 +27,7 @@ import {
   HolySicPreferences,
   RepeatMode,
 } from '../constants/preferences';
+import { HISTORY_CAP } from '../constants/limits';
 import {
   ArtworkPalette,
   buildArtworkPalette,
@@ -1586,7 +1587,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const updated = [
           event,
           ...prev.filter((e) => e.track.id !== track.id || Date.now() - e.playedAt > 60000),
-        ].slice(0, 600); // Recap + Home shelves (Most played, Not played in a while)
+        ].slice(0, HISTORY_CAP); // Recap, Home (shelves, memories, throwbacks), History
         StorageService.saveHistory(updated);
         return updated;
       });

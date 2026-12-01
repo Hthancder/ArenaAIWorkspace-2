@@ -17,6 +17,7 @@ import { t } from '../../constants/i18n';
 import { DISPLAY_SERIF, HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
 import { HaloGlow } from '../brand/HaloGlow';
 import { useHolySic } from '../../context/HolySicContext';
+import { HISTORY_SHOWN } from '../../constants/limits';
 import { TrackRow } from '../TrackRow';
 import { LocalLibrary } from '../../services/local/localLibrary';
 import { DownloadsManager } from '../library/DownloadsManager';
@@ -54,7 +55,14 @@ export const LibraryScreen: React.FC = () => {
     updatePrefs,
   } = useHolySic();
   // one queue array for the whole history list (it used to be rebuilt for every row)
-  const historyTracks = useMemo(() => history.map((h) => h.track), [history]);
+  // tapping a row plays on through the history: each song once, the newest few hundred
+  const historyTracks = useMemo(() => {
+    const seen = new Set<string>();
+    return history
+      .filter((h) => !seen.has(h.track.id) && !!seen.add(h.track.id))
+      .slice(0, 300)
+      .map((h) => h.track);
+  }, [history]);
 
   const [tab, setTab] = useState<LibFilter>(() => LibraryNav.take() || 'all');
   const [query, setQuery] = useState('');
@@ -72,7 +80,7 @@ export const LibraryScreen: React.FC = () => {
     []
   );
   const likedShown = useProgressive(likedTracks.length, 30, 40, tab);
-  const historyShown = useProgressive(history.length, 30, 40, tab);
+  const historyShown = useProgressive(Math.min(history.length, HISTORY_SHOWN), 30, 40, tab);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [plName, setPlName] = useState('');
   const [plDesc, setPlDesc] = useState('');

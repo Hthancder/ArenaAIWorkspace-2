@@ -52,6 +52,7 @@ import { daypartOf, dateLine, greetingParts } from '../../services/home/insight'
 import {
   durationText,
   forgottenLiked,
+  PEAK_WINDOW_DAYS,
   peakHourOf,
   repeatsOf,
   resumeOf,
@@ -500,7 +501,9 @@ export const HomeScreen: React.FC = () => {
   const peakTracks = useMemo(() => {
     if (!peak) return [];
     const n = new Map<string, { t: Track; c: number }>();
+    const since = Date.now() - PEAK_WINDOW_DAYS * 86400000;
     for (const e of history) {
+      if (e.playedAt < since) continue;
       const h = new Date(e.playedAt).getHours();
       if (e.track.isLive || (h !== peak.hour && h !== (peak.hour + 1) % 24)) continue;
       const x = n.get(e.track.id);

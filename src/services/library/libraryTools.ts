@@ -9,6 +9,7 @@ import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
 import { extForMime, MIDI_EXT, PLAYABLE_EXT, UNPLAYABLE_EXT } from '../audio/formatSniff';
 import { HolySicPreferences } from '../../constants/preferences';
+import { HISTORY_CAP } from '../../constants/limits';
 import {
   AudioLabSettings,
   DownloadedTrackMeta,
@@ -142,7 +143,7 @@ export function mergeLibrary(
     return {
       likedTracks: incoming.likedTracks,
       playlists: incoming.playlists,
-      history: incoming.history.slice(0, 600),
+      history: incoming.history.slice(0, HISTORY_CAP),
       searchHistory: incoming.searchHistory.slice(0, 15),
     };
   }
@@ -164,7 +165,7 @@ export function mergeLibrary(
       (h) => `${h.track.id}-${h.playedAt}`
     )
       .sort((a, b) => b.playedAt - a.playedAt)
-      .slice(0, 600),
+      .slice(0, HISTORY_CAP),
     searchHistory: uniqueBy([...current.searchHistory, ...incoming.searchHistory], (s) =>
       s.toLowerCase()
     ).slice(0, 15),

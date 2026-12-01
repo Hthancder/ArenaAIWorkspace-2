@@ -24,6 +24,7 @@ import {
 } from '../../types/music';
 import { rebaseDocumentUri } from '../library/libraryTools';
 import { homeFromLegacy, normalizeHome } from '../home/homeLayout';
+import { HISTORY_CAP } from '../../constants/limits';
 import { normalizeTabOrder } from '../ui/appearance';
 import { DEFAULT_MONOCHROME_SERVER } from '../providers/monochromeProvider';
 import { DurableEvent, isPlainObject } from './durable';
@@ -361,7 +362,7 @@ export const StorageService = {
     await StorageService.boot();
     return sanitizeHistory(await readJson<unknown>(KEYS.HISTORY, [])).value;
   },
-  saveHistory: (events: ListeningEvent[]) => writeJson(KEYS.HISTORY, events.slice(0, 600)),
+  saveHistory: (events: ListeningEvent[]) => writeJson(KEYS.HISTORY, events.slice(0, HISTORY_CAP)),
 
   loadAudioLab: async (): Promise<AudioLabSettings> => {
     await StorageService.boot();
