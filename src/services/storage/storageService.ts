@@ -3,6 +3,7 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Directory, File, Paths } from 'expo-file-system';
+import * as LegacyFS from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import { APP_ICON_SKINS } from '../../constants/appIcons';
 import { BUILD_INFO } from '../../constants/buildInfo';
@@ -198,6 +199,59 @@ const MIGRATIONS: Migration[] = [
 
 let bootPromise: Promise<BootReport | null> | null = null;
 
+/** Saves a URL to a file, reporting bytes as they arrive. The progress-capable (legacy) download
+ *  task is used when the native module has it; if it can't even start, the plain download runs. A
+ *  partly written file never stays behind under the final name: it is written aside and moved in. */
+async function downloadWithProgress(
+  url: string,
+  target: File,
+  headers: Record<string, string> | undefined,
+  onProgress?: (received: number, total: number) => void
+): Promise<File> {
+  const part = new File(target.parentDirectory, `${target.name}.part`);
+  try {
+    if (part.exists) part.delete();
+  } catch {
+    // ignore
+  }
+  let started = false;
+  try {
+    if (typeof LegacyFS.createDownloadResumable !== 'function') throw new Error('no-legacy');
+    const task = LegacyFS.createDownloadResumable(
+      url,
+      part.uri,
+      headers ? { headers } : {},
+      (d) => {
+        started = true;
+        onProgress?.(d.totalBytesWritten, d.totalBytesExpectedToWrite);
+      }
+    );
+    const res = await task.downloadAsync();
+    started = true;
+    if (!res || (res.status && (res.status < 200 || res.status >= 300)))
+      throw new Error(`HTTP ${res?.status ?? '?'}`);
+    const got = new File(part.uri);
+    if (!got.exists || !got.size) throw new Error('empty download');
+    if (target.exists) target.delete();
+    got.move(target);
+    return new File(target.uri);
+  } catch (e) {
+    try {
+      if (part.exists) part.delete();
+    } catch {
+      // ignore
+    }
+    // a real network / server failure is not retried twice; only "couldn't start the task" is
+    if (started) throw e;
+    const file = await File.downloadFileAsync(url, target, {
+      idempotent: true,
+      ...(headers ? { headers } : {}),
+    });
+    onProgress?.(file.size || 1, file.size || 1);
+    return file;
+  }
+}
+
 export const StorageService = {
   /**
    * Once per launch, before anything is read: detect a fresh install / update / downgrade,
@@ -357,7 +411,8 @@ export const StorageService = {
     track: Track,
     streamUrl: string,
     qualityLabel: string,
-    headers?: Record<string, string>
+    headers?: Record<string, string>,
+    onProgress?: (received: number, total: number) => void
   ): Promise<DownloadedTrackMeta> => {
     const safeId = track.id.replace(/[^a-zA-Z0-9_-]/g, '_');
 
@@ -368,10 +423,7 @@ export const StorageService = {
       }
       const ext = qualityLabel.toLowerCase().includes('flac') ? 'flac' : 'm4a';
       const targetFile = new File(offlineDir, `${safeId}.${ext}`);
-      const downloaded = await File.downloadFileAsync(streamUrl, targetFile, {
-        idempotent: true,
-        ...(headers ? { headers } : {}),
-      });
+      const downloaded = await downloadWithProgress(streamUrl, targetFile, headers, onProgress);
       return {
         track,
         localUri: downloaded.uri,

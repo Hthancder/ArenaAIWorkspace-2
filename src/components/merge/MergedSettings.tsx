@@ -417,6 +417,49 @@ export const MergedSettings: React.FC<{
                 : `Saves the video at the video quality (${prefs.videoQuality || 720}p), about 25–60 MB per song at 720p; removing the download removes it too`,
               sw(!!prefs.downloadMv, (v) => updatePrefs({ downloadMv: v }))
             )}
+            <View style={{ paddingTop: 8 }}>
+              <Text style={styles.rowTitle}>{vi ? 'Chỉ báo tải xuống' : 'Download indicator'}</Text>
+              <Text style={styles.rowDesc}>
+                {(prefs.downloadIndicator || 'island') === 'island'
+                  ? vi
+                    ? 'Hiện ở đầu màn hình vài giây rồi thu thành viên nhỏ (vòng tiến trình) cho tới khi xong. Vuốt lên để ẩn.'
+                    : 'Shows at the top for a few seconds, then shrinks to a small pill (progress ring) until done. Swipe up to hide.'
+                  : prefs.downloadIndicator === 'brief'
+                    ? vi
+                      ? 'Chỉ hiện lúc bắt đầu và lúc tải xong; vẫn tải trong nền.'
+                      : 'Only when a download starts and when it ends; it keeps going in the background.'
+                    : vi
+                      ? 'Không hiện gì khi tải; báo một dòng nhỏ khi xong.'
+                      : 'Nothing while downloading; a short note when done.'}
+              </Text>
+              <View style={styles.cfChips}>
+                {(
+                  [
+                    ['island', vi ? 'Đảo nổi' : 'Island'],
+                    ['brief', vi ? 'Ngắn gọn' : 'Brief'],
+                    ['off', vi ? 'Tắt' : 'Off'],
+                  ] as const
+                ).map(([id, label]) => {
+                  const on = (prefs.downloadIndicator || 'island') === id;
+                  return (
+                    <Tap
+                      key={id}
+                      onPress={() => {
+                        haptic('selection');
+                        updatePrefs({ downloadIndicator: id });
+                      }}
+                      style={[styles.cfChip, on && { backgroundColor: palette.accent }]}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected: on }}
+                    >
+                      <Text style={[styles.cfChipText, on && { color: palette.onAccent }]}>
+                        {label}
+                      </Text>
+                    </Tap>
+                  );
+                })}
+              </View>
+            </View>
           </View>
 
           <MidiSoundCard fontFamily={fontFamily} />

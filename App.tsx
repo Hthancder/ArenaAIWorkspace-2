@@ -37,6 +37,9 @@ import { RadioModal } from './src/components/merge/RadioModal';
 import { ImportModal } from './src/components/merge/ImportModal';
 import { WelcomeModal } from './src/components/merge/WelcomeModal';
 import { SheetSlot } from './src/components/overlay/ModalLayers';
+import { DownloadIsland } from './src/components/download/DownloadIsland';
+import { LaunchIntro } from './src/components/brand/LaunchIntro';
+import { LibraryNav } from './src/services/ui/libraryNav';
 import { LocalLibraryScreen, LocalOverlayHost } from './src/components/local/LocalLibraryScreen';
 import { LocalLibrary } from './src/services/local/localLibrary';
 import { t } from './src/constants/i18n';
@@ -90,7 +93,26 @@ const HolySicShell: React.FC = () => {
     prefsReady,
     isRecapOpen,
     radioOpen,
+    palette,
+    ambient,
   } = useHolySic();
+  // launch intro: the app's content settles in under it (styles only while it plays)
+  const reveal = useRef(new Animated.Value(0)).current;
+  const [introOn, setIntroOn] = useState(true);
+  const revealStyle = introOn
+    ? {
+        opacity: reveal,
+        transform: [{ scale: reveal.interpolate({ inputRange: [0, 1], outputRange: [1.05, 1] }) }],
+      }
+    : null;
+  const dockRevealStyle = introOn
+    ? {
+        opacity: reveal,
+        transform: [
+          { translateY: reveal.interpolate({ inputRange: [0, 1], outputRange: [36, 0] }) },
+        ],
+      }
+    : null;
   const fontFamily = resolveFontFamily(prefs.fontStyle);
   useQuickActions();
 
@@ -225,7 +247,7 @@ const HolySicShell: React.FC = () => {
         {/* Settings › Motion effects › Tab scenes: the depth scene of the tab on screen only */}
         <TabDepthScene hidden={localOpen} />
         <Perf id="tabs">
-          <View style={[{ flex: 1 }, hideUnder && styles.unseen]}>
+          <Animated.View style={[{ flex: 1 }, hideUnder && styles.unseen, revealStyle]}>
             {/* tabs stay alive once visited (scroll position, search text, open filters survive a
               tab switch, like a native UITabBarController); the shown one fades in */}
             {TAB_IDS.map((id) =>
@@ -244,15 +266,16 @@ const HolySicShell: React.FC = () => {
               ) : null
             )}
             {localOpen && <LocalLibraryScreen />}
-          </View>
+          </Animated.View>
         </Perf>
 
         {/* Floating Dock: MiniPlayer + iOS Translucent Bottom Tab Bar */}
-        <View
+        <Animated.View
           style={[
             styles.bottomDock,
             { paddingBottom: Math.max(insets.bottom, 10) },
             hideUnder && styles.unseen,
+            dockRevealStyle,
           ]}
         >
           <Perf id="mini">
@@ -270,7 +293,7 @@ const HolySicShell: React.FC = () => {
               }}
             />
           </Perf>
-        </View>
+        </Animated.View>
 
         {/* Connection pill (10 s when the network drops, 5 s on launch while offline) */}
         <OfflineBanner
@@ -312,6 +335,27 @@ const HolySicShell: React.FC = () => {
         <WelcomeModal />
         {/* Shared sheets + toast for the root layer (see overlay/ModalLayers) */}
         <SheetSlot layer="root" />
+        {/* download island: expands when a song starts saving, then a small pill until done */}
+        <DownloadIsland
+          accent={palette.accent}
+          vi={prefs.language === 'vi'}
+          mode={prefs.downloadIndicator || 'island'}
+          playerOpen={isPlayerOpen}
+          onOpen={() => {
+            if (localOpen) LocalLibrary.close();
+            LibraryNav.open('offline');
+            setActiveTab('library');
+          }}
+        />
+        <LaunchIntro
+          style={prefs.launchAnimation || 'full'}
+          reduceMotion={ambient.reduceMotion}
+          accent={palette.accent}
+          vi={prefs.language === 'vi'}
+          name={prefs.profileName}
+          reveal={reveal}
+          onRunning={setIntroOn}
+        />
       </Animated.View>
     </View>
   );

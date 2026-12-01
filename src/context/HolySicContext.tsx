@@ -105,6 +105,7 @@ import { AudioOutput, sourceFacts } from '../services/audio/audioOutput';
 import { DEFAULT_AUDIO_LAB, StorageService } from '../services/storage/storageService';
 import { mergeEarly, mergeEarlyMap, sanitizeStrings } from '../services/storage/sanitize';
 import { BUILD_INFO } from '../constants/buildInfo';
+import { DownloadJobs } from '../services/download/downloadJobs';
 import { PlaybackClock } from '../services/audio/playbackClock';
 import { SleepClock } from '../services/audio/sleepClock';
 import { Instruments } from '../services/audio/sf/instruments';
@@ -2397,6 +2398,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       triggerHaptic('medium');
       setDownloadingIds((prev) => ({ ...prev, [track.id]: true }));
+      DownloadJobs.start(track);
       try {
         // Pick the first downloadable candidate (skip HLS manifests, previews & synth)
         await SourceMemory.load();
@@ -2417,6 +2419,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           stream = await queue.next();
         }
         if (!stream) throw new Error('No downloadable source');
+        DownloadJobs.downloading(track.id, stream.qualityLabel);
         const withLyrics = extras?.lyrics ?? prefs.downloadLyrics !== false;
         const withMv = extras?.mv ?? !!prefs.downloadMv;
         const meta = {
@@ -2424,7 +2427,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             track,
             stream.url,
             stream.qualityLabel,
-            stream.headers
+            stream.headers,
+            (got, total) => DownloadJobs.progress(track.id, got, total)
           )),
           withLyrics,
           // a video saved earlier on its own stays when the download is removed
@@ -2435,11 +2439,16 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           StorageService.saveDownloads(next);
           return next;
         });
+        DownloadJobs.done(track.id);
         const vi = prefs.language === 'vi';
         // the lyrics come along (if chosen), so the song is complete offline
         if (withLyrics)
           loadLyrics(track, { keepOffline: true, sources: prefs.lyricsSources }).catch(() => {});
-        showToast(vi ? `Đã tải ngoại tuyến: ${track.title}` : `Downloaded offline: ${track.title}`);
+        // the download island says it; the toast is only for those who turned the island off
+        if (prefsRef.current.downloadIndicator === 'off')
+          showToast(
+            vi ? `Đã tải ngoại tuyến: ${track.title}` : `Downloaded offline: ${track.title}`
+          );
         // the music video is big: saved after the audio, one at a time, in the background
         if (withMv)
           MvCache.save(track, prefs.videoQuality || 720).then((r) => {
@@ -2459,7 +2468,12 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
               );
           });
       } catch {
-        showToast(prefs.language === 'vi' ? 'Không thể tải bài hát này' : 'Download failed');
+        DownloadJobs.failed(track.id);
+        showToast(
+          prefs.language === 'vi'
+            ? `Không tải được “${track.title}”`
+            : `Couldn’t download “${track.title}”`
+        );
       } finally {
         setDownloadingIds((prev) => {
           const copy = { ...prev };

@@ -337,13 +337,6 @@ export const HomeScreen: React.FC = () => {
                 onPress: () => openCollection({ kind: 'offline' }),
               },
               {
-                icon: 'link',
-                tint: '#60A5FA',
-                label: vi ? 'Dán link' : 'Paste link',
-                sub: 'YT · Spotify',
-                onPress: () => openImport('link'),
-              },
-              {
                 icon: 'list',
                 tint: '#FBBF24',
                 label: vi ? 'Tìm danh sách' : 'Search a list',

@@ -31,6 +31,7 @@ import { resolveBackdropColor } from '../ambient/AppBackdrop';
 import { Tap } from '../ui/Tap';
 import { openBackdropEditor } from '../backdrop/BackdropEditor';
 import { MotionPreview } from '../motion/MotionPreview';
+import { LaunchIntroBus } from '../brand/LaunchIntro';
 import { resolveBgUri, styleMeta, sweepBackdropFiles } from '../../services/backdrop/backdropMedia';
 
 type Opt<T> = readonly (readonly [T, string])[];
@@ -530,6 +531,76 @@ export const EffectsSettings: React.FC<{
       )}
       {show('motion') && (
         <>
+          {/* ───────── Launch animation ───────── */}
+          <Text style={[styles.sectionTitle, { fontFamily }]}>
+            {vi ? 'Hiệu ứng mở app' : 'Launch animation'}
+          </Text>
+          <View style={styles.card}>
+            <Text style={styles.rowDesc}>
+              {vi
+                ? 'Từ màn hình chờ vào app: vầng hào quang toả ra từ biểu tượng, lời chào hiện lên rồi giao diện trượt vào. Chạm để bỏ qua.'
+                : 'From the splash into the app: a halo opens from the icon, a greeting rises, then the app slides in. Tap to skip.'}
+            </Text>
+            {segments(
+              prefs.launchAnimation || 'full',
+              [
+                ['full', vi ? 'Đầy đủ' : 'Full'],
+                ['quick', vi ? 'Nhanh' : 'Quick'],
+                ['off', vi ? 'Tắt' : 'Off'],
+              ] as const,
+              (v) => set({ launchAnimation: v }),
+              vi ? 'Kiểu hiệu ứng mở app' : 'Launch animation style'
+            )}
+            {ambient.reduceMotion && prefs.launchAnimation !== 'off' && (
+              <Text style={styles.note}>
+                {vi
+                  ? 'Đang bật “Giảm chuyển động” của iPhone: chỉ mờ dần nhẹ nhàng.'
+                  : 'Reduce Motion is on: a gentle fade only.'}
+              </Text>
+            )}
+            <Text style={[styles.subLabel, { marginTop: 14 }]}>
+              {vi ? 'Tên để chào (tuỳ chọn)' : 'Name to greet (optional)'}
+            </Text>
+            <View style={styles.inline}>
+              <TextInput
+                defaultValue={prefs.profileName || ''}
+                onEndEditing={(e) =>
+                  updatePrefs({ profileName: e.nativeEvent.text.trim().slice(0, 24) })
+                }
+                onSubmitEditing={(e) =>
+                  updatePrefs({ profileName: e.nativeEvent.text.trim().slice(0, 24) })
+                }
+                placeholder={vi ? 'Ví dụ: Linh' : 'e.g. Sam'}
+                placeholderTextColor={UI.text3}
+                maxLength={24}
+                autoCapitalize="words"
+                returnKeyType="done"
+                style={[styles.input, { flex: 1, minWidth: 0, width: 0 }]}
+                accessibilityLabel={vi ? 'Tên của bạn' : 'Your name'}
+              />
+              <Tap
+                onPress={() => LaunchIntroBus.replay()}
+                disabled={prefs.launchAnimation === 'off'}
+                style={[
+                  styles.btn,
+                  {
+                    backgroundColor: palette.accent,
+                    flexDirection: 'row',
+                    gap: 6,
+                    paddingHorizontal: 12,
+                  },
+                  prefs.launchAnimation === 'off' && { opacity: 0.4 },
+                ]}
+                accessibilityLabel={vi ? 'Xem thử hiệu ứng mở app' : 'Preview the launch animation'}
+              >
+                <Ionicons name="play" size={14} color={palette.onAccent} />
+                <Text style={{ color: palette.onAccent, fontWeight: '800', fontSize: 13 }}>
+                  {vi ? 'Xem thử' : 'Preview'}
+                </Text>
+              </Tap>
+            </View>
+          </View>
+
           {/* ───────── Depth & motion (gyroscope) — its own page since Phase 27 ───────── */}
           <Text style={[styles.sectionTitle, { fontFamily }]}>
             {vi ? 'Chiều sâu & chuyển động' : 'Depth & motion'}

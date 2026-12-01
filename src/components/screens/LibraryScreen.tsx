@@ -19,6 +19,7 @@ import { useHolySic } from '../../context/HolySicContext';
 import { TrackRow } from '../TrackRow';
 import { LocalLibrary } from '../../services/local/localLibrary';
 import { DownloadsManager } from '../library/DownloadsManager';
+import { LibraryAll, LibSection } from '../library/LibraryAll';
 import { PlaylistShelf } from '../library/PlaylistShelf';
 import { TagShelf } from '../library/TagShelf';
 import { useLocalLibrary } from '../local/LocalLibraryScreen';
@@ -32,7 +33,7 @@ import { ScrollEdgeHairline } from '../ui/ScrollEdgeBar';
 import { perfCount } from '../../services/perfProbe';
 import { useProgressive } from '../../hooks/useProgressive';
 
-type LibFilter = 'playlists' | 'liked' | 'offline' | 'tags' | 'history';
+type LibFilter = 'all' | LibSection;
 
 export const LibraryScreen: React.FC = () => {
   perfCount('render:Library');
@@ -53,13 +54,18 @@ export const LibraryScreen: React.FC = () => {
   // one queue array for the whole history list (it used to be rebuilt for every row)
   const historyTracks = useMemo(() => history.map((h) => h.track), [history]);
 
-  const [tab, setTab] = useState<LibFilter>(() => LibraryNav.take() || 'playlists');
+  const [tab, setTab] = useState<LibFilter>(() => LibraryNav.take() || 'all');
+  const [query, setQuery] = useState('');
+  const searching = query.trim().length > 0;
   // Settings › Storage › "Mở trong Thư viện" switches the section while the screen is mounted
   useEffect(
     () =>
       LibraryNav.subscribe(() => {
         const t = LibraryNav.take();
-        if (t) setTab(t);
+        if (t) {
+          setQuery('');
+          setTab(t);
+        }
       }),
     []
   );
@@ -116,97 +122,125 @@ export const LibraryScreen: React.FC = () => {
         </View>
       </View>
 
-      {/* Top Shelf Cards */}
-      <View style={[styles.shelfRow, narrow && styles.shelfRowNarrow]}>
-        <Tap
-          onPress={() => LocalLibrary.open()}
-          style={[
-            styles.shelfCard,
-            narrow && styles.shelfCardNarrow,
-            { backgroundColor: 'rgba(244, 114, 182, 0.14)' },
-          ]}
-          accessibilityLabel={vi ? 'Mở Nhạc trên máy' : 'Open Local Files'}
-        >
-          <Ionicons name="phone-portrait" size={22} color="#F472B6" />
-          <Text style={[styles.shelfCount, narrow && styles.shelfCountNarrow]}>
-            {local.ready ? local.files.length : '–'}
-          </Text>
-          <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.75}
-            style={styles.shelfLabel}
+      {/* Search the whole library */}
+      <View style={styles.searchBox}>
+        <Ionicons name="search" size={16} color={UI.text3} />
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder={vi ? 'Tìm trong thư viện' : 'Search your library'}
+          placeholderTextColor={UI.text3}
+          returnKeyType="search"
+          autoCorrect={false}
+          clearButtonMode="never"
+          style={styles.searchInput}
+          accessibilityLabel={vi ? 'Tìm trong thư viện' : 'Search your library'}
+        />
+        {searching && (
+          <Tap
+            feedback="opacity"
+            hitSlop={10}
+            onPress={() => setQuery('')}
+            accessibilityLabel={vi ? 'Xoá tìm kiếm' : 'Clear search'}
           >
-            {vi ? 'Trên máy' : 'Local'}
-          </Text>
-        </Tap>
-
-        <Tap
-          onPress={() => openCollection({ kind: 'liked' })}
-          style={[
-            styles.shelfCard,
-            narrow && styles.shelfCardNarrow,
-            { backgroundColor: 'rgba(255, 77, 121, 0.14)' },
-          ]}
-        >
-          <Ionicons name="heart" size={22} color={HOLYSIC_COLORS.roseLike} />
-          <Text style={[styles.shelfCount, narrow && styles.shelfCountNarrow]}>
-            {likedTracks.length}
-          </Text>
-          <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.75}
-            style={styles.shelfLabel}
-          >
-            {vi ? 'Đã thích' : 'Liked'}
-          </Text>
-        </Tap>
-
-        <Tap
-          onPress={() => setTab('offline')}
-          style={[
-            styles.shelfCard,
-            narrow && styles.shelfCardNarrow,
-            { backgroundColor: 'rgba(52, 211, 153, 0.14)' },
-          ]}
-        >
-          <Ionicons name="arrow-down-circle" size={22} color={HOLYSIC_COLORS.flacEmerald} />
-          <Text style={[styles.shelfCount, narrow && styles.shelfCountNarrow]}>
-            {offlineList.length}
-          </Text>
-          <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.75}
-            style={styles.shelfLabel}
-          >
-            {vi ? 'Đã tải' : 'Downloads'}
-          </Text>
-        </Tap>
-
-        <Tap
-          onPress={() => setIsRecapOpen(true)}
-          style={[
-            styles.shelfCard,
-            narrow && styles.shelfCardNarrow,
-            { backgroundColor: palette.container },
-          ]}
-        >
-          <Ionicons name="sparkles" size={22} color={palette.accent} />
-          <Text style={[styles.shelfCount, narrow && styles.shelfCountNarrow]}>
-            {history.length}
-          </Text>
-          <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.75}
-            style={styles.shelfLabel}
-          >
-            Recap
-          </Text>
-        </Tap>
+            <Ionicons name="close-circle" size={17} color={UI.text3} />
+          </Tap>
+        )}
       </View>
+
+      {/* Top Shelf Cards */}
+      {!searching && (
+        <View style={[styles.shelfRow, narrow && styles.shelfRowNarrow]}>
+          <Tap
+            onPress={() => LocalLibrary.open()}
+            style={[
+              styles.shelfCard,
+              narrow && styles.shelfCardNarrow,
+              { backgroundColor: 'rgba(244, 114, 182, 0.14)' },
+            ]}
+            accessibilityLabel={vi ? 'Mở Nhạc trên máy' : 'Open Local Files'}
+          >
+            <Ionicons name="phone-portrait" size={22} color="#F472B6" />
+            <Text style={[styles.shelfCount, narrow && styles.shelfCountNarrow]}>
+              {local.ready ? local.files.length : '–'}
+            </Text>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
+              style={styles.shelfLabel}
+            >
+              {vi ? 'Trên máy' : 'Local'}
+            </Text>
+          </Tap>
+
+          <Tap
+            onPress={() => openCollection({ kind: 'liked' })}
+            style={[
+              styles.shelfCard,
+              narrow && styles.shelfCardNarrow,
+              { backgroundColor: 'rgba(255, 77, 121, 0.14)' },
+            ]}
+          >
+            <Ionicons name="heart" size={22} color={HOLYSIC_COLORS.roseLike} />
+            <Text style={[styles.shelfCount, narrow && styles.shelfCountNarrow]}>
+              {likedTracks.length}
+            </Text>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
+              style={styles.shelfLabel}
+            >
+              {vi ? 'Đã thích' : 'Liked'}
+            </Text>
+          </Tap>
+
+          <Tap
+            onPress={() => setTab('offline')}
+            style={[
+              styles.shelfCard,
+              narrow && styles.shelfCardNarrow,
+              { backgroundColor: 'rgba(52, 211, 153, 0.14)' },
+            ]}
+          >
+            <Ionicons name="arrow-down-circle" size={22} color={HOLYSIC_COLORS.flacEmerald} />
+            <Text style={[styles.shelfCount, narrow && styles.shelfCountNarrow]}>
+              {offlineList.length}
+            </Text>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
+              style={styles.shelfLabel}
+            >
+              {vi ? 'Đã tải' : 'Downloads'}
+            </Text>
+          </Tap>
+
+          <Tap
+            onPress={() => setIsRecapOpen(true)}
+            style={[
+              styles.shelfCard,
+              narrow && styles.shelfCardNarrow,
+              { backgroundColor: palette.container },
+            ]}
+          >
+            <Ionicons name="sparkles" size={22} color={palette.accent} />
+            <Text style={[styles.shelfCount, narrow && styles.shelfCountNarrow]}>
+              {history.length}
+            </Text>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
+              style={styles.shelfLabel}
+            >
+              Recap
+            </Text>
+          </Tap>
+        </View>
+      )}
 
       {/* Filter Tabs */}
       <ScrollView
@@ -217,6 +251,7 @@ export const LibraryScreen: React.FC = () => {
       >
         {(
           [
+            { id: 'all', label: vi ? 'Tất cả' : 'All' },
             { id: 'playlists', label: t(prefs.language, 'playlists') },
             { id: 'liked', label: t(prefs.language, 'likedSongs') },
             { id: 'offline', label: vi ? 'Đã tải' : 'Downloads' },
@@ -228,17 +263,24 @@ export const LibraryScreen: React.FC = () => {
           return (
             <Tap
               key={item.id}
-              onPress={() => setTab(item.id)}
+              onPress={() => {
+                setQuery('');
+                setTab(item.id);
+              }}
               style={[
                 styles.tabChip,
-                active && {
-                  backgroundColor: palette.accent,
-                  borderColor: palette.accent,
-                },
+                active &&
+                  !searching && {
+                    backgroundColor: palette.accent,
+                    borderColor: palette.accent,
+                  },
               ]}
             >
               <Text
-                style={[styles.tabChipText, { color: active ? palette.onAccent : UI.fg(0.88) }]}
+                style={[
+                  styles.tabChipText,
+                  { color: active && !searching ? palette.onAccent : UI.fg(0.88) },
+                ]}
               >
                 {item.label}
               </Text>
@@ -263,7 +305,19 @@ export const LibraryScreen: React.FC = () => {
           useNativeDriver: true,
         })}
       >
-        {tab === 'playlists' && playlists.length === 0 && (
+        {(searching || tab === 'all') && (
+          <LibraryAll
+            query={query}
+            first={tab}
+            onSection={(s) => {
+              setQuery('');
+              setTab(s);
+              scrollRef.current?.scrollTo?.({ y: 0, animated: false });
+            }}
+            onCreate={() => setShowCreateModal(true)}
+          />
+        )}
+        {!searching && tab === 'playlists' && playlists.length === 0 && (
           <EmptyState
             icon="albums-outline"
             accent={palette.accent}
@@ -278,9 +332,11 @@ export const LibraryScreen: React.FC = () => {
             onAction={() => setShowCreateModal(true)}
           />
         )}
-        {tab === 'playlists' && playlists.length > 0 && <PlaylistShelf downloads={downloads} />}
+        {!searching && tab === 'playlists' && playlists.length > 0 && (
+          <PlaylistShelf downloads={downloads} />
+        )}
 
-        {tab === 'liked' && (
+        {!searching && tab === 'liked' && (
           <>
             {likedTracks.length === 0 ? (
               <EmptyState
@@ -304,11 +360,11 @@ export const LibraryScreen: React.FC = () => {
           </>
         )}
 
-        {tab === 'offline' && <DownloadsManager />}
+        {!searching && tab === 'offline' && <DownloadsManager />}
 
-        {tab === 'tags' && <TagShelf />}
+        {!searching && tab === 'tags' && <TagShelf />}
 
-        {tab === 'history' && (
+        {!searching && tab === 'history' && (
           <>
             {history.length === 0 ? (
               <EmptyState
@@ -512,6 +568,20 @@ const styles = themedSheet(() => ({
     fontWeight: '600',
     marginTop: 2,
   },
+  searchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 16,
+    marginBottom: 12,
+    paddingHorizontal: 12,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: UI.fg(0.07),
+    borderWidth: 1,
+    borderColor: UI.fg(0.08),
+  },
+  searchInput: { flex: 1, color: UI.text, fontSize: 15, paddingVertical: 0 },
   tabsRow: {
     flexDirection: 'row',
     gap: 8,

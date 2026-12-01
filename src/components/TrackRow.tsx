@@ -6,6 +6,8 @@ import { Pressable, Text, useWindowDimensions, View } from 'react-native';
 import { NowPlayingBars } from './ui/NowPlayingBars';
 import { ArtworkImage } from './ArtworkImage';
 import { HOLYSIC_COLORS, resolveFontFamily, SWIPE_COLORS } from '../constants/theme';
+import { jobFraction, useDownloadJob } from '../services/download/downloadJobs';
+import { ProgressRing } from './ui/ProgressRing';
 import { useHolySic } from '../context/HolySicContext';
 import { cleanHides } from '../constants/preferences';
 import { Track } from '../types/music';
@@ -276,14 +278,7 @@ const TrackRowBody = React.memo(function TrackRowBody({
               style={{ marginRight: 4 }}
             />
           ) : null}
-          {isDownloading && (
-            <Ionicons
-              name="cloud-download-outline"
-              size={13}
-              color={HOLYSIC_COLORS.iosBlue}
-              style={{ marginRight: 4 }}
-            />
-          )}
+          {isDownloading && <RowDownloadMark id={track.id} />}
           {track.qualityBadge && !compact && marks & 2 ? (
             <View
               style={[
@@ -579,3 +574,17 @@ const styles = themedSheet(() => ({
     marginLeft: 2,
   },
 }));
+
+/** "↓ 42%" next to the artist while the song is being saved (only these rows hear progress) */
+const RowDownloadMark: React.FC<{ id: string }> = ({ id }) => {
+  const job = useDownloadJob(id);
+  const f = job ? jobFraction(job) : 0;
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, marginRight: 5 }}>
+      <ProgressRing size={12} stroke={2} fraction={f} color={HOLYSIC_COLORS.iosBlue} />
+      <Text style={{ color: HOLYSIC_COLORS.iosBlue, fontSize: 10.5, fontWeight: '800' }}>
+        {!job || job.phase === 'finding' ? '…' : `${Math.round(f * 100)}%`}
+      </Text>
+    </View>
+  );
+};

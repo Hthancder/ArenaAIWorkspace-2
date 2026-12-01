@@ -311,6 +311,13 @@ export interface HolySicPreferences {
   appIcon: string;
   /** a daily copy of the library in Files › HolySic › Backups (survives updates / install-over) */
   autoBackup: boolean;
+  /** how a download shows itself: the island (expands, then a small pill until done), only a
+   *  short note when it starts and ends, or off (a toast when done) */
+  downloadIndicator: 'island' | 'brief' | 'off';
+  /** the animation from the splash into the app */
+  launchAnimation: 'full' | 'quick' | 'off';
+  /** what the app calls you (launch greeting, Home) — empty = no name */
+  profileName: string;
 
   // ── Music video ──
   /** show the song's music video in the player instead of the cover */
@@ -545,6 +552,9 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   lyricsKeepOffline: true,
   appIcon: 'default',
   autoBackup: true,
+  downloadIndicator: 'island',
+  launchAnimation: 'full',
+  profileName: '',
   musicVideo: false,
   videoAmbient: true,
   videoAmbientApp: true,
@@ -652,6 +662,8 @@ export const PREF_ENUMS: {
   playlistView: ['list', 'compact', 'grid'],
   pipStyle: ['lyrics', 'card', 'minimal', 'square', 'bar', 'stack'],
   midiSound: ['sampled', 'synth'],
+  downloadIndicator: ['island', 'brief', 'off'],
+  launchAnimation: ['full', 'quick', 'off'],
 };
 
 export const PLAYER_STYLE_META: {
