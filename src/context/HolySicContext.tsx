@@ -352,7 +352,7 @@ interface HolySicContextValue extends HolySicExtras {
   queueIndex: number;
   shuffle: boolean;
   repeatMode: RepeatMode;
-  playTrack: (track: Track, newQueue?: Track[]) => Promise<void>;
+  playTrack: (track: Track, newQueue?: Track[], startAtSec?: number) => Promise<void>;
   togglePlay: () => void;
   playNext: () => void;
   playPrevious: () => void;
@@ -1629,8 +1629,9 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const playTrack = useCallback(
-    async (track: Track, newQueue?: Track[]) => {
+    async (track: Track, newQueue?: Track[], startAtSec = 0) => {
       triggerHaptic('light');
+      const asked = track;
       // offline in a mixed list: an online-only song can't start — take the next one that can
       if (!playableNow(track)) {
         const list = newQueue && newQueue.length ? newQueue : queueRef.current;
@@ -1670,7 +1671,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
       if (prefsRef.current.openPlayerOnPlay) setIsPlayerOpen(true);
-      await internalStartTrack(track);
+      // a start position (Home's "Tiếp tục nghe") only for the song asked for, never a stand-in
+      await internalStartTrack(track, track === asked && !track.isLive ? startAtSec : 0);
     },
     [internalStartTrack, markPlaylistPlayed, playableNow, showToast]
   );

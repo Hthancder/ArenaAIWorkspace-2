@@ -44,6 +44,7 @@ import { Tap } from '../ui/Tap';
 import { useDragReorder } from '../ui/useDragReorder';
 import { HomeEditorStore, useHomeEditorOpen } from './homeEditorStore';
 import { doorTint } from './HomeParts';
+import { ToastStore } from '../../services/ui/toastStore';
 import { useOpenDoor } from './useOpenDoor';
 
 const BLOCK_ROW_H = 60;
@@ -52,7 +53,7 @@ const ACCENTS = ['dynamic', 'rose', 'violet', 'sky', 'emerald', 'amber'];
 
 export const HomeEditor: React.FC = () => {
   const open = useHomeEditorOpen();
-  const { prefs, updatePrefs, palette, haptic, showToast } = useHolySic();
+  const { prefs, updatePrefs, palette, haptic } = useHolySic();
   const openDoor = useOpenDoor();
   const insets = useSafeAreaInsets();
   const winW = useWindowDimensions().width;
@@ -61,6 +62,15 @@ export const HomeEditor: React.FC = () => {
   const vi = prefs.language === 'vi';
   const L = prefs.homeLayout || DEFAULT_HOME;
   const set = (next: HomeLayout) => updatePrefs({ homeLayout: next });
+  /** a change that rewrites much (reset, a preset, a swapped pin) says so with an Undo */
+  const undoable = (msg: string, prev: HomeLayout) =>
+    ToastStore.show(msg, undefined, {
+      label: vi ? 'Hoàn tác' : 'Undo',
+      onPress: () => {
+        haptic('selection');
+        updatePrefs({ homeLayout: prev });
+      },
+    });
   // blocks: hold the grip and drag, or use the arrows (VoiceOver: adjustable up / down)
   const latest = React.useRef(L);
   latest.current = L;
@@ -98,10 +108,11 @@ export const HomeEditor: React.FC = () => {
   };
   const togglePin = (id: DoorId) => {
     haptic('selection');
+    const prev = L;
     const { layout, replaced } = pinDoor(L, id);
     set(layout);
     const pinned = layout.doors.includes(id);
-    showToast(
+    undoable(
       replaced
         ? vi
           ? `Đã thay “${doorName(replaced)}” bằng “${doorName(id)}”`
@@ -112,7 +123,8 @@ export const HomeEditor: React.FC = () => {
             : `“${doorName(id)}” pinned to Home`
           : vi
             ? `Đã bỏ ghim “${doorName(id)}”`
-            : `“${doorName(id)}” unpinned`
+            : `“${doorName(id)}” unpinned`,
+      prev
     );
   };
   // open a shortcut: the sheet goes first (iOS shows one sheet at a time)
@@ -169,6 +181,7 @@ export const HomeEditor: React.FC = () => {
         scrollEnabled={drag.dragFrom === null}
         contentContainerStyle={{ paddingBottom: insets.bottom + 40 }}
         keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
         showsVerticalScrollIndicator={false}
       >
         {/* ── shortcuts ── */}
@@ -488,7 +501,7 @@ export const HomeEditor: React.FC = () => {
               onPress={() => {
                 haptic('light');
                 set(applyPreset(L, p.id));
-                showToast(vi ? `Đã dùng kiểu “${p.vi}”` : `“${p.en}” applied`);
+                undoable(vi ? `Đã dùng kiểu “${p.vi}”` : `“${p.en}” applied`, L);
               }}
               style={styles.preset}
               accessibilityLabel={vi ? p.vi : p.en}
@@ -510,7 +523,7 @@ export const HomeEditor: React.FC = () => {
           onPress={() => {
             haptic('medium');
             set(DEFAULT_HOME);
-            showToast(vi ? 'Đã khôi phục trang chủ mặc định' : 'Home reset to default');
+            undoable(vi ? 'Đã khôi phục trang chủ mặc định' : 'Home reset to default', L);
           }}
           style={styles.reset}
         >

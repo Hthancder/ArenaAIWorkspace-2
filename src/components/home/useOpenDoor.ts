@@ -20,7 +20,7 @@ export function useOpenDoor(): (id: DoorId) => void {
   } = useHolySic();
   return useCallback(
     (id: DoorId) => {
-      haptic('light');
+      if (id !== 'mixit') haptic('light');
       switch (id) {
         case 'liked':
           return openCollection({ kind: 'liked' });

@@ -453,7 +453,6 @@ export const HomeScreen: React.FC = () => {
 
   const play = (list: Track[], i = 0) => {
     if (!list.length) return;
-    haptic('light');
     playTrack(list[i], list);
   };
   const shuffled = (list: Track[]) => [...list].sort(() => Math.random() - 0.5);
@@ -673,10 +672,7 @@ export const HomeScreen: React.FC = () => {
         ? `Mix It mở rộng từ ${taste.artists[0].name}`
         : `Mix It, out from ${taste.artists[0].name}`,
       colors: ['#3F9088', '#0B2A27'],
-      onPress: () => {
-        haptic('light');
-        startInstantMix(taste.artists[0].name);
-      },
+      onPress: () => startInstantMix(taste.artists[0].name),
     });
   mixes.push({
     id: 'hour',
@@ -684,10 +680,7 @@ export const HomeScreen: React.FC = () => {
     title: vi ? hourMood.labelVi : hourMood.labelEn,
     sub: vi ? 'Hợp với giờ này' : 'Right for the hour',
     colors: hourMood.colors as [string, string],
-    onPress: () => {
-      haptic('light');
-      startInstantMix(hourMood.query);
-    },
+    onPress: () => startInstantMix(hourMood.query),
   });
   if (hourMood.id !== 'chill') {
     const chill = MOOD_CATEGORIES.find((m) => m.id === 'chill')!;
@@ -697,10 +690,7 @@ export const HomeScreen: React.FC = () => {
       title: vi ? 'Mix Thư giãn' : 'Chill mix',
       sub: vi ? 'Nhẹ, chậm, ít lời' : 'Soft, slow, few words',
       colors: ['#6F8C6A', '#16210F'],
-      onPress: () => {
-        haptic('light');
-        startInstantMix(chill.query);
-      },
+      onPress: () => startInstantMix(chill.query),
     });
   }
   if (peak && (peak.hour >= 21 || peak.hour <= 2))
@@ -770,10 +760,7 @@ export const HomeScreen: React.FC = () => {
               playing={false}
               dur={durationSec || currentTrack.durationSec || 0}
               frac={0}
-              onPlay={() => {
-                haptic('light');
-                togglePlay();
-              }}
+              onPlay={togglePlay}
               onOpen={() => setIsPlayerOpen(true)}
             />
           );
@@ -781,6 +768,8 @@ export const HomeScreen: React.FC = () => {
         const ev = sig.resume;
         if (!ev) return null;
         const queue = recentUnique.map((e) => e.track);
+        // pick it up a breath before where you stopped
+        const from = Math.max(0, Math.floor(ev.listenedSec) - 3);
         return (
           <ResumeCard
             track={ev.track}
@@ -790,11 +779,8 @@ export const HomeScreen: React.FC = () => {
             playing={false}
             dur={ev.track.durationSec}
             frac={Math.min(1, ev.listenedSec / ev.track.durationSec)}
-            onPlay={() => {
-              haptic('light');
-              playTrack(ev.track, queue);
-            }}
-            onOpen={() => playTrack(ev.track, queue)}
+            onPlay={() => playTrack(ev.track, queue, from)}
+            onOpen={() => playTrack(ev.track, queue, from)}
           />
         );
       }

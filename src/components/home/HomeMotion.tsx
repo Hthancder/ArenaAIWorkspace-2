@@ -3,8 +3,15 @@
 // they scroll into view. Everything runs on the native driver; with Motion off or Reduce Motion
 // the aura stands still and blocks are simply there.
 
-import React, { createContext, useContext, useEffect, useMemo, useRef } from 'react';
-import { Animated, Easing, LayoutChangeEvent, StyleSheet, View } from 'react-native';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AccessibilityInfo,
+  Animated,
+  Easing,
+  LayoutChangeEvent,
+  StyleSheet,
+  View,
+} from 'react-native';
 import Svg, { Defs, Ellipse, RadialGradient, Stop } from 'react-native-svg';
 import { useCrossfade } from '../ambient/AmbientLight';
 import { LowRes } from '../ui/LowRes';
@@ -49,6 +56,11 @@ export const HomeAura: React.FC<{
   top?: number;
 }> = ({ colors, scrollY, still, strength, top = 0 }) => {
   const layers = useCrossfade(colors.join('|'), colors, 1600);
+  // laid out for a 390-pt phone; a wider column (iPad, landscape) spreads and grows the blobs.
+  // The column's own width — on iPad the app may be a centred column narrower than the window.
+  const [colW, setColW] = useState(390);
+  const k = Math.max(1, colW / 390);
+  const grow = Math.min(k, 1.7);
   const drift = useRef(BLOBS.map(() => new Animated.Value(0))).current;
   useEffect(() => {
     if (still) {
@@ -85,6 +97,10 @@ export const HomeAura: React.FC<{
   return (
     <Animated.View
       pointerEvents="none"
+      onLayout={(e) => {
+        const w = Math.round(e.nativeEvent.layout.width);
+        if (w > 0 && Math.abs(w - colW) > 8) setColW(w);
+      }}
       style={[styles.aura, { top: -top, transform: [{ translateY: lift }] }]}
     >
       {layers.map((layer) => (
@@ -94,9 +110,9 @@ export const HomeAura: React.FC<{
               key={i}
               style={{
                 position: 'absolute',
-                width: b.s,
-                height: b.s,
-                left: b.l,
+                width: b.s * grow,
+                height: b.s * grow,
+                left: b.l * k,
                 top: b.t + top,
                 transform: [
                   {
@@ -159,12 +175,33 @@ class RevealHub {
 
 const RevealCtx = createContext<RevealHub | null>(null);
 
-/** one hub per Home; `null` (motion off) makes every <Reveal> a plain view */
+/** VoiceOver on: content must never wait, invisible, for a scroll to bring it in */
+function useScreenReader(): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    let live = true;
+    AccessibilityInfo.isScreenReaderEnabled()
+      .then((v) => live && setOn(v === true))
+      .catch(() => undefined);
+    const sub = AccessibilityInfo.addEventListener('screenReaderChanged', (v: boolean) =>
+      setOn(v === true)
+    );
+    return () => {
+      live = false;
+      sub?.remove?.();
+    };
+  }, []);
+  return on;
+}
+
+/** one hub per Home; `null` (motion off, VoiceOver) makes every <Reveal> a plain view */
 export function useRevealHub(enabled: boolean, viewportH: number): RevealHub | null {
-  const hub = useRef<RevealHub | null>(null);
-  if (!hub.current) hub.current = new RevealHub(viewportH);
-  hub.current.viewportH = viewportH;
-  return enabled ? hub.current : null;
+  const reader = useScreenReader();
+  const [hub] = useState(() => new RevealHub(viewportH));
+  useEffect(() => {
+    hub.viewportH = viewportH;
+  }, [hub, viewportH]);
+  return enabled && !reader ? hub : null;
 }
 
 export const RevealProvider = RevealCtx.Provider;
@@ -205,5 +242,5 @@ export const Reveal: React.FC<{ id: string; children: React.ReactNode; delay?: n
 };
 
 const styles = StyleSheet.create({
-  aura: { position: 'absolute', left: 0, right: 0, height: 780, overflow: 'hidden' },
+  aura: { position: 'absolute', left: 0, right: 0, height: 900, overflow: 'hidden' },
 });
