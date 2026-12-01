@@ -33,6 +33,7 @@ import { PopIn } from '../ui/PopIn';
 import { ScrollEdgeHairline } from '../ui/ScrollEdgeBar';
 import { perfCount } from '../../services/perfProbe';
 import { useProgressive } from '../../hooks/useProgressive';
+import { ToastHere } from '../overlay/ToastPill';
 
 type LibFilter = 'all' | LibSection;
 
@@ -489,6 +490,7 @@ export const LibraryScreen: React.FC = () => {
             </PopIn>
           </Tap>
         </KeyboardAvoidingView>
+        <ToastHere visible={showCreateModal} />
       </Modal>
     </View>
   );

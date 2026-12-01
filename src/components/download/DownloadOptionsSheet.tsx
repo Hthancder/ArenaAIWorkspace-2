@@ -14,6 +14,7 @@ import { Track } from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
+import { ToastHere } from '../overlay/ToastPill';
 
 // ---------- open / close ----------
 
@@ -82,6 +83,7 @@ export const DownloadOptionsSheet: React.FC = () => {
       onRequestClose={() => openDownloadOptions(null)}
     >
       <Body tracks={shown.tracks} key={shown.tracks.map((t) => t.id).join(',')} />
+      <ToastHere visible={!!tg} />
     </Modal>
   );
 };

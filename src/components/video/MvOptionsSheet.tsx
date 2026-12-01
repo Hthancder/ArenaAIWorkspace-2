@@ -29,6 +29,7 @@ import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { Track } from '../../types/music';
 import { Tap } from '../ui/Tap';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
+import { ToastHere } from '../overlay/ToastPill';
 
 let target: Track | null = null;
 let startPage: 'main' | 'pick' = 'main';
@@ -80,6 +81,7 @@ export const MvOptionsSheet: React.FC = () => {
       onRequestClose={() => openMvOptions(null)}
     >
       <Body key={`${shown.id}:${opens}`} track={shown} />
+      <ToastHere visible={!!tg} />
     </Modal>
   );
 };

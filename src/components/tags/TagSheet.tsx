@@ -34,6 +34,7 @@ import { Track } from '../../types/music';
 import { Tap } from '../ui/Tap';
 import { TagChip } from './TagChip';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
+import { ToastHere } from '../overlay/ToastPill';
 
 // ---------- open / close ----------
 
@@ -81,6 +82,7 @@ export const TagSheet: React.FC = () => {
       onRequestClose={() => openTagSheet(null)}
     >
       <SheetBody target={shown} />
+      <ToastHere visible={!!tg} />
     </Modal>
   );
 };

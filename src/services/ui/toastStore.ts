@@ -1,7 +1,7 @@
 // The toast pill's text, outside React context: a toast used to re-render the whole app twice
 // (show + hide). Now only the pill itself listens.
 
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { AccessibilityInfo, Platform } from 'react-native';
 
 export interface ToastAction {
@@ -48,4 +48,41 @@ export const ToastStore = {
 
 export function useToastMessage(): string | null {
   return useSyncExternalStore(ToastStore.subscribe, ToastStore.get, ToastStore.get);
+}
+
+// ── sheets that draw the toast themselves (see components/overlay/ToastPill) ──
+let hosts: number[] = [];
+let hostSeq = 0;
+const hostSubs = new Set<() => void>();
+const hostEmit = () => hostSubs.forEach((f) => f());
+const hostSub = (f: () => void) => {
+  hostSubs.add(f);
+  return () => {
+    hostSubs.delete(f);
+  };
+};
+const hostTop = () => (hosts.length ? hosts[hosts.length - 1] : 0);
+const hostCount = () => hosts.length;
+
+/** A sheet registers while visible; true while it is the top-most one (it draws the toast). */
+export function useToastHost(visible: boolean): boolean {
+  const id = useRef(0);
+  if (!id.current) id.current = ++hostSeq;
+  useEffect(() => {
+    if (!visible) return;
+    const me = id.current;
+    hosts = [...hosts.filter((x) => x !== me), me];
+    hostEmit();
+    return () => {
+      hosts = hosts.filter((x) => x !== me);
+      hostEmit();
+    };
+  }, [visible]);
+  const top = useSyncExternalStore(hostSub, hostTop, hostTop);
+  return visible && top === id.current;
+}
+
+/** how many sheets are drawing the toast (the layer's own pill steps aside while > 0) */
+export function useToastHostCount(): number {
+  return useSyncExternalStore(hostSub, hostCount, hostCount);
 }

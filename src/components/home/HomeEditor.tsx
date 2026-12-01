@@ -72,6 +72,13 @@ export const HomeEditor: React.FC = () => {
     saveName();
     HomeEditorStore.close();
   };
+  // a row drag must not read as "swipe the sheet away" (iOS reports it on release)
+  const dragEndAt = React.useRef(0);
+  const dragging = drag.dragFrom !== null;
+  useEffect(() => {
+    if (!dragging) dragEndAt.current = Date.now();
+  }, [dragging]);
+  const canGestureClose = () => drag.dragFrom === null && Date.now() - dragEndAt.current > 900;
 
   const HEROES: { id: HomeHero; vi: string; en: string; icon: string }[] = [
     { id: 'aura', vi: 'Bìa đĩa', en: 'Cover', icon: 'color-palette' },
@@ -83,8 +90,18 @@ export const HomeEditor: React.FC = () => {
     haptic('selection');
     if (L.doors.includes(id)) return set({ ...L, doors: L.doors.filter((d) => d !== id) });
     if (L.doors.length >= 4) {
+      // full: the new one takes the last slot (it used to refuse silently — the toast hid behind
+      // this sheet on iOS, so the buttons looked dead)
+      const out = L.doors[L.doors.length - 1];
+      const name = (x: string) => {
+        const d = DOORS.find((y) => y.id === x);
+        return d ? (vi ? d.vi : d.en) : x;
+      };
+      set({ ...L, doors: [...L.doors.slice(0, -1), id] });
       showToast(
-        vi ? 'Tối đa 4 lối tắt — bỏ bớt một cái trước' : 'Up to 4 shortcuts — remove one first'
+        vi
+          ? `Đã thay “${name(out)}” bằng “${name(id)}”`
+          : `Swapped “${name(out)}” for “${name(id)}”`
       );
       return;
     }
@@ -99,6 +116,7 @@ export const HomeEditor: React.FC = () => {
       subtitle={vi ? 'Thay đổi áp dụng ngay' : 'Changes apply right away'}
       fontFamily={DISPLAY_SERIF}
       closeLabel={vi ? 'Xong' : 'Done'}
+      canGestureClose={canGestureClose}
     >
       <ScrollView
         scrollEnabled={drag.dragFrom === null}
@@ -358,8 +376,8 @@ export const HomeEditor: React.FC = () => {
         </View>
         <Text style={styles.hint}>
           {vi
-            ? 'Các lối tắt còn lại vẫn nằm trong nút “Thêm” trên Trang chủ.'
-            : 'The rest stay one tap away behind “More” on Home.'}
+            ? 'Chạm để bật / tắt. Đủ 4 rồi thì lối tắt mới thay cho ô số 4. Các lối tắt còn lại vẫn nằm trong nút “Thêm” trên Trang chủ.'
+            : 'Tap to turn on / off. With 4 on, a new one replaces no. 4. The rest stay behind “More” on Home.'}
         </Text>
 
         <Tap

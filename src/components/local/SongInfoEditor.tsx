@@ -30,6 +30,7 @@ import { Track } from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
+import { ToastHere } from '../overlay/ToastPill';
 
 // ---------- open/close store ----------
 
@@ -93,6 +94,7 @@ export const SongInfoEditor: React.FC = () => {
       onRequestClose={() => openSongEditor(null)}
     >
       <EditorBody key={shown.id} track={shown} />
+      <ToastHere visible={!!t} />
     </Modal>
   );
 };

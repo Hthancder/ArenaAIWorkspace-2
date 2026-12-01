@@ -53,6 +53,7 @@ import { TapFlush } from '../../services/lyrics/tapBatch';
 import { LyricsTimingPane } from './LyricsTimingPane';
 import { LyricsWritePane } from './LyricsWritePane';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
+import { ToastHere } from '../overlay/ToastPill';
 
 // ---------- open/close store ----------
 
@@ -115,6 +116,7 @@ export const LyricsEditor: React.FC = () => {
       onRequestClose={() => openLyricsEditor(null)}
     >
       <EditorBody key={shown.track.id} track={shown.track} startTab={shown.tab} />
+      <ToastHere visible={!!tg} />
     </Modal>
   );
 };

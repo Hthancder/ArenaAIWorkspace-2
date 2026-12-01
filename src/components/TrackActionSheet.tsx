@@ -30,6 +30,7 @@ import { openTagSheet, tagNames } from './tags/TagSheet';
 import { TagStore, useTags } from '../services/library/tags';
 import { MvCache, useMvCache } from '../services/video/mvCache';
 import { ANY_ORIENTATION } from '../services/ui/orientations';
+import { ToastHere } from './overlay/ToastPill';
 
 /** set before opening the sheet to land straight on the playlist picker (native menu → "New…") */
 export const sheetIntent = { pickPlaylist: false };
@@ -475,6 +476,7 @@ export const TrackActionSheet: React.FC = () => {
           </Animated.View>
         </Pressable>
       </KeyboardAvoidingView>
+      <ToastHere visible={Boolean(actionTrack)} />
     </Modal>
   );
 };

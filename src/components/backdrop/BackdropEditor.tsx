@@ -40,6 +40,7 @@ import { useAmbientEnergy } from '../ambient/AmbientLight';
 import { Tap } from '../ui/Tap';
 import { TouchGuardOverlay } from '../ui/TouchGuard';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
+import { ToastHere } from '../overlay/ToastPill';
 
 // ---------- open/close store ----------
 
@@ -85,6 +86,7 @@ export const BackdropEditor: React.FC = () => {
       onRequestClose={() => openBackdropEditor(null)}
     >
       <EditorBody key={shown.scope === 'app' ? 'app' : shown.key} tg={shown} />
+      <ToastHere visible={!!tg} />
     </Modal>
   );
 };

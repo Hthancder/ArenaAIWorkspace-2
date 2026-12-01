@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { Tap } from './Tap';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
+import { ToastHere } from '../overlay/ToastPill';
 
 export const SheetModal: React.FC<{
   visible: boolean;
@@ -19,8 +20,21 @@ export const SheetModal: React.FC<{
   /** right side of the header (a text button, a menu…) */
   action?: React.ReactNode;
   closeLabel: string;
+  /** false = ignore the iOS swipe-down / back request right now (e.g. while dragging a row:
+   *  UIKit reads the drag as an attempt to dismiss the sheet) */
+  canGestureClose?: () => boolean;
   children: React.ReactNode;
-}> = ({ visible, onClose, title, subtitle, fontFamily, action, closeLabel, children }) => {
+}> = ({
+  visible,
+  onClose,
+  title,
+  subtitle,
+  fontFamily,
+  action,
+  closeLabel,
+  canGestureClose,
+  children,
+}) => {
   const insets = useSafeAreaInsets();
   return (
     <Modal
@@ -28,7 +42,9 @@ export const SheetModal: React.FC<{
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
-      onRequestClose={onClose}
+      onRequestClose={() => {
+        if (!canGestureClose || canGestureClose()) onClose();
+      }}
     >
       <View
         style={[
@@ -63,6 +79,7 @@ export const SheetModal: React.FC<{
         </View>
         {children}
       </View>
+      <ToastHere visible={visible} />
     </Modal>
   );
 };

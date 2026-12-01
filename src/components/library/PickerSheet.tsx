@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { Tap } from '../ui/Tap';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
+import { ToastHere } from '../overlay/ToastPill';
 
 export interface PickerItem {
   key: string;
@@ -140,6 +141,7 @@ export const PickerSheet: React.FC<{
           </View>
         </KeyboardAvoidingView>
       </View>
+      <ToastHere visible={visible} />
     </Modal>
   );
 };

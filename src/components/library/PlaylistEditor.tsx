@@ -26,6 +26,7 @@ import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
 import { TouchGuardOverlay } from '../ui/TouchGuard';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
+import { ToastHere } from '../overlay/ToastPill';
 
 // ---------- open/close store ----------
 
@@ -73,6 +74,7 @@ export const PlaylistEditor: React.FC = () => {
       onRequestClose={() => openPlaylistEditor(null)}
     >
       <EditorBody key={shown.id} pl={shown} focus={tg?.focus} />
+      <ToastHere visible={!!tg && !!pl} />
     </Modal>
   );
 };
