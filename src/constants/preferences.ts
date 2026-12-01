@@ -208,6 +208,8 @@ export interface HolySicPreferences {
   blacklist: BlacklistPref;
   /** Country for the charts / trending section */
   chartCountry: string;
+  /** countries whose charts you opened lately (newest first) */
+  chartRecent: string[];
   /** Live search suggestions while typing */
   searchSuggestions: boolean;
   /** Skip talking intros/outros in YouTube music videos (SponsorBlock music_offtopic) */
@@ -478,6 +480,7 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   resumeQueue: true,
   blacklist: { artists: [], tracks: [] },
   chartCountry: 'vn',
+  chartRecent: [],
   searchSuggestions: true,
   skipNonMusic: true,
   lyricsOffsets: {},

@@ -23,7 +23,8 @@ import {
 import { ArtworkImage } from '../ArtworkImage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { t } from '../../constants/i18n';
-import { buildArtworkPalette, resolveFontFamily } from '../../constants/theme';
+import { buildArtworkPalette, DISPLAY_SERIF, resolveFontFamily } from '../../constants/theme';
+import { HALO_GOLD } from '../brand/HaloGlow';
 import { useHolySic } from '../../context/HolySicContext';
 import { AlbumSummary, ArtistSummary, Track } from '../../types/music';
 import { TrackRow } from '../TrackRow';
@@ -232,6 +233,18 @@ export const CollectionModal: React.FC = () => {
   if (!collectionTarget) return null;
   const vi = prefs.language === 'vi';
   const fontFamily = resolveFontFamily(prefs.fontStyle);
+  // Halo Noir: albums & playlists get the arch cover, artists a circle; a small gold kicker
+  // says what kind of page this is
+  const coverShape = collectionTarget.kind === 'artist' ? styles.coverCircle : styles.coverArch;
+  const kindKicker =
+    {
+      album: 'ALBUM',
+      artist: vi ? 'NGHỆ SĨ' : 'ARTIST',
+      playlist: 'PLAYLIST',
+      liked: vi ? 'BÀI ĐÃ THÍCH' : 'LIKED SONGS',
+      offline: vi ? 'ĐÃ TẢI VỀ' : 'DOWNLOADED',
+      tag: '',
+    }[collectionTarget.kind] ?? '';
 
   let title = '';
   let subtitle = '';
@@ -727,11 +740,15 @@ export const CollectionModal: React.FC = () => {
                     accessibilityLabel={vi ? 'Đổi ảnh bìa' : 'Change cover'}
                   >
                     {artworkUrl ? (
-                      <ArtworkImage source={{ uri: artworkUrl }} style={styles.heroCover} />
+                      <ArtworkImage
+                        source={{ uri: artworkUrl }}
+                        style={[styles.heroCover, coverShape]}
+                      />
                     ) : (
                       <View
                         style={[
                           styles.heroCover,
+                          coverShape,
                           styles.placeholderCover,
                           { backgroundColor: headerPalette.container },
                         ]}
@@ -744,11 +761,15 @@ export const CollectionModal: React.FC = () => {
                     </View>
                   </Tap>
                 ) : artworkUrl ? (
-                  <ArtworkImage source={{ uri: artworkUrl }} style={styles.heroCover} />
+                  <ArtworkImage
+                    source={{ uri: artworkUrl }}
+                    style={[styles.heroCover, coverShape]}
+                  />
                 ) : (
                   <View
                     style={[
                       styles.heroCover,
+                      coverShape,
                       styles.placeholderCover,
                       { backgroundColor: tag ? tag.color + '33' : headerPalette.container },
                     ]}
@@ -767,8 +788,12 @@ export const CollectionModal: React.FC = () => {
                   <View style={[styles.tagKickerDot, { backgroundColor: tag.color }]} />
                   <Text style={styles.tagKickerText}>{vi ? 'THẺ' : 'TAG'}</Text>
                 </View>
+              ) : kindKicker ? (
+                <Text style={styles.kindKicker}>{kindKicker}</Text>
               ) : null}
-              <Text style={[styles.heroTitle, { fontFamily }]}>{title}</Text>
+              <Text style={styles.heroTitle} accessibilityRole="header">
+                {title}
+              </Text>
               {creator || pinned ? (
                 <View style={styles.creatorLine}>
                   {pinned ? (
@@ -1571,10 +1596,28 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
   },
   heroCover: {
-    width: 196,
-    height: 196,
+    width: 188,
+    height: 212,
     borderRadius: 24,
-    marginBottom: 16,
+    marginBottom: 18,
+  },
+  coverArch: {
+    borderTopLeftRadius: 94,
+    borderTopRightRadius: 94,
+    borderBottomLeftRadius: 18,
+    borderBottomRightRadius: 18,
+  },
+  coverCircle: {
+    width: 188,
+    height: 188,
+    borderRadius: 94,
+  },
+  kindKicker: {
+    color: HALO_GOLD,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 1.6,
+    marginBottom: 4,
   },
   placeholderCover: {
     alignItems: 'center',
@@ -1595,8 +1638,11 @@ const styles = themedSheet(() => ({
   },
   heroTitle: {
     color: UI.text,
-    fontSize: 23,
-    fontWeight: '800',
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: '500',
+    letterSpacing: -0.4,
+    fontFamily: DISPLAY_SERIF,
     textAlign: 'center',
   },
   heroSub: {

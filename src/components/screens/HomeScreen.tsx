@@ -45,6 +45,8 @@ import {
 } from '../../services/home/homeLayout';
 import { daypartOf, dateLine, greetingParts, insightLine } from '../../services/home/insight';
 import { LibraryNav } from '../../services/ui/libraryNav';
+import { ChartMove } from '../../services/discovery/chartMoves';
+import { chartKey, chartMovesFor } from '../../services/discovery/chartMovesStore';
 import {
   Arch,
   ChartBlock,
@@ -209,6 +211,24 @@ export const HomeScreen: React.FC = () => {
       cancelled = true;
     };
   }, [country.code, globalCode, fetchChart, chartsLive]);
+  // up / down arrows (compared on the device with the order seen last time)
+  const [moves, setMoves] = useState<{
+    local: Map<string, ChartMove> | null;
+    global: Map<string, ChartMove> | null;
+  }>({ local: null, global: null });
+  useEffect(() => {
+    let cancelled = false;
+    const ids = (l: Track[]) => l.map((t) => t.id);
+    Promise.all([
+      localChart.length ? chartMovesFor(chartKey(country.code, null), ids(localChart)) : null,
+      globalChart.length ? chartMovesFor(chartKey(globalCode, null), ids(globalChart)) : null,
+    ])
+      .then(([local, global]) => !cancelled && setMoves({ local, global }))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [localChart, globalChart, country.code, globalCode]);
   const chartLocal = localChart.length > 0 ? localChart : vnTrending;
   const chartGlobal = globalChart.length > 0 ? globalChart : globalTrending;
 
@@ -313,7 +333,7 @@ export const HomeScreen: React.FC = () => {
       case 'local':
         return LocalLibrary.open();
       case 'charts':
-        return openCharts(null);
+        return openCharts();
       case 'recap':
         return setIsRecapOpen(true);
       case 'lab':
@@ -600,7 +620,7 @@ export const HomeScreen: React.FC = () => {
               `${vi ? country.vi : country.en} · Apple Music`,
               <HeadLink
                 label={vi ? 'Tất cả' : 'See all'}
-                onPress={() => openCharts(null)}
+                onPress={() => openCharts()}
                 color={palette.accent}
               />
             )}
@@ -609,17 +629,23 @@ export const HomeScreen: React.FC = () => {
                 segs={[
                   {
                     id: 'local',
-                    label: `${country.flag} ${vi ? country.vi : country.en}`,
+                    label: vi ? country.vi : country.en,
                     list: chartLocal,
+                    moves: localChart.length ? moves.local : null,
                   },
-                  { id: 'global', label: vi ? 'Toàn cầu' : 'Global', list: chartGlobal },
+                  {
+                    id: 'global',
+                    label: vi ? 'Toàn cầu' : 'Global',
+                    list: chartGlobal,
+                    moves: globalChart.length ? moves.global : null,
+                  },
                 ]}
                 accent={palette.accent}
                 onAccent={palette.onAccent}
                 fontFamily={fontFamily}
                 playingId={currentTrack?.id}
                 onPlay={(t, list) => playTrack(t, list)}
-                onAll={() => openCharts(null)}
+                onAll={(seg) => openCharts(null, seg === 'global' ? 'global' : undefined)}
                 loading={chartsPending > 0 || isLoadingHome}
                 vi={vi}
               />

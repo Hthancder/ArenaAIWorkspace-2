@@ -25,6 +25,8 @@ interface TrackRowProps {
   track: Track;
   queueContext?: Track[];
   indexBadge?: number;
+  /** chart movement under the rank: places up (+) / down (−), 0 = same, 'new' = new entry */
+  rankMove?: number | 'new';
   compact?: boolean;
   onRemove?: () => void;
   /** what the ⊗ button does, for VoiceOver (default: remove from playlist) */
@@ -53,6 +55,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   track,
   queueContext,
   indexBadge,
+  rankMove,
   compact = false,
   onRemove,
   removeLabel,
@@ -103,6 +106,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     <TrackRowBody
       track={track}
       indexBadge={indexBadge}
+      rankMove={rankMove}
       compact={compact}
       removable={!!onRemove}
       removeLabel={removeLabel}
@@ -130,9 +134,31 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
 const EMPTY_MENU: MenuItem[] = [];
 
+const moveText = (m: number | 'new', vi: boolean) =>
+  m === 'new' ? (vi ? 'MỚI' : 'NEW') : m > 0 ? `▲${m}` : m < 0 ? `▼${-m}` : '–';
+const moveColor = (m: number | 'new') =>
+  m === 'new' ? '#FCD34D' : m > 0 ? '#34D399' : m < 0 ? '#FB7185' : UI.text3;
+const moveLabel = (m: number | 'new', vi: boolean) =>
+  m === 'new'
+    ? vi
+      ? 'mới vào bảng'
+      : 'new entry'
+    : m > 0
+      ? vi
+        ? `lên ${m} hạng`
+        : `up ${m}`
+      : m < 0
+        ? vi
+          ? `xuống ${-m} hạng`
+          : `down ${-m}`
+        : vi
+          ? 'giữ hạng'
+          : 'no change';
+
 interface BodyProps {
   track: Track;
   indexBadge?: number;
+  rankMove?: number | 'new';
   compact: boolean;
   removable: boolean;
   removeLabel?: string;
@@ -158,6 +184,7 @@ interface BodyProps {
 const TrackRowBody = React.memo(function TrackRowBody({
   track,
   indexBadge,
+  rankMove,
   compact,
   removable,
   removeLabel,
@@ -228,10 +255,24 @@ const TrackRowBody = React.memo(function TrackRowBody({
         pressed && { opacity: 0.78 },
       ]}
     >
-      {indexBadge !== undefined && (
+      {indexBadge !== undefined && rankMove === undefined && (
         <Text style={[styles.indexNum, { color: active ? accent : UI.text3, fontFamily }]}>
           {indexBadge}
         </Text>
+      )}
+      {indexBadge !== undefined && rankMove !== undefined && (
+        <View
+          style={styles.rankCol}
+          accessible
+          accessibilityLabel={`${vi ? 'Hạng' : 'Rank'} ${indexBadge}, ${moveLabel(rankMove, vi)}`}
+        >
+          <Text style={[styles.rankNum, { color: active ? accent : UI.text2, fontFamily }]}>
+            {indexBadge}
+          </Text>
+          <Text style={[styles.rankMove, { color: moveColor(rankMove) }]}>
+            {moveText(rankMove, vi)}
+          </Text>
+        </View>
       )}
 
       <View style={styles.artWrap}>
@@ -317,7 +358,7 @@ const TrackRowBody = React.memo(function TrackRowBody({
             track.isLive && { color: '#F87171', fontWeight: '900' },
           ]}
         >
-          {track.isLive ? 'LIVE' : formatTimeSec(track.durationSec)}
+          {track.isLive ? 'LIVE' : track.durationSec > 0 ? formatTimeSec(track.durationSec) : ''}
         </Text>
       )}
 
@@ -476,6 +517,9 @@ const styles = themedSheet(() => ({
     paddingVertical: 6,
     paddingHorizontal: 10,
   },
+  rankCol: { width: 28, alignItems: 'center', marginRight: 4 },
+  rankNum: { fontSize: 14, fontWeight: '800' },
+  rankMove: { fontSize: 9.5, fontWeight: '900', marginTop: 1, letterSpacing: 0.2 },
   indexNum: {
     width: 24,
     fontSize: 13,

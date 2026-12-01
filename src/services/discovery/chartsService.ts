@@ -147,8 +147,10 @@ export async function fetchTopSongs(
         artists: [artist],
         album: e?.['im:collection']?.['im:name']?.label,
         artworkUrl: upscale(images[images.length - 1]?.label || ''),
-        // RSS only carries the 30 s preview length; the full length comes from the matched source
-        durationSec: durMs > 45000 ? Math.round(durMs / 1000) : 210,
+        // RSS only carries the 30 s preview length; the real length comes from the matched source.
+        // 0 = unknown: a made-up length (it used to be 3:30) showed on every row and made the
+        // SoundCloud / Bandcamp / Zing matchers reject the right song for being "too long".
+        durationSec: durMs > 45000 ? Math.round(durMs / 1000) : 0,
         streamUrl: preview?.attributes?.href,
         source: 'itunes',
         genre: e?.category?.attributes?.label,

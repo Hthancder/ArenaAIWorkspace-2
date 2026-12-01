@@ -3,6 +3,7 @@
 // (pure modules only — no React Native needed)
 
 import assert from 'node:assert/strict';
+import { movesBetween, nextSnap, pruneSnaps } from '../../src/services/discovery/chartMoves';
 import { BAK, CORRUPT, createDurable, KV } from '../../src/services/storage/durable';
 import { META_KEY, runBoot } from '../../src/services/storage/migrations';
 import {
@@ -427,6 +428,42 @@ test('greeting, date and the personal line', () => {
   assert.ok(lines.size > 1);
   // nothing played yet: a line for the hour
   assert.match(insightLine([], true, { now }), /buổi sáng/);
+});
+
+// ── chart up / down ──
+test('chart moves: first look shows none, a change shows up / down / new, and they stay all day', () => {
+  const a = ['x', 'y', 'z'];
+  const first = nextSnap(null, a, 1);
+  assert.equal(first.moves, null);
+  // same list again: still nothing to compare with
+  assert.equal(nextSnap(first.snap, a, 2).moves, null);
+  const b = ['z', 'x', 'w'];
+  const second = nextSnap(first.snap, b, 3);
+  assert.deepEqual(
+    [...second.moves!.entries()],
+    [
+      ['z', 2],
+      ['x', -1],
+      ['w', 'new'],
+    ]
+  );
+  // reopening the same chart keeps the arrows (base doesn't move until the chart does)
+  const again = nextSnap(second.snap, b, 4);
+  assert.equal(again.moves!.get('z'), 2);
+  assert.equal(again.snap, second.snap);
+  // an empty fetch changes nothing
+  assert.equal(nextSnap(second.snap, [], 5).snap, second.snap);
+  assert.equal(movesBetween(['a'], ['a']).get('a'), 0);
+});
+
+test('chart moves: the store keeps the most recently seen charts', () => {
+  const all: any = {};
+  for (let i = 0; i < 50; i++) all['k' + i] = { at: i, ids: ['a'], base: null };
+  all.k0.seen = 999;
+  const kept = pruneSnaps(all, 40);
+  assert.equal(Object.keys(kept).length, 40);
+  assert.ok(kept.k0, 'opened recently → kept');
+  assert.ok(!kept.k1);
 });
 
 (async () => {

@@ -326,11 +326,7 @@ const HolySicShell: React.FC = () => {
           <RadioModal />
         </KeepWhileOpen>
         <KeepWhileOpen open={!!chartsSheet}>
-          <ChartsModal
-            visible={!!chartsSheet}
-            onClose={closeCharts}
-            initialGenre={chartsSheet?.genre ?? null}
-          />
+          <ChartsModal visible={!!chartsSheet} onClose={closeCharts} target={chartsSheet} />
         </KeepWhileOpen>
         <WelcomeModal />
         {/* Shared sheets + toast for the root layer (see overlay/ModalLayers) */}

@@ -9,15 +9,19 @@ import {
   Animated,
   ScrollView,
   StyleSheet,
+  useWindowDimensions,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { ArtworkImage } from '../ArtworkImage';
 import { t } from '../../constants/i18n';
-import { resolveFontFamily } from '../../constants/theme';
+import { DISPLAY_SERIF, resolveFontFamily } from '../../constants/theme';
+import { HALO_GOLD, HaloGlow } from '../brand/HaloGlow';
+import { Arch } from '../home/HomeParts';
 import { SearchFilter, useHolySic } from '../../context/HolySicContext';
 import { looksLikeLink } from '../../services/import/linkImport';
+import { CHART_COUNTRIES, CHART_GENRES } from '../../services/discovery/chartsService';
 import { MOOD_CATEGORIES } from '../../data/curatedCatalog';
 import { AlbumSummary, Track } from '../../types/music';
 import { TrackRow } from '../TrackRow';
@@ -65,6 +69,7 @@ const FEATURED_ARTISTS = [
 
 export const SearchScreen: React.FC = () => {
   perfCount('render:Search');
+  const { width: winW } = useWindowDimensions();
   const {
     prefs,
     palette,
@@ -77,6 +82,7 @@ export const SearchScreen: React.FC = () => {
     openCollection,
     openMusicLink,
     openImport,
+    openCharts,
     searchSuggestions,
     haptic,
     isOnline,
@@ -209,9 +215,18 @@ export const SearchScreen: React.FC = () => {
   const scrollY = useRef(new Animated.Value(0)).current;
   return (
     <View style={styles.container}>
+      <HaloGlow color={palette.accent} height={240} intensity={0.7} />
       {/* Sticky Search Input */}
       <View style={styles.searchHeader}>
-        <Text style={[styles.pageTitle, { fontFamily }]}>{t(prefs.language, 'search')}</Text>
+        <Text style={styles.pageKicker} numberOfLines={1}>
+          {vi ? 'BÀI HÁT · NGHỆ SĨ · LIÊN KẾT' : 'SONGS · ARTISTS · LINKS'}
+        </Text>
+        <Text style={styles.pageTitle} accessibilityRole="header">
+          {vi ? 'Tìm ' : 'Find '}
+          <Text style={[styles.pageTitleI, { color: palette.accent }]}>
+            {vi ? 'bài hát' : 'music'}
+          </Text>
+        </Text>
 
         <View style={[styles.searchBox, { borderColor: palette.accent + '35' }]}>
           <Ionicons name="search" size={19} color={UI.text2} />
@@ -367,7 +382,7 @@ export const SearchScreen: React.FC = () => {
               <>
                 <View style={styles.localHead}>
                   <Ionicons name="pricetags-outline" size={16} color={palette.accent} />
-                  <Text style={[styles.subHeading, styles.localTitle, { fontFamily }]}>
+                  <Text style={[styles.subHeading, styles.localTitle]}>
                     {vi ? 'Thẻ của bạn' : 'Your tags'}
                   </Text>
                 </View>
@@ -392,7 +407,7 @@ export const SearchScreen: React.FC = () => {
                 </ScrollView>
                 {tagTracks.length > 0 && (
                   <>
-                    <Text style={[styles.subHeading, { fontFamily }]}>
+                    <Text style={styles.subHeading}>
                       {vi
                         ? `Bài mang thẻ (${tagTracks.length})`
                         : `Tagged songs (${tagTracks.length})`}
@@ -424,7 +439,7 @@ export const SearchScreen: React.FC = () => {
               <>
                 <View style={styles.localHead}>
                   <Ionicons name="phone-portrait-outline" size={16} color={palette.accent} />
-                  <Text style={[styles.subHeading, styles.localTitle, { fontFamily }]}>
+                  <Text style={[styles.subHeading, styles.localTitle]}>
                     {vi
                       ? `Trên máy (${localTracks.length})`
                       : `On this device (${localTracks.length})`}
@@ -447,7 +462,7 @@ export const SearchScreen: React.FC = () => {
 
             {albumResults.length > 0 && (
               <>
-                <Text style={[styles.subHeading, { fontFamily }]}>Albums</Text>
+                <Text style={styles.subHeading}>Albums</Text>
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
@@ -459,7 +474,13 @@ export const SearchScreen: React.FC = () => {
                       onPress={() => openCollection({ kind: 'album', id: alb.id, summary: alb })}
                       style={styles.albumCard}
                     >
-                      <ArtworkImage source={{ uri: alb.artworkUrl }} style={styles.albumArt} />
+                      <Arch
+                        uri={alb.artworkUrl}
+                        seed={alb.title}
+                        w={132}
+                        h={150}
+                        style={{ marginBottom: 8 }}
+                      />
                       <Text numberOfLines={1} style={styles.albumTitle}>
                         {alb.title}
                       </Text>
@@ -473,7 +494,7 @@ export const SearchScreen: React.FC = () => {
             )}
 
             {tagQ === null && (
-              <Text style={[styles.subHeading, { fontFamily }]}>
+              <Text style={styles.subHeading}>
                 {vi ? `Kết quả bài hát (${results.length})` : `Songs (${results.length})`}
               </Text>
             )}
@@ -610,9 +631,7 @@ export const SearchScreen: React.FC = () => {
             {/* your tags, one tap to their page */}
             {allTags.length > 0 && (
               <>
-                <Text style={[styles.subHeading, { fontFamily }]}>
-                  {vi ? 'Thẻ của bạn' : 'Your tags'}
-                </Text>
+                <Text style={styles.subHeading}>{vi ? 'Thẻ của bạn' : 'Your tags'}</Text>
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
@@ -631,9 +650,7 @@ export const SearchScreen: React.FC = () => {
             )}
 
             {/* Top Artists Quick Access */}
-            <Text style={[styles.subHeading, { fontFamily }]}>
-              {t(prefs.language, 'topArtists')}
-            </Text>
+            <Text style={styles.subHeading}>{t(prefs.language, 'topArtists')}</Text>
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -662,10 +679,36 @@ export const SearchScreen: React.FC = () => {
               ))}
             </ScrollView>
 
+            {/* the charts, one tap away */}
+            <Tap
+              onPress={() => openCharts()}
+              style={styles.chartCard}
+              accessibilityLabel={vi ? 'Bảng xếp hạng' : 'Charts'}
+            >
+              <LinearGradient
+                colors={['#5B1A33', '#141018']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={StyleSheet.absoluteFill}
+              />
+              {winW >= 360 ? <Text style={styles.chartNum}>50</Text> : null}
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.chartKick}>{vi ? 'CẬP NHẬT MỖI NGÀY' : 'UPDATED DAILY'}</Text>
+                <Text style={styles.chartTitle} numberOfLines={1} adjustsFontSizeToFit>
+                  {vi ? 'Bảng ' : 'The '}
+                  <Text style={{ fontStyle: 'italic' }}>{vi ? 'xếp hạng' : 'charts'}</Text>
+                </Text>
+                <Text numberOfLines={1} style={styles.chartSub}>
+                  {vi
+                    ? `${CHART_GENRES.length - 1} dòng nhạc · ${CHART_COUNTRIES.length} quốc gia`
+                    : `${CHART_GENRES.length - 1} genres · ${CHART_COUNTRIES.length} countries`}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color="rgba(255,255,255,0.7)" />
+            </Tap>
+
             {/* Moods & Genres Bento Grid */}
-            <Text style={[styles.subHeading, { fontFamily }]}>
-              {t(prefs.language, 'moodsAndGenres')}
-            </Text>
+            <Text style={styles.subHeading}>{t(prefs.language, 'moodsAndGenres')}</Text>
             <View style={styles.genreGrid}>
               {MOOD_CATEGORIES.map((cat) => (
                 <Tap key={cat.id} onPress={() => submitQuery(cat.query)} style={styles.genreCell}>
@@ -686,7 +729,7 @@ export const SearchScreen: React.FC = () => {
 
             {featuredAlbums.length > 0 && (
               <>
-                <Text style={[styles.subHeading, { fontFamily, marginTop: 18 }]}>
+                <Text style={[styles.subHeading, { marginTop: 18 }]}>
                   {t(prefs.language, 'featuredAlbums')}
                 </Text>
                 <ScrollView
@@ -700,7 +743,13 @@ export const SearchScreen: React.FC = () => {
                       onPress={() => openCollection({ kind: 'album', id: alb.id, summary: alb })}
                       style={styles.albumCard}
                     >
-                      <ArtworkImage source={{ uri: alb.artworkUrl }} style={styles.albumArt} />
+                      <Arch
+                        uri={alb.artworkUrl}
+                        seed={alb.title}
+                        w={132}
+                        h={150}
+                        style={{ marginBottom: 8 }}
+                      />
                       <Text numberOfLines={1} style={styles.albumTitle}>
                         {alb.title}
                       </Text>
@@ -762,13 +811,54 @@ const styles = themedSheet(() => ({
     paddingTop: 10,
     paddingBottom: 8,
   },
+  pageKicker: {
+    color: HALO_GOLD,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 1.4,
+    paddingHorizontal: 18,
+  },
   pageTitle: {
     color: UI.text,
-    fontSize: 24,
-    fontWeight: '800',
+    fontSize: 32,
+    lineHeight: 38,
+    fontWeight: '500',
+    letterSpacing: -0.5,
+    fontFamily: DISPLAY_SERIF,
     paddingHorizontal: 18,
-    marginBottom: 10,
+    marginTop: 4,
+    marginBottom: 12,
   },
+  pageTitleI: { fontStyle: 'italic' },
+  chartCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    marginHorizontal: 16,
+    marginBottom: 22,
+    padding: 16,
+    borderRadius: 20,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: UI.fg(0.08),
+  },
+  chartNum: {
+    color: HALO_GOLD,
+    fontSize: 42,
+    lineHeight: 48,
+    fontStyle: 'italic',
+    fontWeight: '300',
+    fontFamily: DISPLAY_SERIF,
+  },
+  chartKick: { color: HALO_GOLD, fontSize: 10.5, fontWeight: '900', letterSpacing: 1.2 },
+  chartTitle: {
+    color: '#FFFFFF',
+    fontSize: 22,
+    fontWeight: '500',
+    fontFamily: DISPLAY_SERIF,
+    marginTop: 2,
+  },
+  chartSub: { color: 'rgba(255,255,255,0.7)', fontSize: 12.5, marginTop: 2 },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -820,8 +910,9 @@ const styles = themedSheet(() => ({
   },
   subHeading: {
     color: UI.text,
-    fontSize: 17,
-    fontWeight: '800',
+    fontSize: 21,
+    fontWeight: '600',
+    fontFamily: DISPLAY_SERIF,
     marginHorizontal: 18,
     marginTop: 10,
     marginBottom: 10,
@@ -882,8 +973,10 @@ const styles = themedSheet(() => ({
     marginBottom: 8,
   },
   artistInitial: {
-    fontSize: 22,
-    fontWeight: '900',
+    fontSize: 24,
+    fontWeight: '500',
+    fontStyle: 'italic',
+    fontFamily: DISPLAY_SERIF,
   },
   artistName: {
     color: UI.text,
@@ -911,9 +1004,10 @@ const styles = themedSheet(() => ({
     justifyContent: 'space-between',
   },
   genreTitle: {
-    color: UI.text,
-    fontSize: 15,
-    fontWeight: '800',
+    color: '#FFFFFF',
+    fontSize: 16.5,
+    fontWeight: '600',
+    fontFamily: DISPLAY_SERIF,
   },
   albumCard: {
     width: 132,

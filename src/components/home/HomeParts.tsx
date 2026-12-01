@@ -451,13 +451,13 @@ export const LibraryCircles: React.FC<{
 // ─────────────────────────── charts ───────────────────────────
 
 export const ChartBlock: React.FC<{
-  segs: { id: string; label: string; list: Track[] }[];
+  segs: { id: string; label: string; list: Track[]; moves?: Map<string, number | 'new'> | null }[];
   accent: string;
   onAccent: string;
   fontFamily?: string;
   playingId?: string;
   onPlay: (t: Track, list: Track[]) => void;
-  onAll: () => void;
+  onAll: (segId: string) => void;
   /** still fetching (spinner) — otherwise an empty chart says so */
   loading?: boolean;
   vi: boolean;
@@ -497,7 +497,7 @@ export const ChartBlock: React.FC<{
       {!lead && loading ? (
         <ActivityIndicator style={{ marginVertical: 24 }} color={accent} />
       ) : !lead ? (
-        <Tap onPress={onAll} style={styles.seeAll}>
+        <Tap onPress={() => onAll(seg?.id)} style={styles.seeAll}>
           <Text style={styles.emptyText}>
             {vi ? 'Chưa tải được bảng xếp hạng' : 'Couldn’t load the chart'}
           </Text>
@@ -539,9 +539,15 @@ export const ChartBlock: React.FC<{
           </Tap>
           <View style={styles.listCard}>
             {list.slice(1, 5).map((t, i) => (
-              <TrackRow key={t.id} track={t} queueContext={list} indexBadge={i + 2} />
+              <TrackRow
+                key={t.id}
+                track={t}
+                queueContext={list}
+                indexBadge={i + 2}
+                rankMove={seg?.moves ? (seg.moves.get(t.id) ?? 0) : undefined}
+              />
             ))}
-            <Tap onPress={onAll} style={styles.seeAll}>
+            <Tap onPress={() => onAll(seg?.id)} style={styles.seeAll}>
               <Text style={[styles.linkText, { color: accent }]}>
                 {vi ? 'Xem top 50 · đổi quốc gia, thể loại' : 'Top 50 · change country, genre'}
               </Text>

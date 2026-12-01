@@ -142,6 +142,10 @@ export type CollectionTarget =
   | { kind: 'offline' }
   | { kind: 'tag'; tagId: string };
 
+export type ChartsTarget =
+  | { view: 'hub'; at: number }
+  | { view: 'chart'; genre: number | null; country?: string; at: number };
+
 /** what a download brings along besides the audio */
 export interface DownloadExtras {
   lyrics?: boolean;
@@ -165,8 +169,9 @@ interface HolySicExtras {
   importSheet: { mode: 'link' | 'list'; text: string } | null;
   openImport: (mode: 'link' | 'list', text?: string) => void;
   closeImport: () => void;
-  chartsSheet: { genre: number | null } | null;
-  openCharts: (genre?: number | null) => void;
+  /** the charts page: the hub (no genre given) or one chart (genre, optionally another country) */
+  chartsSheet: ChartsTarget | null;
+  openCharts: (genre?: number | null, country?: string) => void;
   /** Live radio browser (Radio Browser directory) */
   radioOpen: boolean;
   openRadio: () => void;
@@ -3345,13 +3350,21 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [importSheet, setImportSheet] = useState<{ mode: 'link' | 'list'; text: string } | null>(
     null
   );
-  const [chartsSheet, setChartsSheet] = useState<{ genre: number | null } | null>(null);
+  const [chartsSheet, setChartsSheet] = useState<ChartsTarget | null>(null);
   const openImport = useCallback(
     (mode: 'link' | 'list', text = '') => setImportSheet({ mode, text }),
     []
   );
   const closeImport = useCallback(() => setImportSheet(null), []);
-  const openCharts = useCallback((genre: number | null = null) => setChartsSheet({ genre }), []);
+  const openCharts = useCallback(
+    (genre?: number | null, country?: string) =>
+      setChartsSheet(
+        genre === undefined && !country
+          ? { view: 'hub', at: Date.now() }
+          : { view: 'chart', genre: genre ?? null, country, at: Date.now() }
+      ),
+    []
+  );
   const closeCharts = useCallback(() => setChartsSheet(null), []);
   const [radioOpen, setRadioOpen] = useState(false);
   const openRadio = useCallback(() => setRadioOpen(true), []);
