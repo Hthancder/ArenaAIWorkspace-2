@@ -43,6 +43,7 @@ import { SheetModal } from '../ui/SheetModal';
 import { Tap } from '../ui/Tap';
 import { useDragReorder } from '../ui/useDragReorder';
 import { HomeEditorStore, useHomeEditorOpen } from './homeEditorStore';
+import { doorTint } from './HomeParts';
 import { useOpenDoor } from './useOpenDoor';
 
 const BLOCK_ROW_H = 60;
@@ -198,7 +199,7 @@ export const HomeEditor: React.FC = () => {
                       },
                     ]}
                   >
-                    <Ionicons name={d.icon as any} size={21} color={d.tint} />
+                    <Ionicons name={d.icon as any} size={21} color={doorTint(d.tint)} />
                   </View>
                   <Text numberOfLines={1} style={[styles.featText, pinned && { color: UI.text }]}>
                     {label}
@@ -237,7 +238,8 @@ export const HomeEditor: React.FC = () => {
         <Text style={styles.label}>{vi ? 'CÁC MỤC TRÊN TRANG CHỦ' : 'BLOCKS ON HOME'}</Text>
         <View style={styles.card}>
           {L.order.map((id, i) => {
-            const b = HOME_BLOCKS.find((x) => x.id === id)!;
+            const b = HOME_BLOCKS.find((x) => x.id === id);
+            if (!b) return null; // never expected: the layout is normalised on load and restore
             const hidden = L.hidden.includes(id);
             const folded = L.folded.includes(id);
             return (

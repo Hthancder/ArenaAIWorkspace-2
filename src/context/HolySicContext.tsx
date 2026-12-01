@@ -3381,7 +3381,13 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       else if (mode === 'replace') TagStore.importData(null, 'replace');
       if (includeSettings && backup.prefs) {
         const { onboarded: _o, ...rest } = backup.prefs;
-        updatePrefs({ ...rest, onboarded: true } as Partial<HolySicPreferences>);
+        updatePrefs({
+          ...StorageService.preparePrefsImport(
+            prefsRef.current,
+            rest as Partial<HolySicPreferences>
+          ),
+          onboarded: true,
+        });
       }
       if (includeSettings && backup.audioLab) {
         const lab = { ...DEFAULT_AUDIO_LAB, ...backup.audioLab };

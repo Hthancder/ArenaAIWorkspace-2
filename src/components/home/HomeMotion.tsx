@@ -6,7 +6,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import { Animated, Easing, LayoutChangeEvent, StyleSheet, View } from 'react-native';
 import Svg, { Defs, Ellipse, RadialGradient, Stop } from 'react-native-svg';
-import { T as UI } from '../../theme/ui';
 import { useCrossfade } from '../ambient/AmbientLight';
 import { LowRes } from '../ui/LowRes';
 
@@ -44,9 +43,11 @@ export const HomeAura: React.FC<{
   colors: [string, string, string];
   scrollY: Animated.Value;
   still: boolean;
+  /** peak opacity of the blobs */
+  strength: number;
   /** reach up under the status bar */
   top?: number;
-}> = ({ colors, scrollY, still, top = 0 }) => {
+}> = ({ colors, scrollY, still, strength, top = 0 }) => {
   const layers = useCrossfade(colors.join('|'), colors, 1600);
   const drift = useRef(BLOBS.map(() => new Animated.Value(0))).current;
   useEffect(() => {
@@ -81,7 +82,6 @@ export const HomeAura: React.FC<{
     outputRange: [0, -840],
     extrapolate: 'clamp',
   });
-  const strength = UI.dark ? 0.55 : 0.32;
   return (
     <Animated.View
       pointerEvents="none"

@@ -333,6 +333,18 @@ export const StorageService = {
 
   savePreferences: (prefs: HolySicPreferences) => writeJson(KEYS.PREFS, prefs),
 
+  /** Settings from a backup laid over the current ones, then checked and upgraded exactly like a
+   *  load — a backup from an older build (old Home block ids, retired options, wrong types) must
+   *  not reach the running app as-is. */
+  preparePrefsImport: (
+    current: HolySicPreferences,
+    patch: Partial<HolySicPreferences>
+  ): HolySicPreferences => {
+    const raw = { ...current, ...(isPlainObject(patch) ? patch : {}) };
+    const r = sanitizePrefs(raw, DEFAULT_PREFERENCES, prefEnums());
+    return upgradePrefs(r.value, raw);
+  },
+
   loadLikedTracks: async () => {
     await StorageService.boot();
     return sanitizeLiked(await readJson<unknown>(KEYS.LIKED, [])).value;

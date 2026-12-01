@@ -213,13 +213,19 @@ export const HomeScreen: React.FC = () => {
   const { taste, peak } = sig;
 
   // ── the aura: what's playing, else the covers of what you play most, else the house colours ──
-  const tasteC1 = useCoverColors(L.hero === 'aura' ? taste?.topTracks[0]?.artworkUrl : null);
-  const tasteC2 = useCoverColors(L.hero === 'aura' ? taste?.topTracks[1]?.artworkUrl : null);
-  const tasteC3 = useCoverColors(L.hero === 'aura' ? taste?.topTracks[2]?.artworkUrl : null);
+  // It follows the app-wide light settings: music colours only with "Ánh sáng tràn ra ngoài"
+  // (Settings › Effects; the accent otherwise, like the old glow), none over a full app backdrop
+  // (a photo / the cover / the visualizer is already the art), softer on pure black and when the
+  // Home tab scene already draws its aurora behind.
+  const backdropFree = prefs.appBackdrop === 'plain' || prefs.appBackdrop === 'color';
+  const musicAura = L.hero === 'aura' && ambient.spill;
+  const tasteC1 = useCoverColors(musicAura ? taste?.topTracks[0]?.artworkUrl : null);
+  const tasteC2 = useCoverColors(musicAura ? taste?.topTracks[1]?.artworkUrl : null);
+  const tasteC3 = useCoverColors(musicAura ? taste?.topTracks[2]?.artworkUrl : null);
   const auraColors: [string, string, string] | null =
-    L.hero === 'calm'
+    L.hero === 'calm' || !backdropFree
       ? null
-      : L.hero === 'accent'
+      : !musicAura
         ? [
             palette.accent,
             mix(palette.accent, HALO_GOLD, 0.45),
@@ -231,19 +237,37 @@ export const HomeScreen: React.FC = () => {
             ? [tasteC1.primary, tasteC2.primary, tasteC3.primary]
             : ['#3F6F6A', '#5B4F8F', '#7A3B5C'];
 
-  // ── keep listening folds into the mini player when you press play (and back on pause) ──
+  const sceneOn =
+    prefs.motionTabs !== false &&
+    prefs.motionTabScenes?.home !== false &&
+    !ambient.lowPower &&
+    !ambient.reduceMotion;
+  const auraStrength = (UI.dark ? 0.55 : 0.42) * (prefs.pureBlack ? 0.6 : 1) * (sceneOn ? 0.75 : 1);
+  // the drift stops with Motion off, Reduce Motion, Low Power, or the saver turning effects off
+  const auraStill = still || ambient.lowPower || prefs.motionFx === 'off';
+
+  // ── keep listening folds into the mini player when you press play, and comes back when you
+  // pause — after a beat, so the gap between two songs (paused for a moment) doesn't flicker it ──
   const resumeAllowed = !(currentTrack && isPlaying);
   const [resumeShown, setResumeShown] = useState(resumeAllowed);
   useEffect(() => {
     if (resumeAllowed === resumeShown) return;
-    if (!still)
-      LayoutAnimation.configureNext({
-        duration: 520,
-        update: { type: 'easeInEaseOut' },
-        create: { type: 'easeInEaseOut', property: 'scaleXY' },
-        delete: { type: 'easeInEaseOut', property: 'scaleXY' },
-      });
-    setResumeShown(resumeAllowed);
+    const apply = () => {
+      if (!still)
+        LayoutAnimation.configureNext({
+          duration: 520,
+          update: { type: 'easeInEaseOut' },
+          create: { type: 'easeInEaseOut', property: 'opacity' },
+          delete: { type: 'easeInEaseOut', property: 'opacity' },
+        });
+      setResumeShown(resumeAllowed);
+    };
+    if (!resumeAllowed) {
+      apply();
+      return;
+    }
+    const t = setTimeout(apply, 1200);
+    return () => clearTimeout(t);
   }, [resumeAllowed, resumeShown, still]);
 
   // ── your library, on the device ──
@@ -349,6 +373,7 @@ export const HomeScreen: React.FC = () => {
   const [audiusGenre, setAudiusGenre] = useState('');
   const [audius, setAudius] = useState<Track[]>([]);
   const [audiusLoading, setAudiusLoading] = useState(false);
+  const [audiusTry, setAudiusTry] = useState(0);
   const indieLive = live('explore') && indieOpen;
   useEffect(() => {
     if (!indieLive) return;
@@ -361,7 +386,7 @@ export const HomeScreen: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [audiusGenre, indieLive]);
+  }, [audiusGenre, indieLive, audiusTry]);
 
   // ── mood tabs → a strip of songs right under them (hidden until you pick one) ──
   const [mood, setMood] = useState<string | null>(null);
@@ -951,10 +976,7 @@ export const HomeScreen: React.FC = () => {
                   accent={palette.accent}
                   still={still}
                   onPlay={(st) => playTrack(st, radioShelf)}
-                  onLong={(st) => {
-                    haptic('medium');
-                    toggleFavoriteStation(st);
-                  }}
+                  onLong={toggleFavoriteStation}
                 />
               ) : stationsLoading ? (
                 <ActivityIndicator style={{ marginVertical: 24 }} color={palette.accent} />
@@ -1045,11 +1067,14 @@ export const HomeScreen: React.FC = () => {
                     {audiusLoading && audius.length === 0 ? (
                       <ActivityIndicator style={{ marginVertical: 18 }} color={palette.accent} />
                     ) : audius.length === 0 ? (
-                      <Text style={[styles.emptyInline, styles.center]}>
-                        {vi
-                          ? 'Chưa tải được nhạc indie — kéo xuống để thử lại'
-                          : 'Couldn’t load indie tracks'}
-                      </Text>
+                      <Tap onPress={() => setAudiusTry((n) => n + 1)} style={styles.retry}>
+                        <Text style={styles.emptyInline}>
+                          {vi ? 'Chưa tải được nhạc indie' : 'Couldn’t load indie tracks'}
+                        </Text>
+                        <Text style={[styles.linkText, { color: palette.accent, marginTop: 4 }]}>
+                          {vi ? 'Thử lại' : 'Try again'}
+                        </Text>
+                      </Tap>
                     ) : (
                       audius
                         .slice(0, 5)
@@ -1097,7 +1122,8 @@ export const HomeScreen: React.FC = () => {
           <HomeAura
             colors={auraColors}
             scrollY={scrollY}
-            still={still || ambient.lowPower}
+            still={auraStill}
+            strength={auraStrength}
             top={insets.top}
           />
         )}

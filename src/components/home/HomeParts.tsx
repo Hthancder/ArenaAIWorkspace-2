@@ -271,7 +271,15 @@ export const ResumeCard: React.FC<{
           {track.artist}
         </Text>
         <View style={styles.resumeLine}>
-          <ResumeProgress live={live} dur={dur} frac={frac} />
+          {track.isLive ? (
+            // a station has no "how far": say it is live instead
+            <View style={styles.resumeLive}>
+              <View style={styles.liveDot} />
+              <Text style={styles.liveText}>LIVE · RADIO</Text>
+            </View>
+          ) : (
+            <ResumeProgress live={live} dur={dur} frac={frac} />
+          )}
           <Tap
             onPress={onPlay}
             style={styles.resumePlay}
@@ -293,6 +301,9 @@ export const ResumeCard: React.FC<{
 
 // ─────────────────────────── pinned shortcuts ───────────────────────────
 
+/** a shortcut's colour, deepened on light backgrounds (the pale gold / pink vanish on ivory) */
+export const doorTint = (tint: string) => (UI.dark ? tint : mix(tint, '#000000', 0.32));
+
 /** The (up to) four shortcuts pinned from the ⋯ sheet — round glass doors under the greeting */
 export const Pins: React.FC<{
   doors: DoorId[];
@@ -313,7 +324,7 @@ export const Pins: React.FC<{
           accessibilityLabel={`${vi ? d.vi : d.en}${badges[d.id] ? `, ${badges[d.id]}` : ''}`}
         >
           <View style={styles.pinCircle}>
-            <Ionicons name={d.icon as any} size={21} color={d.tint} />
+            <Ionicons name={d.icon as any} size={21} color={doorTint(d.tint)} />
             {badges[d.id] ? (
               <View style={styles.badge}>
                 <Text numberOfLines={1} style={styles.badgeText}>
@@ -662,7 +673,12 @@ export const MemoryBanner: React.FC<{
         style={{ flex: 1, minWidth: 0 }}
         accessibilityLabel={`${kicker}. ${quote.join('')}`}
       >
-        <Text numberOfLines={1} style={[styles.caps, { color: UI.gold }]}>
+        <Text
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.8}
+          style={[styles.caps, { color: UI.gold }]}
+        >
           {kicker}
         </Text>
         <Text numberOfLines={3} style={[styles.memoQuote, narrow && { fontSize: 20 }]}>
@@ -792,8 +808,13 @@ export const ChartBlock: React.FC<{
               style={{ marginLeft: narrow ? 50 : 62 }}
             />
             <View style={styles.no1Text}>
-              <Text numberOfLines={1} style={[styles.caps, { color: UI.gold }]}>
-                {vi ? 'Số một hôm nay' : 'Number one today'}
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+                style={[styles.caps, { color: UI.gold }]}
+              >
+                {vi ? 'Số một hôm nay' : 'No. 1 today'}
               </Text>
               <Text
                 numberOfLines={2}
@@ -1410,6 +1431,7 @@ const styles = themedSheet(() => ({
     borderRadius: 6,
     backgroundColor: '#0D0B09',
   },
+  resumeLive: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
   liveDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: '#FF5A5A' },
   liveText: { color: '#F5EFE6', fontSize: 8.5, fontWeight: '800', letterSpacing: 1 },
   stName: {
