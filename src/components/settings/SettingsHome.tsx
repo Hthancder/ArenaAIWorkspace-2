@@ -3,7 +3,7 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
-import { Text, View } from 'react-native';
+import { Text, useWindowDimensions, View } from 'react-native';
 import { PLAYER_STYLE_META } from '../../constants/preferences';
 import { useHolySic } from '../../context/HolySicContext';
 import { T as UI, themedSheet } from '../../theme/ui';
@@ -11,10 +11,12 @@ import { effectOf, LYRICS_EFFECTS } from '../player/LyricsView';
 import { Tap } from '../ui/Tap';
 import { storageDetail } from './StorageSettings';
 import { scoreOf } from '../../services/perf/catalog';
+import { activePack } from '../../services/ui/appearance';
 
 export type SettingsPageId =
   | 'player'
   | 'look'
+  | 'tabs'
   | 'backdrop'
   | 'motion'
   | 'lyrics'
@@ -35,6 +37,12 @@ type IconName = React.ComponentProps<typeof Ionicons>['name'];
 const PAGES: Record<SettingsPageId, { vi: string; en: string; icon: IconName; tint: string }> = {
   player: { vi: 'Trình phát', en: 'Player', icon: 'disc', tint: '#F472B6' },
   look: { vi: 'Giao diện & màu sắc', en: 'Look & Colours', icon: 'color-palette', tint: '#A78BFA' },
+  tabs: {
+    vi: 'Thanh tab & khởi động',
+    en: 'Tab Bar & Launch',
+    icon: 'albums',
+    tint: '#F97316',
+  },
   backdrop: { vi: 'Nền & hiệu ứng', en: 'Background & Effects', icon: 'sparkles', tint: '#60A5FA' },
   motion: { vi: 'Chiều sâu & chuyển động', en: 'Depth & Motion', icon: 'cube', tint: '#2DD4BF' },
   lyrics: { vi: 'Lời bài hát', en: 'Lyrics', icon: 'chatbubble-ellipses', tint: '#38BDF8' },
@@ -105,7 +113,30 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'nền trình phát',
     'player background',
   ],
+  tabs: [
+    'thanh tab',
+    'tab bar',
+    'thứ tự tab',
+    'tab order',
+    'sắp xếp tab',
+    'mở ứng dụng ở',
+    'tab khởi động',
+    'start tab',
+    'open on',
+    'nhãn tab',
+    'tên tab',
+    'tab labels',
+  ],
   look: [
+    'bộ giao diện',
+    'theme pack',
+    'gói giao diện',
+    'phông tiêu đề',
+    'tiêu đề lớn',
+    'heading font',
+    'title font',
+    'serif',
+    'new york',
     'giao diện',
     'sáng',
     'tối',
@@ -490,7 +521,7 @@ export const SettingsHome: React.FC<{
   fontFamily?: string;
   open: (id: SettingsPageId) => void;
 }> = ({ vi, fontFamily, open }) => {
-  const { prefs, perfSaver } = useHolySic();
+  const { prefs, perfSaver, updatePrefs, palette, haptic } = useHolySic();
   const perfScore = scoreOf(prefs);
   const perfDetail = perfSaver.active
     ? vi
@@ -506,7 +537,17 @@ export const SettingsHome: React.FC<{
       } · ${perfScore.score}`;
   const style = PLAYER_STYLE_META.find((m) => m.id === prefs.playerStyle);
   const effect = LYRICS_EFFECTS.find((e) => e.id === effectOf(prefs.lyricsEffect));
-  const groups: { title: string; rows: { id: SettingsPageId; detail?: string }[] }[] = [
+  const pack = activePack(prefs);
+  const startLabel = {
+    home: vi ? 'Trang chủ' : 'Home',
+    search: vi ? 'Mở ở Tìm kiếm' : 'Opens on Search',
+    library: vi ? 'Mở ở Thư viện' : 'Opens on Library',
+  }[prefs.startTab || 'home'];
+  const full = prefs.settingsMode === 'full';
+  const groups: {
+    title: string;
+    rows: { id: SettingsPageId; detail?: string; adv?: boolean }[];
+  }[] = [
     {
       // what plays: the player screen and what it shows
       title: vi ? 'Trình phát' : 'Player',
@@ -519,14 +560,22 @@ export const SettingsHome: React.FC<{
             : undefined,
         },
         { id: 'lyrics', detail: effect ? (vi ? effect.vi : effect.en) : undefined },
-        { id: 'video', detail: prefs.musicVideo ? (vi ? 'Bật' : 'On') : vi ? 'Tắt' : 'Off' },
+        {
+          id: 'video',
+          adv: true,
+          detail: prefs.musicVideo ? (vi ? 'Bật' : 'On') : vi ? 'Tắt' : 'Off',
+        },
       ],
     },
     {
       // how the app looks everywhere
       title: vi ? 'Giao diện' : 'Appearance',
       rows: [
-        { id: 'look' },
+        { id: 'look', detail: pack ? (vi ? pack.vi : pack.en) : undefined },
+        {
+          id: 'tabs',
+          detail: prefs.startTab && prefs.startTab !== 'home' ? startLabel : undefined,
+        },
         {
           id: 'backdrop',
           detail: prefs.pureBlack
@@ -552,6 +601,7 @@ export const SettingsHome: React.FC<{
         },
         {
           id: 'motion',
+          adv: true,
           detail:
             prefs.motionFx === 'off'
               ? vi
@@ -574,6 +624,7 @@ export const SettingsHome: React.FC<{
         { id: 'playback' },
         {
           id: 'controls',
+          adv: true,
           // the extras that are on, at a glance
           detail:
             [prefs.trackBanner ? 'Banner' : '', prefs.shakeSkip ? (vi ? 'Lắc' : 'Shake') : '']
@@ -583,21 +634,65 @@ export const SettingsHome: React.FC<{
       ],
     },
     {
-      title: vi ? 'Nâng cao' : 'Advanced',
+      title: vi ? 'Hệ thống' : 'System',
       rows: [
-        { id: 'performance', detail: perfDetail },
-        { id: 'sources' },
-        { id: 'scrobble' },
+        { id: 'performance', adv: true, detail: perfDetail },
+        { id: 'sources', adv: true },
+        { id: 'scrobble', adv: true },
         { id: 'library' },
-        { id: 'storage', detail: storageDetail(vi) },
+        { id: 'storage', adv: true, detail: storageDetail(vi) },
         { id: 'language', detail: vi ? 'Tiếng Việt' : 'English' },
       ],
     },
     { title: '', rows: [{ id: 'credits' }] },
   ];
+  // Basic: the everyday pages only (search still finds every setting)
+  const shown = groups
+    .map((g) => ({ ...g, rows: full ? g.rows : g.rows.filter((r) => !r.adv) }))
+    .filter((g) => g.rows.length > 0);
+  const hiddenCount = groups.reduce((n, g) => n + g.rows.filter((r) => r.adv).length, 0);
+  const setMode = (m: 'basic' | 'full') => {
+    if (m === prefs.settingsMode) return;
+    haptic('selection');
+    updatePrefs({ settingsMode: m });
+  };
   return (
     <View>
-      {groups.map((g, gi) => (
+      <View style={styles.modeWrap}>
+        <View style={styles.modeSeg} accessibilityRole="tablist">
+          {(
+            [
+              { id: 'basic', vi: 'Gọn', en: 'Basic' },
+              { id: 'full', vi: 'Đầy đủ', en: 'Everything' },
+            ] as const
+          ).map((o) => {
+            const on = (prefs.settingsMode || 'basic') === o.id;
+            return (
+              <Tap
+                key={o.id}
+                onPress={() => setMode(o.id)}
+                style={[styles.modeOpt, on && { backgroundColor: palette.accent }]}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: on }}
+              >
+                <Text style={[styles.modeText, { color: on ? palette.onAccent : UI.text }]}>
+                  {vi ? o.vi : o.en}
+                </Text>
+              </Tap>
+            );
+          })}
+        </View>
+        <Text style={styles.modeHint}>
+          {full
+            ? vi
+              ? 'Mọi trang cài đặt, kể cả nguồn nhạc, hiệu năng, dung lượng.'
+              : 'Every page, including sources, performance and storage.'
+            : vi
+              ? `Những thứ dùng hằng ngày. ${hiddenCount} trang nâng cao đang ẩn — ô tìm kiếm vẫn thấy.`
+              : `The everyday things. ${hiddenCount} advanced pages hidden — search still finds them.`}
+        </Text>
+      </View>
+      {shown.map((g, gi) => (
         <View key={gi}>
           {g.title ? <Text style={[styles.groupTitle, { fontFamily }]}>{g.title}</Text> : null}
           <View style={[styles.group, !g.title && { marginTop: 18 }]}>
@@ -643,28 +738,47 @@ export const PageHeader: React.FC<{
   onBack: () => void;
   accent: string;
   fontFamily?: string;
-}> = ({ title, back, onBack, accent, fontFamily }) => (
-  <View style={styles.header}>
-    <Tap
-      onPress={onBack}
-      feedback="opacity"
-      hitSlop={10}
-      style={styles.backBtn}
-      accessibilityRole="button"
-      accessibilityLabel={back}
-    >
-      <Ionicons name="chevron-back" size={22} color={accent} />
-      <Text style={[styles.backText, { color: accent }]} numberOfLines={1}>
-        {back}
+}> = ({ title, back, onBack, accent, fontFamily }) => {
+  // narrow phones: just the chevron (like UIKit when the title needs the room)
+  const narrow = useWindowDimensions().width < 360;
+  return (
+    <View style={styles.header}>
+      <Tap
+        onPress={onBack}
+        feedback="opacity"
+        hitSlop={10}
+        style={styles.backBtn}
+        accessibilityRole="button"
+        accessibilityLabel={back}
+      >
+        <Ionicons name="chevron-back" size={22} color={accent} />
+        {narrow ? null : (
+          <Text style={[styles.backText, { color: accent }]} numberOfLines={1}>
+            {back}
+          </Text>
+        )}
+      </Tap>
+      <Text
+        style={[styles.headerTitle, { fontFamily }, narrow && { maxWidth: '76%' }]}
+        numberOfLines={1}
+      >
+        {title}
       </Text>
-    </Tap>
-    <Text style={[styles.headerTitle, { fontFamily }]} numberOfLines={1}>
-      {title}
-    </Text>
-  </View>
-);
+    </View>
+  );
+};
 
 const styles = themedSheet(() => ({
+  modeWrap: { marginTop: 18 },
+  modeSeg: {
+    flexDirection: 'row',
+    padding: 3,
+    borderRadius: 12,
+    backgroundColor: UI.fg(0.07),
+  },
+  modeOpt: { flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center' },
+  modeText: { fontSize: 14, fontWeight: '700' },
+  modeHint: { color: UI.fg(0.5), fontSize: 12.5, lineHeight: 17, marginTop: 8, marginLeft: 4 },
   groupTitle: {
     color: UI.fg(0.5),
     fontSize: 13,

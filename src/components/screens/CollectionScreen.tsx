@@ -1613,7 +1613,7 @@ const styles = themedSheet(() => ({
     borderRadius: 94,
   },
   kindKicker: {
-    color: HALO_GOLD,
+    color: UI.gold,
     fontSize: 11,
     fontWeight: '800',
     letterSpacing: 1.6,

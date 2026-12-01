@@ -812,7 +812,7 @@ const styles = themedSheet(() => ({
     paddingBottom: 8,
   },
   pageKicker: {
-    color: HALO_GOLD,
+    color: UI.gold,
     fontSize: 11,
     fontWeight: '800',
     letterSpacing: 1.4,

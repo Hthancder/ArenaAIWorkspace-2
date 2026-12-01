@@ -24,6 +24,7 @@ import {
 } from '../../types/music';
 import { rebaseDocumentUri } from '../library/libraryTools';
 import { homeFromLegacy, normalizeHome } from '../home/homeLayout';
+import { normalizeTabOrder } from '../ui/appearance';
 import { DEFAULT_MONOCHROME_SERVER } from '../providers/monochromeProvider';
 import { DurableEvent, isPlainObject } from './durable';
 import { BootReport, Migration, runBoot } from './migrations';
@@ -162,6 +163,10 @@ function upgradePrefs(saved: HolySicPreferences, raw?: unknown): HolySicPreferen
       ...DEFAULT_PREFERENCES.enabledModules,
       ...(saved.enabledModules || {}),
     },
+    tabOrder: normalizeTabOrder(saved.tabOrder),
+    chartRecent: Array.isArray(saved.chartRecent)
+      ? saved.chartRecent.filter((c) => typeof c === 'string' && c.length <= 8).slice(0, 5)
+      : [],
     // Home: settings from before the arrangeable Home carry their on/off list over (once)
     homeLayout:
       isPlainObject(raw) && !('homeLayout' in raw)

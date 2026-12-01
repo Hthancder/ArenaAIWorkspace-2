@@ -109,6 +109,14 @@ export function notifyUiScheme() {
 
 export const getUi = () => current;
 
+/** a second part of the style-cache key: module-level sheets that read a live token other than
+ *  the colours (the display font) are rebuilt when it changes; the root re-mounts with it */
+let styleVariant = '';
+export function applyStyleVariant(v: string) {
+  styleVariant = v;
+}
+export const getStyleVariant = () => styleVariant;
+
 const subscribe = (cb: () => void) => {
   subs.add(cb);
   return () => {
@@ -145,6 +153,11 @@ export const T = {
   },
   get dark() {
     return current.scheme === 'dark';
+  },
+  /** the Halo Noir gold for small kickers on the page: bright on dark, a deep amber on light
+   *  (over artwork or dark cards keep HALO_GOLD) */
+  get gold() {
+    return current.scheme === 'dark' ? '#FCD34D' : '#A16207';
   },
   get bg() {
     return current.bg;
@@ -209,8 +222,9 @@ export const T = {
 
 /** A StyleSheet built lazily for the current scheme (one cached sheet per scheme). */
 export function themedSheet<S extends StyleSheet.NamedStyles<S>>(factory: () => S): S {
-  const cache: Partial<Record<UiScheme, S>> = {};
-  const get = (): S => (cache[current.scheme] ??= StyleSheet.create(factory()));
+  const cache: Record<string, S> = {};
+  const get = (): S =>
+    (cache[current.scheme + '|' + styleVariant] ??= StyleSheet.create(factory()));
   return new Proxy({} as S, {
     get: (_t, prop) => (get() as any)[prop],
     has: (_t, prop) => prop in get(),

@@ -158,7 +158,7 @@ export const ResumeHero: React.FC<{
   <Tap onPress={onOpen} style={styles.hero} accessibilityLabel={`${label}: ${track.title}`}>
     <Arch uri={track.artworkUrl} seed={track.title + track.artist} w={74} h={88} />
     <View style={{ flex: 1, minWidth: 0 }}>
-      <Text numberOfLines={1} style={[styles.kicker, { color: HALO_GOLD }]}>
+      <Text numberOfLines={1} style={[styles.kicker, { color: UI.gold }]}>
         {label}
       </Text>
       <Text numberOfLines={1} style={styles.heroTitle}>
@@ -515,7 +515,7 @@ export const ChartBlock: React.FC<{
             <Text style={[styles.leadNum, { color: accent }]}>1</Text>
             <Arch uri={lead.artworkUrl} seed={lead.title} w={58} h={68} />
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text numberOfLines={1} style={[styles.kicker, { color: HALO_GOLD }]}>
+              <Text numberOfLines={1} style={[styles.kicker, { color: UI.gold }]}>
                 {vi ? 'SỐ MỘT HÔM NAY' : 'NUMBER ONE TODAY'}
               </Text>
               <Text

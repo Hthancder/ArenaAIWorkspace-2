@@ -3167,6 +3167,17 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       })
     ).catch(() => false);
   }, []);
+  // Settings › Tab bar › Open on: once the settings are in, start on the chosen tab (unless
+  // something — a shortcut, a link — already moved you elsewhere)
+  const startTabApplied = useRef(false);
+  useEffect(() => {
+    if (!prefsReady || startTabApplied.current) return;
+    startTabApplied.current = true;
+    const want = prefs.startTab;
+    if (want && want !== 'home') setActiveTab((cur) => (cur === 'home' ? want : cur));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefsReady]);
+
   useEffect(() => {
     if (!prefsReady || !prefs.autoBackup) return;
     // a while after launch (the library is surely loaded), and whenever the app is left

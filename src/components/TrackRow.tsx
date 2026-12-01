@@ -137,7 +137,17 @@ const EMPTY_MENU: MenuItem[] = [];
 const moveText = (m: number | 'new', vi: boolean) =>
   m === 'new' ? (vi ? 'MỚI' : 'NEW') : m > 0 ? `▲${m}` : m < 0 ? `▼${-m}` : '–';
 const moveColor = (m: number | 'new') =>
-  m === 'new' ? '#FCD34D' : m > 0 ? '#34D399' : m < 0 ? '#FB7185' : UI.text3;
+  m === 'new'
+    ? UI.gold
+    : m > 0
+      ? UI.dark
+        ? '#34D399'
+        : '#059669'
+      : m < 0
+        ? UI.dark
+          ? '#FB7185'
+          : '#E11D48'
+        : UI.text3;
 const moveLabel = (m: number | 'new', vi: boolean) =>
   m === 'new'
     ? vi
@@ -350,7 +360,8 @@ const TrackRowBody = React.memo(function TrackRowBody({
         </View>
       </View>
 
-      {(!compact || track.isLive) && (
+      {/* no length known (chart rows until a source is found): no empty column eating the title */}
+      {((!compact && track.durationSec > 0) || track.isLive) && (
         <Text
           style={[
             styles.duration,

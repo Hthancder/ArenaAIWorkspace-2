@@ -816,7 +816,18 @@ const MoveTag: React.FC<{ m: ChartMove | undefined; vi: boolean }> = ({ m, vi })
           : vi
             ? '– GIỮ HẠNG'
             : '– NO CHANGE';
-  const color = m === 'new' ? HALO_GOLD : m > 0 ? '#34D399' : m < 0 ? '#FB7185' : UI.text3;
+  const color =
+    m === 'new'
+      ? UI.gold
+      : m > 0
+        ? UI.dark
+          ? '#34D399'
+          : '#059669'
+        : m < 0
+          ? UI.dark
+            ? '#FB7185'
+            : '#E11D48'
+          : UI.text3;
   return <Text style={[styles.move, { color }]}>{txt}</Text>;
 };
 
@@ -985,7 +996,7 @@ const styles = themedSheet(() => ({
     borderColor: UI.fg(0.1),
   },
   head: { paddingHorizontal: 20, paddingTop: 6 },
-  kicker: { color: HALO_GOLD, fontSize: 11, fontWeight: '800', letterSpacing: 1.4 },
+  kicker: { color: UI.gold, fontSize: 11, fontWeight: '800', letterSpacing: 1.4 },
   h1: {
     color: UI.text,
     fontSize: 40,

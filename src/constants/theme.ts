@@ -196,12 +196,21 @@ export function buildPaletteFromArtColors(
 
 /** The display serif of the Halo Noir look (Home greeting, section titles, chart numerals): the
  *  iOS system serif "New York" — full Vietnamese, a true italic, nothing to bundle. */
-export const DISPLAY_SERIF: string | undefined =
+export const SERIF_FAMILY: string | undefined =
   Platform.OS === 'ios'
     ? 'ui-serif'
     : Platform.OS === 'web'
       ? '"New York", ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, serif'
       : 'serif';
+
+/** The font of the big titles. A live binding: Settings › Look › Titles can swap the serif for
+ *  the app's text font (setDisplayFont, called by the root before it renders; the root re-mounts
+ *  with a new style variant so module-level sheets pick it up). */
+export let DISPLAY_SERIF: string | undefined = SERIF_FAMILY;
+export function setDisplayFont(kind: 'serif' | 'body' | undefined, bodyFamily?: string): string {
+  DISPLAY_SERIF = kind === 'body' ? bodyFamily : SERIF_FAMILY;
+  return kind === 'body' ? 'body:' + (bodyFamily || '') : 'serif';
+}
 
 export function resolveFontFamily(style: AppFontStyle): string | undefined {
   if (Platform.OS === 'web') {

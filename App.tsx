@@ -44,7 +44,8 @@ import { LocalLibraryScreen, LocalOverlayHost } from './src/components/local/Loc
 import { LocalLibrary } from './src/services/local/localLibrary';
 import { t } from './src/constants/i18n';
 import { MainTab } from './src/constants/preferences';
-import { resolveFontFamily } from './src/constants/theme';
+import { resolveFontFamily, setDisplayFont } from './src/constants/theme';
+import { normalizeTabOrder } from './src/services/ui/appearance';
 import { HolySicProvider, useHolySic } from './src/context/HolySicContext';
 import { useWidgetBridge } from './src/services/widget/useWidgetBridge';
 
@@ -71,6 +72,7 @@ import { PlayerStack, usePlayerHidesApp } from './src/services/ui/playerStack';
 import { TabSeenContext } from './src/services/ui/tabSeen';
 import {
   applyUiSchemeSilently,
+  applyStyleVariant,
   notifyUiScheme,
   resolveScheme,
   T as UI,
@@ -126,6 +128,9 @@ const HolySicShell: React.FC = () => {
   const scheme = resolveScheme(mode, system);
   applyUiSchemeSilently(scheme);
   useEffect(() => notifyUiScheme(), [scheme]);
+  // Settings › Look › Titles: the serif or the text font for big titles (same re-mount as above)
+  const styleVariant = setDisplayFont(prefs.headingFont, fontFamily);
+  applyStyleVariant(styleVariant);
 
   // Local Files page (Spotify-style): slides over the tabs, mini player + tab bar stay visible
   const localOpen = useSyncExternalStore(
@@ -169,7 +174,7 @@ const HolySicShell: React.FC = () => {
     setVisited((v) => (v.includes(activeTab) ? v : [...v, activeTab]));
   }, [activeTab]);
 
-  const tabs: TabDef<MainTab>[] = [
+  const allTabs: TabDef<MainTab>[] = [
     {
       id: 'home',
       label: t(prefs.language, 'home'),
@@ -196,6 +201,12 @@ const HolySicShell: React.FC = () => {
       isBrandMark: true,
     },
   ];
+  // Settings › Tab bar: your order for Home / Search / Library; HolySic stays last
+  const tabOrder = normalizeTabOrder(prefs.tabOrder);
+  const tabs = [
+    ...tabOrder.map((id) => allTabs.find((tb) => tb.id === id)!),
+    allTabs[allTabs.length - 1],
+  ];
 
   // until the saved settings are read, show the launch screen (same as the native splash) instead
   // of a UI with default theme / language / accent that would re-mount a moment later
@@ -204,7 +215,7 @@ const HolySicShell: React.FC = () => {
   return (
     // keyed by scheme: the UI re-mounts with the new colours (playback & app state live above it)
     <View
-      key={scheme}
+      key={scheme + styleVariant}
       style={[styles.outerFrame, { backgroundColor: stacked ? '#000000' : bg }]}
       // like UITableView: touching anything but the open swipe row closes it
       onTouchStart={swipeTouchOutside}

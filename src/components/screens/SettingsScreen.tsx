@@ -55,7 +55,10 @@ import {
   SettingsSearchResults,
   pageTitle,
 } from '../settings/SettingsHome';
+import { TabBarSettings, ThemePacks, TypeSettings } from '../settings/LookPacks';
 import { perfCount } from '../../services/perfProbe';
+
+let lastSettingsPage: SettingsPageId | null = null;
 
 /** Settings shows (and changes) your saved settings — not what the automatic performance saver
  *  has turned down for the moment */
@@ -95,7 +98,13 @@ const SettingsScreenInner: React.FC = () => {
 
   // Settings is a short list of doors; each opens its own page (like iOS Settings) instead of
   // one endless scroll. Every option still exists — just one tap deeper, grouped by purpose.
-  const [page, setPage] = useState<SettingsPageId | null>(null);
+  // kept outside the component too: changing light / dark or the title font re-mounts the UI, and
+  // you should stay on the page you were changing it from
+  const [page, setPageState] = useState<SettingsPageId | null>(() => lastSettingsPage);
+  const setPage = (id: SettingsPageId | null) => {
+    lastSettingsPage = id;
+    setPageState(id);
+  };
   // search the settings (iOS Settings style); kept when you open a result and come back
   const [query, setQuery] = useState('');
   const searching = page === null && query.trim().length > 0;
@@ -318,6 +327,8 @@ const SettingsScreenInner: React.FC = () => {
           )}
           {page === 'look' && (
             <>
+              <ThemePacks />
+              <TypeSettings />
               {/* Customize HolySic Appearance */}
               <Text style={[styles.sectionTitle, { fontFamily }]}>
                 {t(prefs.language, 'customizeLook')}
@@ -551,51 +562,13 @@ const SettingsScreenInner: React.FC = () => {
                       : 'Accessibility › Reduce Motion is on: the light still pulses but never zooms.'}
                   </Text>
                 )}
-
-                {/* Font Customizer */}
-                <Text style={[styles.inlineSubLabel, { marginTop: 10 }]}>
-                  {vi ? 'Phông chữ' : 'Typography'}
-                </Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  <View style={{ flexDirection: 'row', gap: 8, paddingVertical: 6 }}>
-                    {(
-                      [
-                        ['inter', 'Inter / SF'],
-                        ['rounded', 'SF Rounded'],
-                        ['serif', 'New York Serif'],
-                        ['mono', 'SF Mono'],
-                      ] as [AppFontStyle, string][]
-                    ).map(([id, label]) => {
-                      const selected = prefs.fontStyle === id;
-                      return (
-                        <Tap
-                          key={id}
-                          onPress={() => updatePrefs({ fontStyle: id })}
-                          style={[
-                            styles.smallOptionPill,
-                            selected && { backgroundColor: palette.accent },
-                          ]}
-                        >
-                          <Text
-                            style={{
-                              fontSize: 12,
-                              fontWeight: '700',
-                              color: selected ? palette.onAccent : UI.fg(1),
-                            }}
-                          >
-                            {label}
-                          </Text>
-                        </Tap>
-                      );
-                    })}
-                  </View>
-                </ScrollView>
               </View>
 
               <CleanLookSettings fontFamily={fontFamily} />
               <MergedSettings part="look" />
             </>
           )}
+          {page === 'tabs' && <TabBarSettings />}
           {page === 'backdrop' && <EffectsSettings fontFamily={fontFamily} part="backdrop" />}
           {page === 'motion' && <EffectsSettings fontFamily={fontFamily} part="motion" />}
           {page === 'lyrics' && (

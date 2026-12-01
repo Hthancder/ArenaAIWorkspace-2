@@ -3,6 +3,13 @@
 // (pure modules only — no React Native needed)
 
 import assert from 'node:assert/strict';
+import {
+  activePack,
+  moveTab,
+  normalizeTabOrder,
+  THEME_PACKS,
+} from '../../src/services/ui/appearance';
+import { DEFAULT_PREFERENCES } from '../../src/constants/preferences';
 import { movesBetween, nextSnap, pruneSnaps } from '../../src/services/discovery/chartMoves';
 import { BAK, CORRUPT, createDurable, KV } from '../../src/services/storage/durable';
 import { META_KEY, runBoot } from '../../src/services/storage/migrations';
@@ -464,6 +471,37 @@ test('chart moves: the store keeps the most recently seen charts', () => {
   assert.equal(Object.keys(kept).length, 40);
   assert.ok(kept.k0, 'opened recently → kept');
   assert.ok(!kept.k1);
+});
+
+// ── theme packs & tab order ──
+test('theme packs: a pack is recognised after applying it, and lost when you change one part', () => {
+  for (const pk of THEME_PACKS) {
+    const p: any = { ...DEFAULT_PREFERENCES, ...pk.patch };
+    assert.equal(activePack(p)?.id, pk.id, pk.id);
+  }
+  const halo: any = { ...DEFAULT_PREFERENCES, ...THEME_PACKS[0].patch, accentColor: '#000000' };
+  assert.equal(activePack(halo), null);
+  // ids are unique
+  assert.equal(new Set(THEME_PACKS.map((p) => p.id)).size, THEME_PACKS.length);
+});
+
+test('tab order: repaired from anything, moves stay inside the bar', () => {
+  assert.deepEqual(normalizeTabOrder(undefined), ['home', 'search', 'library']);
+  assert.deepEqual(normalizeTabOrder(['library', 'library', 'settings', 7, 'home']), [
+    'library',
+    'home',
+    'search',
+  ]);
+  assert.deepEqual(moveTab(['home', 'search', 'library'], 'library', -1), [
+    'home',
+    'library',
+    'search',
+  ]);
+  assert.deepEqual(moveTab(['home', 'search', 'library'], 'home', -1), [
+    'home',
+    'search',
+    'library',
+  ]);
 });
 
 (async () => {

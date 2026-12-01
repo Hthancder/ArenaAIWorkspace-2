@@ -930,7 +930,7 @@ export const HomeScreen: React.FC = () => {
               {name ? (
                 <Text style={styles.avatarText}>{name[0].toUpperCase()}</Text>
               ) : (
-                <Ionicons name="person" size={15} color={HALO_GOLD} />
+                <Ionicons name="person" size={15} color={UI.gold} />
               )}
             </Tap>
           </View>
@@ -1061,7 +1061,7 @@ const styles = themedSheet(() => ({
   mastTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   date: {
     flex: 1,
-    color: HALO_GOLD,
+    color: UI.gold,
     fontSize: 11.5,
     fontWeight: '800',
     letterSpacing: 1.6,
@@ -1089,10 +1089,10 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1.5,
-    borderColor: HALO_GOLD + 'AA',
+    borderColor: UI.gold + 'AA',
     backgroundColor: UI.fg(0.06),
   },
-  avatarText: { color: HALO_GOLD, fontSize: 15, fontWeight: '700', fontFamily: DISPLAY_SERIF },
+  avatarText: { color: UI.gold, fontSize: 15, fontWeight: '700', fontFamily: DISPLAY_SERIF },
   greet: {
     color: UI.text,
     fontSize: 34,

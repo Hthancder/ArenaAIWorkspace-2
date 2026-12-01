@@ -319,6 +319,14 @@ export interface HolySicPreferences {
   downloadIndicator: 'island' | 'brief' | 'off';
   /** the animation from the splash into the app */
   launchAnimation: 'full' | 'quick' | 'off';
+  /** Settings front page: the everyday pages only, or every page */
+  settingsMode: 'basic' | 'full';
+  /** big titles (Home, charts, pages): the New York serif, or the same font as the text */
+  headingFont: 'serif' | 'body';
+  /** the order of Home / Search / Library in the tab bar (HolySic always stays last) */
+  tabOrder: Exclude<MainTab, 'settings'>[];
+  /** the tab the app opens on */
+  startTab: Exclude<MainTab, 'settings'>;
   /** what the app calls you (launch greeting, Home) — empty = no name */
   profileName: string;
   /** Home, arranged your way (order, hidden / folded blocks, shortcuts, top of the page) */
@@ -560,6 +568,10 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   autoBackup: true,
   downloadIndicator: 'island',
   launchAnimation: 'full',
+  settingsMode: 'basic',
+  headingFont: 'serif',
+  tabOrder: ['home', 'search', 'library'],
+  startTab: 'home',
   profileName: '',
   homeLayout: DEFAULT_HOME,
   musicVideo: false,
@@ -671,6 +683,9 @@ export const PREF_ENUMS: {
   midiSound: ['sampled', 'synth'],
   downloadIndicator: ['island', 'brief', 'off'],
   launchAnimation: ['full', 'quick', 'off'],
+  settingsMode: ['basic', 'full'],
+  headingFont: ['serif', 'body'],
+  startTab: ['home', 'search', 'library'],
 };
 
 export const PLAYER_STYLE_META: {
