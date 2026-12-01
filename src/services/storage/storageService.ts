@@ -4,10 +4,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
+import { APP_ICON_SKINS } from '../../constants/appIcons';
+import { BUILD_INFO } from '../../constants/buildInfo';
 import {
   DEFAULT_PREFERENCES,
   HolySicPreferences,
   liveLyricsEffect,
+  PREF_ENUMS,
 } from '../../constants/preferences';
 import { DEFAULT_EQ_BANDS } from '../../data/curatedCatalog';
 import {
@@ -18,7 +21,19 @@ import {
   Playlist,
   Track,
 } from '../../types/music';
+import { rebaseDocumentUri } from '../library/libraryTools';
 import { DEFAULT_MONOCHROME_SERVER } from '../providers/monochromeProvider';
+import { DurableEvent, isPlainObject } from './durable';
+import { BootReport, Migration, runBoot } from './migrations';
+import { appDurable, storageNotices } from './store';
+import {
+  sanitizeDownloads,
+  sanitizeHistory,
+  sanitizeLiked,
+  sanitizePlaylists,
+  sanitizePrefs,
+  sanitizeStrings,
+} from './sanitize';
 
 const KEYS = {
   PREFS: '@holysic/preferences_v1',
@@ -31,6 +46,60 @@ const KEYS = {
   SEARCH_HISTORY: '@holysic/search_history_v1',
   SESSION: '@holysic/playback_session_v1',
 };
+
+/** Data schema this build writes. Bump it together with a new entry in MIGRATIONS. */
+export const DATA_SCHEMA = 1;
+
+/** the library lists: saves wait until they were loaded and merged (see openLibraryWrites) */
+const LIBRARY_KEYS = [
+  KEYS.LIKED,
+  KEYS.PLAYLISTS,
+  KEYS.HISTORY,
+  KEYS.DOWNLOADS,
+  KEYS.SEARCH_HISTORY,
+];
+
+const isArr = (v: unknown) => Array.isArray(v);
+const isObj = (v: unknown) => isPlainObject(v);
+/** what each key must look like to count as readable (finer repairs happen in sanitize.ts) */
+const SHAPES: Record<string, (v: unknown) => boolean> = {
+  [KEYS.PREFS]: isObj,
+  [KEYS.LIKED]: isArr,
+  [KEYS.PLAYLISTS]: isArr,
+  [KEYS.HISTORY]: isArr,
+  [KEYS.DOWNLOADS]: isObj,
+  [KEYS.AUDIOLAB]: isObj,
+  [KEYS.MONOCHROME_SERVERS]: isArr,
+  [KEYS.SEARCH_HISTORY]: isArr,
+  [KEYS.SESSION]: (v) => v === null || isObj(v),
+};
+/** worth a rolling backup (small, or hard to rebuild) */
+const BACKED_UP = new Set([
+  KEYS.PREFS,
+  KEYS.LIKED,
+  KEYS.PLAYLISTS,
+  KEYS.HISTORY,
+  KEYS.DOWNLOADS,
+  KEYS.AUDIOLAB,
+  KEYS.SEARCH_HISTORY,
+]);
+
+const durable = appDurable;
+const notices = storageNotices;
+durable.gate(LIBRARY_KEYS);
+
+async function readJson<T>(key: string, fallback: T): Promise<T> {
+  const r = await durable.read<T>(key, {
+    fallback,
+    validate: SHAPES[key],
+    backup: BACKED_UP.has(key),
+  });
+  return r.value;
+}
+
+function writeJson<T>(key: string, value: T): Promise<void> {
+  return durable.write(key, value);
+}
 
 export interface PlaybackSession {
   queue: Track[];
@@ -54,78 +123,191 @@ export const DEFAULT_AUDIO_LAB: AudioLabSettings = {
   stereoWidth: 100,
 };
 
-async function readJson<T>(key: string, fallback: T): Promise<T> {
-  try {
-    const raw = await AsyncStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
+/** settings with a fixed set of values, plus the app icon skins that exist in this build */
+const prefEnums = () => ({
+  ...PREF_ENUMS,
+  appIcon: APP_ICON_SKINS.map((s) => s.id),
+});
+
+/** settings repaired on the last load (wrong type, retired option…), for the data report */
+let lastPrefRepairs: string[] = [];
+const libraryRepairs: string[] = [];
+
+/** the moduleOrder / lyricsEffect / enabledModules upkeep, on already type-checked settings */
+function upgradePrefs(saved: HolySicPreferences): HolySicPreferences {
+  // modules added in an update join the saved order right after the module they follow in the
+  // default order (Zing MP3 after JioSaavn, Invidious after YouTube Music), else before the
+  // Apple previews
+  const known = DEFAULT_PREFERENCES.moduleOrder;
+  let order = (saved.moduleOrder || known).filter((m) => known.includes(m));
+  order = order.filter((m, i) => order.indexOf(m) === i);
+  for (const m of known) {
+    if (order.includes(m)) continue;
+    const prev = known[known.indexOf(m) - 1];
+    const after = prev ? order.indexOf(prev) : -1;
+    const at = after >= 0 ? after + 1 : order.indexOf('itunes');
+    order = at >= 0 ? [...order.slice(0, at), m, ...order.slice(at)] : [...order, m];
   }
+  return {
+    ...saved,
+    moduleOrder: order,
+    // a lyrics effect that was retired → its closest successor
+    lyricsEffect: (liveLyricsEffect(saved.lyricsEffect) ||
+      DEFAULT_PREFERENCES.lyricsEffect) as HolySicPreferences['lyricsEffect'],
+    pipEffect: (liveLyricsEffect(saved.pipEffect) ||
+      DEFAULT_PREFERENCES.pipEffect) as HolySicPreferences['pipEffect'],
+    enabledModules: {
+      ...DEFAULT_PREFERENCES.enabledModules,
+      ...(saved.enabledModules || {}),
+    },
+  };
 }
 
-async function writeJson<T>(key: string, value: T): Promise<void> {
-  try {
-    await AsyncStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // ignore quota errors
-  }
-}
+// ── migrations: one entry per DATA_SCHEMA step, never edited once shipped ──
+const MIGRATIONS: Migration[] = [
+  {
+    to: 1,
+    name: 'normalise-library',
+    // data from every earlier build: drop broken entries, give duplicate ids their own id, type-
+    // check the settings — and save the repaired copies so every reader sees clean data
+    run: async () => {
+      const fix = async (
+        key: string,
+        fb: unknown,
+        clean: (raw: unknown) => { value: unknown; fixed: string[] }
+      ) => {
+        const r = await durable.read<unknown>(key, { fallback: null, validate: SHAPES[key] });
+        if (r.source !== 'stored' && r.source !== 'backup') return;
+        const c = clean(r.value ?? fb);
+        if (c.fixed.length) {
+          libraryRepairs.push(...c.fixed);
+          await durable.writeNow(key, c.value);
+        }
+      };
+      await fix(KEYS.LIKED, [], sanitizeLiked);
+      await fix(KEYS.PLAYLISTS, [], (raw) => sanitizePlaylists(raw));
+      await fix(KEYS.HISTORY, [], sanitizeHistory);
+      await fix(KEYS.DOWNLOADS, {}, sanitizeDownloads);
+      await fix(KEYS.PREFS, {}, (raw) => {
+        const r = sanitizePrefs(raw, DEFAULT_PREFERENCES, prefEnums());
+        return { value: upgradePrefs(r.value), fixed: r.fixed };
+      });
+    },
+  },
+];
+
+let bootPromise: Promise<BootReport | null> | null = null;
 
 export const StorageService = {
+  /**
+   * Once per launch, before anything is read: detect a fresh install / update / downgrade,
+   * back up the important keys, run pending migrations and the after-update chores.
+   * Never throws; a failure leaves the data as it is.
+   */
+  boot: (): Promise<BootReport | null> => {
+    if (!bootPromise)
+      bootPromise = runBoot(durable, {
+        schema: DATA_SCHEMA,
+        build: `${BUILD_INFO.build}+${BUILD_INFO.commit}`,
+        version: BUILD_INFO.version,
+        migrations: MIGRATIONS,
+        hasLegacyData: async () => {
+          const ks = await AsyncStorage.getAllKeys();
+          return ks.some((k) => k.startsWith('@holysic/') && !k.includes('::'));
+        },
+        critical: [...BACKED_UP].map((key) => ({ key, validate: SHAPES[key] })),
+        afterUpdate: [
+          {
+            // iOS gives the app a new container path on every update: re-point saved files once
+            // and save it, so every reader (sharing, storage report…) gets the live path
+            name: 'rebase-downloads',
+            run: async () => {
+              if (Platform.OS === 'web') return;
+              const r = await durable.read<Record<string, DownloadedTrackMeta>>(KEYS.DOWNLOADS, {
+                fallback: {},
+                validate: SHAPES[KEYS.DOWNLOADS],
+              });
+              if (r.source !== 'stored') return;
+              let changed = false;
+              const next: Record<string, DownloadedTrackMeta> = {};
+              for (const [k, m] of Object.entries(sanitizeDownloads(r.value).value)) {
+                const uri = rebaseDocumentUri(m.localUri);
+                if (uri !== m.localUri) changed = true;
+                next[k] = uri === m.localUri ? m : { ...m, localUri: uri };
+              }
+              if (changed) await durable.writeNow(KEYS.DOWNLOADS, next);
+            },
+          },
+        ],
+      }).catch(() => null);
+    return bootPromise;
+  },
+
+  /** events worth telling the user about (data restored from a backup…); each returned once */
+  takeNotices: (): DurableEvent[] => notices.splice(0, notices.length),
+
+  /** what the last loads had to repair (Settings › data report) */
+  repairs: () => ({ prefs: lastPrefRepairs, library: libraryRepairs }),
+
+  /**
+   * The library lists were loaded and merged with anything added meanwhile: let saves through.
+   * Call BEFORE saving the merged lists.
+   */
+  openLibraryWrites: () => durable.open(LIBRARY_KEYS),
+
+  /** wait for every queued save */
+  flush: () => durable.flush(),
+
   loadPreferences: async (): Promise<HolySicPreferences> => {
-    const saved = await readJson<Partial<HolySicPreferences>>(KEYS.PREFS, {});
-    // modules added in an update join the saved order right after the module they follow in the
-    // default order (Zing MP3 after JioSaavn, Invidious after YouTube Music), else before the
-    // Apple previews
-    const known = DEFAULT_PREFERENCES.moduleOrder;
-    let order = (saved.moduleOrder || known).filter((m) => known.includes(m));
-    for (const m of known) {
-      if (order.includes(m)) continue;
-      const prev = known[known.indexOf(m) - 1];
-      const after = prev ? order.indexOf(prev) : -1;
-      const at = after >= 0 ? after + 1 : order.indexOf('itunes');
-      order = at >= 0 ? [...order.slice(0, at), m, ...order.slice(at)] : [...order, m];
-    }
-    return {
-      ...DEFAULT_PREFERENCES,
-      ...saved,
-      moduleOrder: order,
-      // a lyrics effect that was retired → its closest successor
-      lyricsEffect: (liveLyricsEffect(saved.lyricsEffect) ||
-        DEFAULT_PREFERENCES.lyricsEffect) as HolySicPreferences['lyricsEffect'],
-      pipEffect: (liveLyricsEffect(saved.pipEffect) ||
-        DEFAULT_PREFERENCES.pipEffect) as HolySicPreferences['pipEffect'],
-      enabledModules: {
-        ...DEFAULT_PREFERENCES.enabledModules,
-        ...(saved.enabledModules || {}),
-      },
-    };
+    await StorageService.boot();
+    const saved = await readJson<unknown>(KEYS.PREFS, {});
+    const r = sanitizePrefs(saved, DEFAULT_PREFERENCES, prefEnums());
+    lastPrefRepairs = r.fixed;
+    return upgradePrefs(r.value);
   },
 
   savePreferences: (prefs: HolySicPreferences) => writeJson(KEYS.PREFS, prefs),
 
-  loadLikedTracks: () => readJson<Track[]>(KEYS.LIKED, []),
+  loadLikedTracks: async () => {
+    await StorageService.boot();
+    return sanitizeLiked(await readJson<unknown>(KEYS.LIKED, [])).value;
+  },
   saveLikedTracks: (tracks: Track[]) => writeJson(KEYS.LIKED, tracks),
 
-  loadPlaylists: () => readJson<Playlist[]>(KEYS.PLAYLISTS, []),
+  loadPlaylists: async () => {
+    await StorageService.boot();
+    return sanitizePlaylists(await readJson<unknown>(KEYS.PLAYLISTS, [])).value;
+  },
   savePlaylists: (playlists: Playlist[]) => writeJson(KEYS.PLAYLISTS, playlists),
 
-  loadHistory: () => readJson<ListeningEvent[]>(KEYS.HISTORY, []),
+  loadHistory: async () => {
+    await StorageService.boot();
+    return sanitizeHistory(await readJson<unknown>(KEYS.HISTORY, [])).value;
+  },
   saveHistory: (events: ListeningEvent[]) => writeJson(KEYS.HISTORY, events.slice(0, 600)),
 
   loadAudioLab: async (): Promise<AudioLabSettings> => {
+    await StorageService.boot();
     const saved = await readJson<Partial<AudioLabSettings>>(KEYS.AUDIOLAB, {});
+    const r = sanitizePrefs(saved, DEFAULT_AUDIO_LAB);
     return {
-      ...DEFAULT_AUDIO_LAB,
-      ...saved,
-      bands: saved.bands?.length === 10 ? saved.bands : DEFAULT_EQ_BANDS,
+      ...r.value,
+      bands:
+        Array.isArray(saved.bands) &&
+        saved.bands.length === 10 &&
+        saved.bands.every((b) => Number.isFinite(b))
+          ? saved.bands
+          : DEFAULT_EQ_BANDS,
     };
   },
   saveAudioLab: (lab: AudioLabSettings) => writeJson(KEYS.AUDIOLAB, lab),
 
   loadMonochromeServers: async (): Promise<ModuleServerConfig[]> => {
-    const saved = await readJson<ModuleServerConfig[]>(KEYS.MONOCHROME_SERVERS, []);
+    await StorageService.boot();
+    const raw = await readJson<unknown>(KEYS.MONOCHROME_SERVERS, []);
+    const saved = (Array.isArray(raw) ? raw : []).filter(
+      (s: any) => isPlainObject(s) && typeof s.url === 'string'
+    ) as ModuleServerConfig[];
     if (!saved.some((s) => s.builtIn)) {
       return [DEFAULT_MONOCHROME_SERVER, ...saved];
     }
@@ -134,17 +316,36 @@ export const StorageService = {
   saveMonochromeServers: (servers: ModuleServerConfig[]) =>
     writeJson(KEYS.MONOCHROME_SERVERS, servers),
 
-  loadSearchHistory: () => readJson<string[]>(KEYS.SEARCH_HISTORY, []),
+  loadSearchHistory: async () => {
+    await StorageService.boot();
+    return sanitizeStrings(await readJson<unknown>(KEYS.SEARCH_HISTORY, []), 15);
+  },
   saveSearchHistory: (queries: string[]) => writeJson(KEYS.SEARCH_HISTORY, queries.slice(0, 15)),
 
-  loadSession: () => readJson<PlaybackSession | null>(KEYS.SESSION, null),
+  loadSession: async () => {
+    const s = await readJson<PlaybackSession | null>(KEYS.SESSION, null);
+    if (!s || !Array.isArray(s.queue)) return null;
+    const queue = s.queue.filter((t: any) => isPlainObject(t) && typeof t.id === 'string');
+    if (!queue.length) return null;
+    return {
+      ...s,
+      queue,
+      index: Number.isFinite(s.index) ? s.index : 0,
+      positionSec: Number.isFinite(s.positionSec) ? s.positionSec : 0,
+      shuffle: !!s.shuffle,
+      repeat: (['OFF', 'ALL', 'ONE'] as const).includes(s.repeat) ? s.repeat : 'OFF',
+    };
+  },
   saveSession: (s: PlaybackSession) =>
     writeJson(KEYS.SESSION, {
       ...s,
       queue: s.queue.filter((t) => t.source !== 'synth').slice(0, 300),
     }),
 
-  loadDownloads: () => readJson<Record<string, DownloadedTrackMeta>>(KEYS.DOWNLOADS, {}),
+  loadDownloads: async () => {
+    await StorageService.boot();
+    return sanitizeDownloads(await readJson<unknown>(KEYS.DOWNLOADS, {})).value;
+  },
   saveDownloads: (map: Record<string, DownloadedTrackMeta>) => writeJson(KEYS.DOWNLOADS, map),
 
   /**

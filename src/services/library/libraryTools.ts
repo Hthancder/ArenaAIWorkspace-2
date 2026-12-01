@@ -214,6 +214,85 @@ export async function pickBackupFile(): Promise<string | null> {
   return await new File(asset.uri).text();
 }
 
+// ---------- Automatic backups (Files › HolySic › Backups) ----------
+// One file a day, the newest few kept. They live in Documents, so they survive every update or
+// install-over, show in the Files app (copy one out before deleting the app) and restore through
+// the same preview as a manual backup.
+
+export const AUTO_BACKUP_DIR = 'Backups';
+const AUTO_KEEP = 5;
+const AUTO_NAME = /^holysic-auto-(\d{4}-\d{2}-\d{2})\.json$/;
+
+export interface AutoBackupInfo {
+  name: string;
+  uri: string;
+  /** the day it was made (YYYY-MM-DD) */
+  day: string;
+  size: number;
+}
+
+/** rough "how much is in it" — an auto backup never replaces a much fuller one of the same day */
+export const backupWeight = (b: Pick<LibraryBackup, 'likedTracks' | 'playlists' | 'history'>) =>
+  b.likedTracks.length +
+  b.playlists.reduce((n, p) => n + 1 + p.tracks.length, 0) +
+  b.history.length;
+
+export function listAutoBackups(): AutoBackupInfo[] {
+  if (Platform.OS === 'web') return [];
+  try {
+    const dir = new Directory(Paths.document, AUTO_BACKUP_DIR);
+    if (!dir.exists) return [];
+    return dir
+      .list()
+      .filter((f): f is File => f instanceof File && AUTO_NAME.test(f.name))
+      .map((f) => ({
+        name: f.name,
+        uri: f.uri,
+        day: (f.name.match(AUTO_NAME) as RegExpMatchArray)[1],
+        size: f.size || 0,
+      }))
+      .sort((a, b) => (a.day < b.day ? 1 : -1));
+  } catch {
+    return [];
+  }
+}
+
+export async function writeAutoBackup(backup: LibraryBackup): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+  const dir = new Directory(Paths.document, AUTO_BACKUP_DIR);
+  if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
+  const name = `holysic-auto-${backup.exportedAt.slice(0, 10)}.json`;
+  const final = new File(dir, name);
+  if (final.exists) {
+    // today's file already holds more (e.g. the library was just cleared by mistake): keep it
+    try {
+      const old = parseBackup(await final.text());
+      if (backupWeight(old) > backupWeight(backup) * 2 + 10) return false;
+    } catch {
+      // unreadable: replace it
+    }
+  }
+  // write aside, then swap in: a crash never leaves a half-written backup behind
+  const tmp = new File(dir, `.${name}.tmp`);
+  if (tmp.exists) tmp.delete();
+  tmp.create();
+  tmp.write(JSON.stringify(backup));
+  if (final.exists) final.delete();
+  tmp.move(final);
+  for (const old of listAutoBackups().slice(AUTO_KEEP)) {
+    try {
+      new File(old.uri).delete();
+    } catch {
+      // ignore
+    }
+  }
+  return true;
+}
+
+export async function readAutoBackup(uri: string): Promise<string> {
+  return await new File(uri).text();
+}
+
 // ---------- Files app import (Cog) ----------
 
 const AUDIO_EXT = PLAYABLE_EXT;

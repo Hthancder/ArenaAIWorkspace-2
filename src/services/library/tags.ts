@@ -9,7 +9,7 @@
 //
 // Outside React context on purpose: rows subscribe to just their own song's tags.
 
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { appDurable } from '../storage/store';
 import { useSyncExternalStore } from 'react';
 import { Track } from '../../types/music';
 
@@ -98,7 +98,7 @@ function commit(next: TagData) {
   subs.forEach((f) => f());
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    AsyncStorage.setItem(KEY, JSON.stringify(data)).catch(() => {});
+    appDurable.write(KEY, data).catch(() => {});
   }, 250);
 }
 
@@ -134,9 +134,15 @@ export const TagStore = {
   ready(): Promise<void> {
     if (loaded) return Promise.resolve();
     if (!loading)
-      loading = AsyncStorage.getItem(KEY)
-        .then((s) => {
-          const fromDisk = sanitize(s ? JSON.parse(s) : null);
+      // a corrupt copy is set aside and the last good backup comes back (durable.ts)
+      loading = appDurable
+        .read<unknown>(KEY, {
+          fallback: null,
+          validate: (v) => v === null || (!!v && typeof v === 'object'),
+          backup: true,
+        })
+        .then(({ value }) => {
+          const fromDisk = sanitize(value);
           if (data === EMPTY) {
             data = fromDisk;
             version++;

@@ -4,12 +4,12 @@
 //   Files import (Cog) · Blacklist (Spotube)
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { ACCENT_PRESETS, HomeSectionId } from '../../constants/preferences';
 import { hexToHue, HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
-import { useHolySic } from '../../context/HolySicContext';
-import { BackupPreview, LibraryBackup } from '../../services/library/libraryTools';
+import { DataReport, useHolySic } from '../../context/HolySicContext';
+import { AutoBackupInfo, BackupPreview, LibraryBackup } from '../../services/library/libraryTools';
 import { Scrobbler } from '../../services/scrobble/scrobbler';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { BitPerfectCard } from '../audio/BitPerfectCard';
@@ -49,6 +49,10 @@ export const MergedSettings: React.FC<{
     exportLibrary,
     pickLibraryBackup,
     applyLibraryBackup,
+    autoBackups,
+    pickAutoBackup,
+    backupNow,
+    dataReport,
     unblockArtist,
     unblockTrack,
     blockArtist,
@@ -71,6 +75,31 @@ export const MergedSettings: React.FC<{
   );
   const [withSettings, setWithSettings] = useState(false);
   const [newBlock, setNewBlock] = useState('');
+  const [autos, setAutos] = useState<AutoBackupInfo[]>([]);
+  const [report, setReport] = useState<DataReport | null>(null);
+  const [logOpen, setLogOpen] = useState(false);
+  const showLibrary = show('library');
+  useEffect(() => {
+    if (!showLibrary) return;
+    let alive = true;
+    setAutos(autoBackups());
+    dataReport()
+      .then((r) => alive && setReport(r))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [showLibrary, autoBackups, dataReport]);
+  const fmtDay = (d: string) => {
+    const [y, m, dd] = d.split('-');
+    return `${dd}/${m}/${y}`;
+  };
+  const fmtTime = (t?: number) => {
+    if (!t) return '—';
+    const d = new Date(t);
+    const p2 = (n: number) => String(n).padStart(2, '0');
+    return `${p2(d.getDate())}/${p2(d.getMonth() + 1)}/${d.getFullYear()} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+  };
 
   const sw = (value: boolean, onChange: (v: boolean) => void) => (
     <Switch
@@ -639,6 +668,125 @@ export const MergedSettings: React.FC<{
                   </Tap>
                 </View>
               </View>
+            )}
+          </View>
+        </>
+      )}
+      {show('library') && (
+        <>
+          {/* ───────── Automatic backups ───────── */}
+          <Text style={[styles.sectionTitle, { fontFamily }]}>
+            {vi ? 'Sao lưu tự động' : 'Automatic backup'}
+          </Text>
+          <View style={styles.card}>
+            {row(
+              vi ? 'Sao lưu mỗi ngày' : 'Back up daily',
+              vi
+                ? 'Lưu một bản vào Tệp › HolySic › Backups (giữ 5 bản gần nhất). Bản này còn nguyên khi cập nhật hay cài đè.'
+                : 'Keeps a copy in Files › HolySic › Backups (newest 5). It survives updates and install-over.',
+              sw(prefs.autoBackup, (v) => updatePrefs({ autoBackup: v }))
+            )}
+            <Tap
+              onPress={() =>
+                run('auto', async () => {
+                  await backupNow();
+                  setAutos(autoBackups());
+                })
+              }
+              style={[styles.toolBtn, { marginTop: 8 }]}
+            >
+              {busy === 'auto' ? (
+                <ActivityIndicator color={palette.accent} />
+              ) : (
+                <Ionicons name="save-outline" size={18} color={palette.accent} />
+              )}
+              <Text style={styles.toolText}>{vi ? 'Sao lưu ngay' : 'Back up now'}</Text>
+            </Tap>
+            {autos.map((b) => (
+              <View key={b.uri} style={styles.blRow}>
+                <Ionicons name="time-outline" size={15} color={UI.text3} />
+                <Text style={styles.blText} numberOfLines={1}>
+                  {fmtDay(b.day)} · {Math.max(1, Math.round(b.size / 1024))} KB
+                </Text>
+                <Tap
+                  hitSlop={8}
+                  onPress={() =>
+                    run('imp', async () => {
+                      setPending(await pickAutoBackup(b.uri));
+                    })
+                  }
+                >
+                  <Text style={{ color: palette.accent, fontWeight: '800', fontSize: 13 }}>
+                    {vi ? 'Khôi phục' : 'Restore'}
+                  </Text>
+                </Tap>
+              </View>
+            ))}
+            {autos.length === 0 && (
+              <Text style={[styles.rowDesc, { marginTop: 8 }]}>
+                {vi ? 'Chưa có bản sao lưu tự động.' : 'No automatic backups yet.'}
+              </Text>
+            )}
+          </View>
+
+          {/* ───────── App data & updates ───────── */}
+          <Text style={[styles.sectionTitle, { fontFamily }]}>
+            {vi ? 'Dữ liệu & cập nhật' : 'Data & updates'}
+          </Text>
+          <View style={styles.card}>
+            <Text style={styles.rowDesc}>
+              {vi
+                ? 'Cài đặt, thư viện và bài đã tải được giữ khi cập nhật hoặc cài đè. Dữ liệu cũ tự chuyển sang định dạng mới; dữ liệu hỏng được sửa hoặc khôi phục từ bản sao lưu.'
+                : 'Settings, library and downloads are kept across updates and install-over. Old data is migrated automatically; damaged data is repaired or restored from backup.'}
+            </Text>
+            {report && (
+              <>
+                <Text style={[styles.previewLine, { marginTop: 8 }]}>
+                  {vi ? 'Phiên bản' : 'Version'} {report.version} · build {report.build}
+                  {report.commit && report.commit !== 'dev' ? ` · ${report.commit}` : ''}
+                </Text>
+                <Text style={styles.previewLine}>
+                  {vi ? 'Định dạng dữ liệu' : 'Data format'} v{report.schema} · {report.launches}{' '}
+                  {vi ? 'lần mở' : 'launches'}
+                </Text>
+                <Text style={styles.previewLine}>
+                  {vi ? 'Cập nhật gần nhất' : 'Last update'}: {fmtTime(report.updatedAt)}
+                  {report.prevVersion ? ` (${vi ? 'từ' : 'from'} ${report.prevVersion})` : ''}
+                </Text>
+                {report.downgraded && (
+                  <Text style={[styles.previewLine, { color: '#FBBF24' }]}>
+                    {vi
+                      ? 'Đang chạy bản cũ hơn dữ liệu — dữ liệu mới vẫn được giữ nguyên.'
+                      : 'Running an older build than the data — newer data is left untouched.'}
+                  </Text>
+                )}
+                {report.repairs.length > 0 && (
+                  <Text style={styles.previewLine}>
+                    {vi ? 'Đã tự sửa lần này' : 'Repaired this launch'}: {report.repairs.join(', ')}
+                  </Text>
+                )}
+                {report.log.length > 0 && (
+                  <>
+                    <Tap hitSlop={6} onPress={() => setLogOpen((o) => !o)}>
+                      <Text style={{ color: palette.accent, fontWeight: '700', marginTop: 6 }}>
+                        {logOpen
+                          ? vi
+                            ? 'Ẩn nhật ký'
+                            : 'Hide log'
+                          : vi
+                            ? 'Xem nhật ký dữ liệu'
+                            : 'Show data log'}
+                      </Text>
+                    </Tap>
+                    {logOpen &&
+                      report.log.map((l, i) => (
+                        <Text key={i} style={[styles.rowDesc, { fontSize: 11 }]} numberOfLines={2}>
+                          {l}
+                        </Text>
+                      ))}
+                  </>
+                )}
+              </>
             )}
           </View>
         </>

@@ -10,7 +10,7 @@
 // and history survive app updates (iOS moves the container on reinstall) and in-app moves (ids are
 // remapped). Tags/cover art are read once and cached by size+mtime.
 
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { appDurable } from '../storage/store';
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
 import { AppState, Linking, Platform } from 'react-native';
@@ -654,23 +654,29 @@ class LocalLibraryStore {
     if (this.metaLoaded) return;
     this.metaLoaded = true;
     try {
+      const obj = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v);
+      // the user's own edits are kept with a backup; the metadata cache can always be rebuilt
       const [raw, ed, st] = await Promise.all([
-        AsyncStorage.getItem(META_KEY),
-        AsyncStorage.getItem(EDITS_KEY),
-        AsyncStorage.getItem(SETTINGS_KEY),
+        appDurable.read<Record<string, any>>(META_KEY, { fallback: {}, validate: obj }),
+        appDurable.read<Record<string, any>>(EDITS_KEY, {
+          fallback: {},
+          validate: obj,
+          backup: true,
+        }),
+        appDurable.read<{ autoFetch?: boolean } | null>(SETTINGS_KEY, { fallback: null }),
       ]);
-      if (raw) this.metaCache = JSON.parse(raw) || {};
-      if (ed) this.edits = JSON.parse(ed) || {};
-      if (st) this.set({ autoFetch: !!JSON.parse(st)?.autoFetch });
+      this.metaCache = raw.value || {};
+      this.edits = ed.value || {};
+      if (st.value) this.set({ autoFetch: !!st.value.autoFetch });
     } catch {
       this.metaCache = {};
     }
   }
   private saveEdits() {
-    AsyncStorage.setItem(EDITS_KEY, JSON.stringify(this.edits)).catch(() => undefined);
+    appDurable.write(EDITS_KEY, this.edits).catch(() => undefined);
   }
   private saveMeta() {
-    AsyncStorage.setItem(META_KEY, JSON.stringify(this.metaCache)).catch(() => undefined);
+    appDurable.write(META_KEY, this.metaCache).catch(() => undefined);
   }
 
   scan(): Promise<void> {
@@ -1340,7 +1346,7 @@ class LocalLibraryStore {
 
   setAutoFetch(on: boolean) {
     this.set({ autoFetch: on });
-    AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify({ autoFetch: on })).catch(() => undefined);
+    appDurable.write(SETTINGS_KEY, { autoFetch: on }).catch(() => undefined);
     if (on && !this.state.fetching) this.autoFill('', { onlyNew: true });
   }
 

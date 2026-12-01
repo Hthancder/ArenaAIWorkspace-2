@@ -1,0 +1,346 @@
+// Tests for the durable storage layer, the data repairs and the migration runner.
+//   npx tsx scripts/tests/storage.test.ts
+// (pure modules only — no React Native needed)
+
+import assert from 'node:assert/strict';
+import { BAK, CORRUPT, createDurable, KV } from '../../src/services/storage/durable';
+import { META_KEY, runBoot } from '../../src/services/storage/migrations';
+import {
+  mergeEarly,
+  sanitizeDownloads,
+  sanitizeHistory,
+  sanitizeLiked,
+  sanitizePlaylists,
+  sanitizePrefs,
+} from '../../src/services/storage/sanitize';
+
+class MemKV implements KV {
+  m = new Map<string, string>();
+  writes: [string, string][] = [];
+  failNext = 0;
+  delay = 0;
+  async getItem(k: string) {
+    return this.m.has(k) ? (this.m.get(k) as string) : null;
+  }
+  async setItem(k: string, v: string) {
+    if (this.delay) await new Promise((r) => setTimeout(r, this.delay));
+    if (this.failNext > 0) {
+      this.failNext--;
+      throw new Error('disk full');
+    }
+    this.writes.push([k, v]);
+    this.m.set(k, v);
+  }
+  async removeItem(k: string) {
+    this.m.delete(k);
+  }
+}
+
+const tests: [string, () => Promise<void> | void][] = [];
+const test = (n: string, f: () => Promise<void> | void) => tests.push([n, f]);
+const T = (id: string, extra: object = {}) => ({
+  id,
+  title: 't' + id,
+  artist: 'a',
+  artworkUrl: '',
+  ...extra,
+});
+
+// ── durable ──
+test('corrupt value is quarantined and the backup restored', async () => {
+  const kv = new MemKV();
+  const events: string[] = [];
+  const d = createDurable(kv, { onEvent: (e) => events.push(e.type) });
+  kv.m.set('k', '[1,2,3]');
+  assert.deepEqual((await d.read('k', { fallback: [], backup: true })).value, [1, 2, 3]);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(kv.m.get(BAK('k')), '[1,2,3]');
+  kv.m.set('k', '[1,2,'); // torn write
+  const r = await d.read('k', { fallback: [], backup: true, validate: Array.isArray });
+  assert.equal(r.source, 'backup');
+  assert.deepEqual(r.value, [1, 2, 3]);
+  assert.equal(kv.m.get(CORRUPT('k')), '[1,2,');
+  assert.equal(kv.m.get('k'), '[1,2,3]');
+  assert.deepEqual(events, ['quarantined', 'restored']);
+});
+
+test('wrong shape counts as corrupt; no backup → fallback, bytes kept', async () => {
+  const kv = new MemKV();
+  const d = createDurable(kv);
+  kv.m.set('k', '{"not":"a list"}');
+  const r = await d.read('k', { fallback: [], validate: Array.isArray });
+  assert.equal(r.source, 'fallback');
+  assert.equal(kv.m.get(CORRUPT('k')), '{"not":"a list"}');
+});
+
+test('missing key comes back from its backup', async () => {
+  const kv = new MemKV();
+  const d = createDurable(kv);
+  kv.m.set(BAK('k'), '{"a":1}');
+  const r = await d.read('k', { fallback: {}, backup: true });
+  assert.equal(r.source, 'backup');
+  assert.deepEqual(r.value, { a: 1 });
+});
+
+test('writes are serialised and coalesced: newest wins, never out of order', async () => {
+  const kv = new MemKV();
+  kv.delay = 5;
+  const d = createDurable(kv);
+  const ps = [1, 2, 3, 4, 5].map((n) => d.write('k', n));
+  await Promise.all(ps);
+  await d.flush();
+  assert.equal(kv.m.get('k'), '5');
+  const seq = kv.writes.filter(([k]) => k === 'k').map(([, v]) => +v);
+  assert.deepEqual(
+    seq,
+    [...seq].sort((a, b) => a - b),
+    'monotonic'
+  );
+  assert.ok(seq.length <= 2, `coalesced (${seq.length} writes)`);
+});
+
+test('a failed write is retried once', async () => {
+  const kv = new MemKV();
+  kv.failNext = 1;
+  const d = createDurable(kv, { retryDelayMs: 1 });
+  await d.write('k', 'v');
+  assert.equal(kv.m.get('k'), '"v"');
+});
+
+test('gated keys hold saves until open(); writeNow passes the gate', async () => {
+  const kv = new MemKV();
+  const d = createDurable(kv);
+  kv.m.set('lib', '[1,2,3]');
+  d.gate(['lib']);
+  await d.write('lib', []); // e.g. a like before the library loaded
+  assert.equal(kv.m.get('lib'), '[1,2,3]', 'stored list untouched');
+  await d.writeNow('lib', [1, 2, 3, 4]);
+  assert.equal(kv.m.get('lib'), '[1,2,3,4]');
+  d.open(['lib']);
+  await d.write('lib', [9]);
+  assert.equal(kv.m.get('lib'), '[9]');
+});
+
+test('an unreadable key is never overwritten this session', async () => {
+  const kv = new MemKV();
+  kv.m.set('k', '"precious"');
+  kv.getItem = async () => {
+    throw new Error('io');
+  };
+  const d = createDurable(kv);
+  const r = await d.read('k', { fallback: '' });
+  assert.equal(r.source, 'unreadable');
+  await d.write('k', 'empty');
+  assert.equal(kv.m.get('k'), '"precious"');
+});
+
+// ── sanitize ──
+test('prefs: wrong types and retired options fall back, unknown keys survive', () => {
+  const defaults = {
+    a: 1,
+    b: 'x',
+    c: true,
+    mode: 'dark',
+    list: [] as string[],
+    obj: { m: true, n: 2 },
+    opt: null as any,
+  };
+  const saved = {
+    a: '7',
+    b: 'y',
+    c: 1,
+    mode: 'neon',
+    list: 'oops',
+    obj: { m: 'no', extra: 1 },
+    opt: 5,
+    future: 'keep me',
+  };
+  const r = sanitizePrefs(saved, defaults, { mode: ['dark', 'light'] });
+  assert.deepEqual(r.value, {
+    a: 1,
+    b: 'y',
+    c: true,
+    mode: 'dark',
+    list: [],
+    obj: { m: true, n: 2, extra: 1 },
+    opt: 5,
+    future: 'keep me',
+  });
+  assert.deepEqual(new Set(r.fixed), new Set(['a', 'c', 'mode', 'list', 'obj.m']));
+  assert.deepEqual(sanitizePrefs(null, defaults).fixed, []);
+  assert.equal(sanitizePrefs({ a: NaN }, defaults).value.a, 1);
+});
+
+test('liked: broken entries dropped, duplicate ids once', () => {
+  const r = sanitizeLiked([T('1'), T('1'), { id: 2 }, null, T('3')]);
+  assert.deepEqual(
+    r.value.map((t) => t.id),
+    ['1', '3']
+  );
+  assert.deepEqual(r.fixed, ['liked:3']);
+});
+
+test('playlists: duplicate ids renamed (not dropped), trackIds rebuilt', () => {
+  const r = sanitizePlaylists(
+    [
+      {
+        id: 'p',
+        name: 'A',
+        tracks: [T('1'), T('2'), T('2')],
+        trackIds: ['1', 'x'],
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      { id: 'p', name: '', tracks: 'nope', trackIds: [], createdAt: 1, updatedAt: 1 },
+      { id: 'ok', name: 'C', tracks: [T('5')], trackIds: ['5'], createdAt: 1, updatedAt: 2 },
+      7,
+    ],
+    100
+  );
+  assert.deepEqual(
+    r.value.map((p) => p.id),
+    ['p', 'p-2', 'ok']
+  );
+  assert.deepEqual(r.value[0].trackIds, ['1', '2']);
+  assert.equal(r.value[1].name, 'Playlist');
+  assert.ok(!r.fixed.includes('playlist:ok'), 'clean playlist not reported');
+});
+
+test('history + downloads repairs', () => {
+  const h = sanitizeHistory([
+    { id: 'e', track: T('1') },
+    { id: 'e', track: T('2') },
+    { track: T('3'), playedAt: 9 },
+    { id: 'z' },
+  ]);
+  assert.equal(new Set(h.value.map((e) => e.id)).size, 3);
+  const d = sanitizeDownloads({
+    a: { track: T('a'), localUri: 'file:///x' },
+    b: { track: T('b') },
+    c: 3,
+  });
+  assert.deepEqual(Object.keys(d.value), ['a']);
+  assert.deepEqual(d.fixed, ['downloads:2']);
+});
+
+test('mergeEarly keeps the saved list and puts early additions first', () => {
+  const saved = [T('1'), T('2')];
+  assert.equal(
+    mergeEarly(saved, [], (t) => t.id),
+    saved
+  );
+  assert.deepEqual(
+    mergeEarly(saved, [T('9'), T('2')], (t) => t.id).map((t) => t.id),
+    ['9', '1', '2']
+  );
+});
+
+// ── migrations ──
+const boot = (
+  kv: MemKV,
+  build: string,
+  schema: number,
+  log: string[],
+  legacy = false,
+  fail = false
+) =>
+  runBoot(createDurable(kv), {
+    schema,
+    build,
+    version: '1.0',
+    hasLegacyData: async () => legacy,
+    critical: [{ key: 'lib' }],
+    migrations: [
+      { to: 1, name: 'one', run: async () => void log.push('one') },
+      {
+        to: 2,
+        name: 'two',
+        run: async () => {
+          if (fail) throw new Error('boom');
+          log.push('two');
+        },
+      },
+    ],
+    afterUpdate: [{ name: 'chore', run: async () => void log.push('chore') }],
+  });
+
+test('fresh install: no migrations, no "updated"', async () => {
+  const kv = new MemKV();
+  const log: string[] = [];
+  const r = await boot(kv, 'b1', 2, log);
+  assert.equal(r.firstRun, true);
+  assert.equal(r.updated, false);
+  assert.deepEqual(log, []);
+  assert.equal(JSON.parse(kv.m.get(META_KEY) as string).schema, 2);
+});
+
+test('legacy data (before app_meta): every step runs, then the update chores', async () => {
+  const kv = new MemKV();
+  kv.m.set('lib', '[1]');
+  const log: string[] = [];
+  const r = await boot(kv, 'b2', 2, log, true);
+  assert.equal(r.updated, true);
+  assert.deepEqual(log, ['one', 'two', 'chore']);
+  assert.equal(kv.m.get(BAK('lib')), '[1]', 'snapshot before migrating');
+});
+
+test('relaunch of the same build does nothing', async () => {
+  const kv = new MemKV();
+  const log: string[] = [];
+  await boot(kv, 'b1', 2, log);
+  const r = await boot(kv, 'b1', 2, log);
+  assert.equal(r.updated, false);
+  assert.deepEqual(log, []);
+  assert.equal(r.meta.launches, 2);
+});
+
+test('update runs only the new steps', async () => {
+  const kv = new MemKV();
+  const log: string[] = [];
+  await boot(kv, 'b1', 1, log);
+  const r = await boot(kv, 'b2', 2, log);
+  assert.deepEqual(log, ['two', 'chore']);
+  assert.equal(r.fromBuild, 'b1');
+  assert.equal(r.meta.prevBuild, 'b1');
+});
+
+test('a failing step stops the chain and is retried next launch', async () => {
+  const kv = new MemKV();
+  const log: string[] = [];
+  await boot(kv, 'b1', 1, log);
+  const r = await boot(kv, 'b2', 2, log, false, true);
+  assert.equal(r.errors.length, 1);
+  assert.equal(r.meta.schema, 1);
+  const r2 = await boot(kv, 'b2', 2, log);
+  assert.deepEqual(r2.migrated, ['two']);
+  assert.equal(r2.meta.schema, 2);
+});
+
+test('installing an older build over a newer one: nothing runs, schema kept', async () => {
+  const kv = new MemKV();
+  const log: string[] = [];
+  await boot(kv, 'b3', 2, log);
+  const r = await boot(kv, 'b-old', 1, log);
+  assert.equal(r.downgraded, true);
+  assert.deepEqual(log, ['chore']);
+  assert.equal(r.meta.schema, 2);
+  // and back to the newer build: no step is redone
+  log.length = 0;
+  await boot(kv, 'b3', 2, log);
+  assert.deepEqual(log, ['chore']);
+});
+
+(async () => {
+  let fail = 0;
+  for (const [n, f] of tests) {
+    try {
+      await f();
+      console.log('✓', n);
+    } catch (e: any) {
+      fail++;
+      console.log('✗', n, '\n   ', e?.message || e);
+    }
+  }
+  console.log(`\n${tests.length - fail}/${tests.length} passed`);
+  process.exit(fail ? 1 : 0);
+})();

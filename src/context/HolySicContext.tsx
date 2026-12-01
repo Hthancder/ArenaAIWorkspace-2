@@ -10,7 +10,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { AccessibilityInfo, Platform, useColorScheme } from 'react-native';
+import { AccessibilityInfo, AppState, Platform, useColorScheme } from 'react-native';
 import { resolveScheme } from '../theme/ui';
 import * as Battery from 'expo-battery';
 import { usePerfSaver, type SaverState } from '../services/perf/saver';
@@ -55,6 +55,10 @@ import {
   pickBackupFile,
   previewBackup,
   rebaseDocumentUri,
+  listAutoBackups,
+  readAutoBackup,
+  writeAutoBackup,
+  AutoBackupInfo,
 } from '../services/library/libraryTools';
 import { Loudness } from '../services/audio/loudness';
 import { ScrobbleSettings, Scrobbler } from '../services/scrobble/scrobbler';
@@ -99,6 +103,8 @@ import { resolvePlayableStream } from '../services/providers/streamResolver';
 import { createStreamCandidateQueue } from '../services/providers/streamResolver';
 import { AudioOutput, sourceFacts } from '../services/audio/audioOutput';
 import { DEFAULT_AUDIO_LAB, StorageService } from '../services/storage/storageService';
+import { mergeEarly, mergeEarlyMap, sanitizeStrings } from '../services/storage/sanitize';
+import { BUILD_INFO } from '../constants/buildInfo';
 import { PlaybackClock } from '../services/audio/playbackClock';
 import { SleepClock } from '../services/audio/sleepClock';
 import { Instruments } from '../services/audio/sf/instruments';
@@ -226,6 +232,16 @@ interface HolySicExtras {
   // backup (Musike)
   exportLibrary: () => Promise<void>;
   pickLibraryBackup: () => Promise<{ backup: LibraryBackup; preview: BackupPreview } | null>;
+  /** automatic daily backups (newest first) */
+  autoBackups: () => AutoBackupInfo[];
+  /** open one automatic backup in the same preview as a picked file */
+  pickAutoBackup: (
+    uri: string
+  ) => Promise<{ backup: LibraryBackup; preview: BackupPreview } | null>;
+  /** write today's automatic backup now */
+  backupNow: () => Promise<boolean>;
+  /** build, update and repair facts for Settings › Backup */
+  dataReport: () => Promise<DataReport>;
   applyLibraryBackup: (
     backup: LibraryBackup,
     mode: 'merge' | 'replace',
@@ -385,7 +401,24 @@ interface HolySicContextValue extends HolySicExtras {
   loadArtistFull: (idOrName: string) => Promise<ArtistSummary | null>;
 }
 
+export interface DataReport {
+  version: string;
+  build: string;
+  commit: string;
+  schema: number;
+  launches: number;
+  firstSeenAt?: number;
+  updatedAt?: number;
+  prevVersion?: string;
+  downgraded: boolean;
+  log: string[];
+  repairs: string[];
+}
+
 const HolySicContext = createContext<HolySicContextValue | null>(null);
+
+/** shown until the saved search history loads (and for a brand-new user) — never saved as-is */
+const STARTER_SEARCHES = ['tlinh', 'Sơn Tùng M-TP', 'Vũ.', 'The Weeknd', 'YOASOBI'];
 
 /** Settings › Haptics: off · subtle (selection ticks only) · full */
 let hapticsMode: 'off' | 'subtle' | 'full' = 'full';
@@ -469,13 +502,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [globalTrending, setGlobalTrending] = useState<Track[]>(OFFLINE_SHOWCASE_TRACKS);
   const [featuredAlbums, setFeaturedAlbums] = useState<AlbumSummary[]>([]);
   const [isLoadingHome, setIsLoadingHome] = useState(true);
-  const [searchHistory, setSearchHistory] = useState<string[]>([
-    'tlinh',
-    'Sơn Tùng M-TP',
-    'Vũ.',
-    'The Weeknd',
-    'YOASOBI',
-  ]);
+  const [searchHistory, setSearchHistory] = useState<string[]>(STARTER_SEARCHES);
 
   const [currentTrack, setCurrentTrack] = useState<Track | null>(OFFLINE_SHOWCASE_TRACKS[0]);
   const [resolvedStream, setResolvedStream] = useState<ResolvedStream | null>(null);
@@ -812,9 +839,21 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           return next;
         });
       }
-      setLikedTracks(savedLiked);
+      // The library is in: let saves through again, then MERGE anything added while it loaded
+      // (a like or a play in the first seconds) instead of letting either side overwrite the
+      // other. Order matters: open first, so the merged lists below can be saved.
+      StorageService.openLibraryWrites();
+      setLikedTracks((cur) => {
+        const next = mergeEarly(savedLiked, cur, (t) => t.id);
+        if (next !== savedLiked) StorageService.saveLikedTracks(next);
+        return next;
+      });
       if (savedPlaylists.length > 0) {
-        setPlaylists(savedPlaylists);
+        setPlaylists((cur) => {
+          const next = mergeEarly(savedPlaylists, cur, (pl) => pl.id);
+          if (next !== savedPlaylists) StorageService.savePlaylists(next);
+          return next;
+        });
       } else {
         const starter: Playlist = {
           id: 'pl-late-night',
@@ -826,14 +865,52 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           createdAt: Date.now(),
           updatedAt: Date.now(),
         };
-        setPlaylists([starter]);
+        setPlaylists((cur) => {
+          if (!cur.length) return [starter];
+          StorageService.savePlaylists(cur);
+          return cur;
+        });
       }
-      setHistory(savedHistory);
+      setHistory((cur) => {
+        const next = mergeEarly(savedHistory, cur, (e) => e.id);
+        if (next !== savedHistory) StorageService.saveHistory(next);
+        return next;
+      });
       // iOS gives the app a new container path on every IPA update — re-point saved files
       const rebased: Record<string, DownloadedTrackMeta> = {};
       for (const [k, m] of Object.entries(savedDownloads))
         rebased[k] = { ...m, localUri: rebaseDocumentUri(m.localUri) };
-      setDownloads(rebased);
+      setDownloads((cur) => {
+        const next = mergeEarlyMap(rebased, cur);
+        if (next !== rebased) StorageService.saveDownloads(next);
+        return next;
+      });
+      setSearchHistory((cur) => {
+        const early = cur.filter((q) => !STARTER_SEARCHES.includes(q));
+        if (!savedSearches.length && !early.length) return cur;
+        const next = sanitizeStrings([...early, ...savedSearches], 15);
+        if (early.length) StorageService.saveSearchHistory(next);
+        return next;
+      });
+      // tell the user once: data brought back from the automatic backup, or an update that kept
+      // everything (after the launch screen is gone)
+      StorageService.boot()
+        .then((boot) => {
+          const notes = StorageService.takeNotices();
+          const vi = (loadedPrefs.language || 'vi') === 'vi';
+          const restored = notes.filter((n) => n.type === 'restored').length;
+          const msg = restored
+            ? vi
+              ? `Đã khôi phục ${restored} mục dữ liệu từ bản sao lưu tự động`
+              : `Restored ${restored} item(s) from the automatic backup`
+            : boot?.updated && !boot.firstRun
+              ? vi
+                ? 'Đã cập nhật HolySic · cài đặt và thư viện vẫn giữ nguyên'
+                : 'HolySic updated · your settings and library were kept'
+              : '';
+          if (msg) setTimeout(() => ToastStore.show(msg), 1500);
+        })
+        .catch(() => undefined);
 
       // Resume the last queue (Musike), paused at the saved position
       if (savedPrefs.resumeQueue) {
@@ -856,7 +933,6 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setAudioLab(savedLab);
       audioEngine.applyAudioLab(savedLab);
       setMonochromeServers(savedServers);
-      if (savedSearches.length > 0) setSearchHistory(savedSearches);
     })()
       .catch(() => undefined)
       .finally(partDone);
@@ -3048,6 +3124,84 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return { backup, preview: previewBackup(backup, { likedTracks, playlists }) };
   }, [likedTracks, playlists]);
 
+  // ── automatic daily backup ──
+  /** the newest library for the backup writer (which runs from AppState, outside render) */
+  const libSnapRef = useRef({ likedTracks, playlists, history, searchHistory, audioLab });
+  libSnapRef.current = { likedTracks, playlists, history, searchHistory, audioLab };
+  const writeTodaysBackup = useCallback(async (force: boolean) => {
+    // only once the saved library is in — never back up the empty start state
+    if (!hydratedRef.current || Platform.OS === 'web') return false;
+    const L = libSnapRef.current;
+    if (!L.likedTracks.length && !L.playlists.length && !L.history.length) return false;
+    const today = new Date().toISOString().slice(0, 10);
+    if (!force && listAutoBackups()[0]?.day === today) return false;
+    const { onboarded: _o, ...prefsToSave } = prefsRef.current;
+    return writeAutoBackup(
+      buildBackup({
+        likedTracks: L.likedTracks,
+        playlists: L.playlists,
+        history: L.history,
+        searchHistory: L.searchHistory,
+        prefs: prefsToSave,
+        audioLab: L.audioLab,
+        tags: TagStore.count() ? TagStore.exportData() : undefined,
+      })
+    ).catch(() => false);
+  }, []);
+  useEffect(() => {
+    if (!prefsReady || !prefs.autoBackup) return;
+    // a while after launch (the library is surely loaded), and whenever the app is left
+    const t = setTimeout(() => writeTodaysBackup(false), 45000);
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'background') writeTodaysBackup(false);
+    });
+    return () => {
+      clearTimeout(t);
+      sub.remove();
+    };
+  }, [prefsReady, prefs.autoBackup, writeTodaysBackup]);
+  const autoBackups = useCallback(() => listAutoBackups(), []);
+  const pickAutoBackup = useCallback(
+    async (uri: string) => {
+      const backup = parseBackup(await readAutoBackup(uri));
+      return { backup, preview: previewBackup(backup, { likedTracks, playlists }) };
+    },
+    [likedTracks, playlists]
+  );
+  const backupNow = useCallback(async () => {
+    const ok = await writeTodaysBackup(true);
+    const vi = prefsRef.current.language === 'vi';
+    showToast(
+      ok
+        ? vi
+          ? 'Đã sao lưu vào Tệp › HolySic › Backups'
+          : 'Backed up to Files › HolySic › Backups'
+        : vi
+          ? 'Chưa có gì để sao lưu'
+          : 'Nothing to back up yet'
+    );
+    return ok;
+  }, [showToast, writeTodaysBackup]);
+  const dataReport = useCallback(async (): Promise<DataReport> => {
+    const boot = await StorageService.boot();
+    const rep = StorageService.repairs();
+    return {
+      version: BUILD_INFO.version,
+      build: BUILD_INFO.build,
+      commit: BUILD_INFO.commit,
+      schema: boot?.meta.schema ?? 0,
+      launches: boot?.meta.launches ?? 0,
+      firstSeenAt: boot?.meta.firstSeenAt,
+      updatedAt: boot?.meta.updatedAt,
+      prevVersion: boot?.meta.prevVersion
+        ? `${boot.meta.prevVersion} (${boot.meta.prevBuild})`
+        : boot?.meta.prevBuild,
+      downgraded: !!boot?.downgraded,
+      log: boot?.meta.log ?? [],
+      repairs: [...rep.library, ...rep.prefs.map((k) => `pref:${k}`)],
+    };
+  }, []);
+
   const applyLibraryBackup = useCallback(
     (backup: LibraryBackup, mode: 'merge' | 'replace', includeSettings: boolean) => {
       const merged = mergeLibrary({ likedTracks, playlists, history, searchHistory }, backup, mode);
@@ -3315,6 +3469,10 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       unblockArtist,
       exportLibrary,
       pickLibraryBackup,
+      autoBackups,
+      pickAutoBackup,
+      backupNow,
+      dataReport,
       applyLibraryBackup,
       importLocalFiles,
       scrobble: scrobbleState,
@@ -3362,6 +3520,10 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       unblockArtist,
       exportLibrary,
       pickLibraryBackup,
+      autoBackups,
+      pickAutoBackup,
+      backupNow,
+      dataReport,
       applyLibraryBackup,
       importLocalFiles,
       scrobbleState,

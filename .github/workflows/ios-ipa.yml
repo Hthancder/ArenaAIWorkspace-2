@@ -41,6 +41,11 @@ jobs:
       - name: Typecheck TypeScript
         run: npm run typecheck
 
+      - name: Stamp build number + build info (increasing CFBundleVersion, update detection)
+        run: |
+          node scripts/ios/stamp-build.js
+          echo "::notice title=Build::$(grep -E 'build:|commit:' src/constants/buildInfo.ts | tr -d ' ,' | tr '\n' ' ')"
+
       - name: Generate native iOS Xcode project (Expo Prebuild)
         env:
           CI: '1'
@@ -124,6 +129,12 @@ jobs:
           # every library not shipped with iOS 15 becomes a weak link (report → annotations)
           python3 scripts/ios/weaklink-macho.py "$APPEX/$WEXE0" | tee widget-macho.txt
           echo "::notice title=Widget binary (libraries dyld loads)::$(grep -v '^ *$' widget-macho.txt | tr '\n' '|' | cut -c1-3500)"
+          # the widget must carry the app's version + build, or iOS may refuse the install / update
+          AVER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist")
+          ABUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PATH/Info.plist")
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $AVER" "$APPEX/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $ABUILD" "$APPEX/Info.plist"
+          echo "::notice title=Version::app + widget $AVER ($ABUILD)"
           # Unsigned builds carry no entitlements; sideloaders (TrollStore, AltStore, SideStore) read
           # them from the binary, so fake-sign with ldid to keep the App Group the widget reads from.
           brew list ldid >/dev/null 2>&1 || brew install ldid || true

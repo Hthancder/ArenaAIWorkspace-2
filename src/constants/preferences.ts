@@ -309,6 +309,8 @@ export interface HolySicPreferences {
   lyricsKeepOffline: boolean;
   /** Home Screen icon skin (APP_ICON_SKINS id) */
   appIcon: string;
+  /** a daily copy of the library in Files › HolySic › Backups (survives updates / install-over) */
+  autoBackup: boolean;
 
   // ── Music video ──
   /** show the song's music video in the player instead of the cover */
@@ -542,6 +544,7 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   lyricsSources: {},
   lyricsKeepOffline: true,
   appIcon: 'default',
+  autoBackup: true,
   musicVideo: false,
   videoAmbient: true,
   videoAmbientApp: true,
@@ -604,6 +607,51 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   midiSound: 'sampled',
   midiPiano: '0:0',
   midiAutoDownload: true,
+};
+
+/**
+ * Settings whose value must be one of a fixed set. A saved value outside it (an option an
+ * update retired, a typo from an old build) falls back to the default on load instead of
+ * reaching the UI. Typed against HolySicPreferences, so a wrong id here fails the typecheck.
+ */
+export const PREF_ENUMS: {
+  [K in keyof HolySicPreferences]?: readonly NonNullable<HolySicPreferences[K]>[];
+} = {
+  ambientLight: ['off', 'low', 'medium', 'high'],
+  miniPlayerStyle: ['card', 'capsule'],
+  language: ['vi', 'en'],
+  themeMode: ['dark', 'light', 'auto'],
+  fontStyle: ['inter', 'system', 'rounded', 'mono', 'serif'],
+  playerStyle: ['FLAGSHIP', 'TURNTABLE', 'IPOD', 'POSTER', 'BEDSIDE'],
+  playerBackground: ['APPLE_MUSIC', 'COVER_GRADIENT', 'AMBIENT', 'DARK_GRADIENT', 'SOLID'],
+  ipodTheme: ['SILVER', 'BLACK', 'U2', 'TRUE_DARK'],
+  bedsideClockFace: ['BIG', 'STACKED', 'COVER'],
+  bedsideNightTint: ['OFF', 'ORANGE', 'COVER'],
+  lyricsPosition: ['LEFT', 'CENTER', 'RIGHT'],
+  crossfadeCurve: ['equalPower', 'sCurve', 'linear', 'quickCut', 'fadeThrough'],
+  preferredJioSaavnQuality: ['320', '160', '96'],
+  appBackdrop: ['plain', 'color', 'artwork', 'ambient', 'visualizer', 'media'],
+  appBgStrength: ['low', 'medium', 'high'],
+  appBgVisualizer: ['bars', 'mirror', 'wave'],
+  dockVisualizer: ['off', 'bars', 'glow'],
+  visualizerFps: [30, 60],
+  haptics: ['off', 'subtle', 'full'],
+  lyricsSize: ['S', 'M', 'L'],
+  videoQuality: [360, 480, 720, 1080],
+  mvFullFit: ['contain', 'cover'],
+  motionFx: ['off', 'low', 'medium', 'high'],
+  motionTabLevel: ['low', 'medium', 'high'],
+  motionRecenter: ['fast', 'normal', 'slow'],
+  motionReach: ['normal', 'wide', 'full'],
+  minimalOpen: ['last', 'full', 'minimal'],
+  lockMode: ['off', 'karaoke', 'sub', 'title'],
+  motionRate: ['smooth', 'eco'],
+  lyricsTapCommit: ['rest', 'pause', 'line'],
+  perfSaverLevel: ['light', 'strong'],
+  playlistSort: ['custom', 'recent', 'added', 'alpha', 'creator'],
+  playlistView: ['list', 'compact', 'grid'],
+  pipStyle: ['lyrics', 'card', 'minimal', 'square', 'bar', 'stack'],
+  midiSound: ['sampled', 'synth'],
 };
 
 export const PLAYER_STYLE_META: {
