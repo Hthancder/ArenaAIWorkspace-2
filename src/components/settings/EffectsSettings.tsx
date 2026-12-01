@@ -22,7 +22,7 @@ import {
   HolySicPreferences,
   DEFAULT_PREFERENCES,
 } from '../../constants/preferences';
-import { HOLYSIC_COLORS } from '../../constants/theme';
+import { DISPLAY_SERIF, HOLYSIC_COLORS } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
 import { backgroundTone, isHex, mix } from '../../theme/colorMath';
 import { T as UI, themedSheet, useUi } from '../../theme/ui';
@@ -168,9 +168,7 @@ export const EffectsSettings: React.FC<{
       {show('backdrop') && (
         <>
           {/* ───────── Background & effects ───────── */}
-          <Text style={[styles.sectionTitle, { fontFamily }]}>
-            {vi ? 'Nền & hiệu ứng' : 'Background & effects'}
-          </Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Nền & hiệu ứng' : 'Background & effects'}</Text>
           <View style={styles.card}>
             <Text style={styles.rowTitle}>{vi ? 'Nền ứng dụng' : 'App background'}</Text>
             <Text style={styles.rowDesc}>
@@ -532,9 +530,7 @@ export const EffectsSettings: React.FC<{
       {show('motion') && (
         <>
           {/* ───────── Launch animation ───────── */}
-          <Text style={[styles.sectionTitle, { fontFamily }]}>
-            {vi ? 'Hiệu ứng mở app' : 'Launch animation'}
-          </Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Hiệu ứng mở app' : 'Launch animation'}</Text>
           <View style={styles.card}>
             <Text style={styles.rowDesc}>
               {vi
@@ -602,7 +598,7 @@ export const EffectsSettings: React.FC<{
           </View>
 
           {/* ───────── Depth & motion (gyroscope) — its own page since Phase 27 ───────── */}
-          <Text style={[styles.sectionTitle, { fontFamily }]}>
+          <Text style={styles.sectionTitle}>
             {vi ? 'Chiều sâu & chuyển động' : 'Depth & motion'}
           </Text>
           <View style={styles.card}>
@@ -889,9 +885,7 @@ export const EffectsSettings: React.FC<{
       {show('controls') && (
         <>
           {/* ───────── Controls ───────── */}
-          <Text style={[styles.sectionTitle, { fontFamily }]}>
-            {vi ? 'Điều khiển & tiện ích' : 'Controls'}
-          </Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Điều khiển & tiện ích' : 'Controls'}</Text>
           <View style={styles.card}>
             <Text style={styles.rowTitle}>{vi ? 'Rung phản hồi' : 'Haptics'}</Text>
             {segments(
@@ -1011,11 +1005,15 @@ const styles = themedSheet(() => ({
     marginBottom: 8,
     marginLeft: 4,
   },
+  // Halo Noir: page sections in the display serif (follows Settings › Look › Big titles)
   sectionTitle: {
     color: UI.text,
-    fontSize: 17.5,
-    fontWeight: '800',
-    marginTop: 22,
+    fontSize: 21,
+    lineHeight: 27,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    fontFamily: DISPLAY_SERIF,
+    marginTop: 24,
     marginBottom: 10,
   },
   card: {

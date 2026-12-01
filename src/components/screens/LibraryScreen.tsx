@@ -14,7 +14,8 @@ import {
   View,
 } from 'react-native';
 import { t } from '../../constants/i18n';
-import { HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
+import { DISPLAY_SERIF, HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
+import { HaloGlow } from '../brand/HaloGlow';
 import { useHolySic } from '../../context/HolySicContext';
 import { TrackRow } from '../TrackRow';
 import { LocalLibrary } from '../../services/local/localLibrary';
@@ -87,10 +88,19 @@ export const LibraryScreen: React.FC = () => {
   const scrollY = useRef(new Animated.Value(0)).current;
   return (
     <View style={styles.container}>
-      {/* Header */}
+      <HaloGlow color={palette.accent} height={220} intensity={0.6} />
+      {/* Header: what you've gathered, then the serif title */}
+      <Text numberOfLines={1} style={styles.kicker}>
+        {vi
+          ? `${likedTracks.length} BÀI THÍCH · ${playlists.length} PLAYLIST · ${offlineList.length} ĐÃ TẢI`
+          : `${likedTracks.length} LIKED · ${playlists.length} PLAYLISTS · ${offlineList.length} OFFLINE`}
+      </Text>
       <View style={styles.header}>
-        <Text numberOfLines={1} style={[styles.pageTitle, { fontFamily }]}>
-          {t(prefs.language, 'library')}
+        <Text numberOfLines={1} style={styles.pageTitle} accessibilityRole="header">
+          {vi ? 'Thư ' : 'Your '}
+          <Text style={{ fontStyle: 'italic', color: palette.accent }}>
+            {vi ? 'viện' : 'library'}
+          </Text>
         </Text>
         <View style={styles.headerRight}>
           <Tap
@@ -493,15 +503,27 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 18,
-    paddingTop: 10,
+    paddingTop: 2,
     paddingBottom: 12,
+  },
+  kicker: {
+    color: UI.gold,
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 1.3,
+    paddingHorizontal: 18,
+    paddingTop: 10,
   },
   pageTitle: {
     flexShrink: 1,
     marginRight: 10,
     color: UI.text,
-    fontSize: 24,
-    fontWeight: '800',
+    fontSize: 31,
+    lineHeight: 37,
+    fontWeight: '500',
+    letterSpacing: -0.4,
+    fontFamily: DISPLAY_SERIF,
+    marginTop: 2,
   },
   headerRight: {
     flexDirection: 'row',

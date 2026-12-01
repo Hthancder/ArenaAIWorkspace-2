@@ -9,7 +9,7 @@ import { ActivityIndicator, StyleSheet, Switch, Text, TextInput, View } from 're
 import { ACCENT_PRESETS } from '../../constants/preferences';
 import { HomeEditorStore } from '../home/homeEditorStore';
 import { DEFAULT_HOME, HOME_BLOCKS } from '../../services/home/homeLayout';
-import { hexToHue, HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
+import { DISPLAY_SERIF, hexToHue, HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
 import { DataReport, useHolySic } from '../../context/HolySicContext';
 import { AutoBackupInfo, BackupPreview, LibraryBackup } from '../../services/library/libraryTools';
 import { Scrobbler } from '../../services/scrobble/scrobbler';
@@ -121,9 +121,7 @@ export const MergedSettings: React.FC<{
       {show('look') && (
         <>
           {/* ───────── Look ───────── */}
-          <Text style={[styles.sectionTitle, { fontFamily }]}>
-            {vi ? 'Màu sắc & Trang chủ' : 'Colours & Home'}
-          </Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Màu sắc & Trang chủ' : 'Colours & Home'}</Text>
           <View style={styles.card}>
             <Text style={styles.rowTitle}>{vi ? 'Màu nhấn' : 'Accent colour'}</Text>
             <Text style={styles.rowDesc}>
@@ -258,9 +256,7 @@ export const MergedSettings: React.FC<{
           {/* ───────── Playback ───────── */}
           <BitPerfectCard fontFamily={fontFamily} />
 
-          <Text style={[styles.sectionTitle, { fontFamily }]}>
-            {vi ? 'Phát nhạc thông minh' : 'Smart playback'}
-          </Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Phát nhạc thông minh' : 'Smart playback'}</Text>
           <View style={styles.card}>
             {prefs.bitPerfect && (
               <View style={styles.bpNote}>
@@ -387,7 +383,7 @@ export const MergedSettings: React.FC<{
           </View>
 
           {/* what a download brings along (the sheet shown when a download starts) */}
-          <Text style={[styles.sectionTitle, { fontFamily }]}>{vi ? 'Tải về' : 'Downloads'}</Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Tải về' : 'Downloads'}</Text>
           <View style={styles.card}>
             {row(
               vi ? 'Hỏi mỗi lần tải' : 'Ask every time',
@@ -461,9 +457,7 @@ export const MergedSettings: React.FC<{
       {show('scrobble') && (
         <>
           {/* ───────── Scrobbling ───────── */}
-          <Text style={[styles.sectionTitle, { fontFamily }]}>
-            Scrobble · Last.fm & ListenBrainz
-          </Text>
+          <Text style={styles.sectionTitle}>Scrobble · Last.fm & ListenBrainz</Text>
           <View style={styles.card}>
             {row(
               vi ? 'Bật scrobble' : 'Scrobbling',
@@ -616,9 +610,7 @@ export const MergedSettings: React.FC<{
       {show('library') && (
         <>
           {/* ───────── Library tools ───────── */}
-          <Text style={[styles.sectionTitle, { fontFamily }]}>
-            {vi ? 'Sao lưu thư viện' : 'Library backup'}
-          </Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Sao lưu thư viện' : 'Library backup'}</Text>
           <View style={styles.card}>
             <View style={styles.inline}>
               <Tap onPress={() => run('exp', exportLibrary)} style={[styles.toolBtn, { flex: 1 }]}>
@@ -711,9 +703,7 @@ export const MergedSettings: React.FC<{
       {show('library') && (
         <>
           {/* ───────── Automatic backups ───────── */}
-          <Text style={[styles.sectionTitle, { fontFamily }]}>
-            {vi ? 'Sao lưu tự động' : 'Automatic backup'}
-          </Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Sao lưu tự động' : 'Automatic backup'}</Text>
           <View style={styles.card}>
             {row(
               vi ? 'Sao lưu mỗi ngày' : 'Back up daily',
@@ -766,9 +756,7 @@ export const MergedSettings: React.FC<{
           </View>
 
           {/* ───────── App data & updates ───────── */}
-          <Text style={[styles.sectionTitle, { fontFamily }]}>
-            {vi ? 'Dữ liệu & cập nhật' : 'Data & updates'}
-          </Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Dữ liệu & cập nhật' : 'Data & updates'}</Text>
           <View style={styles.card}>
             <Text style={styles.rowDesc}>
               {vi
@@ -830,9 +818,7 @@ export const MergedSettings: React.FC<{
       {show('blacklist') && (
         <>
           {/* ───────── Blacklist ───────── */}
-          <Text style={[styles.sectionTitle, { fontFamily }]}>
-            {vi ? 'Danh sách chặn' : 'Blacklist'}
-          </Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Danh sách chặn' : 'Blacklist'}</Text>
           <View style={styles.card}>
             <Text style={styles.rowDesc}>
               {vi
@@ -895,11 +881,15 @@ export const MergedSettings: React.FC<{
 };
 
 const styles = themedSheet(() => ({
+  // Halo Noir: page sections in the display serif (follows Settings › Look › Big titles)
   sectionTitle: {
     color: UI.text,
-    fontSize: 17.5,
-    fontWeight: '800',
-    marginTop: 22,
+    fontSize: 21,
+    lineHeight: 27,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    fontFamily: DISPLAY_SERIF,
+    marginTop: 24,
     marginBottom: 10,
   },
   card: {

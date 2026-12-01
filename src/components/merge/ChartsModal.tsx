@@ -34,6 +34,7 @@ import {
 } from '../../services/discovery/chartsService';
 import { ChartMove } from '../../services/discovery/chartMoves';
 import { chartKey, chartMovesFor } from '../../services/discovery/chartMovesStore';
+import { chartSourceOf, sameChart } from '../../services/discovery/chartPlaylist';
 import { Track } from '../../types/music';
 import { TrackRow } from '../TrackRow';
 import { SheetSlot, useModalLayer } from '../overlay/ModalLayers';
@@ -469,7 +470,18 @@ const OneChart: React.FC<{
     showToast,
     haptic,
     currentTrack,
+    playlists,
+    followChart,
+    unfollowChart,
+    syncFollowedChart,
+    openCollection,
   } = useHolySic();
+  const [saveOpen, setSaveOpen] = useState(false);
+  // the playlist already following this chart (if any)
+  const followed = playlists.find((p) => {
+    const c = chartSourceOf(p);
+    return !!c && sameChart(c, cc, genre);
+  });
   const requestDownload = useDownloadRequest();
   const fontFamily = resolveFontFamily(prefs.fontStyle);
   const { width } = useWindowDimensions();
@@ -491,6 +503,8 @@ const OneChart: React.FC<{
         if (cancelled) return;
         setTracks(list);
         setLoading(false);
+        // a playlist following this chart takes the fresh list right away
+        syncFollowedChart(cc, genre, list);
         const m = await chartMovesFor(
           chartKey(cc, genre),
           list.map((t) => t.id)
@@ -500,6 +514,7 @@ const OneChart: React.FC<{
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cc, genre, fetchChart, tryN]);
 
   const scrollY = useRef(new Animated.Value(0)).current;
@@ -517,9 +532,20 @@ const OneChart: React.FC<{
   const d = new Date();
   const dateStr = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
   const save = () => {
+    haptic('light');
+    setSaveOpen(true);
+  };
+  const saveToday = () => {
     const name = `${title} · ${dateStr}`;
     savePlaylistFromTracks(name, tracks, vi ? 'Bảng xếp hạng Apple Music' : 'Apple Music chart');
+    setSaveOpen(false);
     showToast(vi ? `Đã lưu “${name}” vào Thư viện` : `Saved “${name}”`);
+  };
+  const follow = () => {
+    const pl = followChart(title, tracks, cc, genre);
+    setSaveOpen(false);
+    haptic('medium');
+    showToast(vi ? `“${pl.name}” sẽ tự cập nhật theo bảng` : `“${pl.name}” will follow the chart`);
   };
   const queue = () => {
     queueTracks(tracks);
@@ -671,7 +697,17 @@ const OneChart: React.FC<{
           {(
             [
               ['shuffle', vi ? 'Trộn bài' : 'Shuffle', shuffle],
-              ['bookmark-outline', vi ? 'Lưu thành playlist' : 'Save as playlist', save],
+              [
+                followed ? 'bookmark' : 'bookmark-outline',
+                followed
+                  ? vi
+                    ? 'Đang theo dõi bảng này'
+                    : 'Following this chart'
+                  : vi
+                    ? 'Lưu thành playlist'
+                    : 'Save as playlist',
+                save,
+              ],
               ['list', vi ? 'Thêm vào hàng chờ' : 'Add to queue', queue],
               ['arrow-down-circle-outline', vi ? 'Tải cả bảng' : 'Download all', download],
               ['share-outline', vi ? 'Chia sẻ' : 'Share', share],
@@ -684,7 +720,11 @@ const OneChart: React.FC<{
               style={[styles.ib, !tracks.length && { opacity: 0.35 }]}
               accessibilityLabel={label}
             >
-              <Ionicons name={icon as any} size={19} color={UI.text} />
+              <Ionicons
+                name={icon as any}
+                size={19}
+                color={icon === 'bookmark' ? palette.accent : UI.text}
+              />
             </Tap>
           ))}
         </View>
@@ -798,6 +838,33 @@ const OneChart: React.FC<{
           </View>
         )}
       </Animated.ScrollView>
+      {saveOpen && (
+        <SavePanel
+          vi={vi}
+          accent={palette.accent}
+          onAccent={palette.onAccent}
+          title={title}
+          dateStr={dateStr}
+          followed={followed ? { id: followed.id, name: followed.name } : null}
+          onFollow={follow}
+          onToday={saveToday}
+          onOpen={(id) => {
+            setSaveOpen(false);
+            onClose();
+            setTimeout(() => openCollection({ kind: 'playlist', playlistId: id }), 350);
+          }}
+          onUnfollow={(id) => {
+            unfollowChart(id);
+            setSaveOpen(false);
+            showToast(
+              vi
+                ? 'Đã ngừng tự cập nhật — bài hát vẫn giữ nguyên'
+                : 'Stopped following — songs kept'
+            );
+          }}
+          onClose={() => setSaveOpen(false)}
+        />
+      )}
     </View>
   );
 };
@@ -869,6 +936,122 @@ const Section: React.FC<{ title: [string, string]; sub?: string; accent: string 
     {sub ? <Text style={styles.secSub}>{sub}</Text> : null}
   </View>
 );
+
+/** Save: follow the chart (a playlist that keeps itself current) or keep today's list */
+const SavePanel: React.FC<{
+  vi: boolean;
+  accent: string;
+  onAccent: string;
+  title: string;
+  dateStr: string;
+  followed: { id: string; name: string } | null;
+  onFollow: () => void;
+  onToday: () => void;
+  onOpen: (id: string) => void;
+  onUnfollow: (id: string) => void;
+  onClose: () => void;
+}> = ({
+  vi,
+  accent,
+  onAccent,
+  title,
+  dateStr,
+  followed,
+  onFollow,
+  onToday,
+  onOpen,
+  onUnfollow,
+  onClose,
+}) => {
+  const insets = useSafeAreaInsets();
+  const opt = (icon: string, head: string, sub: string, onPress: () => void, primary?: boolean) => (
+    <Tap
+      onPress={onPress}
+      style={[
+        styles.saveOpt,
+        primary && { borderColor: accent + '88', backgroundColor: accent + '14' },
+      ]}
+      accessibilityRole="button"
+      accessibilityLabel={`${head}. ${sub}`}
+    >
+      <View style={[styles.saveIcon, { backgroundColor: primary ? accent : UI.fg(0.08) }]}>
+        <Ionicons name={icon as any} size={18} color={primary ? onAccent : UI.text} />
+      </View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={styles.saveHead}>{head}</Text>
+        <Text style={styles.saveSub}>{sub}</Text>
+      </View>
+      <Ionicons name="chevron-forward" size={16} color={UI.text3} />
+    </Tap>
+  );
+  return (
+    <View style={styles.pickWrap}>
+      <Tap onPress={onClose} style={styles.pickScrim} accessibilityLabel={vi ? 'Đóng' : 'Close'}>
+        <View />
+      </Tap>
+      <View style={[styles.pick, { paddingBottom: insets.bottom + 16 }]}>
+        <View style={styles.pickHead}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.pickTitle} numberOfLines={1}>
+              {vi ? 'Lưu vào Thư viện' : 'Save to Library'}
+            </Text>
+            <Text style={styles.secSub} numberOfLines={1}>
+              {title}
+            </Text>
+          </View>
+          <Tap onPress={onClose} style={styles.ring} accessibilityLabel={vi ? 'Đóng' : 'Close'}>
+            <Ionicons name="close" size={18} color={UI.text} />
+          </Tap>
+        </View>
+        <View style={styles.saveList}>
+          {followed ? (
+            <>
+              {opt(
+                'sync',
+                vi ? 'Mở playlist đang theo dõi' : 'Open the followed playlist',
+                vi
+                  ? `“${followed.name}” luôn là danh sách mới nhất`
+                  : `“${followed.name}” always has the latest list`,
+                () => onOpen(followed.id),
+                true
+              )}
+              {opt(
+                'calendar-outline',
+                vi ? `Lưu thêm bản ${dateStr}` : `Also keep ${dateStr}'s list`,
+                vi ? 'Một bản cố định, không thay đổi' : 'A fixed copy that never changes',
+                onToday
+              )}
+              {opt(
+                'pause-circle-outline',
+                vi ? 'Ngừng tự cập nhật' : 'Stop following',
+                vi ? 'Giữ nguyên các bài hiện có' : 'Keeps the songs it has now',
+                () => onUnfollow(followed.id)
+              )}
+            </>
+          ) : (
+            <>
+              {opt(
+                'sync',
+                vi ? 'Theo dõi bảng này' : 'Follow this chart',
+                vi
+                  ? 'Một playlist tự cập nhật, luôn là top 50 mới nhất'
+                  : 'A playlist that updates itself — always the latest top 50',
+                onFollow,
+                true
+              )}
+              {opt(
+                'calendar-outline',
+                vi ? `Lưu bản hôm nay · ${dateStr}` : `Keep today's list · ${dateStr}`,
+                vi ? 'Một bản cố định, không thay đổi' : 'A fixed copy that never changes',
+                onToday
+              )}
+            </>
+          )}
+        </View>
+      </View>
+    </View>
+  );
+};
 
 const CountryPicker: React.FC<{
   current: string;
@@ -953,6 +1136,26 @@ const CountryPicker: React.FC<{
 };
 
 const styles = themedSheet(() => ({
+  saveList: { gap: 10, paddingHorizontal: 16, paddingTop: 14 },
+  saveOpt: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: UI.fg(0.08),
+    backgroundColor: UI.fg(0.04),
+  },
+  saveIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saveHead: { color: UI.text, fontSize: 15, fontWeight: '700' },
+  saveSub: { color: UI.text3, fontSize: 12.5, lineHeight: 17, marginTop: 2 },
   root: { flex: 1, backgroundColor: UI.surface('#0A0A0F') },
   fill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   hScroll: { flexGrow: 0, flexShrink: 0 },

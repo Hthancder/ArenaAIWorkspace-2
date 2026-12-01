@@ -1,5 +1,11 @@
 // Global Reactive State & Playback Controller for HolySic iOS
 
+import {
+  chartPlaylistDue,
+  chartSourceOf,
+  refreshChartPlaylist,
+  sameChart,
+} from '../services/discovery/chartPlaylist';
 import * as Haptics from 'expo-haptics';
 import React, {
   createContext,
@@ -182,6 +188,12 @@ interface HolySicExtras {
   closeCharts: () => void;
   /** Charts by country & genre (OpenSpot trending + Musike genre browse) */
   fetchChart: (country: string, genreId: number | null) => Promise<Track[]>;
+  /** save a chart as a playlist that keeps following it (one per chart: an existing one is returned) */
+  followChart: (name: string, tracks: Track[], cc: string, genre: number | null) => Playlist;
+  /** keep the songs, stop replacing them */
+  unfollowChart: (playlistId: string) => void;
+  /** a chart was just loaded: playlists following it take the new songs */
+  syncFollowedChart: (cc: string, genre: number | null, tracks: Track[]) => void;
   /** Paste a link: YouTube video plays; YouTube / Spotify playlist or album becomes a playlist */
   openMusicLink: (
     text: string,
@@ -2597,6 +2609,94 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return filterBlacklisted(list, prefsRef.current.blacklist);
   }, []);
 
+  // ── playlists that follow a chart ──
+  const playlistsNow = useRef<Playlist[]>([]);
+  playlistsNow.current = playlists;
+  const followChart = useCallback(
+    (name: string, tracks: Track[], cc: string, genre: number | null): Playlist => {
+      const had = playlistsNow.current.find((p) => {
+        const c = chartSourceOf(p);
+        return !!c && sameChart(c, cc, genre);
+      });
+      if (had) return had;
+      const now = Date.now();
+      const vi = prefsRef.current.language === 'vi';
+      const pl = refreshChartPlaylist(
+        {
+          id: `pl-chart-${now}`,
+          name: name.trim() || 'Top 50',
+          coverTint: '#B8345A',
+          trackIds: [],
+          tracks: [],
+          createdAt: now,
+          updatedAt: now,
+          creator: 'Apple Music',
+          chartSource: { cc, genre, syncedAt: 0 },
+        },
+        tracks,
+        now,
+        vi
+      );
+      setPlaylists((prev) => {
+        const next = [pl, ...prev];
+        StorageService.savePlaylists(next);
+        return next;
+      });
+      return pl;
+    },
+    []
+  );
+  const unfollowChart = useCallback((playlistId: string) => {
+    setPlaylists((prev) => {
+      const next = prev.map((p) => {
+        if (p.id !== playlistId || !p.chartSource) return p;
+        const { chartSource: _drop, ...rest } = p;
+        return { ...rest, updatedAt: Date.now() };
+      });
+      StorageService.savePlaylists(next);
+      return next;
+    });
+  }, []);
+  const syncFollowedChart = useCallback((cc: string, genre: number | null, tracks: Track[]) => {
+    if (!tracks.length) return;
+    const now = Date.now();
+    const vi = prefsRef.current.language === 'vi';
+    const hit = playlistsNow.current.some((p) => {
+      const c = chartSourceOf(p);
+      return !!c && sameChart(c, cc, genre);
+    });
+    if (!hit) return;
+    setPlaylists((prev) => {
+      const next = prev.map((p) => {
+        const c = chartSourceOf(p);
+        return c && sameChart(c, cc, genre) ? refreshChartPlaylist(p, tracks, now, vi) : p;
+      });
+      StorageService.savePlaylists(next);
+      return next;
+    });
+  }, []);
+  // on launch (and when the connection comes back): followed charts older than 12 h, one by one
+  const chartSyncRan = useRef(false);
+  useEffect(() => {
+    if (!prefsReady || !isOnline || chartSyncRan.current) return;
+    const due = playlistsNow.current.filter((p) => chartPlaylistDue(p, Date.now()));
+    chartSyncRan.current = true;
+    if (!due.length) return;
+    let cancelled = false;
+    (async () => {
+      for (const p of due) {
+        if (cancelled) return;
+        const c = chartSourceOf(p);
+        if (!c) continue;
+        const list = await fetchChart(c.cc, c.genre).catch(() => [] as Track[]);
+        if (!cancelled && list.length) syncFollowedChart(c.cc, c.genre, list);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [prefsReady, isOnline, fetchChart, syncFollowedChart]);
+
   // Autoplay radio: similar songs appended when the queue runs out
   continueWithSimilarRef.current = (seed: Track) => {
     (async () => {
@@ -3485,6 +3585,9 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       toggleFavoriteStation,
       closeCharts,
       fetchChart,
+      followChart,
+      unfollowChart,
+      syncFollowedChart,
       openMusicLink,
       matchSongList,
       savePlaylistFromTracks,
@@ -3536,6 +3639,9 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       toggleFavoriteStation,
       closeCharts,
       fetchChart,
+      followChart,
+      unfollowChart,
+      syncFollowedChart,
       openMusicLink,
       matchSongList,
       savePlaylistFromTracks,

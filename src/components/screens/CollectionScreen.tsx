@@ -236,7 +236,7 @@ export const CollectionModal: React.FC = () => {
   // Halo Noir: albums & playlists get the arch cover, artists a circle; a small gold kicker
   // says what kind of page this is
   const coverShape = collectionTarget.kind === 'artist' ? styles.coverCircle : styles.coverArch;
-  const kindKicker =
+  let kindKicker =
     {
       album: 'ALBUM',
       artist: vi ? 'NGHỆ SĨ' : 'ARTIST',
@@ -284,6 +284,8 @@ export const CollectionModal: React.FC = () => {
     artworkUrl = playlistCoverOf(pl);
     tracks = pl?.tracks || [];
     removablePlaylistId = pl?.id || null;
+    // follows a chart (Charts › Save › Follow): its songs refresh by themselves
+    if (pl?.chartSource) kindKicker = vi ? 'PLAYLIST · TỰ CẬP NHẬT' : 'PLAYLIST · AUTO-UPDATING';
   } else if (collectionTarget.kind === 'liked') {
     title = t(prefs.language, 'likedSongs');
     subtitle = `${likedTracks.length} ${vi ? 'bài hát đã lưu' : 'saved tracks'}`;

@@ -266,5 +266,15 @@ export function moveBlock(cur: HomeLayout, id: HomeBlockId, by: -1 | 1): HomeLay
   return { ...cur, order };
 }
 
+/** drag & drop: take the block at `from` and put it at `to` (the others close up) */
+export function moveBlockTo(cur: HomeLayout, from: number, to: number): HomeLayout {
+  const n = cur.order.length;
+  if (from === to || from < 0 || to < 0 || from >= n || to >= n) return cur;
+  const order = [...cur.order];
+  const [id] = order.splice(from, 1);
+  order.splice(to, 0, id);
+  return { ...cur, order };
+}
+
 export const toggleIn = <T>(list: T[], id: T, on: boolean): T[] =>
   on ? uniq([...list, id]) : list.filter((x) => x !== id);

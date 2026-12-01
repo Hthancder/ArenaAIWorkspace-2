@@ -4,7 +4,15 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
-import { ScrollView, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import {
+  Animated,
+  ScrollView,
+  Switch,
+  Text,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DISPLAY_SERIF, HOLYSIC_COLORS } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
@@ -18,12 +26,16 @@ import {
   HomeHero,
   HomeLayout,
   moveBlock,
+  moveBlockTo,
   toggleIn,
 } from '../../services/home/homeLayout';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { SheetModal } from '../ui/SheetModal';
 import { Tap } from '../ui/Tap';
+import { useDragReorder } from '../ui/useDragReorder';
 import { HomeEditorStore, useHomeEditorOpen } from './homeEditorStore';
+
+const BLOCK_ROW_H = 56;
 
 /** blocks without a header can't fold */
 const FOLDABLE: HomeBlockId[] = ['curated', 'quick', 'library', 'charts', 'albums', 'discover'];
@@ -37,6 +49,16 @@ export const HomeEditor: React.FC = () => {
   const vi = prefs.language === 'vi';
   const L = prefs.homeLayout || DEFAULT_HOME;
   const set = (next: HomeLayout) => updatePrefs({ homeLayout: next });
+  // blocks: press the grip and drag (arrows stay for VoiceOver as up / down actions)
+  const latest = React.useRef(L);
+  latest.current = L;
+  const drag = useDragReorder({
+    count: L.order.length,
+    rowH: BLOCK_ROW_H,
+    orderKey: L.order.join(),
+    onMove: (from, to) => set(moveBlockTo(latest.current, from, to)),
+    haptic,
+  });
   const [name, setName] = useState(prefs.profileName || '');
   useEffect(() => {
     if (open) setName(prefs.profileName || '');
@@ -79,6 +101,7 @@ export const HomeEditor: React.FC = () => {
       closeLabel={vi ? 'Xong' : 'Done'}
     >
       <ScrollView
+        scrollEnabled={drag.dragFrom === null}
         contentContainerStyle={{ paddingBottom: insets.bottom + 40 }}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
@@ -207,9 +230,19 @@ export const HomeEditor: React.FC = () => {
             const hidden = L.hidden.includes(id);
             const folded = L.folded.includes(id);
             return (
-              <React.Fragment key={id}>
-                {i > 0 && <View style={styles.sep} />}
-                <View style={[styles.blockRow, hidden && { opacity: 0.5 }]}>
+              <Animated.View
+                key={id}
+                style={[
+                  styles.blockRow,
+                  i > 0 && styles.blockSep,
+                  drag.dragFrom === i && [
+                    styles.blockLifted,
+                    { borderColor: palette.accent + '66', borderTopColor: palette.accent + '66' },
+                  ],
+                  drag.rowStyle(i),
+                ]}
+              >
+                <View style={[styles.blockInner, hidden && { opacity: 0.5 }]}>
                   <Tap
                     onPress={() => {
                       haptic('selection');
@@ -259,39 +292,36 @@ export const HomeEditor: React.FC = () => {
                       />
                     </Tap>
                   )}
-                  <Tap
-                    onPress={() => {
-                      haptic('selection');
-                      set(moveBlock(L, id, -1));
-                    }}
-                    disabled={i === 0}
-                    style={[styles.mini, i === 0 && { opacity: 0.25 }]}
-                    hitSlop={4}
-                    accessibilityLabel={vi ? 'Lên' : 'Move up'}
-                  >
-                    <Ionicons name="arrow-up" size={15} color={UI.text2} />
-                  </Tap>
-                  <Tap
-                    onPress={() => {
-                      haptic('selection');
-                      set(moveBlock(L, id, 1));
-                    }}
-                    disabled={i === L.order.length - 1}
-                    style={[styles.mini, i === L.order.length - 1 && { opacity: 0.25 }]}
-                    hitSlop={4}
-                    accessibilityLabel={vi ? 'Xuống' : 'Move down'}
-                  >
-                    <Ionicons name="arrow-down" size={15} color={UI.text2} />
-                  </Tap>
                 </View>
-              </React.Fragment>
+                {/* the grip */}
+                <View
+                  {...drag.grip(i)}
+                  style={styles.grip}
+                  accessible
+                  accessibilityRole="adjustable"
+                  accessibilityLabel={
+                    vi ? `${b.vi}: kéo để đổi thứ tự` : `${b.en}: drag to reorder`
+                  }
+                  accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+                  onAccessibilityAction={(e) => {
+                    haptic('selection');
+                    set(moveBlock(L, id, e.nativeEvent.actionName === 'increment' ? -1 : 1));
+                  }}
+                >
+                  <Ionicons
+                    name="reorder-three"
+                    size={22}
+                    color={drag.dragFrom === i ? palette.accent : UI.text3}
+                  />
+                </View>
+              </Animated.View>
             );
           })}
         </View>
         <Text style={styles.hint}>
           {vi
-            ? 'Mũi tên xuống: thu gọn mục (chỉ còn tiêu đề, chạm để mở).'
-            : 'Chevron: fold a block to just its title (tap to open).'}
+            ? 'Giữ ≡ rồi kéo để đổi thứ tự. Mũi tên: thu gọn mục (chỉ còn tiêu đề, chạm để mở).'
+            : 'Hold ≡ and drag to reorder. Chevron: fold a block to just its title.'}
         </Text>
 
         {/* ── shortcuts ── */}
@@ -421,7 +451,32 @@ const styles = themedSheet(() => ({
     color: UI.text,
     fontSize: 15,
   },
-  blockRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 9 },
+  blockRow: {
+    height: BLOCK_ROW_H,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: 'transparent',
+    marginHorizontal: -8,
+    paddingHorizontal: 8,
+  },
+  blockSep: { borderTopColor: UI.fg(0.07) },
+  blockLifted: {
+    borderRadius: 14,
+    backgroundColor: UI.surface('#1C1A24'),
+    shadowColor: '#000',
+    shadowOpacity: 0.35,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  blockInner: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  grip: {
+    width: 40,
+    height: BLOCK_ROW_H,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: -8,
+  },
   eye: {
     width: 34,
     height: 34,

@@ -31,7 +31,7 @@ import {
   PlayerBackgroundStyle,
   PlayerStyle,
 } from '../../constants/preferences';
-import { HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
+import { DISPLAY_SERIF, HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
 import { RawPrefsScope, useHolySic } from '../../context/HolySicContext';
 import { StreamFileCache } from '../../services/audio/streamFileCache';
 import { SourceMemory } from '../../services/providers/sourceMemory';
@@ -289,9 +289,7 @@ const SettingsScreenInner: React.FC = () => {
               <MinimalSettings fontFamily={fontFamily} />
               <StandbyCard fontFamily={fontFamily} />
               {/* Player Style Selector */}
-              <Text style={[styles.sectionTitle, { fontFamily }]}>
-                {t(prefs.language, 'playerStyleTitle')}
-              </Text>
+              <Text style={styles.sectionTitle}>{t(prefs.language, 'playerStyleTitle')}</Text>
               <View style={styles.cardGroup}>
                 {PLAYER_STYLE_META.map((meta) => {
                   const active = prefs.playerStyle === meta.id;
@@ -330,9 +328,7 @@ const SettingsScreenInner: React.FC = () => {
               <ThemePacks />
               <TypeSettings />
               {/* Customize HolySic Appearance */}
-              <Text style={[styles.sectionTitle, { fontFamily }]}>
-                {t(prefs.language, 'customizeLook')}
-              </Text>
+              <Text style={styles.sectionTitle}>{t(prefs.language, 'customizeLook')}</Text>
               <View style={styles.cardGroup}>
                 <View style={styles.themeBlock}>
                   <Text style={styles.rowTitle}>{vi ? 'Giao diện' : 'Appearance'}</Text>
@@ -589,9 +585,7 @@ const SettingsScreenInner: React.FC = () => {
           {page === 'sources' && (
             <>
               {/* Audio Source Modules & Priority Order */}
-              <Text style={[styles.sectionTitle, { fontFamily }]}>
-                {t(prefs.language, 'sourceModules')}
-              </Text>
+              <Text style={styles.sectionTitle}>{t(prefs.language, 'sourceModules')}</Text>
               <View style={styles.cardGroup}>
                 <Text style={styles.rowDesc}>
                   {vi
@@ -931,7 +925,7 @@ const SettingsScreenInner: React.FC = () => {
           {page === 'language' && (
             <>
               {/* Language Switch */}
-              <Text style={[styles.sectionTitle, { fontFamily }]}>
+              <Text style={styles.sectionTitle}>
                 {vi ? 'Ngôn ngữ / Language' : 'Language / Ngôn ngữ'}
               </Text>
               <View style={styles.segmentedRow}>
@@ -963,9 +957,7 @@ const SettingsScreenInner: React.FC = () => {
           {page === 'credits' && (
             <>
               {/* Open-Source Credits & GPL-3.0 Attribution */}
-              <Text style={[styles.sectionTitle, { fontFamily }]}>
-                {t(prefs.language, 'aboutAndCredits')}
-              </Text>
+              <Text style={styles.sectionTitle}>{t(prefs.language, 'aboutAndCredits')}</Text>
               <View style={styles.cardGroup}>
                 <Text style={[styles.rowDesc, { marginBottom: 12 }]}>
                   {t(prefs.language, 'freeForeverNote')}
@@ -1145,11 +1137,15 @@ const styles = themedSheet(() => ({
     fontSize: 11.5,
     marginTop: 2,
   },
+  // Halo Noir: page sections in the display serif (follows Settings › Look › Big titles)
   sectionTitle: {
     color: UI.text,
-    fontSize: 17.5,
-    fontWeight: '800',
-    marginTop: 22,
+    fontSize: 21,
+    lineHeight: 27,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    fontFamily: DISPLAY_SERIF,
+    marginTop: 24,
     marginBottom: 10,
   },
   segmentedRow: {

@@ -121,6 +121,8 @@ export interface Playlist {
   pinnedAt?: number;
   /** last time something was played from it (sort “Recently played”) */
   lastPlayedAt?: number;
+  /** follows a chart: its songs are replaced by the chart's (see discovery/chartPlaylist) */
+  chartSource?: { cc: string; genre: number | null; syncedAt: number };
 }
 
 export interface LyricWord {

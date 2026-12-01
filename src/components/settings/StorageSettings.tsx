@@ -8,6 +8,7 @@
 //  - Not removable here: the app itself, your backgrounds (managed in Settings › Background),
 //    browser data — shown with where they're managed, never with a delete button
 
+import { DISPLAY_SERIF } from '../../constants/theme';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, LayoutAnimation, Platform, Text, View } from 'react-native';
@@ -488,9 +489,7 @@ export const StorageSettings: React.FC<{
       {/* ── your content: item by item ── */}
       {contents.length ? (
         <>
-          <Text style={[styles.sectionTitle, fontFamily ? { fontFamily } : null]}>
-            {vi ? 'Nội dung của bạn' : 'Your content'}
-          </Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Nội dung của bạn' : 'Your content'}</Text>
           <View style={styles.list}>
             {contents.map((c, i) => {
               if (c === 'offline') return row(c, i, chevron, () => setSheet('offline'));
@@ -510,9 +509,7 @@ export const StorageSettings: React.FC<{
 
       {/* ── caches ── */}
       <View style={styles.sectionHead}>
-        <Text style={[styles.sectionTitle, fontFamily ? { fontFamily } : null, { flex: 1 }]}>
-          {vi ? 'Bộ nhớ đệm' : 'Caches'}
-        </Text>
+        <Text style={[styles.sectionTitle, { flex: 1 }]}>{vi ? 'Bộ nhớ đệm' : 'Caches'}</Text>
         {report && report.clearable > 0 ? (
           <Tap
             onPress={() => confirmTap('all', clearCaches)}
@@ -579,9 +576,7 @@ export const StorageSettings: React.FC<{
       {/* ── fixed parts: shown so the bar adds up ── */}
       {fixed.length ? (
         <>
-          <Text style={[styles.sectionTitle, fontFamily ? { fontFamily } : null]}>
-            {vi ? 'Không xoá ở đây' : 'Not removable here'}
-          </Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Không xoá ở đây' : 'Not removable here'}</Text>
           <View style={styles.list}>
             {fixed.map((c, i) =>
               c === 'personal' && onOpenPage
@@ -727,11 +722,15 @@ const styles = themedSheet(() => ({
     gap: 6,
   },
   cleanText: { fontSize: 13, fontWeight: '800' },
+  // Halo Noir: page sections in the display serif (follows Settings › Look › Big titles)
   sectionTitle: {
     color: UI.text,
-    fontSize: 17.5,
-    fontWeight: '800',
-    marginTop: 22,
+    fontSize: 21,
+    lineHeight: 27,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    fontFamily: DISPLAY_SERIF,
+    marginTop: 24,
     marginBottom: 10,
   },
   list: {

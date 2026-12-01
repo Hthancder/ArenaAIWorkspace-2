@@ -2,6 +2,7 @@
 // light synth), which piano stands in for GM program 0, and the downloaded instruments (the bank
 // comes per instrument, on demand — see services/audio/sf/instruments.ts).
 
+import { DISPLAY_SERIF } from '../../constants/theme';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useState } from 'react';
 import { Switch, Text, View } from 'react-native';
@@ -46,7 +47,7 @@ export const MidiSoundCard: React.FC<{ fontFamily?: string }> = ({ fontFamily })
 
   return (
     <>
-      <Text style={[styles.sectionTitle, fontFamily ? { fontFamily } : null]}>MIDI</Text>
+      <Text style={styles.sectionTitle}>MIDI</Text>
       <View style={styles.card}>
         {choices.map((c, i) => {
           const on = sound === c.id;
@@ -193,9 +194,12 @@ export const MidiSoundCard: React.FC<{ fontFamily?: string }> = ({ fontFamily })
 const styles = themedSheet(() => ({
   sectionTitle: {
     color: UI.text,
-    fontSize: 17.5,
-    fontWeight: '800',
-    marginTop: 22,
+    fontSize: 21,
+    lineHeight: 27,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    fontFamily: DISPLAY_SERIF,
+    marginTop: 24,
     marginBottom: 10,
   },
   card: {

@@ -26,8 +26,14 @@ import {
   DEFAULT_HOME,
   homeFromLegacy,
   moveBlock,
+  moveBlockTo,
   normalizeHome,
 } from '../../src/services/home/homeLayout';
+import {
+  chartPlaylistDue,
+  chartSourceOf,
+  refreshChartPlaylist,
+} from '../../src/services/discovery/chartPlaylist';
 import {
   dateLine,
   greetingParts,
@@ -502,6 +508,44 @@ test('tab order: repaired from anything, moves stay inside the bar', () => {
     'search',
     'library',
   ]);
+});
+
+test('home blocks: drag moves one block, the rest close up', () => {
+  const L = DEFAULT_HOME;
+  const n = L.order.length;
+  const a = moveBlockTo(L, 0, 2);
+  assert.equal(a.order[2], L.order[0]);
+  assert.equal(a.order[0], L.order[1]);
+  assert.equal(a.order.length, n);
+  assert.deepEqual([...a.order].sort(), [...L.order].sort());
+  assert.equal(moveBlockTo(L, 1, 1), L);
+  assert.equal(moveBlockTo(L, -1, 2), L);
+  assert.equal(moveBlockTo(L, 0, n), L);
+});
+
+test('chart playlist: refreshes when due, never empties, rejects bad shapes', () => {
+  const mk = (id: string) => ({ id, title: id, artist: 'a', artworkUrl: `https://x/${id}` }) as any;
+  const base: any = {
+    id: 'pl-chart-1',
+    name: 'Top 50',
+    trackIds: ['a'],
+    tracks: [mk('a')],
+    createdAt: 1,
+    updatedAt: 1,
+    chartSource: { cc: 'vn', genre: null, syncedAt: 0 },
+  };
+  assert.ok(chartSourceOf(base));
+  assert.equal(chartSourceOf({ ...base, chartSource: { cc: 5 } }), null);
+  assert.equal(chartSourceOf({ ...base, chartSource: undefined }), null);
+  assert.equal(chartPlaylistDue(base, 13 * 3600_000), true);
+  const now = 50 * 3600_000;
+  const r = refreshChartPlaylist(base, [mk('b'), mk('c')], now, true);
+  assert.deepEqual(r.trackIds, ['b', 'c']);
+  assert.equal(r.chartSource?.syncedAt, now);
+  assert.equal(chartPlaylistDue(r, now + 3600_000), false);
+  assert.equal(refreshChartPlaylist(base, [], now, true), base);
+  const plain = { ...base, chartSource: undefined };
+  assert.equal(refreshChartPlaylist(plain, [mk('z')], now, true), plain);
 });
 
 (async () => {

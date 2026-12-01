@@ -1,5 +1,6 @@
 // Settings › Audio quality: the bit-perfect switch and the live signal path behind it.
 
+import { DISPLAY_SERIF } from '../../constants/theme';
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { Switch, Text, View } from 'react-native';
@@ -16,9 +17,7 @@ export const BitPerfectCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }
 
   return (
     <>
-      <Text style={[styles.sectionTitle, fontFamily ? { fontFamily } : null]}>
-        {vi ? 'Chất lượng âm thanh' : 'Audio quality'}
-      </Text>
+      <Text style={styles.sectionTitle}>{vi ? 'Chất lượng âm thanh' : 'Audio quality'}</Text>
       <View style={styles.card}>
         <View style={styles.head}>
           <View style={[styles.icon, { backgroundColor: palette.accent + '22' }]}>
@@ -89,9 +88,12 @@ export const BitPerfectCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }
 const styles = themedSheet(() => ({
   sectionTitle: {
     color: UI.text,
-    fontSize: 17.5,
-    fontWeight: '800',
-    marginTop: 22,
+    fontSize: 21,
+    lineHeight: 27,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    fontFamily: DISPLAY_SERIF,
+    marginTop: 24,
     marginBottom: 10,
   },
   card: {

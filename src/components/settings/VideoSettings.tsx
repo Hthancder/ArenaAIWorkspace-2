@@ -5,7 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { StyleSheet, Switch, Text, View } from 'react-native';
 import { HolySicPreferences } from '../../constants/preferences';
-import { HOLYSIC_COLORS } from '../../constants/theme';
+import { DISPLAY_SERIF, HOLYSIC_COLORS } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
 import { useVideoState } from '../../services/video/videoStore';
 import { T as UI, themedSheet } from '../../theme/ui';
@@ -120,9 +120,7 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
 
   return (
     <>
-      <Text style={[styles.sectionTitle, { fontFamily }]}>
-        {vi ? 'Video âm nhạc' : 'Music video'}
-      </Text>
+      <Text style={styles.sectionTitle}>{vi ? 'Video âm nhạc' : 'Music video'}</Text>
       <View style={styles.card}>
         <View style={[styles.switchRow, { paddingTop: 0 }]}>
           <View style={[styles.icon, { backgroundColor: palette.accent + '22' }]}>
@@ -361,11 +359,15 @@ const styles = themedSheet(() => ({
     borderWidth: 1,
     borderColor: UI.fg(0.1),
   },
+  // Halo Noir: page sections in the display serif (follows Settings › Look › Big titles)
   sectionTitle: {
     color: UI.text,
-    fontSize: 17.5,
-    fontWeight: '800',
-    marginTop: 22,
+    fontSize: 21,
+    lineHeight: 27,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    fontFamily: DISPLAY_SERIF,
+    marginTop: 24,
     marginBottom: 10,
   },
   card: {

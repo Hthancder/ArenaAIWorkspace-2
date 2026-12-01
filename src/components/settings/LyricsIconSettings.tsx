@@ -1,5 +1,6 @@
 // Settings › Lyrics (effect, size, alignment) and Settings › App icon (skins).
 
+import { DISPLAY_SERIF } from '../../constants/theme';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect } from 'react';
 import { ActivityIndicator, Image, Platform, StyleSheet, Switch, Text, View } from 'react-native';
@@ -377,7 +378,7 @@ export const LyricsIconSettings: React.FC<{ fontFamily?: string; part?: 'lyrics'
       {show('lyrics') && (
         <>
           {/* ───────── Lyrics ───────── */}
-          <Text style={[styles.sectionTitle, { fontFamily }]}>{vi ? 'Lời bài hát' : 'Lyrics'}</Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Lời bài hát' : 'Lyrics'}</Text>
           <View style={styles.card}>
             <Text style={styles.rowTitle}>{vi ? 'Hiệu ứng lời' : 'Lyrics effect'}</Text>
             <Text style={styles.rowDesc}>
@@ -452,9 +453,7 @@ export const LyricsIconSettings: React.FC<{ fontFamily?: string; part?: 'lyrics'
       {show('icon') && (
         <>
           {/* ───────── App icon ───────── */}
-          <Text style={[styles.sectionTitle, { fontFamily }]}>
-            {vi ? 'Biểu tượng ứng dụng' : 'App icon'}
-          </Text>
+          <Text style={styles.sectionTitle}>{vi ? 'Biểu tượng ứng dụng' : 'App icon'}</Text>
           <View style={styles.card}>
             <Text style={styles.rowDesc}>
               {vi
@@ -698,9 +697,7 @@ const PipCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) => {
   };
   return (
     <>
-      <Text style={[styles.sectionTitle, { fontFamily }]}>
-        {vi ? 'Cửa sổ nổi (PiP)' : 'Picture in Picture'}
-      </Text>
+      <Text style={styles.sectionTitle}>{vi ? 'Cửa sổ nổi (PiP)' : 'Picture in Picture'}</Text>
       <View style={styles.card}>
         <Text style={styles.rowDesc}>
           {supported
@@ -912,7 +909,7 @@ const LyricsSourcesCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) =>
   };
   return (
     <>
-      <Text style={[styles.sectionTitle, { fontFamily }]}>
+      <Text style={styles.sectionTitle}>
         {vi ? 'Nguồn lời & lời offline' : 'Lyrics sources & offline'}
       </Text>
       <View style={styles.card}>
@@ -1062,11 +1059,15 @@ const styles = themedSheet(() => ({
     marginTop: 10,
   },
   statText: { color: UI.text3, fontSize: 12, flexShrink: 1 },
+  // Halo Noir: page sections in the display serif (follows Settings › Look › Big titles)
   sectionTitle: {
     color: UI.text,
-    fontSize: 17.5,
-    fontWeight: '800',
-    marginTop: 22,
+    fontSize: 21,
+    lineHeight: 27,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    fontFamily: DISPLAY_SERIF,
+    marginTop: 24,
     marginBottom: 10,
   },
   card: {
