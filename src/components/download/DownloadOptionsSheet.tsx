@@ -47,7 +47,12 @@ export function useDownloadRequest() {
   const vi = prefs.language === 'vi';
   return useCallback(
     (tracks: Track[]): number => {
-      const todo = tracks.filter((t) => !downloads[t.id] && !t.isLive && !isLocalTrack(t));
+      const seen = new Set<string>();
+      const todo = tracks.filter((t) => {
+        if (seen.has(t.id)) return false;
+        seen.add(t.id);
+        return !downloads[t.id] && !t.isLive && !isLocalTrack(t);
+      });
       if (!todo.length) {
         showToast(vi ? 'Các bài này đã có sẵn offline' : 'These songs are already offline');
         return 0;

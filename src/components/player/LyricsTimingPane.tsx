@@ -21,7 +21,7 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { TapFlush } from '../../services/lyrics/tapBatch';
-import { LayoutChangeEvent, ScrollView, Text, TextInput, View } from 'react-native';
+import { LayoutChangeEvent, PanResponder, Platform, ScrollView, Text, TextInput, View } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
 import { audioEngine } from '../../services/audio/audioEngine';
 import { PlaybackClock, usePositionSec } from '../../services/audio/playbackClock';
@@ -54,6 +54,8 @@ import { LyricsWordPane } from './LyricsWordPane';
 import { TapPad } from './TapPad';
 import { setLineText } from '../../services/lyrics/lyricsTextView';
 import { useLitWords, useLyricNow } from './useLyricNow';
+import { ScrollLock } from '../../services/ui/scrollLock';
+import { TouchGuardOverlay } from '../ui/TouchGuard';
 
 const mmss = (s: number) => {
   const c = Math.max(0, Math.floor(s));
@@ -1219,22 +1221,84 @@ const SeekBar = React.memo<{
   const vi = prefs.language === 'vi';
   const pos = usePositionSec();
   const [barW, setBarW] = useState(0);
+  const [dragRatio, setDragRatio] = useState<number | null>(null);
+  const live = useRef({ dur, seek, haptic, pos, barW });
+  live.current = { dur, seek, haptic, pos, barW };
+  const ratio = useRef(0);
+  const startX = useRef(0);
+  const active = useRef(false);
+  const ratioAt = (x: number) => {
+    const width = live.current.barW;
+    return width > 0 ? Math.max(0, Math.min(1, x / width)) : 0;
+  };
+  const setAt = (x: number) => {
+    ratio.current = ratioAt(x);
+    setDragRatio(ratio.current);
+  };
+  const finish = () => {
+    if (!active.current) return;
+    active.current = false;
+    const { dur: length, seek: commit, haptic: buzz } = live.current;
+    if (length > 0) {
+      buzz('selection');
+      commit(ratio.current * length);
+    }
+    setDragRatio(null);
+    ScrollLock.release();
+  };
+  const responder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => live.current.dur > 0,
+      onMoveShouldSetPanResponder: () => live.current.dur > 0,
+      onPanResponderTerminationRequest: () => false,
+      onShouldBlockNativeResponder: () => true,
+      onPanResponderGrant: (e) => {
+        if (live.current.dur <= 0 || live.current.barW <= 0) return;
+        active.current = true;
+        startX.current = e.nativeEvent.locationX;
+        ScrollLock.hold();
+        setAt(startX.current);
+      },
+      onPanResponderMove: (_e, gesture) => setAt(startX.current + gesture.dx),
+      onPanResponderRelease: finish,
+      onPanResponderTerminate: finish,
+    })
+  ).current;
+  useEffect(
+    () => () => {
+      if (active.current) {
+        active.current = false;
+        ScrollLock.release();
+      }
+    },
+    []
+  );
+  const shown = dragRatio ?? (dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : 0);
+  const commitA11y = (sec: number) => {
+    if (!dur) return;
+    haptic('selection');
+    seek(Math.max(0, Math.min(dur, sec)));
+  };
   return (
-    <Tap
-      feedback="none"
+    <View
+      {...responder.panHandlers}
+      collapsable={false}
       onLayout={(e: LayoutChangeEvent) => setBarW(e.nativeEvent.layout.width)}
-      onPress={(e) => {
-        if (!dur || !barW) return;
-        haptic('selection');
-        seek((Math.max(0, Math.min(barW, e.nativeEvent.locationX)) / barW) * dur);
-      }}
-      style={s.bar}
+      style={[
+        s.bar,
+        Platform.OS === 'web' ? ({ touchAction: 'none', userSelect: 'none' } as any) : null,
+      ]}
+      accessible
       accessibilityRole="adjustable"
       accessibilityLabel={vi ? 'Thanh tua' : 'Seek bar'}
-      accessibilityValue={{ min: 0, max: Math.round(dur), now: Math.round(pos) }}
+      accessibilityValue={{
+        min: 0,
+        max: Math.round(dur),
+        now: Math.round(dragRatio === null ? pos : shown * dur),
+      }}
       accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
       onAccessibilityAction={(e) =>
-        seek(PlaybackClock.get() + (e.nativeEvent.actionName === 'increment' ? 10 : -10))
+        commitA11y(pos + (e.nativeEvent.actionName === 'increment' ? 10 : -10))
       }
     >
       <View style={s.barTrack} pointerEvents="none">
@@ -1243,16 +1307,16 @@ const SeekBar = React.memo<{
           style={[
             s.barFill,
             {
-              width: `${dur ? Math.min(100, (pos / dur) * 100) : 0}%`,
+              width: `${shown * 100}%`,
               backgroundColor: palette.accent,
             },
           ]}
         />
       </View>
-    </Tap>
+      <TouchGuardOverlay enabled={dur > 0} />
+    </View>
   );
 });
-
 const BarTicks = React.memo<{ ticks: { f: number; w: boolean }[] }>(function BarTicks({ ticks }) {
   const s = useThemedStyles(makeStyles);
   const { palette } = useHolySic();
@@ -1389,7 +1453,7 @@ const makeStyles = (c: UiColors) => ({
     fontSize: 12,
     fontVariant: ['tabular-nums' as const],
   },
-  bar: { paddingVertical: 7 },
+  bar: { height: 44, justifyContent: 'center' as const },
   barTrack: { height: 8, borderRadius: 4, backgroundColor: c.field, overflow: 'hidden' as const },
   barFill: { position: 'absolute' as const, left: 0, top: 0, bottom: 0, opacity: 0.5 },
   tick: {

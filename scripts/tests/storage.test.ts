@@ -48,6 +48,15 @@ import {
 } from '../../src/services/discovery/chartPlaylist';
 import { memoryFor, memoryLine } from '../../src/services/home/memories';
 import {
+  cleanLegacySeedPlaylist,
+  isLegacyShowcaseTrack,
+} from '../../src/services/library/legacyDemoContent';
+import {
+  restoreWebOfflineAudio,
+  webOfflineAudioKey,
+  WEB_OFFLINE_AUDIO_CACHE,
+} from '../../src/services/storage/webOfflineAudio';
+import {
   dateLine,
   greetingParts,
   insightLine,
@@ -84,6 +93,55 @@ const T = (id: string, extra: object = {}) => ({
   artist: 'a',
   artworkUrl: '',
   ...extra,
+});
+
+test('web offline audio: restore a fresh playable URL from the persistent cache key', async () => {
+  let opened = '';
+  let matched = '';
+  const cache = {
+    match: async (key: string) => {
+      matched = key;
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+    },
+  };
+  const caches = { open: async (name: string) => ((opened = name), cache) };
+  const restored = await restoreWebOfflineAudio(
+    'track/id',
+    caches as unknown as Pick<CacheStorage, 'open'>,
+    (blob) => `blob:restored-${blob.size}`
+  );
+  assert.equal(opened, WEB_OFFLINE_AUDIO_CACHE);
+  assert.equal(matched, webOfflineAudioKey('track/id'));
+  assert.deepEqual(restored, { localUri: 'blob:restored-3', sizeBytes: 3 });
+
+  const absentCache = { match: async () => undefined };
+  assert.equal(
+    await restoreWebOfflineAudio(
+      'missing',
+      { open: async () => absentCache } as unknown as Pick<CacheStorage, 'open'>,
+      () => 'blob:unreachable'
+    ),
+    null
+  );
+});
+
+test('removed demo content: old songs are filtered and the default playlist is deleted', () => {
+  const demo = T('holysic-synth-midnight-hanoi') as any;
+  const real = T('real-song') as any;
+  const playlist: any = {
+    id: 'user-mix',
+    name: 'My mix',
+    trackIds: [demo.id, real.id],
+    tracks: [demo, real],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const cleaned = cleanLegacySeedPlaylist(playlist)!;
+  assert.equal(isLegacyShowcaseTrack(demo), true);
+  assert.deepEqual(cleaned.trackIds, ['real-song']);
+  assert.deepEqual(cleaned.tracks.map((t: any) => t.id), ['real-song']);
+  assert.equal(cleanLegacySeedPlaylist({ ...playlist, id: 'pl-late-night' }), null);
+  assert.equal(cleanLegacySeedPlaylist({ ...playlist, name: 'Đêm Hà Nội Chill >_<' }), null);
 });
 
 // ── durable ──

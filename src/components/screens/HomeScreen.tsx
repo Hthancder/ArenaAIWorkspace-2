@@ -852,7 +852,13 @@ export const HomeScreen: React.FC = () => {
                 <QuickPages tracks={quickPicks} pageW={pageW} />
               ) : (
                 <Text style={styles.empty}>
-                  {vi ? 'Đang tìm gợi ý cho bạn…' : 'Finding picks for you…'}
+                  {isLoadingHome
+                    ? vi
+                      ? 'Đang tìm gợi ý cho bạn…'
+                      : 'Finding picks for you…'
+                    : vi
+                      ? 'Chưa có gợi ý lúc này — vuốt xuống để làm mới'
+                      : 'No picks right now — pull to refresh'}
                 </Text>
               ))}
           </>

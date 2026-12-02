@@ -2,7 +2,7 @@
 
 import { File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
-import { EqualizerBand, LyricLine, Track } from '../types/music';
+import { EqualizerBand } from '../types/music';
 
 export interface MoodCategory {
   id: string;
@@ -162,131 +162,6 @@ export const AUTO_EQ_PRESETS: AutoEqPreset[] = [
     gains: [5.5, 3.2, 0.8, -0.6, -0.4, -0.8, -1.2, 0.6, 1.4, 2.2],
   },
 ];
-
-function makeCoverDataSvg(title: string, sub: string, c1: string, c2: string): string {
-  // Unique gradient id per cover — identical ids collide when several SVGs share one document
-  const gid = `mg${title.replace(/[^a-zA-Z0-9]/g, '')}`;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
-    <defs>
-      <linearGradient id="${gid}" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color="${c1}"/>
-        <stop offset="100%" stop-color="${c2}"/>
-      </linearGradient>
-    </defs>
-    <rect width="600" height="600" fill="url(#${gid})"/>
-    <circle cx="460" cy="140" r="190" fill="rgba(255,255,255,0.10)"/>
-    <circle cx="130" cy="480" r="220" fill="rgba(0,0,0,0.24)"/>
-    <text x="48" y="470" fill="#ffffff" font-family="-apple-system, Inter, sans-serif" font-size="44" font-weight="700">${title}</text>
-    <text x="48" y="522" fill="rgba(255,255,255,0.78)" font-family="-apple-system, Inter, sans-serif" font-size="26" font-weight="500">${sub}</text>
-  </svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-}
-
-/**
- * Built-in HolySic Acoustic Lab Showcase tracks — playable 100% offline with zero network
- * (via synthesized stereo WAV buffer) while live charts & search populate from real APIs!
- */
-export const OFFLINE_SHOWCASE_TRACKS: Track[] = [
-  {
-    id: 'holysic-synth-midnight-hanoi',
-    title: 'Midnight Over West Lake',
-    artist: 'HolySic Sound Lab',
-    artists: ['HolySic Sound Lab'],
-    album: 'HolySic Sessions Vol. 1',
-    artworkUrl: makeCoverDataSvg('Midnight Over', 'West Lake · HolySic Lab', '#4F46E5', '#0F172A'),
-    durationSec: 32,
-    source: 'synth',
-    synthPreset: 'dreamy',
-    qualityBadge: 'PCM 16-bit · 22.05 kHz',
-    genre: 'Lo-Fi Ambient',
-    releaseYear: 2026,
-  },
-  {
-    id: 'holysic-synth-neon-rain',
-    title: 'Neon Rain in Shibuya',
-    artist: 'HolySic Sound Lab',
-    artists: ['HolySic Sound Lab'],
-    album: 'HolySic Sessions Vol. 1',
-    artworkUrl: makeCoverDataSvg('Neon Rain', 'City Pop Synth · HolySic', '#DB2777', '#311042'),
-    durationSec: 32,
-    source: 'synth',
-    synthPreset: 'citypop',
-    qualityBadge: 'PCM 16-bit · 22.05 kHz',
-    genre: 'City Synth',
-    releaseYear: 2026,
-  },
-  {
-    id: 'holysic-synth-velvet-sunrise',
-    title: 'Velvet Espresso',
-    artist: 'HolySic Sound Lab',
-    artists: ['HolySic Sound Lab'],
-    album: 'HolySic Sessions Vol. 1',
-    artworkUrl: makeCoverDataSvg('Velvet Espresso', 'Warm Rhodes · HolySic', '#D97706', '#451A03'),
-    durationSec: 32,
-    source: 'synth',
-    synthPreset: 'warm',
-    qualityBadge: 'PCM 16-bit · 22.05 kHz',
-    genre: 'Chillhop',
-    releaseYear: 2026,
-  },
-];
-
-export const BUILTIN_LYRICS_MAP: Record<string, LyricLine[]> = {
-  'holysic-synth-midnight-hanoi': [
-    {
-      id: 'l1',
-      startSec: 0.5,
-      endSec: 6.5,
-      text: 'City lights ripple softly across West Lake tonight',
-      words: [
-        { text: 'City', startSec: 0.5, endSec: 1.3 },
-        { text: 'lights', startSec: 1.3, endSec: 2.1 },
-        { text: 'ripple', startSec: 2.1, endSec: 3.1 },
-        { text: 'softly', startSec: 3.1, endSec: 4.1 },
-        { text: 'across', startSec: 4.1, endSec: 4.9 },
-        { text: 'West', startSec: 4.9, endSec: 5.5 },
-        { text: 'Lake', startSec: 5.5, endSec: 6.0 },
-        { text: 'tonight', startSec: 6.0, endSec: 6.5 },
-      ],
-    },
-    {
-      id: 'l2',
-      startSec: 7.0,
-      endSec: 13.5,
-      text: 'Warm chords drift through headphones without a trace',
-      words: [
-        { text: 'Warm', startSec: 7.0, endSec: 7.9 },
-        { text: 'chords', startSec: 7.9, endSec: 8.9 },
-        { text: 'drift', startSec: 8.9, endSec: 9.8 },
-        { text: 'through', startSec: 9.8, endSec: 10.6 },
-        { text: 'headphones', startSec: 10.6, endSec: 11.8 },
-        { text: 'without', startSec: 11.8, endSec: 12.5 },
-        { text: 'a', startSec: 12.5, endSec: 12.8 },
-        { text: 'trace', startSec: 12.8, endSec: 13.5 },
-      ],
-    },
-    {
-      id: 'l3',
-      startSec: 14.0,
-      endSec: 20.5,
-      text: 'No ads, no walls — just pure open-source sound',
-      isBackground: false,
-    },
-    {
-      id: 'l4',
-      startSec: 21.0,
-      endSec: 27.5,
-      text: '(HolySic keeps spinning into the dawn)',
-      isBackground: true,
-    },
-    {
-      id: 'l5',
-      startSec: 27.8,
-      endSec: 32.0,
-      text: 'Breathe slow and let the melody stay >_<',
-    },
-  ],
-};
 
 /**
  * Generates a stereo 22.05kHz 16-bit PCM WAV for offline/fallback playback.

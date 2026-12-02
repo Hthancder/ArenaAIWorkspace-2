@@ -3,13 +3,12 @@
 //   override  the user picked other lyrics, wrote / pasted their own, or said "no lyrics"
 //   saved     an offline copy (kept automatically for downloaded / on-device songs, or on request)
 //
-// Order when a song plays: override → built-in → the file's own .lrc / tags → saved → online.
+// Order when a song plays: override → the file's own .lrc / tags → saved → online.
 // Entries are keyed by track id, with a fingerprint (title · artist · length) as a fallback so a
 // choice survives when a download is moved to "On this iPhone" and its id changes.
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStore } from 'react';
-import { BUILTIN_LYRICS_MAP } from '../../data/curatedCatalog';
 import { LyricsData, Track } from '../../types/music';
 import { isLocalTrack, LocalLibrary } from '../local/localLibrary';
 import { lyricsFromText } from './lyricsService';
@@ -200,15 +199,6 @@ const NONE = (id: string, origin?: LyricsData['origin']): LyricsData => ({
 
 /** the song's own lyrics: built-in catalogue, or the .lrc / tags of an on-device file */
 export async function ownLyrics(t: Track): Promise<LyricsData | null> {
-  if (BUILTIN_LYRICS_MAP[t.id]) {
-    return {
-      trackId: t.id,
-      provider: 'Built-in',
-      synced: true,
-      wordSynced: true,
-      lines: BUILTIN_LYRICS_MAP[t.id],
-    };
-  }
   if (isLocalTrack(t)) {
     const own = await LocalLibrary.lyricsFor(t).catch(() => null);
     const d = own ? lyricsFromText(own.text, t.durationSec) : null;
@@ -288,7 +278,7 @@ export async function downloadLyricsFor(
   } = {}
 ): Promise<{ saved: number; skipped: number; missing: number }> {
   await ensure();
-  const todo = tracks.filter((t) => !t.isLive && !keyFor(t) && !BUILTIN_LYRICS_MAP[t.id]);
+  const todo = tracks.filter((t) => !t.isLive && !keyFor(t));
   let saved = 0;
   let missing = 0;
   let done = 0;

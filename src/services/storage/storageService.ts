@@ -38,6 +38,11 @@ import {
   sanitizePrefs,
   sanitizeStrings,
 } from './sanitize';
+import {
+  restoreWebOfflineAudio,
+  webOfflineAudioKey,
+  WEB_OFFLINE_AUDIO_CACHE,
+} from './webOfflineAudio';
 
 const KEYS = {
   PREFS: '@holysic/preferences_v1',
@@ -422,7 +427,26 @@ export const StorageService = {
 
   loadDownloads: async () => {
     await StorageService.boot();
-    return sanitizeDownloads(await readJson<unknown>(KEYS.DOWNLOADS, {})).value;
+    const saved = sanitizeDownloads(await readJson<unknown>(KEYS.DOWNLOADS, {})).value;
+    if (Platform.OS !== 'web') return saved;
+    if (typeof window === 'undefined' || !('caches' in window)) return {};
+
+    // `blob:` URLs only live for one page session. Recreate them from Cache Storage before the
+    // library exposes these entries as playable downloads; stale records without cached bytes are
+    // dropped rather than falsely presented as offline-ready.
+    const restored: Record<string, DownloadedTrackMeta> = {};
+    await Promise.all(
+      Object.entries(saved).map(async ([id, meta]) => {
+        const cached = await restoreWebOfflineAudio(id, window.caches, (blob) =>
+          URL.createObjectURL(blob)
+        );
+        if (cached)
+          restored[id] = { ...meta, localUri: cached.localUri, sizeBytes: cached.sizeBytes };
+      })
+    );
+    // Do not rewrite the index just because cache access failed during this read. A later launch
+    // can retry restoration without destroying the saved metadata.
+    return restored;
   },
   saveDownloads: (map: Record<string, DownloadedTrackMeta>) => writeJson(KEYS.DOWNLOADS, map),
 
@@ -457,31 +481,21 @@ export const StorageService = {
       };
     }
 
-    // Web environment: store in CacheStorage if CORS allows, otherwise keep streamUrl reference
-    let sizeBytes = 2_800_000;
-    let localUri = streamUrl;
-    if (typeof window !== 'undefined' && 'caches' in window) {
-      try {
-        const res = await fetch(streamUrl);
-        if (res.ok) {
-          const clone = res.clone();
-          const blob = await res.blob();
-          sizeBytes = blob.size || sizeBytes;
-          const cache = await window.caches.open('holysic-offline-audio-v1');
-          const cacheKey = `/__holysic_offline__/${safeId}`;
-          await cache.put(cacheKey, clone);
-          localUri = URL.createObjectURL(blob);
-        }
-      } catch {
-        // Cross-origin CDN without CORS read access: bookmark direct stream URL cleanly
-        localUri = streamUrl;
-      }
-    }
+    // Web offline means bytes in Cache Storage, not a bookmark to a remote URL. Fail clearly if
+    // the browser or source cannot provide a durable same-origin cache entry.
+    if (typeof window === 'undefined' || !('caches' in window))
+      throw new Error('Offline downloads are not supported by this browser');
+    const res = await fetch(streamUrl, headers ? { headers } : undefined);
+    if (!res.ok) throw new Error(`Download failed with HTTP ${res.status}`);
+    const blob = await res.clone().blob();
+    if (!blob.size) throw new Error('The downloaded audio was empty');
+    const cache = await window.caches.open(WEB_OFFLINE_AUDIO_CACHE);
+    await cache.put(webOfflineAudioKey(track.id), res);
 
     return {
       track,
-      localUri,
-      sizeBytes,
+      localUri: URL.createObjectURL(blob),
+      sizeBytes: blob.size,
       downloadedAt: Date.now(),
       qualityLabel,
     };
@@ -495,14 +509,17 @@ export const StorageService = {
       } catch {
         // ignore
       }
-    } else if (typeof window !== 'undefined' && 'caches' in window) {
-      try {
-        const safeId = meta.track.id.replace(/[^a-zA-Z0-9_-]/g, '_');
-        const cache = await window.caches.open('holysic-offline-audio-v1');
-        await cache.delete(`/__holysic_offline__/${safeId}`);
-      } catch {
-        // ignore
+    } else {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        try {
+          const cache = await window.caches.open(WEB_OFFLINE_AUDIO_CACHE);
+          await cache.delete(webOfflineAudioKey(meta.track.id));
+        } catch {
+          // ignore
+        }
       }
+      if (meta.localUri.startsWith('blob:') && typeof URL.revokeObjectURL === 'function')
+        URL.revokeObjectURL(meta.localUri);
     }
   },
 };

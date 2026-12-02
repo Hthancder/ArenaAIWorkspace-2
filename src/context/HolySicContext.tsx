@@ -83,7 +83,11 @@ import { fetchZingLink, searchZingTracks } from '../services/providers/zingProvi
 import { setCustomInvidious } from '../services/providers/invidiousProvider';
 import { fetchDeezerLink, searchDeezerTracks } from '../services/providers/deezerProvider';
 import { exportDownloadToFiles, shareTrack as shareTrackSheet } from '../services/share/shareTools';
-import { AUTO_EQ_PRESETS, OFFLINE_SHOWCASE_TRACKS } from '../data/curatedCatalog';
+import { AUTO_EQ_PRESETS } from '../data/curatedCatalog';
+import {
+  cleanLegacySeedPlaylist,
+  isLegacyShowcaseTrack,
+} from '../services/library/legacyDemoContent';
 import { audioEngine } from '../services/audio/audioEngine';
 import { StreamFileCache } from '../services/audio/streamFileCache';
 import { sameFamily, MIDI_EXT } from '../services/audio/formatSniff';
@@ -517,22 +521,22 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [actionTrack, setActionTrack] = useState<Track | null>(null);
 
   const [prefs, setPrefs] = useState<HolySicPreferences>(DEFAULT_PREFERENCES);
-  const [quickPicks, setQuickPicks] = useState<Track[]>(OFFLINE_SHOWCASE_TRACKS);
-  const [vnTrending, setVnTrending] = useState<Track[]>(OFFLINE_SHOWCASE_TRACKS);
-  const [globalTrending, setGlobalTrending] = useState<Track[]>(OFFLINE_SHOWCASE_TRACKS);
+  const [quickPicks, setQuickPicks] = useState<Track[]>([]);
+  const [vnTrending, setVnTrending] = useState<Track[]>([]);
+  const [globalTrending, setGlobalTrending] = useState<Track[]>([]);
   const [featuredAlbums, setFeaturedAlbums] = useState<AlbumSummary[]>([]);
   const [isLoadingHome, setIsLoadingHome] = useState(true);
   const [searchHistory, setSearchHistory] = useState<string[]>(STARTER_SEARCHES);
 
-  const [currentTrack, setCurrentTrack] = useState<Track | null>(OFFLINE_SHOWCASE_TRACKS[0]);
+  const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
   const [resolvedStream, setResolvedStream] = useState<ResolvedStream | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   // the position lives in PlaybackClock (not React state): see services/audio/playbackClock.ts
   const setPositionSec = PlaybackClock.set;
-  const [durationSec, setDurationSec] = useState(OFFLINE_SHOWCASE_TRACKS[0].durationSec);
+  const [durationSec, setDurationSec] = useState(0);
   const [volume, setVolumeState] = useState(0.9);
-  const [queue, setQueue] = useState<Track[]>(OFFLINE_SHOWCASE_TRACKS);
+  const [queue, setQueue] = useState<Track[]>([]);
   const [queueIndex, setQueueIndex] = useState(0);
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('OFF');
@@ -550,6 +554,9 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [downloads, setDownloads] = useState<Record<string, DownloadedTrackMeta>>({});
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
+  // State updates can batch (especially when a playlist contains duplicate IDs). Keep an
+  // immediate gate so two callers cannot start writing the same offline file concurrently.
+  const activeDownloadIds = useRef(new Set<string>());
   const [history, setHistory] = useState<ListeningEvent[]>([]);
   const [audioLab, setAudioLab] = useState<AudioLabSettings>(DEFAULT_AUDIO_LAB);
   const [monochromeServers, setMonochromeServers] = useState<ModuleServerConfig[]>([
@@ -831,6 +838,16 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         SourceMemory.load(),
         Loudness.load(),
       ]);
+      const cleanLiked = savedLiked.filter((track) => !isLegacyShowcaseTrack(track));
+      const cleanPlaylists = savedPlaylists
+        .map(cleanLegacySeedPlaylist)
+        .filter((playlist): playlist is Playlist => playlist !== null);
+      const cleanHistory = savedHistory.filter((event) => !isLegacyShowcaseTrack(event.track));
+      const cleanDownloads = Object.fromEntries(
+        Object.entries(savedDownloads).filter(
+          ([id, meta]) => !isLegacyShowcaseTrack({ id }) && !isLegacyShowcaseTrack(meta.track)
+        )
+      );
       Scrobbler.load().then((s) => {
         setScrobbleState(s);
         Scrobbler.flush().catch(() => undefined);
@@ -865,42 +882,33 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // (a like or a play in the first seconds) instead of letting either side overwrite the
       // other. Order matters: open first, so the merged lists below can be saved.
       StorageService.openLibraryWrites();
+      if (cleanLiked.length !== savedLiked.length) StorageService.saveLikedTracks(cleanLiked);
+      if (
+        cleanPlaylists.length !== savedPlaylists.length ||
+        cleanPlaylists.some((playlist, i) => playlist !== savedPlaylists[i])
+      )
+        StorageService.savePlaylists(cleanPlaylists);
+      if (cleanHistory.length !== savedHistory.length) StorageService.saveHistory(cleanHistory);
+      if (Object.keys(cleanDownloads).length !== Object.keys(savedDownloads).length)
+        StorageService.saveDownloads(cleanDownloads);
       setLikedTracks((cur) => {
-        const next = mergeEarly(savedLiked, cur, (t) => t.id);
-        if (next !== savedLiked) StorageService.saveLikedTracks(next);
+        const next = mergeEarly(cleanLiked, cur, (t) => t.id);
+        if (next !== cleanLiked) StorageService.saveLikedTracks(next);
         return next;
       });
-      if (savedPlaylists.length > 0) {
-        setPlaylists((cur) => {
-          const next = mergeEarly(savedPlaylists, cur, (pl) => pl.id);
-          if (next !== savedPlaylists) StorageService.savePlaylists(next);
-          return next;
-        });
-      } else {
-        const starter: Playlist = {
-          id: 'pl-late-night',
-          name: 'Đêm Hà Nội Chill >_<',
-          description: 'Giai điệu êm dịu nghe lúc nửa đêm trên HolySic',
-          coverTint: '#6366F1',
-          trackIds: OFFLINE_SHOWCASE_TRACKS.map((t) => t.id),
-          tracks: OFFLINE_SHOWCASE_TRACKS,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        setPlaylists((cur) => {
-          if (!cur.length) return [starter];
-          StorageService.savePlaylists(cur);
-          return cur;
-        });
-      }
+      setPlaylists((cur) => {
+        const next = mergeEarly(cleanPlaylists, cur, (pl) => pl.id);
+        if (next !== cleanPlaylists) StorageService.savePlaylists(next);
+        return next;
+      });
       setHistory((cur) => {
-        const next = mergeEarly(savedHistory, cur, (e) => e.id);
-        if (next !== savedHistory) StorageService.saveHistory(next);
+        const next = mergeEarly(cleanHistory, cur, (e) => e.id);
+        if (next !== cleanHistory) StorageService.saveHistory(next);
         return next;
       });
       // iOS gives the app a new container path on every IPA update — re-point saved files
       const rebased: Record<string, DownloadedTrackMeta> = {};
-      for (const [k, m] of Object.entries(savedDownloads))
+      for (const [k, m] of Object.entries(cleanDownloads))
         rebased[k] = { ...m, localUri: rebaseDocumentUri(m.localUri) };
       setDownloads((cur) => {
         const next = mergeEarlyMap(rebased, cur);
@@ -938,17 +946,26 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (savedPrefs.resumeQueue) {
         const session = await StorageService.loadSession();
         if (session && session.queue.length > 0) {
-          const idx = Math.max(0, Math.min(session.index, session.queue.length - 1));
-          const t = session.queue[idx];
-          setQueue(session.queue);
-          setQueueIndex(idx);
-          setCurrentTrack(t);
-          setDurationSec(t.durationSec || 180);
-          setPositionSec(session.positionSec || 0);
-          setShuffle(session.shuffle);
-          setRepeatMode(session.repeat);
-          resumeAtRef.current = session.positionSec > 5 ? session.positionSec : 0;
-          sessionRestoredRef.current = true;
+          const oldIndex = Math.max(0, Math.min(session.index, session.queue.length - 1));
+          const currentId = session.queue[oldIndex]?.id;
+          const restoredQueue = session.queue.filter((track) => !isLegacyShowcaseTrack(track));
+          if (restoredQueue.length) {
+            const idx = Math.max(0, restoredQueue.findIndex((track) => track.id === currentId));
+            const t = restoredQueue[idx];
+            setQueue(restoredQueue);
+            setQueueIndex(idx);
+            setCurrentTrack(t);
+            setDurationSec(t.durationSec || 180);
+            setPositionSec(session.positionSec || 0);
+            setShuffle(session.shuffle);
+            setRepeatMode(session.repeat);
+            resumeAtRef.current = session.positionSec > 5 ? session.positionSec : 0;
+            sessionRestoredRef.current = true;
+            if (restoredQueue.length !== session.queue.length)
+              StorageService.saveSession({ ...session, queue: restoredQueue, index: idx });
+          } else {
+            StorageService.saveSession({ ...session, queue: [], index: 0 });
+          }
         }
       }
       hydratedRef.current = true;
@@ -972,33 +989,17 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ]);
 
       const bl = prefsRef.current.blacklist;
-      if (picksSongs.length > 0) {
-        setQuickPicks([
-          ...filterBlacklisted(picksSongs, bl).slice(0, 10),
-          ...OFFLINE_SHOWCASE_TRACKS,
-        ]);
-      }
+      if (picksSongs.length > 0) setQuickPicks(filterBlacklisted(picksSongs, bl).slice(0, 10));
       if (vnSongs.length > 0) setVnTrending(filterBlacklisted(vnSongs, bl));
       if (globalSongs.length > 0) setGlobalTrending(filterBlacklisted(globalSongs, bl));
       if (albums.length > 0) setFeaturedAlbums(albums);
 
-      if (
-        picksSongs.length > 0 &&
-        !sessionRestoredRef.current &&
-        currentTrack?.id === OFFLINE_SHOWCASE_TRACKS[0].id &&
-        !isPlaying
-      ) {
-        setCurrentTrack(picksSongs[0]);
-        setDurationSec(picksSongs[0].durationSec);
-        setQueue([...picksSongs.slice(0, 10), ...OFFLINE_SHOWCASE_TRACKS]);
-        setQueueIndex(0);
-      }
     } catch {
-      // Keep built-in showcase catalog seamlessly
+      // Keep the home sections empty until a refresh can reach the catalogues.
     } finally {
       setIsLoadingHome(false);
     }
-  }, [currentTrack?.id, isPlaying]);
+  }, []);
 
   useEffect(() => {
     refreshHomeFeeds();
@@ -2068,7 +2069,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         seedQuery || (currentTrack ? `${currentTrack.artist} chill hits` : 'V-Pop Lo-Fi R&B hits');
       const results = await searchItunesTracks(query, 20, 'VN');
       const pool = filterBlacklisted(
-        results.length > 0 ? results : [...vnTrending, ...OFFLINE_SHOWCASE_TRACKS],
+        results.length > 0 ? results : vnTrending,
         prefsRef.current.blacklist
       );
       const shuffled = [...pool].sort(() => Math.random() - 0.5);
@@ -2080,6 +2081,12 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           prefs.language === 'vi'
             ? `Mix It: Đã trộn ${shuffled.length} bài hát!`
             : `Mix It: Spun ${shuffled.length} tracks!`
+        );
+      } else {
+        showToast(
+          prefs.language === 'vi'
+            ? 'Chưa tìm được bài phù hợp — hãy thử lại khi có mạng'
+            : 'No matching songs yet — try again when online'
         );
       }
     },
@@ -2412,7 +2419,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const downloadTrack = useCallback(
     async (track: Track, extras?: DownloadExtras) => {
-      if (downloads[track.id] || downloadingIds[track.id]) return;
+      if (downloads[track.id] || activeDownloadIds.current.has(track.id)) return;
       if (track.isLive) {
         showToast(
           prefsRef.current.language === 'vi'
@@ -2421,10 +2428,11 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         );
         return;
       }
-      triggerHaptic('medium');
-      setDownloadingIds((prev) => ({ ...prev, [track.id]: true }));
-      DownloadJobs.start(track);
+      activeDownloadIds.current.add(track.id);
       try {
+        triggerHaptic('medium');
+        setDownloadingIds((prev) => ({ ...prev, [track.id]: true }));
+        DownloadJobs.start(track);
         // Pick the first downloadable candidate (skip HLS manifests, previews & synth)
         await SourceMemory.load();
         // Downloads want the best quality, so FLAC is not pushed behind instant-start sources here
@@ -2500,6 +2508,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             : `Couldn’t download “${track.title}”`
         );
       } finally {
+        activeDownloadIds.current.delete(track.id);
         setDownloadingIds((prev) => {
           const copy = { ...prev };
           delete copy[track.id];
@@ -2507,7 +2516,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
       }
     },
-    [downloadingIds, downloads, monochromeServers, prefs, showToast]
+    [downloads, monochromeServers, prefs, showToast]
   );
 
   const removeDownload = useCallback(
@@ -3370,7 +3379,15 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const applyLibraryBackup = useCallback(
     (backup: LibraryBackup, mode: 'merge' | 'replace', includeSettings: boolean) => {
-      const merged = mergeLibrary({ likedTracks, playlists, history, searchHistory }, backup, mode);
+      const source = mergeLibrary({ likedTracks, playlists, history, searchHistory }, backup, mode);
+      const merged = {
+        ...source,
+        likedTracks: source.likedTracks.filter((track) => !isLegacyShowcaseTrack(track)),
+        playlists: source.playlists
+          .map(cleanLegacySeedPlaylist)
+          .filter((playlist): playlist is Playlist => playlist !== null),
+        history: source.history.filter((event) => !isLegacyShowcaseTrack(event.track)),
+      };
       setLikedTracks(merged.likedTracks);
       StorageService.saveLikedTracks(merged.likedTracks);
       setPlaylists(merged.playlists);
