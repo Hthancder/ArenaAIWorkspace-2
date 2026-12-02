@@ -14,7 +14,14 @@ export interface PadTouch {
   id: number;
   /** how long ago it really landed, in seconds */
   ageSec: number;
+  /** monotonic time between press-in and release; wall-clock changes cannot affect a hold */
+  heldMs?: number;
+  /** responder was cancelled (for example, the app took the gesture) rather than released */
+  cancelled?: boolean;
 }
+
+type ActiveTouch = { at: number };
+const monoNow = () => globalThis.performance?.now?.() ?? Date.now();
 
 export const TapPad: React.FC<{
   onDown: (t: PadTouch) => void;
@@ -26,7 +33,7 @@ export const TapPad: React.FC<{
   testID?: string;
 }> = ({ onDown, onUp, style, children, accessibilityLabel, accessibilityHint, testID }) => {
   const pressed = useRef(new Animated.Value(0)).current;
-  const fingers = useRef(new Set<number>());
+  const fingers = useRef(new Map<number, ActiveTouch>());
   // the newest handlers without re-creating the responder callbacks
   const cb = useRef({ onDown, onUp });
   cb.current = { onDown, onUp };
@@ -38,32 +45,44 @@ export const TapPad: React.FC<{
       useNativeDriver: true,
     }).start();
   };
-  const changed = (e: GestureResponderEvent) => {
+  const changed = (e: GestureResponderEvent, ending = false) => {
     const list = e.nativeEvent.changedTouches;
     if (list && list.length) return list.map((t) => Number(t.identifier));
-    return [Number(e.nativeEvent.identifier ?? 0)];
+    const id = e.nativeEvent.identifier;
+    if (typeof id === 'number' && Number.isFinite(id)) {
+      if (!ending || fingers.current.has(id)) return [id];
+      // Some iOS release callbacks report a default identifier (often 0) instead of the touch's
+      // real ID. Recover from the active touch map instead of leaving its hold unmatched.
+      if (fingers.current.size === 1) return [[...fingers.current.keys()][0]];
+    }
+    // Some native responder events omit both changedTouches and identifier. With one finger,
+    // the active touch is unambiguous; never invent ID 0 and strand the real press in the map.
+    if (ending) return [...fingers.current.keys()];
+    return [0];
   };
   const start = (e: GestureResponderEvent) => {
     const age = touchAgeSec(e);
     for (const id of changed(e)) {
       if (fingers.current.has(id)) continue; // already counted (grant + start of the same touch)
-      fingers.current.add(id);
+      fingers.current.set(id, { at: monoNow() });
       look(true);
       cb.current.onDown({ id, ageSec: age });
     }
   };
   const end = (e: GestureResponderEvent) => {
     const age = touchAgeSec(e);
-    for (const id of changed(e)) {
-      if (!fingers.current.delete(id)) continue;
-      cb.current.onUp?.({ id, ageSec: age });
+    for (const id of changed(e, true)) {
+      const touch = fingers.current.get(id);
+      if (!touch) continue; // release callback may follow responder-end for the same touch
+      fingers.current.delete(id);
+      cb.current.onUp?.({ id, ageSec: age, heldMs: Math.max(0, monoNow() - touch.at) });
     }
     if (!fingers.current.size) look(false);
   };
   const cancelAll = () => {
-    const ids = [...fingers.current];
+    const ids = [...fingers.current.keys()];
     fingers.current.clear();
-    ids.forEach((id) => cb.current.onUp?.({ id, ageSec: 0 }));
+    ids.forEach((id) => cb.current.onUp?.({ id, ageSec: 0, heldMs: 0, cancelled: true }));
     look(false);
   };
 

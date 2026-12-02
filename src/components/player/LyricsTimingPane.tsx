@@ -38,6 +38,7 @@ import {
   lrcRowAt,
   lrcRows,
   mergeWithNext,
+  nextUntimedRow,
   parseLrcLine,
   setLineVoice,
   setLineWords,
@@ -203,8 +204,9 @@ export const LyricsTimingPane: React.FC<{
 
   // the line being worked on: the first one without a time, to start with
   const [cursor, setCursor] = useState(() => {
-    const first = rows.findIndex((r) => r.time === null);
-    return first >= 0 ? first : Math.max(0, lrcRowAt(rows, PlaybackClock.get() - lyricsOffsetSec));
+    const active = lrcRowAt(rows, PlaybackClock.now(isPlaying) - lyricsOffsetSec);
+    const next = nextUntimedRow(rows, active);
+    return next >= 0 ? next : Math.max(0, active);
   });
   const at = Math.min(cursor, Math.max(0, rows.length - 1));
 

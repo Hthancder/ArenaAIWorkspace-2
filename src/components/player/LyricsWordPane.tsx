@@ -241,7 +241,7 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
   };
 
   /** point the engine at a row (its words read from the text as it is now) */
-  const aim = (ri: number, i: number) => {
+  const aim = (ri: number, i: number, pending = 0) => {
     const rs = rowsRef.current;
     const r = rs[ri];
     const ws = r ? editWords(parseLrcLine(textRef.current.split('\n')[r.line] ?? '')) : [];
@@ -254,6 +254,7 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
       words,
       times: words.map(() => null),
       fresh: false,
+      pending,
       last: ri >= rs.length - 1,
     });
   };
@@ -337,7 +338,10 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
 
   // ── tapping ──
   // every finger on the pad: which word it stamped (a hold writes that word's end on release)
-  const presses = useRef(new Map<number, { i: number; at: number; line: number }>());
+  const presses = useRef(
+    new Map<number, { i: number; at: number; line: number; t: number; lastWord: boolean }>()
+  );
+  const lastTapHaptic = useRef(0);
   // the last stamp (a second touch landing within a few ms is the same tap, not a new word)
   const lastStamp = useRef({ at: 0, line: -1, i: -1, t: -1 });
   const tapIn = (touch: PadTouch) => {
@@ -377,14 +381,19 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
     queue.current.push({ k: 'word', line: G.line, i, t });
     if (queue.current.length === 1) TapFlush.setPending(true);
     lastStamp.current = { at: nowMs, line: G.line, i, t };
-    presses.current.set(touch.id, { i, at: nowMs, line: G.line });
+    const done = i + 1 >= G.n;
+    presses.current.set(touch.id, { i, at: nowMs, line: G.line, t, lastWord: done });
     const st = live.get();
     const times = i === 0 ? G.words.map(() => null as number | null) : st.times.slice();
     times[i] = t;
     const fresh = i === 0 ? true : st.fresh;
     const pending = queue.current.length;
-    const done = i + 1 >= G.n;
-    haptic(done ? 'medium' : 'light');
+    // A haptic request per syllable can queue native work behind rapid taps. Keep the pad tactile,
+    // but cap ordinary feedback to about 16 Hz; the line-finished accent is never suppressed.
+    if (done || nowMs - lastTapHaptic.current >= 60) {
+      lastTapHaptic.current = nowMs;
+      haptic(done ? 'medium' : 'light');
+    }
     if (!done) {
       G.i = i + 1;
       live.set({ next: i + 1, times, fresh, pending });
@@ -394,10 +403,8 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
       live.set({ next: G.i, times, fresh, pending });
     } else {
       // the line is done: the very next tap is the next line's first word
-      live.set({ times, fresh, pending });
       const ri = G.ri + 1;
-      aim(ri, 0);
-      live.set({ pending });
+      aim(ri, 0, pending);
       // the screen follows when it has a moment (the taps never wait for it)
       startTransition(() => setCursor(ri));
     }
@@ -407,13 +414,20 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
   const tapOut = (touch: PadTouch) => {
     const p = presses.current.get(touch.id);
     presses.current.delete(touch.id);
-    if (!p) return;
-    // held on a long note: that word ends where the finger lifts
-    if (Date.now() - p.at <= 350) return;
-    queue.current.push({ k: 'hold', line: p.line, i: p.i, t: r2(nowLyr(true, touch.ageSec)) });
+    if (!p || touch.cancelled) return;
+    // Use the responder's monotonic press duration. This remains reliable when iOS omits touch
+    // identifiers on release (TapPad resolves the active finger) or the wall clock changes.
+    const heldMs = touch.heldMs ?? Date.now() - p.at;
+    if (heldMs <= 350) return;
+    const release = nowLyr(true, touch.ageSec);
+    const span = (heldMs / 1000) * PlaybackClock.rate();
+    queue.current.push({ k: 'hold', line: p.line, i: p.i, t: r2(Math.max(release, p.t + span)) });
     TapFlush.setPending(true);
     live.set({ pending: queue.current.length });
-    armIdle();
+    // In line-commit mode the final tap flushes on press-in, before a held final word is released.
+    // Flush that release checkpoint too, or the long-note end would sit pending forever.
+    if (modeRef.current === 'line' && p.lastWord) flushRef.current();
+    else armIdle();
   };
 
   // ── one word ──

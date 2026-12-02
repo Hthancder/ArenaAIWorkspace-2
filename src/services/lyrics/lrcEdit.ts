@@ -439,6 +439,14 @@ export function lrcRowAt(rows: LrcRow[], sec: number): number {
   return best;
 }
 
+/** Prefer unfinished lines after the current playhead; wrap to the first only when needed. */
+export function nextUntimedRow(rows: LrcRow[], after = -1): number {
+  for (let i = Math.max(-1, after) + 1; i < rows.length; i++) {
+    if (rows[i].time === null) return i;
+  }
+  return rows.findIndex((r) => r.time === null);
+}
+
 /** where the line ends: the next later line's time (or an estimate after the last line) */
 export function lineEndOf(rows: LrcRow[], i: number, durationSec: number): number {
   const r = rows[i];
