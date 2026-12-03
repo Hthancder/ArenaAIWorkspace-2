@@ -31,7 +31,10 @@ const messageFor = (code: string | undefined, vi: boolean) => {
   if (code === 'timeout') return vi ? 'Endpoint phản hồi quá thời hạn.' : 'The endpoint timed out.';
   if (code === 'invalid_response') return vi ? 'Phản hồi không đúng API OpenAI-compatible hoặc danh sách model không hợp lệ.' : 'Response is not valid OpenAI-compatible data or the model list is invalid.';
   if (code === 'rate_limited') return vi ? 'Endpoint đang giới hạn yêu cầu.' : 'The endpoint is rate limiting requests.';
-  return vi ? 'Không thể lưu hoặc kiểm tra cấu hình.' : 'Could not save or test this configuration.';
+  if (code === 'provider_error') return vi ? 'Endpoint báo lỗi máy chủ khi tải model. Cấu hình endpoint đã được lưu; thử Tải model lại hoặc nhập Model ID thủ công.' : 'The endpoint returned a server error while listing models. The endpoint config was saved; retry Fetch models or enter a model ID manually.';
+  if (code === 'api_key_storage_error') return vi ? 'Endpoint đã lưu nhưng không lưu được API key vào kho bảo mật của thiết bị. Hãy thử lại hoặc bỏ trống key nếu endpoint không yêu cầu.' : 'Endpoint saved, but the API key could not be stored in device secure storage. Retry, or leave the key blank if the endpoint does not require one.';
+  if (code === 'storage_error') return vi ? 'Không lưu được cấu hình vào bộ nhớ trên thiết bị. Kiểm tra dung lượng/quyền lưu trữ rồi thử lại.' : 'Could not persist settings on this device. Check available storage and retry.';
+  return vi ? 'Không thể hoàn tất thao tác. Cấu hình có thể đã được lưu; kiểm tra trạng thái bên dưới rồi thử lại.' : 'Could not complete the operation. The config may already be saved; check the status below and retry.';
 };
 
 export const AiPrivacySettings: React.FC = () => {
@@ -114,6 +117,8 @@ export const AiPrivacySettings: React.FC = () => {
     const config = normalizeCustomProviderConfig(draftConfig());
     if (!config || (modelMode === 'manual' && !modelId.trim())) { setErrorCode('unsupported'); return; }
     setBusy(true); setErrorCode(undefined); setStatus('');
+    let stage: 'save_config' | 'save_key' | 'fetch_models' | 'save_models' = 'save_config';
+    let configSaved = false;
     try {
       const previous = await customProviderConfigRepository.load();
       const endpointChanged = previous?.baseUrl !== config.baseUrl;
@@ -123,27 +128,39 @@ export const AiPrivacySettings: React.FC = () => {
         setSettings((current) => ({ ...current, consented: false }));
       }
       const saved = await saveAiDjProviderConfig(config);
+      configSaved = true;
       setSavedEndpoint(saved.baseUrl);
+      setStatus(vi ? 'Đã lưu endpoint. Đang hoàn tất key/model…' : 'Endpoint saved. Finishing key/model setup…');
       if (apiKeyDraft.trim()) {
+        stage = 'save_key';
         await aiApiKeyStore.set(apiKeyDraft);
         setApiKeyConfigured(true);
         setApiKeyDraft('');
         setClearKey(false);
       } else if (clearKey) {
+        stage = 'save_key';
         await aiApiKeyStore.clear();
         setApiKeyConfigured(false);
         setClearKey(false);
       }
       if (saved.modelMode === 'auto') {
+        stage = 'fetch_models';
         const fetched = await fetchCustomProviderModels(saved, apiKeyDraft.trim() || (clearKey ? undefined : await aiApiKeyStore.get()));
         const chosen = saved.modelId && fetched.some((model) => model.id === saved.modelId) ? saved.modelId : fetched[0].id;
+        stage = 'save_models';
         const updated = await saveAiDjProviderConfig({ ...saved, models: fetched, modelId: chosen });
         setModels(updated.models);
         setModelId(chosen);
       }
       setStatus(vi ? 'Đã lưu endpoint và lựa chọn model. API key không nằm trong cài đặt thường.' : 'Endpoint and model settings saved. The API key is not in regular app settings.');
     } catch (error: any) {
-      setErrorCode(error?.code || 'storage_error');
+      if (configSaved && stage === 'fetch_models') {
+        setStatus(vi ? 'Endpoint đã lưu nhưng chưa tải được danh sách model. Bạn vẫn có thể nhập Model ID thủ công hoặc bấm Tải model.' : 'Endpoint is saved, but model discovery did not finish. You can enter a model ID manually or press Fetch models.');
+      } else if (configSaved && stage === 'save_key') {
+        setStatus(vi ? 'Endpoint đã lưu; API key chưa được lưu.' : 'Endpoint is saved; the API key was not saved.');
+      }
+      const fallbackCode = stage === 'save_key' ? 'api_key_storage_error' : stage === 'fetch_models' ? 'provider_error' : 'storage_error';
+      setErrorCode(error?.code || fallbackCode);
     } finally { setBusy(false); }
   };
 
