@@ -1,0 +1,241 @@
+import { AiConsentReceipt, AiDataCategory } from '../contracts/types';
+import { isPlainRecord, validateJsonValue } from '../contracts/validation';
+import { makeAiServiceError } from '../runtime/errors';
+import { AiDurableStore } from '../contracts/storage';
+
+export interface AiSettingsV1 {
+  readonly version: 1;
+  readonly masterEnabled: boolean;
+  readonly enabledFeatureIds: readonly string[];
+  readonly providerProfileId?: string;
+  readonly modelId?: string;
+  readonly localPersonalization: 'off' | 'allowed';
+  readonly remoteDataCategories: readonly AiDataCategory[];
+  readonly memory: {
+    readonly useLocally: boolean;
+    readonly shareWithProvider: boolean;
+    readonly inferredPreferences: 'off' | 'review';
+  };
+  readonly network: 'wifi_only' | 'any';
+  readonly response: {
+    readonly language: string;
+    readonly detail: 'concise' | 'balanced' | 'detailed';
+    readonly profile: 'faster' | 'balanced' | 'thorough';
+  };
+  readonly diagnostics: { readonly local: boolean; readonly verboseUntil?: number };
+  readonly consents: readonly AiConsentReceipt[];
+}
+
+export interface AiSettingsCatalog {
+  readonly featureIds: ReadonlySet<string>;
+  readonly providerIds: ReadonlySet<string>;
+  modelsForProvider(providerId: string): ReadonlySet<string>;
+}
+
+const STORAGE_KEY = '@holysic/ai/settings_v1';
+const CATEGORIES = new Set<AiDataCategory>([
+  'prompt', 'local_preference', 'memory', 'catalogue_query', 'catalogue_result', 'library', 'listening_history', 'diagnostics',
+]);
+const ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const DEFAULTS: AiSettingsV1 = Object.freeze({
+  version: 1,
+  masterEnabled: false,
+  enabledFeatureIds: Object.freeze([]),
+  localPersonalization: 'off',
+  remoteDataCategories: Object.freeze([]),
+  memory: Object.freeze({ useLocally: false, shareWithProvider: false, inferredPreferences: 'off' }),
+  network: 'wifi_only',
+  response: Object.freeze({ language: 'app', detail: 'balanced', profile: 'balanced' }),
+  diagnostics: Object.freeze({ local: false }),
+  consents: Object.freeze([]),
+});
+
+function safeString(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string' || value.length < 1 || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) return undefined;
+  return value;
+}
+
+function normalizeConsent(raw: unknown, catalog: AiSettingsCatalog): AiConsentReceipt | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const policyVersion = safeString(raw.policyVersion, 80);
+  const providerId = safeString(raw.providerId, 120);
+  const featureId = safeString(raw.featureId, 120);
+  const categories = raw.categories;
+  if (
+    !policyVersion || !providerId || !catalog.providerIds.has(providerId) ||
+    !featureId || !catalog.featureIds.has(featureId) ||
+    !Array.isArray(categories) || categories.length > CATEGORIES.size ||
+    !Number.isSafeInteger(raw.grantedAt) || (raw.grantedAt as number) <= 0 || (raw.grantedAt as number) > Date.now() + 60_000
+  ) return undefined;
+  const cleanCategories = [...new Set(categories.filter((item): item is AiDataCategory => CATEGORIES.has(item as AiDataCategory)))];
+  if (!cleanCategories.length || cleanCategories.length !== categories.length) return undefined;
+  return Object.freeze({
+    policyVersion,
+    providerId,
+    featureId,
+    categories: Object.freeze(cleanCategories),
+    grantedAt: raw.grantedAt as number,
+  });
+}
+
+/** Settings are isolated from general preferences and sanitized against compiled registries. */
+export class AiSettingsRepository {
+  private queue: Promise<void> = Promise.resolve();
+  constructor(private readonly storage: AiDurableStore, private readonly catalog: AiSettingsCatalog) {}
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(operation);
+    this.queue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private async persist(value: unknown): Promise<AiSettingsV1> {
+    const safe = this.sanitize(value);
+    const bounded = validateJsonValue(safe, { maxDepth: 12, maxNodes: 2_000, maxTotalBytes: 64_000 });
+    if (!bounded.ok) throw new TypeError('AI settings exceed the safe storage limit');
+    try {
+      const current = await this.storage.read(STORAGE_KEY, {
+        fallback: DEFAULTS,
+        validate: (value) => isPlainRecord(value) && value.version === 1,
+        backup: true,
+      });
+      if (current.source === 'unreadable') throw makeAiServiceError('storage_error');
+      if (this.storage.writeChecked) {
+        if (!(await this.storage.writeChecked(STORAGE_KEY, safe))) throw makeAiServiceError('storage_error');
+      } else {
+        await this.storage.write(STORAGE_KEY, safe);
+      }
+    } catch {
+      throw makeAiServiceError('storage_error');
+    }
+    return safe;
+  }
+
+  private sanitize(raw: unknown): AiSettingsV1 {
+    if (!isPlainRecord(raw) || raw.version !== 1) return DEFAULTS;
+    const enabledFeatureIds = Array.isArray(raw.enabledFeatureIds)
+      ? [...new Set(raw.enabledFeatureIds.slice(0, 256).filter((id): id is string => typeof id === 'string' && ID.test(id) && this.catalog.featureIds.has(id)))].slice(0, 64)
+      : [];
+    const requestedProvider = safeString(raw.providerProfileId, 120);
+    const providerProfileId = requestedProvider && this.catalog.providerIds.has(requestedProvider) ? requestedProvider : undefined;
+    const requestedModel = safeString(raw.modelId, 120);
+    const modelId = providerProfileId && requestedModel && this.catalog.modelsForProvider(providerProfileId).has(requestedModel)
+      ? requestedModel
+      : undefined;
+    const remoteDataCategories = Array.isArray(raw.remoteDataCategories)
+      ? [...new Set(raw.remoteDataCategories.slice(0, CATEGORIES.size * 2).filter((item): item is AiDataCategory => CATEGORIES.has(item as AiDataCategory)))].slice(0, CATEGORIES.size)
+      : [];
+    const localPersonalization = raw.localPersonalization === 'allowed' ? 'allowed' : 'off';
+    const memory = isPlainRecord(raw.memory) ? raw.memory : {};
+    const response = isPlainRecord(raw.response) ? raw.response : {};
+    const diagnostics = isPlainRecord(raw.diagnostics) ? raw.diagnostics : {};
+    const now = Date.now();
+    const verboseUntil = Number.isSafeInteger(diagnostics.verboseUntil) &&
+      (diagnostics.verboseUntil as number) > now &&
+      (diagnostics.verboseUntil as number) <= now + 24 * 60 * 60 * 1000
+      ? diagnostics.verboseUntil as number
+      : undefined;
+    const consents = Array.isArray(raw.consents)
+      ? raw.consents
+        .slice(-100)
+        .map((entry) => normalizeConsent(entry, this.catalog))
+        .filter((item): item is AiConsentReceipt => !!item && item.categories.every((category) => remoteDataCategories.includes(category)))
+      : [];
+    return Object.freeze({
+      version: 1,
+      masterEnabled: raw.masterEnabled === true,
+      enabledFeatureIds: Object.freeze(enabledFeatureIds),
+      ...(providerProfileId ? { providerProfileId } : {}),
+      ...(modelId ? { modelId } : {}),
+      localPersonalization,
+      remoteDataCategories: Object.freeze(remoteDataCategories),
+      memory: Object.freeze({
+        useLocally: localPersonalization === 'allowed' && memory.useLocally === true,
+        // Sharing is independent and only remains enabled if local memory itself is enabled.
+        shareWithProvider:
+          localPersonalization === 'allowed' &&
+          memory.useLocally === true &&
+          memory.shareWithProvider === true &&
+          providerProfileId !== undefined &&
+          remoteDataCategories.includes('memory'),
+        inferredPreferences: memory.inferredPreferences === 'review' ? 'review' : 'off',
+      }),
+      network: raw.network === 'any' ? 'any' : 'wifi_only',
+      response: Object.freeze({
+        language: safeString(response.language, 32) ?? 'app',
+        detail: response.detail === 'concise' || response.detail === 'detailed' ? response.detail : 'balanced',
+        profile: response.profile === 'faster' || response.profile === 'thorough' ? response.profile : 'balanced',
+      }),
+      diagnostics: Object.freeze({ local: diagnostics.local === true, ...(verboseUntil ? { verboseUntil } : {}) }),
+      consents: Object.freeze(consents),
+    });
+  }
+
+  private async readSettings(): Promise<AiSettingsV1> {
+    try {
+      const stored = await this.storage.read(STORAGE_KEY, {
+        fallback: DEFAULTS,
+        validate: (value) => isPlainRecord(value) && value.version === 1,
+        backup: true,
+      });
+      return this.sanitize(stored.value);
+    } catch {
+      return DEFAULTS;
+    }
+  }
+
+  async load(): Promise<AiSettingsV1> {
+    return this.enqueue(() => this.readSettings());
+  }
+
+  async save(next: unknown): Promise<AiSettingsV1> {
+    return this.enqueue(() => this.persist(next));
+  }
+
+  /** Local export contains sanitized settings/consent only; credentials and prompt data are not part of the schema. */
+  async exportJson(): Promise<string> {
+    return JSON.stringify({ format: 'holysic-ai-settings-v1', exportedAt: Date.now(), settings: await this.load() }, null, 2);
+  }
+
+  async reset(): Promise<AiSettingsV1> {
+    return this.enqueue(async () => {
+      const saved = await this.persist(DEFAULTS);
+      try {
+        for (const key of [`${STORAGE_KEY}::bak`, `${STORAGE_KEY}::corrupt`]) {
+          if (this.storage.removeChecked) {
+            if (!(await this.storage.removeChecked(key))) throw makeAiServiceError('storage_error');
+          } else {
+            await this.storage.remove(key);
+          }
+        }
+      } catch {
+        throw makeAiServiceError('storage_error');
+      }
+      return saved;
+    });
+  }
+
+  /** Revoke transfer permissions for the exact provider/feature pair; unrelated settings remain. */
+  async revokeConsent(providerId: string, featureId: string): Promise<AiSettingsV1> {
+    return this.enqueue(async () => {
+      const current = await this.readSettings();
+      return this.persist({
+        ...current,
+        consents: current.consents.filter((receipt) => receipt.providerId !== providerId || receipt.featureId !== featureId),
+      });
+    });
+  }
+
+  async recordConsent(receipt: AiConsentReceipt): Promise<AiSettingsV1> {
+    return this.enqueue(async () => {
+      const current = await this.readSettings();
+      return this.persist({
+        ...current,
+        consents: [
+          ...current.consents.filter((entry) => entry.providerId !== receipt.providerId || entry.featureId !== receipt.featureId),
+          receipt,
+        ],
+      });
+    });
+  }
+}

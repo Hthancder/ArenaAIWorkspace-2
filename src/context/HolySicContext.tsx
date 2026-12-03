@@ -111,6 +111,12 @@ import {
   verifyMonochromeServer,
 } from '../services/providers/monochromeProvider';
 import { SourceMemory } from '../services/providers/sourceMemory';
+import {
+  enabledAiDjCatalogSources,
+  searchAiDjCatalog as runAiDjCatalogSearch,
+  type AiDjCatalogSource,
+  type AiDjCatalogSearchResult,
+} from '../services/ai-dj/catalogSearch';
 import { resolvePlayableStream } from '../services/providers/streamResolver';
 import { createStreamCandidateQueue } from '../services/providers/streamResolver';
 import { AudioOutput, sourceFacts } from '../services/audio/audioOutput';
@@ -341,6 +347,12 @@ interface HolySicContextValue extends HolySicExtras {
     query: string,
     sourceFilter?: SearchFilter
   ) => Promise<{ tracks: Track[]; albums: AlbumSummary[] }>;
+  /** AI DJ catalogue stage; source requests are narrowed against current app/platform capabilities. */
+  searchAiDjCatalog: (
+    queries: readonly string[],
+    requestedSources?: readonly AiDjCatalogSource[],
+    signal?: AbortSignal
+  ) => Promise<AiDjCatalogSearchResult>;
   searchHistory: string[];
   addSearchHistory: (q: string) => void;
   clearSearchHistory: () => void;
@@ -2184,6 +2196,38 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [monochromeServers, prefs.enabledModules, prefs.preferredJioSaavnQuality]
   );
 
+  const searchAiDjCatalog = useCallback(
+    async (
+      queries: readonly string[],
+      requestedSources?: readonly AiDjCatalogSource[],
+      signal?: AbortSignal
+    ): Promise<AiDjCatalogSearchResult> => {
+      const current = prefsRef.current;
+      const available = enabledAiDjCatalogSources(current.enabledModules, Platform.OS);
+      const allowedSources = requestedSources
+        ? available.filter((source) => requestedSources.includes(source))
+        : available;
+      const searchers = {
+        itunes: (query: string) => searchItunesTracks(query, 10, 'VN'),
+        jiosaavn: (query: string) => searchJioSaavnTracks(query, current.preferredJioSaavnQuality, 10),
+        monochrome: (query: string) => searchMonochromeCatalog(query, monochromeServers, 10),
+        innertube: (query: string) => searchInnerTubeTracks(query, 10),
+        zing: (query: string) => searchZingTracks(query, 10),
+      };
+      return runAiDjCatalogSearch({
+        queries,
+        allowedSources,
+        searchers,
+        signal,
+        maxConcurrency: 3,
+        maxCandidates: 80,
+        timeoutMs: 15_000,
+        isBlocked: (track) => isBlacklisted(track, prefsRef.current.blacklist),
+      });
+    },
+    [monochromeServers]
+  );
+
   const searchTracksRef = useRef(searchTracks);
   searchTracksRef.current = searchTracks;
 
@@ -3774,6 +3818,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       isLoadingHome,
       refreshHomeFeeds,
       searchTracks,
+      searchAiDjCatalog,
       searchHistory,
       addSearchHistory,
       clearSearchHistory,
@@ -3862,6 +3907,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       isLoadingHome,
       refreshHomeFeeds,
       searchTracks,
+      searchAiDjCatalog,
       searchHistory,
       addSearchHistory,
       clearSearchHistory,

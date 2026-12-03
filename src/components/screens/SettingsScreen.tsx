@@ -44,6 +44,7 @@ import { CleanLookSettings } from '../settings/CleanLookSettings';
 import { LockLyricsCard, StandbyCard, TrackBannerCard } from '../settings/SystemSettings';
 import { StorageSettings } from '../settings/StorageSettings';
 import { PerformanceSettings } from '../settings/PerformanceSettings';
+import { AiPrivacySettings } from '../settings/AiPrivacySettings';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { TabBus, useTabScrollToTop } from '../../services/ui/tabBus';
 import { Tap } from '../ui/Tap';
@@ -586,6 +587,7 @@ const SettingsScreenInner: React.FC = () => {
               <MergedSettings part="look" />
             </>
           )}
+          {page === 'ai' && <AiPrivacySettings />}
           {page === 'tabs' && <TabBarSettings />}
           {page === 'backdrop' && <EffectsSettings fontFamily={fontFamily} part="backdrop" />}
           {page === 'motion' && <EffectsSettings fontFamily={fontFamily} part="motion" />}

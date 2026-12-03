@@ -19,6 +19,12 @@ const SAAVN_API_HEADERS: Record<string, string> = {
   Cookie: 'explicit_content=1',
 };
 
+function parseExplicitMetadata(value: unknown): boolean | undefined {
+  if (value === true || value === 1 || value === '1' || value === 'true') return true;
+  if (value === false || value === 0 || value === '0' || value === 'false') return false;
+  return undefined;
+}
+
 function unescapeHtml(text: string): string {
   return text
     .replace(/&quot;/g, '"')
@@ -106,6 +112,7 @@ export async function searchJioSaavnTracks(
           );
           const picked = selectRenditionUrl(downloads, preferredQuality);
           if (!title || !picked?.url) continue;
+          const explicit = parseExplicitMetadata(item?.explicitContent);
 
           tracks.push({
             id: `saavn-${item.id}`,
@@ -115,7 +122,8 @@ export async function searchJioSaavnTracks(
             album: item?.album?.name ? unescapeHtml(String(item.album.name)) : undefined,
             artworkUrl: bestImg,
             durationSec: Number(item?.duration) || 200,
-            explicit: Boolean(item?.explicitContent),
+            ...(!(Number(item?.duration) > 0) ? { durationEstimated: true } : {}),
+            ...(explicit === undefined ? {} : { explicit }),
             streamUrl: picked.url,
             source: 'jiosaavn',
             qualityBadge: `AAC ${picked.kbps} kbps`,
@@ -154,6 +162,7 @@ export async function searchJioSaavnTracks(
                 ? '160'
                 : preferredQuality;
             const streamUrl = adjustDirectRendition(decrypted, targetQ);
+            const explicit = parseExplicitMetadata(more?.explicit_content);
             const primaryArtists: string[] = (more?.artistMap?.primary_artists || []).map(
               (a: any) => unescapeHtml(String(a?.name || ''))
             );
@@ -165,6 +174,8 @@ export async function searchJioSaavnTracks(
               album: more?.album ? unescapeHtml(String(more.album)) : undefined,
               artworkUrl: String(song?.image || '').replace(/150x150/g, '500x500'),
               durationSec: Number(more?.duration) || 200,
+              ...(!(Number(more?.duration) > 0) ? { durationEstimated: true } : {}),
+              ...(explicit === undefined ? {} : { explicit }),
               streamUrl,
               source: 'jiosaavn',
               qualityBadge: `AAC ${targetQ} kbps`,

@@ -27,6 +27,11 @@ export function mapItunesTrack(item: any): Track | null {
   const fullDurationSec = item.trackTimeMillis
     ? Math.max(15, Math.round(item.trackTimeMillis / 1000))
     : 180;
+  const explicitness = item.trackExplicitness === 'explicit'
+    ? true
+    : ['notExplicit', 'cleaned-explicit', 'cleaned-explicit-content'].includes(item.trackExplicitness)
+      ? false
+      : undefined;
 
   return {
     id: `itunes-${item.trackId || item.collectionId}`,
@@ -38,7 +43,8 @@ export function mapItunesTrack(item: any): Track | null {
     artistId: item.artistId ? String(item.artistId) : undefined,
     artworkUrl: upgradeArtwork(item.artworkUrl100 || item.artworkUrl60, 600),
     durationSec: fullDurationSec,
-    explicit: item.trackExplicitness === 'explicit',
+    ...(!item.trackTimeMillis ? { durationEstimated: true } : {}),
+    ...(explicitness === undefined ? {} : { explicit: explicitness }),
     streamUrl: item.previewUrl || undefined,
     source: 'itunes',
     qualityBadge: 'AAC 256 kbps',

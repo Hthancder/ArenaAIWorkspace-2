@@ -361,6 +361,7 @@ export interface TopPick {
   /** panel colour when the cover's can't be read */
   tint: string;
   onPress: () => void;
+  secondaryAction?: { label: string; onPress: () => void };
 }
 
 const leadUri = (a: PickArt) =>
@@ -447,6 +448,17 @@ const PickCardView: React.FC<{ p: TopPick; w: number }> = ({ p, w }) => {
           </Text>
         </View>
       </Tap>
+      {p.secondaryAction ? (
+        <Tap
+          onPress={p.secondaryAction.onPress}
+          style={styles.pickSecondary}
+          accessibilityRole="button"
+          accessibilityLabel={p.secondaryAction.label}
+        >
+          <Ionicons name="sparkles" size={14} color={UI.gold} />
+          <Text style={styles.pickSecondaryText}>{p.secondaryAction.label}</Text>
+        </Tap>
+      ) : null}
     </View>
   );
 };
@@ -1224,6 +1236,8 @@ const styles = themedSheet(() => ({
     opacity: 0.55,
   },
   pickPanel: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16, minHeight: 104 },
+  pickSecondary: { flexDirection: 'row', alignItems: 'center', gap: 7, alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 8, marginTop: 8, marginLeft: 4, borderRadius: 16, borderWidth: 1, borderColor: UI.fg(0.13), backgroundColor: UI.fg(0.04) },
+  pickSecondaryText: { color: UI.gold, fontSize: 12, fontWeight: '700' },
   pickKicker: {
     color: 'rgba(255,255,255,0.66)',
     fontSize: 9,

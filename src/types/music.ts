@@ -29,6 +29,8 @@ export interface Track {
   artistId?: string;
   artworkUrl: string;
   durationSec: number;
+  /** The catalogue supplied no duration and the adapter filled a display fallback; do not treat it as measured runtime. */
+  durationEstimated?: boolean;
   explicit?: boolean;
   isrc?: string;
   videoId?: string;

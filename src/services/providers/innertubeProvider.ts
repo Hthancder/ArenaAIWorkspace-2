@@ -518,6 +518,7 @@ export async function searchInnerTubeTracks(query: string, limit = 12): Promise<
           artists: [String(item.uploaderName || 'YouTube Music').replace(/ - Topic$/i, '')],
           artworkUrl: String(item.thumbnail || ''),
           durationSec: Number(item.duration) || 200,
+          ...(!(Number(item.duration) > 0) ? { durationEstimated: true } : {}),
           source: 'innertube',
           qualityBadge: 'InnerTube M4A',
         });

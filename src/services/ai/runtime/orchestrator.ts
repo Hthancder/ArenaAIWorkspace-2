@@ -1,0 +1,986 @@
+import {
+  AiConfirmationAuthority,
+  AiConfirmationGrant,
+  AiDataCategory,
+  AiFeatureDefinition,
+  AiGenerationRequest,
+  AiFeatureId,
+  AiFeatureRuntime,
+  AiProviderAdapter,
+  AiProviderId,
+  AiRequestId,
+  AiToolDefinition,
+  NormalizedGenerationRequest,
+  NormalizedGenerationResponse,
+  RuntimeSchema,
+} from '../contracts/types';
+import { AiServiceError, makeAiServiceError, toAiServiceError } from './errors';
+import { AiFeatureRegistry } from '../registry/featureRegistry';
+import { isPlainRecord, normalizeProviderCapabilities, utf8ByteLength, validateJsonValue } from '../contracts/validation';
+
+export interface AiResolvedConfiguration {
+  masterEnabled: boolean;
+  featureEnabled: boolean;
+  providerId?: AiProviderId;
+  /** Runtime-selected model; never supplied by feature/model output. */
+  modelId?: string;
+}
+
+/** Settings/consent adapter. Implementations must check live state at the time of the call. */
+export interface AiRuntimePolicy {
+  resolveConfiguration(featureId: AiFeatureId): Promise<AiResolvedConfiguration>;
+  authorizeFeature(
+    feature: AiFeatureDefinition<unknown, unknown>,
+    providerId: AiProviderId,
+    signal: AbortSignal
+  ): Promise<void>;
+  authorizeTransfer(input: {
+    featureId: AiFeatureId;
+    providerId?: AiProviderId;
+    destinationId: string;
+    categories: readonly AiDataCategory[];
+    signal: AbortSignal;
+  }): Promise<void>;
+}
+
+export interface AiProviderResolver {
+  get(providerId: AiProviderId): AiProviderAdapter | undefined;
+  supportsModel?(providerId: AiProviderId, modelId: string): boolean;
+}
+
+export interface AiToolResolver {
+  get(toolId: string): AiToolDefinition | undefined;
+}
+
+export type AiRunStage =
+  | 'preflight'
+  | 'validating_input'
+  | 'authorizing'
+  | 'feature'
+  | 'provider_call'
+  | 'tool_dispatch'
+  | 'validating_output'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface AiRunEvent {
+  readonly requestId: AiRequestId;
+  readonly featureId: AiFeatureId;
+  readonly stage: AiRunStage;
+  /** Monotonic milliseconds for stage timing; not a wall-clock timestamp. */
+  readonly at: number;
+  readonly errorCode?: string;
+}
+
+export interface AiRunOptions<I> {
+  featureId: AiFeatureId;
+  input: I;
+  signal?: AbortSignal;
+  /** Cancels an older interactive request for this feature before starting the new one. */
+  replaceExisting?: boolean;
+  onEvent?: (event: AiRunEvent) => void;
+}
+
+export interface AiRunResult<O> {
+  readonly requestId: AiRequestId;
+  readonly value: O;
+}
+
+export interface AiOrchestratorOptions {
+  features: AiFeatureRegistry;
+  providers: AiProviderResolver;
+  tools: AiToolResolver;
+  policy: AiRuntimePolicy;
+  confirmations?: AiConfirmationAuthority;
+  maxConcurrentRequests?: number;
+  now?: () => number;
+  createRequestId?: () => AiRequestId;
+}
+
+interface ActiveRun {
+  requestId: AiRequestId;
+  featureId: AiFeatureId;
+  controller: AbortController;
+  deadlineAt: number;
+  timedOut: boolean;
+  onEvent?: (event: AiRunEvent) => void;
+  toolCalls: number;
+  providerRetryUsed: boolean;
+  providerInputBytes: number;
+  providerOutputBytes: number;
+  toolResultBytes: number;
+  perToolCalls: Map<string, number>;
+  activeToolCalls: number;
+  toolWaiters: Array<() => void>;
+  isCurrent: boolean;
+}
+
+function defaultNow(): number {
+  const performanceNow = globalThis.performance?.now;
+  return typeof performanceNow === 'function' ? performanceNow.call(globalThis.performance) : Date.now();
+}
+
+function defaultRequestId(): AiRequestId {
+  // Correlation only, never an authentication token or secret.
+  return `ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function checkAbort(run: ActiveRun): void {
+  if (!run.controller.signal.aborted) return;
+  throw run.timedOut
+    ? makeAiServiceError('timeout', run.requestId)
+    : makeAiServiceError('cancelled', run.requestId);
+}
+
+async function raceAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  error: () => Error
+): Promise<T> {
+  if (signal.aborted) throw error();
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => signal.removeEventListener('abort', onAbort);
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      (reason) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(reason);
+      }
+    );
+    if (signal.aborted) onAbort();
+  });
+}
+
+async function abortableDelay(
+  milliseconds: number,
+  signal: AbortSignal,
+  abortError: () => Error
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await raceAbort(
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, milliseconds);
+      }),
+      signal,
+      abortError
+    );
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function serializedByteLength(value: unknown): number {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    throw makeAiServiceError('policy_rejected');
+  }
+  if (typeof json !== 'string') throw makeAiServiceError('policy_rejected');
+  return utf8ByteLength(json);
+}
+
+function assertValidRequest(
+  request: AiGenerationRequest,
+  feature: AiFeatureDefinition<unknown, unknown>
+): void {
+  if (!request || typeof request !== 'object') throw makeAiServiceError('policy_rejected');
+  if (
+    typeof request.schemaId !== 'string' ||
+    request.schemaId.length === 0 ||
+    request.schemaId.length > 120 ||
+    !Number.isSafeInteger(request.schemaVersion) ||
+    request.schemaVersion < 1
+  ) {
+    throw makeAiServiceError('policy_rejected');
+  }
+  if (!Array.isArray(request.messages) || request.messages.length === 0 || request.messages.length > 64) {
+    throw makeAiServiceError('policy_rejected');
+  }
+  for (const message of request.messages) {
+    if (
+      !message ||
+      !['system', 'developer', 'user', 'tool'].includes(message.role) ||
+      typeof message.content !== 'string'
+    ) {
+      throw makeAiServiceError('policy_rejected');
+    }
+  }
+  if (!Array.isArray(request.dataCategories)) throw makeAiServiceError('policy_rejected');
+  const categories = new Set(request.dataCategories);
+  if (categories.size !== request.dataCategories.length) throw makeAiServiceError('policy_rejected');
+  if (!categories.size && request.messages.some((message) => message.role === 'user')) {
+    throw makeAiServiceError('policy_rejected');
+  }
+  for (const category of categories) {
+    if (!feature.contextPolicy.remoteCategories.includes(category)) {
+      throw makeAiServiceError('policy_rejected');
+    }
+  }
+  const tools = request.tools ?? [];
+  if (!Array.isArray(tools) || tools.length > 32) throw makeAiServiceError('policy_rejected');
+  const seenTools = new Set<string>();
+  for (const toolId of tools) {
+    if (typeof toolId !== 'string' || !feature.allowedToolIds.includes(toolId)) {
+      throw makeAiServiceError('policy_rejected');
+    }
+    if (seenTools.has(toolId)) throw makeAiServiceError('policy_rejected');
+    seenTools.add(toolId);
+  }
+  if (!Number.isSafeInteger(request.maxOutputBytes) || request.maxOutputBytes < 1) {
+    throw makeAiServiceError('policy_rejected');
+  }
+}
+
+function parseSchemaValue<T>(
+  schema: RuntimeSchema<T>,
+  input: unknown,
+  code: 'policy_rejected' | 'invalid_response' | 'tool_error',
+  requestId: AiRequestId
+): T {
+  try {
+    const result = schema.parse(input);
+    if (result.ok) return result.value;
+  } catch {
+    // Runtime schema failures are normalized; raw values/errors never reach logs or the UI.
+  }
+  throw makeAiServiceError(code, requestId);
+}
+
+class AiRunScope {
+  private providerCalls = 0;
+  private providerCapabilities?: ReturnType<AiProviderAdapter['capabilities']>;
+  constructor(
+    private readonly run: ActiveRun,
+    private readonly feature: AiFeatureDefinition<unknown, unknown>,
+    private readonly providerId: AiProviderId,
+    private readonly modelId: string | undefined,
+    private readonly provider: AiProviderAdapter,
+    private readonly tools: AiToolResolver,
+    private readonly confirmations: AiConfirmationAuthority | undefined,
+    private readonly policy: AiRuntimePolicy,
+    private readonly now: () => number,
+    private readonly emit: (stage: AiRunStage, errorCode?: string) => void
+  ) {}
+
+  runtime(): AiFeatureRuntime {
+    return {
+      requestId: this.run.requestId,
+      featureId: this.feature.id,
+      signal: this.run.controller.signal,
+      deadlineAt: this.run.deadlineAt,
+      generate: (request) => this.generate(request),
+      executeTool: (toolId, args, confirmation) => this.executeTool(toolId, args, confirmation),
+    };
+  }
+
+  private remainingMs(): number {
+    return Math.max(0, this.run.deadlineAt - this.now());
+  }
+
+  private assertLive(): void {
+    checkAbort(this.run);
+    if (this.remainingMs() <= 0) {
+      this.run.timedOut = true;
+      this.run.controller.abort();
+      checkAbort(this.run);
+    }
+  }
+
+  private async providerCaps() {
+    if (!this.providerCapabilities) {
+      this.providerCapabilities = this.provider.capabilities();
+    }
+    const rawCaps = await raceAbort(
+      this.providerCapabilities,
+      this.run.controller.signal,
+      () => (this.run.timedOut ? makeAiServiceError('timeout', this.run.requestId) : makeAiServiceError('cancelled', this.run.requestId))
+    );
+    let caps;
+    try {
+      caps = normalizeProviderCapabilities(rawCaps);
+    } catch {
+      caps = undefined;
+    }
+    if (!caps || !caps.structuredOutput || !caps.abortSignal) {
+      throw makeAiServiceError('unsupported', this.run.requestId);
+    }
+    return caps;
+  }
+
+  private async generate(request: AiGenerationRequest): Promise<NormalizedGenerationResponse> {
+    this.assertLive();
+    assertValidRequest(request, this.feature);
+    const responseSchema = this.feature.generationSchemas.find(
+      (schema) => schema.id === request.schemaId && schema.version === request.schemaVersion
+    );
+    if (!responseSchema) throw makeAiServiceError('policy_rejected', this.run.requestId);
+    for (const toolId of request.tools ?? []) {
+      const definition = this.tools.get(toolId);
+      if (!definition) throw makeAiServiceError('policy_rejected', this.run.requestId);
+      this.assertToolDataAccess(definition);
+    }
+    if (this.providerCalls >= this.feature.budget.maxProviderCalls) {
+      throw makeAiServiceError('policy_rejected', this.run.requestId);
+    }
+    const inferenceDestinations = this.feature.dataManifest.destinations.filter(
+      (destination) => destination.kind === 'inference_provider'
+    );
+    if (inferenceDestinations.length !== 1) {
+      throw makeAiServiceError('unsupported', this.run.requestId);
+    }
+    const destination = inferenceDestinations[0];
+    for (const category of request.dataCategories) {
+      if (!destination.categories.includes(category)) {
+        throw makeAiServiceError('policy_rejected', this.run.requestId);
+      }
+    }
+    const caps = await this.providerCaps();
+    if (request.tools?.length && !caps.proposedToolCalls) {
+      throw makeAiServiceError('unsupported', this.run.requestId);
+    }
+    const providerSchema = validateJsonValue(responseSchema.jsonSchema, {
+      maxDepth: 16,
+      maxNodes: 5_000,
+      maxStringBytes: this.feature.budget.maxInputBytes,
+      maxTotalBytes: this.feature.budget.maxInputBytes,
+      maxArrayLength: 2_000,
+      maxObjectKeys: 2_000,
+    });
+    if (!providerSchema.ok || !isPlainRecord(providerSchema.value)) {
+      throw makeAiServiceError('policy_rejected', this.run.requestId);
+    }
+    const remainingOutputBytes = this.feature.budget.maxOutputBytes - this.run.providerOutputBytes;
+    if (remainingOutputBytes < 1 || request.maxOutputBytes > this.feature.budget.maxOutputBytes) {
+      throw makeAiServiceError('policy_rejected', this.run.requestId);
+    }
+    const boundedRequest: NormalizedGenerationRequest = {
+      schemaId: request.schemaId,
+      schemaVersion: request.schemaVersion,
+      messages: request.messages.map((message) => ({ role: message.role, content: message.content })),
+      ...(request.tools?.length ? {
+        tools: request.tools.map((toolId) => {
+          const tool = this.tools.get(toolId);
+          if (!tool) throw makeAiServiceError('policy_rejected', this.run.requestId);
+          const argsSchema = validateJsonValue(tool.argsSchema.jsonSchema, {
+            maxDepth: 16,
+            maxNodes: 5_000,
+            maxStringBytes: this.feature.budget.maxInputBytes,
+            maxTotalBytes: this.feature.budget.maxInputBytes,
+            maxArrayLength: 2_000,
+            maxObjectKeys: 2_000,
+          });
+          if (!argsSchema.ok || !isPlainRecord(argsSchema.value)) {
+            throw makeAiServiceError('policy_rejected', this.run.requestId);
+          }
+          return { id: tool.id, description: tool.description, inputSchema: argsSchema.value };
+        }),
+      } : {}),
+      dataCategories: [...request.dataCategories],
+      maxOutputBytes: Math.min(request.maxOutputBytes, remainingOutputBytes, caps.maxOutputBytes),
+      responseSchema: providerSchema.value,
+    };
+    const inputBytes = serializedByteLength(boundedRequest);
+    if (inputBytes > caps.maxInputBytes) throw makeAiServiceError('policy_rejected', this.run.requestId);
+    let normalized: NormalizedGenerationResponse;
+    while (true) {
+      this.assertLive();
+      if (
+        inputBytes >
+        Math.min(caps.maxInputBytes, this.feature.budget.maxInputBytes - this.run.providerInputBytes)
+      ) {
+        throw makeAiServiceError('policy_rejected', this.run.requestId);
+      }
+      await raceAbort(
+        this.policy.authorizeTransfer({
+          featureId: this.feature.id,
+          providerId: this.providerId,
+          destinationId: destination.id,
+          categories: request.dataCategories,
+          signal: this.run.controller.signal,
+        }),
+        this.run.controller.signal,
+        () => (this.run.timedOut ? makeAiServiceError('timeout', this.run.requestId) : makeAiServiceError('cancelled', this.run.requestId))
+      );
+      this.assertLive();
+      this.run.providerInputBytes += inputBytes;
+      this.providerCalls++;
+      this.emit('provider_call');
+      try {
+        const raw = await raceAbort(
+          this.provider.generate(boundedRequest, {
+            signal: this.run.controller.signal,
+            deadlineAt: this.run.deadlineAt,
+            requestId: this.run.requestId,
+            attempt: this.providerCalls,
+            ...(this.modelId ? { modelId: this.modelId } : {}),
+          }),
+          this.run.controller.signal,
+          () => (this.run.timedOut ? makeAiServiceError('timeout', this.run.requestId) : makeAiServiceError('cancelled', this.run.requestId))
+        );
+        this.assertLive();
+        const safeRaw = validateJsonValue(raw, {
+          maxDepth: 20,
+          maxNodes: 10_000,
+          maxStringBytes: boundedRequest.maxOutputBytes,
+          maxTotalBytes: boundedRequest.maxOutputBytes,
+          maxArrayLength: 4_000,
+          maxObjectKeys: 4_000,
+        });
+        if (!safeRaw.ok || !isPlainRecord(safeRaw.value)) {
+          this.run.providerOutputBytes = this.feature.budget.maxOutputBytes;
+          throw makeAiServiceError('invalid_response', this.run.requestId);
+        }
+        const responseBytes = serializedByteLength(safeRaw.value);
+        if (this.run.providerOutputBytes + responseBytes > this.feature.budget.maxOutputBytes) {
+          throw makeAiServiceError('invalid_response', this.run.requestId);
+        }
+        this.run.providerOutputBytes += responseBytes;
+        normalized = this.validateProviderResponse(
+          safeRaw.value as unknown as NormalizedGenerationResponse,
+          boundedRequest,
+          responseSchema
+        );
+        break;
+      } catch (error) {
+        const safeError = error instanceof AiServiceError ? error : toAiServiceError(error, this.run.requestId);
+        const retryDelayMs = safeError.retryAfterMs ?? 150;
+        const canRetry =
+          !this.run.controller.signal.aborted &&
+          !this.run.providerRetryUsed &&
+          safeError.retryable &&
+          this.providerCalls < this.feature.budget.maxProviderCalls &&
+          retryDelayMs <= 1_500 &&
+          retryDelayMs < this.remainingMs() &&
+          inputBytes <= this.feature.budget.maxInputBytes - this.run.providerInputBytes;
+        if (!canRetry) throw safeError;
+        this.run.providerRetryUsed = true;
+        await abortableDelay(retryDelayMs, this.run.controller.signal, () =>
+          this.run.timedOut ? makeAiServiceError('timeout', this.run.requestId) : makeAiServiceError('cancelled', this.run.requestId)
+        );
+      }
+    }
+    return normalized;
+  }
+
+  private validateProviderResponse(
+    response: NormalizedGenerationResponse,
+    request: NormalizedGenerationRequest,
+    responseSchema: RuntimeSchema<unknown>
+  ): NormalizedGenerationResponse {
+    if (!isPlainRecord(response) || typeof response.status !== 'string') {
+      throw makeAiServiceError('invalid_response', this.run.requestId);
+    }
+    const safeEnvelope = validateJsonValue(response, {
+      maxDepth: 20,
+      maxNodes: 10_000,
+      maxStringBytes: request.maxOutputBytes,
+      maxTotalBytes: request.maxOutputBytes,
+      maxArrayLength: 4_000,
+      maxObjectKeys: 4_000,
+    });
+    if (
+      !safeEnvelope.ok ||
+      serializedByteLength(safeEnvelope.value) > Math.min(request.maxOutputBytes, this.feature.budget.maxOutputBytes)
+    ) {
+      throw makeAiServiceError('invalid_response', this.run.requestId);
+    }
+    response = safeEnvelope.value as unknown as NormalizedGenerationResponse;
+    if (response.status === 'refused') {
+      throw makeAiServiceError('policy_rejected', this.run.requestId);
+    }
+    if (response.status === 'incomplete') {
+      throw makeAiServiceError('invalid_response', this.run.requestId);
+    }
+    if (response.status === 'completed') {
+      const parsed = parseSchemaValue(responseSchema, response.output, 'invalid_response', this.run.requestId);
+      const safe = validateJsonValue(parsed, {
+        maxDepth: 20,
+        maxNodes: 10_000,
+        maxStringBytes: request.maxOutputBytes,
+        maxTotalBytes: request.maxOutputBytes,
+        maxArrayLength: 4_000,
+        maxObjectKeys: 4_000,
+      });
+      if (!safe.ok || serializedByteLength(safe.value) > Math.min(request.maxOutputBytes, this.feature.budget.maxOutputBytes)) {
+        throw makeAiServiceError('invalid_response', this.run.requestId);
+      }
+      return { status: 'completed', output: safe.value, providerRequestId: boundedProviderId(response.providerRequestId) };
+    }
+    if (response.status === 'tool_calls') {
+      if (
+        !Array.isArray(response.calls) ||
+        response.calls.length === 0 ||
+        response.calls.length > this.feature.budget.maxToolCalls
+      ) {
+        throw makeAiServiceError('invalid_response', this.run.requestId);
+      }
+      const declared = new Set((request.tools ?? []).map((tool) => tool.id));
+      const seenCallIds = new Set<string>();
+      const calls = response.calls.map((call) => {
+        if (
+          !isPlainRecord(call) ||
+          typeof call.callId !== 'string' ||
+          call.callId.length < 1 ||
+          call.callId.length > 160 ||
+          typeof call.toolId !== 'string' ||
+          !declared.has(call.toolId) ||
+          !this.feature.allowedToolIds.includes(call.toolId) ||
+          seenCallIds.has(call.callId)
+        ) {
+          throw makeAiServiceError('policy_rejected', this.run.requestId);
+        }
+        seenCallIds.add(call.callId);
+        const tool = this.tools.get(call.toolId);
+        if (!tool) throw makeAiServiceError('policy_rejected', this.run.requestId);
+        const parsed = parseSchemaValue(tool.argsSchema, call.args, 'policy_rejected', this.run.requestId);
+        const safeArgs = validateJsonValue(parsed, {
+          maxDepth: 16,
+          maxNodes: 5_000,
+          maxStringBytes: this.feature.budget.maxToolResultBytes,
+          maxTotalBytes: this.feature.budget.maxToolResultBytes,
+        });
+        if (!safeArgs.ok) throw makeAiServiceError('invalid_response', this.run.requestId);
+        return {
+          callId: call.callId,
+          toolId: call.toolId,
+          args: safeArgs.value,
+        };
+      });
+      return {
+        status: 'tool_calls',
+        calls,
+        providerRequestId: boundedProviderId(response.providerRequestId),
+      };
+    }
+    throw makeAiServiceError('invalid_response', this.run.requestId);
+  }
+
+  private async acquireToolSlot(): Promise<() => void> {
+    this.assertLive();
+    const max = this.feature.budget.maxToolConcurrency;
+    if (this.run.activeToolCalls < max) {
+      this.run.activeToolCalls++;
+      return () => this.releaseToolSlot();
+    }
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        this.run.controller.signal.removeEventListener('abort', onAbort);
+        this.run.toolWaiters = this.run.toolWaiters.filter((wake) => wake !== onWake);
+        reject(this.run.timedOut ? makeAiServiceError('timeout', this.run.requestId) : makeAiServiceError('cancelled', this.run.requestId));
+      };
+      const onWake = () => {
+        if (settled) return;
+        settled = true;
+        this.run.controller.signal.removeEventListener('abort', onAbort);
+        this.run.activeToolCalls++;
+        resolve();
+      };
+      this.run.toolWaiters.push(onWake);
+      this.run.controller.signal.addEventListener('abort', onAbort, { once: true });
+      if (this.run.controller.signal.aborted) onAbort();
+    });
+    return () => this.releaseToolSlot();
+  }
+
+  private releaseToolSlot(): void {
+    this.run.activeToolCalls = Math.max(0, this.run.activeToolCalls - 1);
+    const next = this.run.toolWaiters.shift();
+    if (next) next();
+  }
+
+  private async executeTool(
+    toolId: string,
+    args: unknown,
+    confirmation?: AiConfirmationGrant
+  ): Promise<unknown> {
+    this.assertLive();
+    if (!this.feature.allowedToolIds.includes(toolId)) {
+      throw makeAiServiceError('policy_rejected', this.run.requestId);
+    }
+    if (this.run.toolCalls >= this.feature.budget.maxToolCalls) {
+      throw makeAiServiceError('policy_rejected', this.run.requestId);
+    }
+    const tool = this.tools.get(toolId);
+    if (!tool) throw makeAiServiceError('unsupported', this.run.requestId);
+    const perToolLimit = Math.min(this.feature.budget.maxCallsPerTool, tool.maxCallsPerRequest);
+    const count = this.run.perToolCalls.get(toolId) ?? 0;
+    if (count >= perToolLimit) throw makeAiServiceError('policy_rejected', this.run.requestId);
+    if (tool.permission === 'confirmed_write') {
+      if (
+        !confirmation ||
+        !this.confirmations ||
+        confirmation.requestId !== this.run.requestId ||
+        confirmation.toolId !== toolId ||
+        typeof confirmation.grantId !== 'string' ||
+        confirmation.grantId.length < 1 ||
+        confirmation.grantId.length > 160 ||
+        typeof confirmation.actionId !== 'string' ||
+        confirmation.actionId.length < 1 ||
+        confirmation.actionId.length > 160
+      ) {
+        throw makeAiServiceError('policy_rejected', this.run.requestId);
+      }
+    }
+    const parsedArgs = parseSchemaValue(tool.argsSchema, args, 'policy_rejected', this.run.requestId);
+    const safeArgs = validateJsonValue(parsedArgs, {
+      maxDepth: 16,
+      maxNodes: 5_000,
+      maxStringBytes: this.feature.budget.maxToolResultBytes,
+      maxTotalBytes: this.feature.budget.maxToolResultBytes,
+    });
+    if (!safeArgs.ok || serializedByteLength(safeArgs.value) > this.feature.budget.maxToolResultBytes) {
+      throw makeAiServiceError('policy_rejected', this.run.requestId);
+    }
+    this.assertToolDataAccess(tool);
+    for (const transfer of tool.dataAccess.transfers) {
+      const destination = this.feature.dataManifest.destinations.find(
+        (candidate) => candidate.id === transfer.destinationId
+      );
+      await raceAbort(
+        this.policy.authorizeTransfer({
+          featureId: this.feature.id,
+          providerId: destination?.kind === 'inference_provider' ? this.providerId : undefined,
+          destinationId: transfer.destinationId,
+          categories: transfer.categories,
+          signal: this.run.controller.signal,
+        }),
+        this.run.controller.signal,
+        () => (this.run.timedOut ? makeAiServiceError('timeout', this.run.requestId) : makeAiServiceError('cancelled', this.run.requestId))
+      );
+    }
+    this.run.toolCalls++;
+    this.run.perToolCalls.set(toolId, count + 1);
+    const release = await this.acquireToolSlot();
+    const operationController = new AbortController();
+    const parentSignal = this.run.controller.signal;
+    const abortChild = () => operationController.abort();
+    parentSignal.addEventListener('abort', abortChild, { once: true });
+    const toolDeadline = Math.min(this.run.deadlineAt, this.now() + tool.timeoutMs);
+    let toolTimedOut = false;
+    const timeout = setTimeout(() => {
+      toolTimedOut = true;
+      operationController.abort();
+    }, Math.max(0, toolDeadline - this.now()));
+    try {
+      this.assertLive();
+      if (tool.permission === 'confirmed_write') {
+        const accepted = await raceAbort(
+          this.confirmations!.consume(confirmation!, {
+            requestId: this.run.requestId,
+            featureId: this.feature.id,
+            toolId,
+            args: safeArgs.value,
+          }),
+          operationController.signal,
+          () => (this.run.timedOut ? makeAiServiceError('timeout', this.run.requestId) : makeAiServiceError('cancelled', this.run.requestId))
+        );
+        if (!accepted) throw makeAiServiceError('policy_rejected', this.run.requestId);
+      }
+      this.emit('tool_dispatch');
+      const operation = tool.execute(safeArgs.value, {
+        requestId: this.run.requestId,
+        featureId: this.feature.id,
+        signal: operationController.signal,
+        deadlineAt: toolDeadline,
+        confirmation,
+      });
+      const rawResult = await raceAbort(operation, operationController.signal, () =>
+        toolTimedOut
+          ? makeAiServiceError('timeout', this.run.requestId)
+          : this.run.timedOut
+            ? makeAiServiceError('timeout', this.run.requestId)
+            : makeAiServiceError('cancelled', this.run.requestId)
+      );
+      this.assertLive();
+      const parsedResult = parseSchemaValue(tool.resultSchema, rawResult, 'tool_error', this.run.requestId);
+      const safeResult = validateJsonValue(parsedResult, {
+        maxDepth: 20,
+        maxNodes: 10_000,
+        maxStringBytes: this.feature.budget.maxToolResultBytes,
+        maxTotalBytes: this.feature.budget.maxToolResultBytes,
+      });
+      if (!safeResult.ok) throw makeAiServiceError('tool_error', this.run.requestId);
+      const resultBytes = serializedByteLength(safeResult.value);
+      if (
+        resultBytes > this.feature.budget.maxToolResultBytes ||
+        this.run.toolResultBytes + resultBytes > this.feature.budget.maxToolResultBytes
+      ) {
+        throw makeAiServiceError('tool_error', this.run.requestId);
+      }
+      this.run.toolResultBytes += resultBytes;
+      return safeResult.value;
+    } catch (error) {
+      if (error instanceof AiServiceError) throw error;
+      throw new AiServiceError({ code: 'tool_error', retryable: false, requestId: this.run.requestId });
+    } finally {
+      clearTimeout(timeout);
+      parentSignal.removeEventListener('abort', abortChild);
+      release();
+    }
+  }
+
+  private assertToolDataAccess(tool: AiToolDefinition): void {
+    if (!tool.dataAccess || !Array.isArray(tool.dataAccess.localCategories) || !Array.isArray(tool.dataAccess.transfers)) {
+      throw makeAiServiceError('policy_rejected', this.run.requestId);
+    }
+    for (const category of tool.dataAccess.localCategories) {
+      if (
+        !this.feature.contextPolicy.allowedLocalCategories.includes(category) ||
+        !this.feature.dataManifest.localCategories.includes(category)
+      ) {
+        throw makeAiServiceError('policy_rejected', this.run.requestId);
+      }
+    }
+    if (tool.permission === 'read_local' && tool.dataAccess.transfers.length > 0) {
+      throw makeAiServiceError('policy_rejected', this.run.requestId);
+    }
+    if (tool.permission === 'network_read' && tool.dataAccess.transfers.length === 0) {
+      throw makeAiServiceError('policy_rejected', this.run.requestId);
+    }
+    for (const transfer of tool.dataAccess.transfers) {
+      const destination = this.feature.dataManifest.destinations.find(
+        (candidate) => candidate.id === transfer.destinationId
+      );
+      if (!destination || !Array.isArray(transfer.categories) || transfer.categories.length === 0) {
+        throw makeAiServiceError('policy_rejected', this.run.requestId);
+      }
+      for (const category of transfer.categories) {
+        if (
+          !destination.categories.includes(category) ||
+          !this.feature.contextPolicy.remoteCategories.includes(category)
+        ) {
+          throw makeAiServiceError('policy_rejected', this.run.requestId);
+        }
+      }
+    }
+  }
+}
+
+function boundedProviderId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 && value.length <= 160 ? value : undefined;
+}
+
+/** Bounded request coordinator. Provider calls and side effects remain behind injected adapters. */
+export class AiOrchestrator {
+  private readonly active = new Map<AiRequestId, ActiveRun>();
+  private readonly maxConcurrentRequests: number;
+  private readonly now: () => number;
+  private readonly createRequestId: () => AiRequestId;
+
+  constructor(private readonly options: AiOrchestratorOptions) {
+    this.maxConcurrentRequests = options.maxConcurrentRequests ?? 2;
+    this.now = options.now ?? defaultNow;
+    this.createRequestId = options.createRequestId ?? defaultRequestId;
+    if (!Number.isSafeInteger(this.maxConcurrentRequests) || this.maxConcurrentRequests < 1) {
+      throw new TypeError('maxConcurrentRequests must be a positive integer');
+    }
+  }
+
+  get activeCount(): number {
+    return this.active.size;
+  }
+
+  cancel(requestId: AiRequestId): boolean {
+    const run = this.active.get(requestId);
+    if (!run || run.controller.signal.aborted) return false;
+    run.isCurrent = false;
+    run.controller.abort();
+    return true;
+  }
+
+  cancelFeature(featureId: AiFeatureId): number {
+    let cancelled = 0;
+    for (const run of this.active.values()) {
+      if (run.featureId !== featureId || run.controller.signal.aborted) continue;
+      run.isCurrent = false;
+      run.controller.abort();
+      cancelled++;
+    }
+    return cancelled;
+  }
+
+  async run<I, O>(options: AiRunOptions<I>): Promise<AiRunResult<O>> {
+    const feature = this.options.features.get<I, O>(options.featureId);
+    if (!feature) throw makeAiServiceError('unsupported');
+    const superseded = options.replaceExisting ? this.cancelFeature(options.featureId) : 0;
+    if (this.active.size - superseded >= this.maxConcurrentRequests) {
+      throw new AiServiceError({ code: 'rate_limited', retryable: true, retryAfterMs: 250 });
+    }
+    const requestId = this.createRequestId();
+    if (typeof requestId !== 'string' || requestId.length < 1 || requestId.length > 160) {
+      throw new Error('AI request ID factory returned an invalid ID');
+    }
+    if (this.active.has(requestId)) throw new Error('AI request ID collision');
+    const controller = new AbortController();
+    const run: ActiveRun = {
+      requestId,
+      featureId: feature.id,
+      controller,
+      deadlineAt: this.now() + feature.budget.deadlineMs,
+      timedOut: false,
+      onEvent: options.onEvent,
+      toolCalls: 0,
+      providerRetryUsed: false,
+      providerInputBytes: 0,
+      providerOutputBytes: 0,
+      toolResultBytes: 0,
+      perToolCalls: new Map(),
+      activeToolCalls: 0,
+      toolWaiters: [],
+      isCurrent: true,
+    };
+    this.active.set(requestId, run);
+    const abortFromCaller = () => {
+      run.isCurrent = false;
+      controller.abort();
+    };
+    options.signal?.addEventListener('abort', abortFromCaller, { once: true });
+    if (options.signal?.aborted) abortFromCaller();
+    const timeout = setTimeout(() => {
+      run.timedOut = true;
+      run.isCurrent = false;
+      controller.abort();
+    }, feature.budget.deadlineMs);
+    const emit = (stage: AiRunStage, errorCode?: string) => {
+      if (!run.isCurrent && stage !== 'cancelled' && stage !== 'failed') return;
+      try {
+        run.onEvent?.({ requestId, featureId: feature.id, stage, at: this.now(), errorCode });
+      } catch {
+        // Observers are UI/diagnostic sinks; they must never break a feature request.
+      }
+    };
+
+    try {
+      emit('preflight');
+      const rawInput = validateJsonValue(options.input, {
+        maxDepth: 16,
+        maxNodes: 10_000,
+        maxStringBytes: feature.budget.maxInputBytes,
+        maxTotalBytes: feature.budget.maxInputBytes,
+        maxArrayLength: 4_000,
+        maxObjectKeys: 4_000,
+      });
+      if (!rawInput.ok) throw makeAiServiceError('policy_rejected', requestId);
+      const parsedInput = parseSchemaValue(feature.inputSchema, rawInput.value, 'policy_rejected', requestId);
+      const safeInput = validateJsonValue(parsedInput, {
+        maxDepth: 16,
+        maxNodes: 10_000,
+        maxStringBytes: feature.budget.maxInputBytes,
+        maxTotalBytes: feature.budget.maxInputBytes,
+        maxArrayLength: 4_000,
+        maxObjectKeys: 4_000,
+      });
+      if (!safeInput.ok || serializedByteLength(safeInput.value) > feature.budget.maxInputBytes) {
+        throw makeAiServiceError('policy_rejected', requestId);
+      }
+      const input = safeInput.value as I;
+      emit('validating_input');
+      const configuration = await raceAbort(
+        this.options.policy.resolveConfiguration(feature.id),
+        controller.signal,
+        () => (run.timedOut ? makeAiServiceError('timeout', requestId) : makeAiServiceError('cancelled', requestId))
+      );
+      if (!configuration.masterEnabled || !configuration.featureEnabled) {
+        throw makeAiServiceError('disabled', requestId);
+      }
+      if (
+        typeof configuration.providerId !== 'string' ||
+        !/^[a-z][a-z0-9-]{0,63}$/.test(configuration.providerId)
+      ) {
+        throw makeAiServiceError('unsupported', requestId);
+      }
+      if (configuration.modelId !== undefined) {
+        if (
+          typeof configuration.modelId !== 'string' ||
+          !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(configuration.modelId) ||
+          !this.options.providers.supportsModel?.(configuration.providerId, configuration.modelId)
+        ) throw makeAiServiceError('unsupported', requestId);
+      }
+      const provider = this.options.providers.get(configuration.providerId);
+      if (!provider || provider.id !== configuration.providerId) throw makeAiServiceError('unsupported', requestId);
+      emit('authorizing');
+      await raceAbort(
+        this.options.policy.authorizeFeature(
+          feature as AiFeatureDefinition<unknown, unknown>,
+          configuration.providerId,
+          controller.signal
+        ),
+        controller.signal,
+        () => (run.timedOut ? makeAiServiceError('timeout', requestId) : makeAiServiceError('cancelled', requestId))
+      );
+      checkAbort(run);
+      const scope = new AiRunScope(
+        run,
+        feature as AiFeatureDefinition<unknown, unknown>,
+        configuration.providerId,
+        configuration.modelId,
+        provider,
+        this.options.tools,
+        this.options.confirmations,
+        this.options.policy,
+        this.now,
+        emit
+      );
+      emit('feature');
+      const rawOutput = await raceAbort(
+        feature.run(input, scope.runtime()),
+        controller.signal,
+        () => (run.timedOut ? makeAiServiceError('timeout', requestId) : makeAiServiceError('cancelled', requestId))
+      );
+      checkAbort(run);
+      emit('validating_output');
+      const parsedOutput = parseSchemaValue(feature.outputSchema, rawOutput, 'invalid_response', requestId);
+      const safeOutput = validateJsonValue(parsedOutput, {
+        maxDepth: 20,
+        maxNodes: 10_000,
+        maxStringBytes: feature.budget.maxOutputBytes,
+        maxTotalBytes: feature.budget.maxOutputBytes,
+        maxArrayLength: 4_000,
+        maxObjectKeys: 4_000,
+      });
+      if (!safeOutput.ok || serializedByteLength(safeOutput.value) > feature.budget.maxOutputBytes) {
+        throw makeAiServiceError('invalid_response', requestId);
+      }
+      const value = safeOutput.value as O;
+      checkAbort(run);
+      emit('completed');
+      return { requestId, value };
+    } catch (error) {
+      const normalized = error instanceof AiServiceError ? error : toAiServiceError(error, requestId);
+      run.isCurrent = false;
+      const stage: AiRunStage = normalized.code === 'cancelled' ? 'cancelled' : 'failed';
+      emit(stage, normalized.code);
+      throw new AiServiceError({
+        code: normalized.code,
+        retryable: normalized.retryable,
+        retryAfterMs: normalized.retryAfterMs,
+        requestId,
+      });
+    } finally {
+      clearTimeout(timeout);
+      options.signal?.removeEventListener('abort', abortFromCaller);
+      if (this.active.get(requestId) === run) this.active.delete(requestId);
+    }
+  }
+}

@@ -41,6 +41,7 @@ import { T as UI, themedSheet } from '../../theme/ui';
 import { useTabScrollToTop } from '../../services/ui/tabBus';
 import { Tap } from '../ui/Tap';
 import { perfCount } from '../../services/perfProbe';
+import { AiDjComposerModal } from './AiDjComposerModal';
 import {
   DEFAULT_HOME,
   DoorId,
@@ -174,6 +175,7 @@ export const HomeScreen: React.FC = () => {
   const openDoor = useOpenDoor();
   const insets = useSafeAreaInsets();
   const vi = prefs.language === 'vi';
+  const [aiDjVisible, setAiDjVisible] = useState(false);
   const L = prefs.homeLayout || DEFAULT_HOME;
   const shown = (id: HomeBlockId) => !L.hidden.includes(id);
   const isFolded = (id: HomeBlockId) => L.folded.includes(id);
@@ -647,6 +649,10 @@ export const HomeScreen: React.FC = () => {
     art: { kind: 'icon', icon: 'sparkles', colors: ['#5A4118', '#140E07'] },
     tint: '#2A1E0C',
     onPress: () => (peakTracks.length >= 5 ? play(peakTracks) : startInstantMix()),
+    secondaryAction: {
+      label: vi ? 'Mô tả mix' : 'Describe a mix',
+      onPress: () => setAiDjVisible(true),
+    },
   });
   if (!taste && chartLocal.length >= 4) {
     picks.push({
@@ -1299,6 +1305,18 @@ export const HomeScreen: React.FC = () => {
           from={80}
           to={130}
           fontFamily={DISPLAY_SERIF}
+        />
+        <AiDjComposerModal
+          visible={aiDjVisible}
+          onClose={() => setAiDjVisible(false)}
+          onUseStandardMix={() => {
+            setAiDjVisible(false);
+            void startInstantMix();
+          }}
+          onOpenSettings={() => {
+            setAiDjVisible(false);
+            setActiveTab('settings');
+          }}
         />
       </View>
     </RevealProvider>

@@ -75,7 +75,7 @@ export function createDurable(
 
   /** newest not-yet-written value per key */
   const pending = new Map<string, string>();
-  const running = new Map<string, Promise<void>>();
+  const running = new Map<string, Promise<boolean>>();
   const gated = new Set<string>();
   /** keys whose stored value could not be read this session: never overwrite them */
   const unreadable = new Set<string>();
@@ -83,42 +83,48 @@ export function createDurable(
 
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-  async function pump(key: string) {
+  async function pump(key: string): Promise<boolean> {
+    let successful = true;
     while (pending.has(key)) {
-      const v = pending.get(key) as string;
+      const value = pending.get(key) as string;
       pending.delete(key);
       try {
-        await kv.setItem(key, v);
+        await kv.setItem(key, value);
       } catch {
         await sleep(retryDelay);
-        // a newer value may have arrived meanwhile: that one wins, this one is obsolete
+        // A newer value wins; its successful write satisfies all coalesced callers.
         if (pending.has(key)) continue;
         try {
-          await kv.setItem(key, v);
-        } catch (e2: any) {
-          emit({ type: 'write-failed', key, error: String(e2?.message || e2) });
+          await kv.setItem(key, value);
+        } catch (error: any) {
+          if (pending.has(key)) continue;
+          successful = false;
+          emit({ type: 'write-failed', key, error: String(error?.message || error) });
         }
       }
     }
+    return successful;
   }
 
-  function kick(key: string): Promise<void> {
-    const cur = running.get(key);
-    if (cur) return cur;
-    const p = pump(key).then(() => {
+  function kick(key: string): Promise<boolean> {
+    const current = running.get(key);
+    if (current) return current;
+    const operation = pump(key).then((successful) => {
       running.delete(key);
-      // a write that slipped in after the loop finished but before this ran
-      if (pending.has(key)) return kick(key);
+      // A write may arrive after the pump's last loop check but before this continuation.
+      return pending.has(key) ? kick(key) : successful;
+    }, () => {
+      running.delete(key);
+      return false;
     });
-    running.set(key, p);
-    return p;
+    running.set(key, operation);
+    return operation;
   }
 
   function writeRaw(key: string, raw: string): Promise<void> {
-    if (unreadable.has(key)) return Promise.resolve();
-    if (gated.has(key)) return Promise.resolve();
+    if (unreadable.has(key) || gated.has(key)) return Promise.resolve();
     pending.set(key, raw);
-    return kick(key);
+    return kick(key).then(() => undefined);
   }
 
   async function loadBackupIndex(): Promise<Record<string, number>> {
@@ -223,6 +229,21 @@ export function createDurable(
       return writeRaw(key, raw);
     },
 
+    /** Save and report whether storage actually accepted the final coalesced value. */
+    writeChecked(key: string, value: unknown): Promise<boolean> {
+      if (unreadable.has(key) || gated.has(key)) return Promise.resolve(false);
+      let raw: string;
+      try {
+        raw = JSON.stringify(value) as string;
+      } catch (error: any) {
+        emit({ type: 'write-failed', key, error: String(error?.message || error) });
+        return Promise.resolve(false);
+      }
+      if (raw === undefined) return Promise.resolve(false);
+      pending.set(key, raw);
+      return kick(key);
+    },
+
     /**
      * Save even through a gate (migrations and repairs run before the owner loads), still in
      * order with every other save of the key. Resolves once it is on disk.
@@ -236,8 +257,9 @@ export function createDurable(
         emit({ type: 'write-failed', key, error: String(e?.message || e) });
         return Promise.resolve();
       }
+      if (raw === undefined) return Promise.resolve();
       pending.set(key, raw);
-      return kick(key);
+      return kick(key).then(() => undefined);
     },
 
     async remove(key: string) {
@@ -247,6 +269,17 @@ export function createDurable(
         await kv.removeItem(key);
       } catch {
         // ignore
+      }
+    },
+
+    async removeChecked(key: string): Promise<boolean> {
+      pending.delete(key);
+      await running.get(key);
+      try {
+        await kv.removeItem(key);
+        return true;
+      } catch {
+        return false;
       }
     },
 

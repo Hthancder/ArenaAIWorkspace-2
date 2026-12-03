@@ -1,0 +1,556 @@
+import { Ionicons } from '@expo/vector-icons';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Image, Platform, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { useHolySic } from '../../context/HolySicContext';
+import { enabledAiDjCatalogSources, type AiDjCatalogCandidate, type AiDjCatalogSource, type AiDjCatalogSearchResult } from '../../services/ai-dj/catalogSearch';
+import { aiDjTrackIdentity, curateAiDjCandidates, filterAiDjReviewedTracks } from '../../services/ai-dj/curate';
+import type { AiDjCurationResult } from '../../services/ai-dj/curate';
+import type { AiDjExplicitMode, AiDjIntentV1, AiDjTarget } from '../../services/ai-dj/intent';
+import { tasteOf } from '../../services/home/tasteSignals';
+import { AI_DJ_POLICY_VERSION, interpretAiDjRequest, loadAiPlatformSettings } from '../../services/ai/appRuntime';
+import { customProviderConfigRepository } from '../../services/ai/providers/customProviderConfig';
+import type { Track } from '../../types/music';
+import { T as UI, themedSheet } from '../../theme/ui';
+import { SheetModal } from '../ui/SheetModal';
+import { Tap } from '../ui/Tap';
+
+const SOURCE_LABELS: Record<AiDjCatalogSource, { vi: string; en: string }> = {
+  itunes: { vi: 'iTunes', en: 'iTunes' },
+  jiosaavn: { vi: 'JioSaavn', en: 'JioSaavn' },
+  monochrome: { vi: 'Monochrome', en: 'Monochrome' },
+  innertube: { vi: 'YouTube Music', en: 'YouTube Music' },
+  zing: { vi: 'Zing MP3', en: 'Zing MP3' },
+};
+const TARGETS: AiDjTarget[] = ['auto', 15, 30, 45, 60, 90];
+const RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+type ViewState = 'compose' | 'intent' | 'searching' | 'preview' | 'no_results';
+
+const errorCopy = (code: string | undefined, vi: boolean) => {
+  if (code === 'disabled') return vi ? 'AI đang tắt trong AI & Quyền riêng tư.' : 'AI is disabled in AI & Privacy.';
+  if (code === 'consent_required') return vi ? 'Cần bật đồng ý gửi prompt trong AI & Quyền riêng tư.' : 'Prompt consent is required in AI & Privacy.';
+  if (code === 'unsupported') return vi ? 'Chưa có endpoint hoặc model hợp lệ. Kiểm tra AI & Quyền riêng tư.' : 'No valid endpoint or model is configured. Check AI & Privacy.';
+  if (code === 'offline') return vi ? 'Không kết nối được provider AI. Mix hiện tại không bị thay đổi.' : 'Could not reach the AI provider. Your current queue is unchanged.';
+  if (code === 'timeout') return vi ? 'Provider AI phản hồi quá thời hạn.' : 'The AI provider timed out.';
+  if (code === 'rate_limited') return vi ? 'Provider đang giới hạn yêu cầu. Hãy thử lại sau.' : 'The provider is rate limiting requests. Try again later.';
+  if (code === 'unauthorized') return vi ? 'Provider từ chối API key. Kiểm tra khoá trong AI & Quyền riêng tư.' : 'The provider rejected the API key. Check it in AI & Privacy.';
+  if (code === 'cancelled') return vi ? 'Đã huỷ yêu cầu.' : 'Request cancelled.';
+  if (code === 'invalid_response') return vi ? 'Provider trả về intent không hợp lệ. Hãy chỉnh yêu cầu và thử lại.' : 'The provider returned an invalid intent. Edit the request and try again.';
+  return vi ? 'Không thể hoàn tất yêu cầu AI DJ. Hàng chờ không thay đổi.' : 'AI DJ could not complete this request. The queue is unchanged.';
+};
+
+export const AiDjComposerModal: React.FC<{
+  visible: boolean;
+  onClose: () => void;
+  onUseStandardMix: () => void;
+  onOpenSettings: () => void;
+}> = ({ visible, onClose, onUseStandardMix, onOpenSettings }) => {
+  const {
+    prefs, history, likedTracks, queue, playTrack, queueTracks, savePlaylistFromTracks,
+    setIsPlayerOpen, searchAiDjCatalog, isBlocked,
+  } = useHolySic();
+  const vi = prefs.language === 'vi';
+  const availableSources = useMemo(
+    () => enabledAiDjCatalogSources(prefs.enabledModules, Platform.OS),
+    [prefs.enabledModules]
+  );
+  const [prompt, setPrompt] = useState('');
+  const [mustAvoid, setMustAvoid] = useState('');
+  const [target, setTarget] = useState<AiDjTarget>('auto');
+  const [customTarget, setCustomTarget] = useState('');
+  const [useTaste, setUseTaste] = useState(false);
+  const [avoidRecent, setAvoidRecent] = useState(false);
+  const [explicitMode, setExplicitMode] = useState<AiDjExplicitMode>('default');
+  const [sources, setSources] = useState<AiDjCatalogSource[]>([]);
+  const [view, setView] = useState<ViewState>('compose');
+  const [intent, setIntent] = useState<AiDjIntentV1 | null>(null);
+  const [terms, setTerms] = useState<string[]>([]);
+  const [confirmedSuggestions, setConfirmedSuggestions] = useState<string[]>([]);
+  const [catalogResult, setCatalogResult] = useState<AiDjCatalogSearchResult | null>(null);
+  const [candidatePool, setCandidatePool] = useState<readonly AiDjCatalogCandidate[]>([]);
+  const [curation, setCuration] = useState<AiDjCurationResult | null>(null);
+  const [previewTracks, setPreviewTracks] = useState<Track[]>([]);
+  const [reserveTracks, setReserveTracks] = useState<Track[]>([]);
+  const [requestId, setRequestId] = useState('');
+  const [alternate, setAlternate] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [aiReady, setAiReady] = useState(false);
+  const [endpointReady, setEndpointReady] = useState(false);
+  const [consentReady, setConsentReady] = useState(false);
+  const [error, setError] = useState('');
+  const [queueConfirm, setQueueConfirm] = useState<'play' | 'add' | null>(null);
+  const [allowDuplicates, setAllowDuplicates] = useState(false);
+  const [playlistName, setPlaylistName] = useState('');
+  const [actionMessage, setActionMessage] = useState('');
+  const controller = useRef<AbortController | null>(null);
+  const formSignature = JSON.stringify({ prompt, mustAvoid, target, customTarget, useTaste, avoidRecent, explicitMode, sources });
+  const formSignatureRef = useRef(formSignature);
+  formSignatureRef.current = formSignature;
+  const overLimit = prompt.trim().length > 500;
+  const customNumber = Number(customTarget);
+  const validCustom = Number.isInteger(customNumber) && customNumber >= 15 && customNumber <= 180;
+  const selectedTarget: AiDjTarget = customTarget.length ? customNumber : target;
+  const confirmedExclusions = useMemo(
+    () => [...new Set([...mustAvoid.split('\n').map((value) => value.trim()).filter(Boolean), ...confirmedSuggestions])],
+    [mustAvoid, confirmedSuggestions]
+  );
+
+  useEffect(() => {
+    if (!visible) {
+      controller.current?.abort();
+      controller.current = null;
+      return;
+    }
+    setSources([...availableSources]);
+    setAiReady(false); setEndpointReady(false); setConsentReady(false);
+    setPrompt(''); setMustAvoid(''); setTarget('auto'); setCustomTarget('');
+    setUseTaste(false); setAvoidRecent(false); setExplicitMode('default');
+    setView('compose'); setIntent(null); setTerms([]); setConfirmedSuggestions([]);
+    setCatalogResult(null); setCandidatePool([]); setCuration(null); setPreviewTracks([]); setReserveTracks([]);
+    setError(''); setActionMessage(''); setQueueConfirm(null); setAlternate(0);
+    setPlaylistName(vi ? `AI Mix · ${new Date().toLocaleDateString('vi-VN')}` : `AI Mix · ${new Date().toLocaleDateString('en-US')}`);
+    let current = true;
+    (async () => {
+      await customProviderConfigRepository.load();
+      const [settings, config] = await Promise.all([loadAiPlatformSettings(), customProviderConfigRepository.load()]);
+      if (!current) return;
+      const consent = settings.consents.some((entry) => entry.providerId === 'custom-openai-compatible' && entry.featureId === 'ai-dj' && entry.policyVersion === AI_DJ_POLICY_VERSION && entry.categories.includes('prompt'));
+      setAiReady(settings.masterEnabled && settings.enabledFeatureIds.includes('ai-dj') && settings.providerProfileId === 'custom-openai-compatible' && !!settings.modelId);
+      setEndpointReady(!!config?.baseUrl && !!config.modelId);
+      setConsentReady(consent && settings.remoteDataCategories.includes('prompt'));
+    })().catch(() => { if (current) setError(vi ? 'Không đọc được cấu hình AI. Không gửi yêu cầu.' : 'Could not read AI settings. No request was sent.'); });
+    return () => { current = false; controller.current?.abort(); };
+  }, [availableSources, vi, visible]);
+
+  useEffect(() => {
+    if (visible) setSources((current) => current.filter((source) => availableSources.includes(source)));
+  }, [availableSources, visible]);
+
+  const toggleSource = (source: AiDjCatalogSource) => {
+    setSources((current) => current.includes(source)
+      ? current.filter((value) => value !== source)
+      : availableSources.includes(source) ? [...current, source] : current);
+  };
+  const useTarget = (value: AiDjTarget) => { setTarget(value); setCustomTarget(''); };
+  const allGuardsReady = aiReady && endpointReady && consentReady;
+
+  const onDismiss = () => {
+    controller.current?.abort(); controller.current = null;
+    onClose();
+  };
+
+  const interpret = async () => {
+    setError(''); setActionMessage('');
+    if (!prompt.trim() || overLimit || !sources.length || (customTarget.length > 0 && !validCustom)) return;
+    if (!allGuardsReady) {
+      setError(!endpointReady
+        ? (vi ? 'Cấu hình endpoint và model trong Cài đặt → AI & Quyền riêng tư.' : 'Configure an endpoint and model in Settings → AI & Privacy.')
+        : !consentReady
+          ? (vi ? 'Chưa đồng ý gửi prompt đến endpoint đã cấu hình.' : 'Prompt consent is not enabled for the configured endpoint.')
+          : (vi ? 'Hãy bật AI và AI DJ trong Cài đặt → AI & Quyền riêng tư.' : 'Enable AI and AI DJ in Settings → AI & Privacy.'));
+      return;
+    }
+    const signatureAtStart = formSignatureRef.current;
+    const aborter = new AbortController(); controller.current = aborter;
+    setLoading(true);
+    try {
+      const [configAtStart, settingsAtStart] = await Promise.all([
+        customProviderConfigRepository.load(),
+        loadAiPlatformSettings(),
+      ]);
+      const authorizedAtStart = !!configAtStart?.baseUrl && !!configAtStart.modelId &&
+        settingsAtStart.masterEnabled && settingsAtStart.enabledFeatureIds.includes('ai-dj') &&
+        settingsAtStart.providerProfileId === 'custom-openai-compatible' &&
+        settingsAtStart.modelId === configAtStart.modelId &&
+        settingsAtStart.remoteDataCategories.includes('prompt') &&
+        settingsAtStart.consents.some((entry) => entry.providerId === 'custom-openai-compatible' && entry.featureId === 'ai-dj' && entry.policyVersion === AI_DJ_POLICY_VERSION && entry.categories.includes('prompt'));
+      if (!authorizedAtStart) { setError(vi ? 'Cấu hình AI hoặc đồng ý đã thay đổi. Hãy kiểm tra Cài đặt.' : 'AI settings or consent changed. Recheck Settings.'); return; }
+      const result = await interpretAiDjRequest({
+        prompt: prompt.trim(), target: selectedTarget, useListeningTaste: useTaste,
+        avoidRecentlyPlayed: avoidRecent, explicitMode, sources,
+      }, aborter.signal);
+      if (aborter.signal.aborted) return;
+      const [configNow, settingsNow] = await Promise.all([
+        customProviderConfigRepository.load(),
+        loadAiPlatformSettings(),
+      ]);
+      const stillAuthorized = !!configNow && configNow.baseUrl === configAtStart.baseUrl && configNow.modelId === configAtStart.modelId &&
+        settingsNow.masterEnabled && settingsNow.enabledFeatureIds.includes('ai-dj') &&
+        settingsNow.providerProfileId === 'custom-openai-compatible' && settingsNow.modelId === configNow.modelId &&
+        settingsNow.remoteDataCategories.includes('prompt') &&
+        settingsNow.consents.some((entry) => entry.providerId === 'custom-openai-compatible' && entry.featureId === 'ai-dj' && entry.policyVersion === AI_DJ_POLICY_VERSION && entry.categories.includes('prompt'));
+      if (!stillAuthorized || signatureAtStart !== formSignatureRef.current) {
+        setError(vi ? 'Yêu cầu hoặc cấu hình đã thay đổi; bỏ intent cũ. Hãy thử lại.' : 'The request or AI configuration changed; discarded the stale intent. Try again.');
+        return;
+      }
+      setRequestId(result.requestId);
+      setIntent(result.value);
+      setTerms([...result.value.searchTerms]);
+      setConfirmedSuggestions([]);
+      setView('intent');
+    } catch (caught: any) {
+      if (!aborter.signal.aborted) setError(errorCopy(caught?.code, vi));
+    } finally {
+      if (controller.current === aborter) controller.current = null;
+      setLoading(false);
+    }
+  };
+
+  const localTaste = useMemo(() => useTaste ? tasteOf(history) : null, [history, useTaste]);
+  const recentIdentities = useMemo(() => {
+    const now = Date.now();
+    return new Set(history.filter((event) => event.playedAt <= now && now - event.playedAt <= RECENT_WINDOW_MS).map((event) => aiDjTrackIdentity(event.track)));
+  }, [history]);
+  const localTasteScores = useMemo(() => {
+    const scores = new Map<string, number>();
+    if (!localTaste) return scores;
+    localTaste.topTracks.forEach((track, index) => scores.set(aiDjTrackIdentity(track), 1 - index / Math.max(1, localTaste.topTracks.length)));
+    return scores;
+  }, [localTaste]);
+  const likedIdentities = useMemo(() => new Set(likedTracks.map(aiDjTrackIdentity)), [likedTracks]);
+
+  const curate = (pool: readonly AiDjCatalogCandidate[], seed: string) => curateAiDjCandidates({
+    candidates: pool,
+    target: selectedTarget,
+    explicitMode,
+    confirmedExclusions,
+    isBlocked,
+    useListeningTaste: useTaste,
+    tasteAvailable: !!localTaste,
+    tasteScores: localTasteScores,
+    likedIdentities,
+    avoidRecentlyPlayed: avoidRecent,
+    recentlyPlayedIdentities: recentIdentities,
+    seed,
+  });
+
+  const search = async () => {
+    if (!intent || terms.length < 1 || terms.length > 2 || terms.some((term) => !term.trim() || term.trim().length > 120) || !sources.length) return;
+    setError(''); setActionMessage(''); setLoading(true); setView('searching');
+    const aborter = new AbortController(); controller.current = aborter;
+    try {
+      const result = await searchAiDjCatalog(terms.map((term) => term.trim()), sources, aborter.signal);
+      if (aborter.signal.aborted) {
+        setView('intent');
+        setActionMessage(vi ? 'Đã huỷ tìm kiếm; chưa thay đổi hàng chờ.' : 'Search cancelled; your queue was not changed.');
+        return;
+      }
+      const ranked = curate(result.candidates, `${requestId}:0`);
+      setCatalogResult(result);
+      setCandidatePool(result.candidates);
+      setCuration(ranked);
+      setPreviewTracks([...ranked.tracks]);
+      setReserveTracks([...ranked.reserve]);
+      setAlternate(0);
+      setView(ranked.tracks.length ? 'preview' : 'no_results');
+    } catch {
+      if (aborter.signal.aborted) {
+        setView('intent');
+      } else {
+        setError(vi ? 'Không tìm được catalogue. Hàng chờ hiện tại được giữ nguyên.' : 'Catalogue search failed. Your current queue was preserved.');
+        setView('intent');
+      }
+    } finally {
+      if (controller.current === aborter) controller.current = null;
+      setLoading(false);
+    }
+  };
+
+  const tryAnother = () => {
+    const identities = new Set(previewTracks.map(aiDjTrackIdentity));
+    const fresh = candidatePool.filter((candidate) => !identities.has(aiDjTrackIdentity(candidate.track)));
+    if (!fresh.length) {
+      setActionMessage(vi ? 'Không còn bài chưa dùng trong kết quả hiện tại. Hãy sửa cụm từ hoặc tìm lại.' : 'No unused tracks remain in these results. Edit the terms or search again.');
+      return;
+    }
+    const next = alternate + 1;
+    const ranked = curate(fresh, `${requestId}:${next}`);
+    setAlternate(next); setCuration(ranked); setPreviewTracks([...ranked.tracks]);
+    const reserveByIdentity = new Map([...ranked.reserve, ...previewTracks].map((track) => [aiDjTrackIdentity(track), track]));
+    ranked.tracks.forEach((track) => reserveByIdentity.delete(aiDjTrackIdentity(track)));
+    setReserveTracks([...reserveByIdentity.values()]);
+    setActionMessage('');
+    setView(ranked.tracks.length ? 'preview' : 'no_results');
+  };
+
+  const replaceTrack = (index: number) => {
+    const current = previewTracks;
+    const displayed = new Set(current.filter((_, i) => i !== index).map(aiDjTrackIdentity));
+    const eligibleReserve = filterAiDjReviewedTracks(reserveTracks, {
+      confirmedExclusions, explicitMode, isBlocked, avoidRecentlyPlayed: avoidRecent,
+      recentlyPlayedIdentities: recentIdentities,
+    });
+    const replacement = eligibleReserve.find((track) => !displayed.has(aiDjTrackIdentity(track)));
+    if (!replacement) {
+      setActionMessage(vi ? 'Không còn bài thay thế phù hợp trong kết quả đã tìm.' : 'No eligible replacement remains in the current results.');
+      return;
+    }
+    const identity = aiDjTrackIdentity(replacement);
+    const oldTrack = current[index];
+    setPreviewTracks(current.map((track, i) => i === index ? replacement : track));
+    setReserveTracks((pool) => [...pool.filter((track) => aiDjTrackIdentity(track) !== identity), oldTrack]);
+    setActionMessage('');
+  };
+
+  const finalTracks = () => filterAiDjReviewedTracks(previewTracks, {
+    confirmedExclusions, explicitMode, isBlocked, avoidRecentlyPlayed: avoidRecent,
+    recentlyPlayedIdentities: recentIdentities,
+  });
+
+  const doPlay = async () => {
+    const safe = finalTracks();
+    setQueueConfirm(null);
+    if (!safe.length) { setError(vi ? 'Danh sách không còn bài hợp lệ; hãy tạo lại preview.' : 'No reviewed tracks remain. Regenerate the preview.'); return; }
+    try {
+      await playTrack(safe[0], safe);
+      setIsPlayerOpen(true);
+      onDismiss();
+    } catch {
+      setError(vi ? 'Không thể bắt đầu phát. Hàng chờ hiện tại được giữ nguyên.' : 'Could not start playback. Your current queue was preserved.');
+    }
+  };
+
+  const addToQueue = () => {
+    const safe = finalTracks();
+    const existing = new Set(queue.map(aiDjTrackIdentity));
+    const append = allowDuplicates ? safe : safe.filter((track) => !existing.has(aiDjTrackIdentity(track)));
+    const skipped = safe.length - append.length;
+    if (!append.length) {
+      setQueueConfirm(null);
+      setActionMessage(vi ? `Không có bài mới để thêm${skipped ? ` · đã bỏ qua ${skipped} bài trùng` : ''}.` : `No new tracks to add${skipped ? ` · skipped ${skipped} duplicates` : ''}.`);
+      return;
+    }
+    queueTracks(append);
+    setQueueConfirm(null);
+    setActionMessage(vi ? `Đã thêm ${append.length} bài${skipped ? ` · bỏ qua ${skipped} bài trùng` : ''}.` : `Added ${append.length} tracks${skipped ? ` · skipped ${skipped} duplicates` : ''}.`);
+  };
+
+  const savePlaylist = () => {
+    const safe = finalTracks();
+    const name = playlistName.trim();
+    if (!safe.length || !name || name.length > 80) {
+      setError(vi ? 'Nhập tên playlist (tối đa 80 ký tự) và giữ ít nhất một bài.' : 'Enter a playlist name (up to 80 characters) and keep at least one track.');
+      return;
+    }
+    try {
+      savePlaylistFromTracks(name, safe, `${vi ? 'AI DJ ·' : 'AI DJ ·'} ${safe.length} ${vi ? 'bài' : 'tracks'}`);
+      setActionMessage(vi ? 'Đã lưu playlist trên thiết bị.' : 'Playlist saved on this device.');
+    } catch {
+      setError(vi ? 'Không lưu được playlist.' : 'Could not save the playlist.');
+    }
+  };
+
+  const duration = previewTracks.reduce((sum, track) => sum + (!track.durationEstimated && track.durationSec > 0 ? track.durationSec : 0), 0);
+  const durationUnknown = previewTracks.filter((track) => track.durationEstimated || !track.durationSec).length;
+  const targetMetNow = selectedTarget === 'auto' ? previewTracks.length >= 12 : duration >= Number(selectedTarget) * 60;
+  const aiAvailability = !endpointReady
+    ? (vi ? 'Chưa cấu hình endpoint/model.' : 'Endpoint/model not configured.')
+    : !aiReady
+      ? (vi ? 'AI hoặc AI DJ đang tắt.' : 'AI or AI DJ is disabled.')
+      : !consentReady
+        ? (vi ? 'Chưa bật đồng ý gửi prompt.' : 'Prompt consent is off.')
+        : '';
+  return (
+    <SheetModal
+      visible={visible}
+      onClose={onDismiss}
+      title={view === 'preview' || view === 'no_results' ? (vi ? 'Mix của bạn' : 'Your mix') : (vi ? 'Tạo mix theo ý bạn' : 'Describe a mix')}
+      subtitle="AI DJ"
+      closeLabel={vi ? 'Đóng AI DJ' : 'Close AI DJ'}
+    >
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        {view === 'compose' ? (
+          <>
+            <View style={styles.notice} accessibilityRole="summary">
+              <Ionicons name="shield-checkmark-outline" size={18} color={UI.gold} />
+              <Text style={styles.noticeText}>
+                {vi ? 'Khi bấm Tiếp tục, prompt gửi đến endpoint AI bạn chọn. Sau khi xem intent và bấm Tìm bài, các cụm từ tìm kiếm mới gửi đến những catalogue được chọn. Lịch sử, danh sách kết quả và stream URL không gửi đến model.' : 'Continue sends your prompt to the configured AI endpoint. After reviewing the intent, Find tracks sends only the approved search terms to the selected catalogues. Listening history, results, and stream URLs are not sent to the model.'}
+              </Text>
+            </View>
+            <Text style={styles.sectionTitle}>{vi ? 'Bạn muốn nghe gì?' : 'What would you like to hear?'}</Text>
+            <TextInput value={prompt} onChangeText={setPrompt} placeholder={vi ? 'Ví dụ: Indie Việt nhẹ nhàng, không có ballad buồn…' : 'For example: mellow Vietnamese indie, no sad ballads…'} placeholderTextColor={UI.text3} multiline textAlignVertical="top" accessibilityLabel={vi ? 'Mô tả mix, tối đa 500 ký tự' : 'Describe a mix, up to 500 characters'} style={styles.prompt} />
+            <View style={styles.counterRow}>
+              <Text style={[styles.helper, overLimit && styles.error]}>{overLimit ? vi ? 'Yêu cầu vượt quá 500 ký tự' : 'Request exceeds 500 characters' : vi ? 'Không tự rút gọn nội dung' : 'Text will not be silently shortened'}</Text>
+              <Text style={[styles.counter, overLimit && styles.error]}>{prompt.trim().length}/500</Text>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+              {(vi ? ['Indie Việt', 'Acoustic nhẹ', 'Bắt đầu từ nghệ sĩ…'] : ['Vietnamese indie', 'Soft acoustic', 'Start from an artist…']).map((example) => <Tap key={example} onPress={() => setPrompt((current) => current ? `${current}, ${example}` : example)} style={styles.chip}><Text style={styles.chipText}>{example}</Text></Tap>)}
+            </ScrollView>
+            <Text style={styles.sectionTitle}>{vi ? 'Phải tránh (nghệ sĩ/bài hát chính xác, mỗi dòng một mục)' : 'Must avoid (exact artist/song, one per line)'}</Text>
+            <TextInput value={mustAvoid} onChangeText={setMustAvoid} placeholder={vi ? 'Tên nghệ sĩ hoặc bài hát cần tránh' : 'Artist or song names to avoid'} placeholderTextColor={UI.text3} multiline style={[styles.prompt, styles.avoidInput]} accessibilityLabel={vi ? 'Các nghệ sĩ hoặc bài hát bắt buộc tránh' : 'Must-avoid artists or songs'} />
+            <Text style={styles.sectionTitle}>{vi ? 'Thời lượng mục tiêu' : 'Target length'}</Text>
+            <View style={styles.chipRowWrap}>
+              {TARGETS.map((value) => {
+                const selected = target === value && customTarget.length === 0;
+                return <Tap key={String(value)} onPress={() => useTarget(value)} style={[styles.chip, selected && styles.chipSelected]} accessibilityRole="button" accessibilityState={{ selected }}><Text style={[styles.chipText, selected && styles.chipTextSelected]}>{value === 'auto' ? 'Auto · 12' : `${value} ${vi ? 'phút' : 'min'}`}</Text></Tap>;
+              })}
+              <TextInput value={customTarget} onChangeText={(value) => { setCustomTarget(value.replace(/[^0-9]/g, '').slice(0, 3)); setTarget('auto'); }} keyboardType="number-pad" placeholder={vi ? '15–180 phút' : '15–180 min'} placeholderTextColor={UI.text3} accessibilityLabel={vi ? 'Thời lượng tuỳ chỉnh 15–180 phút' : 'Custom length 15–180 minutes'} style={[styles.customInput, customTarget.length > 0 && !validCustom && styles.customInputError]} />
+            </View>
+            {customTarget.length > 0 && !validCustom ? <Text style={styles.error}>{vi ? 'Nhập số phút từ 15 đến 180' : 'Enter 15 to 180 minutes'}</Text> : null}
+            <Text style={styles.sectionTitle}>{vi ? 'Nguồn tìm kiếm đang bật' : 'Enabled catalogue sources'}</Text>
+            {availableSources.length ? <View style={styles.chipRowWrap}>{availableSources.map((source) => {
+              const selected = sources.includes(source);
+              return <Tap key={source} onPress={() => toggleSource(source)} style={[styles.chip, selected && styles.chipSelected]} accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={`${SOURCE_LABELS[source][vi ? 'vi' : 'en']}, ${selected ? vi ? 'đã chọn' : 'selected' : vi ? 'chưa chọn' : 'not selected'}`}><Text style={[styles.chipText, selected && styles.chipTextSelected]}>{SOURCE_LABELS[source][vi ? 'vi' : 'en']}</Text></Tap>;
+            })}</View> : <Text style={styles.helper}>{vi ? 'Chưa bật nguồn catalogue nào.' : 'No catalogue source is enabled.'}</Text>}
+            <Text style={styles.sectionTitle}>{vi ? 'Tuỳ chọn riêng cho lần này' : 'Per-mix options'}</Text>
+            <ToggleRow label={vi ? 'Dùng gu nghe của tôi (chỉ trên thiết bị)' : 'Use my listening taste (on-device only)'} value={useTaste} onChange={setUseTaste} />
+            <ToggleRow label={vi ? 'Tránh bài đã nghe trong 30 ngày qua' : 'Avoid tracks played in the last 30 days'} value={avoidRecent} onChange={setAvoidRecent} />
+            {useTaste && !localTaste ? <Text style={styles.helper}>{vi ? 'Chưa đủ dữ liệu gu nghe (cần tối thiểu 20 lượt nghe và 3 nghệ sĩ); mix sẽ xếp hạng theo yêu cầu/catalogue.' : 'Not enough taste evidence (at least 20 plays and 3 artists); ranking will remain request/catalogue-led.'}</Text> : null}
+            <Text style={styles.sectionTitle}>{vi ? 'Nội dung explicit' : 'Explicit-content handling'}</Text>
+            <View style={styles.modeGroup}>{([
+              ['default', vi ? 'Mặc định' : 'Default'],
+              ['exclude_known_explicit', vi ? 'Loại bài được đánh dấu explicit' : 'Exclude known explicit'],
+              ['metadata_confirmed_clean', vi ? 'Chỉ metadata xác nhận sạch' : 'Only metadata-confirmed clean'],
+            ] as const).map(([value, label]) => <Tap key={value} onPress={() => setExplicitMode(value)} style={[styles.modeRow, explicitMode === value && styles.modeSelected]} accessibilityRole="radio" accessibilityState={{ selected: explicitMode === value }}><Ionicons name={explicitMode === value ? 'radio-button-on' : 'radio-button-off'} size={18} color={explicitMode === value ? UI.gold : UI.text3} /><Text style={styles.modeText}>{label}</Text></Tap>)}</View>
+            {!allGuardsReady ? <View style={styles.lockedAction}><Ionicons name="lock-closed-outline" size={16} color={UI.text3} /><Text style={styles.lockedText}>{aiAvailability} {vi ? 'Mở AI & Quyền riêng tư trong Cài đặt để cấu hình.' : 'Open AI & Privacy in Settings to configure it.'}</Text><Tap onPress={onOpenSettings} accessibilityRole="button"><Text style={styles.link}>{vi ? 'Mở cài đặt' : 'Settings'}</Text></Tap></View> : null}
+            {error ? <Text style={styles.error}>{error}</Text> : null}
+            <ActionButton disabled={loading || !prompt.trim() || overLimit || !sources.length || (customTarget.length > 0 && !validCustom)} label={vi ? 'Tiếp tục · xem intent' : 'Continue · review intent'} onPress={() => void interpret()} primary />
+            {loading ? <View style={styles.loadingRow}><ActivityIndicator color={UI.gold} /><Text style={styles.helper}>{vi ? 'Đang diễn giải yêu cầu…' : 'Interpreting your request…'}</Text><Tap onPress={() => controller.current?.abort()}><Text style={styles.link}>{vi ? 'Huỷ' : 'Cancel'}</Text></Tap></View> : null}
+            <ActionButton label={vi ? 'Dùng Mix It 1 chạm' : 'Use one-tap Mix It'} onPress={onUseStandardMix} />
+            <Text style={styles.footerNote}>{vi ? 'Mix It 1 chạm vẫn hoạt động như trước và chỉ chạy khi bạn chọn nút riêng.' : 'One-tap Mix It remains unchanged and runs only when you explicitly choose it.'}</Text>
+          </>
+        ) : null}
+
+        {view === 'intent' && intent ? (
+          <>
+            <View style={styles.notice}><Ionicons name="sparkles" size={18} color={UI.gold} /><Text style={styles.noticeText}>{vi ? 'Mình hiểu là… Hãy kiểm tra kỹ; gợi ý có thể sai hoặc bỏ sót ý phủ định.' : 'I understood… Review carefully; suggestions may be wrong or miss a negation.'}</Text></View>
+            <Text style={styles.intentSummary}>{intent.summary}</Text>
+            {intent.needsClarification ? <View style={styles.warningBox}><Text style={styles.warningTitle}>{vi ? 'Cần làm rõ' : 'Clarification needed'}</Text><Text style={styles.body}>{intent.clarificationQuestion}</Text><Text style={styles.helper}>{vi ? 'Sửa yêu cầu gốc rồi thử lại; chưa tìm bài nào.' : 'Edit the original request and retry; no catalogue search has run.'}</Text></View> : null}
+            {intent.uncertainties.map((item, index) => <Text key={`u${index}`} style={styles.helper}>• {item}</Text>)}
+            <Text style={styles.sectionTitle}>{vi ? 'Cụm từ tìm kiếm (có thể sửa)' : 'Search terms (editable)'}</Text>
+            {terms.map((term, index) => <TextInput key={`term${index}`} value={term} onChangeText={(value) => setTerms((current) => current.map((item, i) => i === index ? value : item))} placeholder={vi ? 'Cụm từ tìm kiếm' : 'Search term'} placeholderTextColor={UI.text3} style={styles.termField} accessibilityLabel={`${vi ? 'Cụm từ tìm kiếm' : 'Search term'} ${index + 1}`} />)}
+            <Text style={styles.helper}>{terms.some((term) => term.length > 120) ? (vi ? 'Mỗi cụm từ tối đa 120 ký tự.' : 'Each term must be at most 120 characters.') : vi ? 'Tối đa 2 cụm từ; chỉ cụm từ này được gửi đến catalogue.' : 'Up to 2 terms; only these are sent to catalogues.'}</Text>
+            {intent.proposedExclusions.length ? <>
+              <Text style={styles.sectionTitle}>{vi ? 'Gợi ý cần tránh · chỉ áp dụng mục bạn xác nhận' : 'Suggested exclusions · only checked items are enforced'}</Text>
+              {intent.proposedExclusions.map((suggestion) => {
+                const checked = confirmedSuggestions.includes(suggestion);
+                return <Tap key={suggestion} onPress={() => setConfirmedSuggestions((current) => checked ? current.filter((item) => item !== suggestion) : [...current, suggestion])} style={styles.suggestionRow} accessibilityRole="checkbox" accessibilityState={{ checked }}><Ionicons name={checked ? 'checkbox' : 'square-outline'} size={19} color={checked ? UI.gold : UI.text3} /><Text style={styles.modeText}>{suggestion}</Text></Tap>;
+              })}
+            </> : null}
+            {confirmedExclusions.length ? <Text style={styles.helper}>{vi ? `Đang áp dụng ${confirmedExclusions.length} mục loại trừ đã xác nhận.` : `Applying ${confirmedExclusions.length} confirmed exclusions.`}</Text> : null}
+            <View style={styles.buttonRow}><ActionButton label={vi ? 'Quay lại sửa' : 'Edit request'} onPress={() => setView('compose')} /><ActionButton disabled={loading || intent.needsClarification || !sources.length || terms.length < 1 || terms.some((term) => !term.trim() || term.length > 120)} label={vi ? 'Tìm bài' : 'Find tracks'} onPress={() => void search()} primary /></View>
+            {loading ? <View style={styles.loadingRow}><ActivityIndicator color={UI.gold} /><Text style={styles.helper}>{vi ? 'Đang tìm trên các catalogue đã chọn…' : 'Searching selected catalogues…'}</Text><Tap onPress={() => controller.current?.abort()}><Text style={styles.link}>{vi ? 'Huỷ' : 'Cancel'}</Text></Tap></View> : null}
+            {error ? <Text style={styles.error}>{error}</Text> : null}
+          </>
+        ) : null}
+
+        {view === 'searching' ? <View style={styles.center}><ActivityIndicator size="large" color={UI.gold} /><Text style={styles.helper}>{vi ? 'Đang tìm bài trong các nguồn đã chọn…' : 'Searching the selected catalogues…'}</Text><Tap onPress={() => controller.current?.abort()} style={styles.cancelButton}><Text style={styles.link}>{vi ? 'Huỷ tìm kiếm' : 'Cancel search'}</Text></Tap></View> : null}
+
+        {(view === 'preview' || view === 'no_results') ? (
+          <>
+            <View style={styles.previewSummary}>
+              <Text style={styles.previewTitle}>{view === 'no_results' ? (vi ? 'Chưa tìm được bài phù hợp' : 'No matching tracks') : `${previewTracks.length} ${vi ? 'bài' : 'tracks'} · ${vi ? 'khoảng' : 'about'} ${Math.round(duration / 60)} ${vi ? 'phút' : 'min'}${durationUnknown ? ' ≈' : ''}`}</Text>
+              <Text style={styles.helper}>{vi ? 'Đã tìm thấy trong catalogue, chưa kiểm tra khả năng phát. Kết quả và provenance chỉ ở trên thiết bị.' : 'Found in catalogues, not playback-verified. Results and source provenance stay on this device.'}</Text>
+              {!targetMetNow ? <Text style={styles.helper}>{vi ? 'Chưa đạt thời lượng/số bài mục tiêu; không tự nới bộ lọc.' : 'Target length/count not met; filters were not relaxed.'}</Text> : null}
+              {curation?.unknownDurationCount ? <Text style={styles.helper}>{vi ? `${curation.unknownDurationCount} bài có thời lượng ước lượng/không rõ.` : `${curation.unknownDurationCount} tracks have estimated/unknown duration.`}</Text> : null}
+            </View>
+            {catalogResult?.sources.map((source) => <Text key={source.sourceId} style={source.status === 'failed' || source.status === 'timed_out' || source.status === 'partial' ? styles.warningText : styles.helper}>{SOURCE_LABELS[source.sourceId][vi ? 'vi' : 'en']}: {source.status === 'success' ? (vi ? 'có kết quả' : 'results') : source.status === 'empty' ? (vi ? 'không có kết quả' : 'no results') : source.status === 'partial' ? (vi ? 'kết quả một phần' : 'partial') : source.status === 'timed_out' ? (vi ? 'hết thời gian' : 'timed out') : source.status === 'cancelled' ? (vi ? 'đã huỷ' : 'cancelled') : (vi ? 'lỗi nguồn' : 'source error')} · {source.resultCount}</Text>)}
+            {previewTracks.map((track, index) => {
+              const provenance = candidatePool.find((candidate) => candidate.track.id === track.id)?.matches.map((match) => SOURCE_LABELS[match.sourceId][vi ? 'vi' : 'en']).filter((name, idx, all) => all.indexOf(name) === idx).join(', ');
+              const runtime = track.durationSec > 0 ? `${track.durationEstimated ? '≈ ' : ''}${Math.floor(track.durationSec / 60)}:${String(track.durationSec % 60).padStart(2, '0')}` : (vi ? 'Chưa rõ thời lượng' : 'Duration unknown');
+              return <View key={`${track.id}:${index}`} style={styles.trackRow} accessibilityLabel={`${track.title}, ${track.artist}`}>
+                {track.artworkUrl ? <Image source={{ uri: track.artworkUrl }} style={styles.trackArtwork} resizeMode="cover" accessibilityIgnoresInvertColors /> : <View style={styles.trackArtworkFallback}><Ionicons name="musical-note" size={18} color={UI.text3} /></View>}
+                <View style={styles.trackCopy}>
+                  <Text numberOfLines={1} style={styles.trackTitle}>{track.title}</Text>
+                  <Text numberOfLines={1} style={styles.trackArtist}>{track.artist}</Text>
+                  <Text style={styles.helper}>{vi ? 'Tìm thấy qua' : 'Found via'} {provenance || SOURCE_LABELS[track.source as AiDjCatalogSource]?.[vi ? 'vi' : 'en'] || track.source} · {runtime}</Text>
+                </View>
+                <Tap onPress={() => replaceTrack(index)} accessibilityRole="button" accessibilityLabel={`${vi ? 'Thay bài' : 'Replace track'}: ${track.title}`} style={styles.removeButton}><Ionicons name="swap-horizontal" size={17} color={UI.gold} /></Tap>
+                <Tap onPress={() => setPreviewTracks((current) => current.filter((_, i) => i !== index))} accessibilityRole="button" accessibilityLabel={`${vi ? 'Bỏ khỏi preview' : 'Remove from preview'}: ${track.title}`} style={styles.removeButton}><Ionicons name="close" size={17} color={UI.text2} /></Tap>
+              </View>;
+            })}
+            {view === 'no_results' ? <View style={styles.buttonRow}><ActionButton label={vi ? 'Sửa intent' : 'Edit intent'} onPress={() => setView('intent')} /><ActionButton label={vi ? 'Dùng Mix It 1 chạm' : 'Use one-tap Mix It'} onPress={onUseStandardMix} primary /></View> : null}
+            {view === 'preview' && previewTracks.length ? <>
+              <Text style={styles.sectionTitle}>{vi ? 'Lưu tên playlist' : 'Playlist name'}</Text>
+              <TextInput value={playlistName} onChangeText={setPlaylistName} maxLength={80} style={styles.termField} accessibilityLabel={vi ? 'Tên playlist đã chọn' : 'Playlist name'} />
+              <View style={styles.buttonRow}>
+                <ActionButton label={vi ? 'Thử danh sách khác' : 'Try another mix'} onPress={tryAnother} />
+                <ActionButton label={vi ? 'Lưu playlist' : 'Save playlist'} onPress={savePlaylist} />
+              </View>
+              <View style={styles.buttonRow}>
+                <ActionButton label={vi ? 'Thêm vào hàng chờ' : 'Add to queue'} onPress={() => { setAllowDuplicates(false); setQueueConfirm('add'); }} />
+                <ActionButton label={vi ? 'Phát mix' : 'Play mix'} onPress={() => queue.length ? setQueueConfirm('play') : void doPlay()} primary />
+              </View>
+            </> : null}
+            {queueConfirm ? <View style={styles.confirmBox}>
+              {queueConfirm === 'play' ? <>
+                <Text style={styles.warningTitle}>{vi ? 'Mix này sẽ thay hàng chờ hiện tại. Tiếp tục?' : 'This mix will replace the current queue. Continue?'}</Text>
+                <View style={styles.buttonRow}><ActionButton label={vi ? 'Huỷ' : 'Cancel'} onPress={() => setQueueConfirm(null)} /><ActionButton label={vi ? 'Thay hàng chờ' : 'Replace queue'} onPress={() => void doPlay()} primary /></View>
+              </> : <>
+                <Text style={styles.warningTitle}>{vi ? 'Thêm các bài đã xem vào hàng chờ?' : 'Add these reviewed tracks to the queue?'}</Text>
+                <ToggleRow label={vi ? 'Cho phép bài trùng với hàng chờ' : 'Allow duplicates already in the queue'} value={allowDuplicates} onChange={setAllowDuplicates} />
+                <View style={styles.buttonRow}><ActionButton label={vi ? 'Huỷ' : 'Cancel'} onPress={() => setQueueConfirm(null)} /><ActionButton label={vi ? 'Thêm bài' : 'Add tracks'} onPress={addToQueue} primary /></View>
+              </>}
+            </View> : null}
+            {actionMessage ? <Text style={styles.success}>{actionMessage}</Text> : null}
+            {error ? <Text style={styles.error}>{error}</Text> : null}
+          </>
+        ) : null}
+      </ScrollView>
+    </SheetModal>
+  );
+};
+
+const ToggleRow: React.FC<{ label: string; value: boolean; onChange: (value: boolean) => void }> = ({ label, value, onChange }) => (
+  <View style={styles.toggleRow}><Text style={styles.toggleLabel}>{label}</Text><Switch value={value} onValueChange={onChange} trackColor={{ false: UI.fg(0.16), true: UI.gold }} thumbColor={value ? UI.text : UI.text2} accessibilityLabel={label} /></View>
+);
+
+const ActionButton: React.FC<{ disabled?: boolean; label: string; onPress: () => void; primary?: boolean }> = ({ disabled, label, onPress, primary }) => (
+  <Tap onPress={onPress} disabled={disabled} style={[styles.actionButton, primary && styles.primaryButton, disabled && { opacity: 0.45 }]} accessibilityRole="button" accessibilityState={{ disabled: !!disabled }}><Text style={[styles.actionText, primary && { color: UI.bg }]}>{label}</Text></Tap>
+);
+
+const styles = themedSheet(() => ({
+  content: { paddingHorizontal: 18, paddingBottom: 42, gap: 9 },
+  notice: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 13, borderRadius: 14, borderWidth: 1, borderColor: UI.gold + '55', backgroundColor: UI.gold + '0C', marginTop: 4 },
+  noticeText: { color: UI.text2, flex: 1, fontSize: 12.5, lineHeight: 18 },
+  body: { color: UI.text2, fontSize: 12.5, lineHeight: 18 },
+  sectionTitle: { color: UI.text, fontSize: 14, fontWeight: '700', marginTop: 14 },
+  prompt: { minHeight: 96, maxHeight: 170, padding: 13, borderRadius: 14, borderWidth: 1, borderColor: UI.fg(0.14), backgroundColor: UI.fg(0.045), color: UI.text, fontSize: 14, lineHeight: 20 },
+  avoidInput: { minHeight: 58 },
+  counterRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
+  helper: { color: UI.text3, fontSize: 11.5, lineHeight: 16, flex: 1 },
+  counter: { color: UI.text3, fontSize: 11.5, fontVariant: ['tabular-nums'] },
+  error: { color: '#E68181', fontSize: 12, lineHeight: 17 },
+  warningText: { color: '#E9B861', fontSize: 11.5, lineHeight: 17 },
+  success: { color: '#62C697', fontSize: 12, lineHeight: 17 },
+  chipRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 3 },
+  chipRowWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  chip: { minHeight: 34, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 18, borderWidth: 1, borderColor: UI.fg(0.12), backgroundColor: UI.fg(0.04), justifyContent: 'center' },
+  chipSelected: { borderColor: UI.gold + '99', backgroundColor: UI.gold + '18' },
+  chipText: { color: UI.text2, fontSize: 12, fontWeight: '600' },
+  chipTextSelected: { color: UI.gold },
+  customInput: { minWidth: 100, maxWidth: 140, minHeight: 34, borderRadius: 17, borderWidth: 1, borderColor: UI.fg(0.12), paddingHorizontal: 11, color: UI.text, fontSize: 12 },
+  customInputError: { borderColor: '#E68181' },
+  toggleRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, borderBottomWidth: 1, borderBottomColor: UI.fg(0.07) },
+  toggleLabel: { flex: 1, color: UI.text2, fontSize: 12.5 },
+  modeGroup: { gap: 4 },
+  modeRow: { minHeight: 42, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, borderRadius: 11 },
+  modeSelected: { backgroundColor: UI.gold + '0D' },
+  modeText: { flex: 1, color: UI.text2, fontSize: 12.5 },
+  lockedAction: { flexDirection: 'row', alignItems: 'flex-start', gap: 9, marginTop: 18, padding: 12, borderRadius: 12, backgroundColor: UI.fg(0.04) },
+  lockedText: { flex: 1, color: UI.text3, fontSize: 12, lineHeight: 17 },
+  link: { color: UI.gold, fontSize: 12, fontWeight: '700', paddingVertical: 4 },
+  footerNote: { color: UI.text3, fontSize: 11, lineHeight: 16, textAlign: 'center', marginTop: 1 },
+  intentSummary: { color: UI.text, fontSize: 18, lineHeight: 25, fontWeight: '700', marginVertical: 3 },
+  warningBox: { padding: 12, borderRadius: 12, borderWidth: 1, borderColor: '#E9B86155', backgroundColor: '#E9B8610D', gap: 6 },
+  warningTitle: { color: UI.gold, fontSize: 13, fontWeight: '800' },
+  termField: { minHeight: 42, borderRadius: 12, borderWidth: 1, borderColor: UI.fg(0.14), backgroundColor: UI.fg(0.04), color: UI.text, paddingHorizontal: 12, fontSize: 13 },
+  suggestionRow: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, borderBottomWidth: 1, borderBottomColor: UI.fg(0.06) },
+  buttonRow: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8, marginTop: 5 },
+  actionButton: { minHeight: 42, paddingHorizontal: 13, borderRadius: 13, borderWidth: 1, borderColor: UI.fg(0.14), justifyContent: 'center', alignItems: 'center', backgroundColor: UI.fg(0.035) },
+  primaryButton: { backgroundColor: UI.gold, borderColor: UI.gold },
+  actionText: { color: UI.text, fontSize: 12, fontWeight: '800' },
+  loadingRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
+  center: { alignItems: 'center', justifyContent: 'center', paddingVertical: 32, gap: 12 },
+  cancelButton: { padding: 10 },
+  previewSummary: { paddingVertical: 8, gap: 5 },
+  previewTitle: { color: UI.text, fontSize: 18, fontWeight: '800' },
+  trackRow: { minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: 1, borderBottomColor: UI.fg(0.07), paddingVertical: 7 },
+  trackArtwork: { width: 48, height: 48, borderRadius: 9, backgroundColor: UI.fg(0.07) },
+  trackArtworkFallback: { width: 48, height: 48, borderRadius: 9, backgroundColor: UI.fg(0.07), alignItems: 'center', justifyContent: 'center' },
+  trackCopy: { flex: 1, gap: 2 },
+  trackTitle: { color: UI.text, fontSize: 13, fontWeight: '700' },
+  trackArtist: { color: UI.text2, fontSize: 12 },
+  removeButton: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 17, backgroundColor: UI.fg(0.05) },
+  confirmBox: { marginTop: 10, padding: 12, borderWidth: 1, borderColor: UI.gold + '55', borderRadius: 14, gap: 8, backgroundColor: UI.gold + '0A' },
+}));

@@ -205,6 +205,18 @@ test('a failed write is retried once', async () => {
   assert.equal(kv.m.get('k'), '"v"');
 });
 
+test('checked durable writes report an exhausted retry instead of pretending the data was saved', async () => {
+  const kv = new MemKV();
+  const d = createDurable(kv, { retryDelayMs: 1 });
+  kv.failNext = 1;
+  assert.equal(await d.writeChecked('ok', 'value'), true);
+  kv.failNext = 2;
+  assert.equal(await d.writeChecked('lost', 'value'), false);
+  assert.equal(kv.m.has('lost'), false);
+  d.gate(['gated']);
+  assert.equal(await d.writeChecked('gated', 'value'), false);
+});
+
 test('gated keys hold saves until open(); writeNow passes the gate', async () => {
   const kv = new MemKV();
   const d = createDurable(kv);

@@ -14,6 +14,7 @@ import { scoreOf } from '../../services/perf/catalog';
 import { activePack } from '../../services/ui/appearance';
 
 export type SettingsPageId =
+  | 'ai'
   | 'player'
   | 'look'
   | 'tabs'
@@ -35,6 +36,7 @@ export type SettingsPageId =
 type IconName = React.ComponentProps<typeof Ionicons>['name'];
 
 const PAGES: Record<SettingsPageId, { vi: string; en: string; icon: IconName; tint: string }> = {
+  ai: { vi: 'AI & Quyền riêng tư', en: 'AI & Privacy', icon: 'sparkles', tint: '#D6A84F' },
   player: { vi: 'Trình phát', en: 'Player', icon: 'disc', tint: '#F472B6' },
   look: { vi: 'Giao diện & màu sắc', en: 'Look & Colours', icon: 'color-palette', tint: '#A78BFA' },
   tabs: {
@@ -88,6 +90,7 @@ export const pageTitle = (id: SettingsPageId, vi: boolean) => (vi ? PAGES[id].vi
 
 // What lives on each page, so the search finds a setting by what it does, not only by page name.
 const KEYWORDS: Record<SettingsPageId, string[]> = {
+  ai: ['ai', 'ai dj', 'artificial intelligence', 'privacy', 'quyền riêng tư', 'provider', 'api key', 'model', 'endpoint', 'prompt'],
   player: [
     'standby',
     'sạc',
@@ -643,6 +646,10 @@ export const SettingsHome: React.FC<{
               .join(' · ') || undefined,
         },
       ],
+    },
+    {
+      title: vi ? 'AI & Quyền riêng tư' : 'AI & Privacy',
+      rows: [{ id: 'ai', detail: vi ? 'Provider tuỳ chỉnh · mặc định tắt' : 'Custom provider · off by default' }],
     },
     {
       title: vi ? 'Hệ thống' : 'System',
