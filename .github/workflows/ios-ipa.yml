@@ -1,4 +1,4 @@
-name: Build iOS IPA (Unsigned for AltStore / SideStore / TrollStore)
+name: Build iOS IPA + TrollStore package (Unsigned for AltStore / SideStore / TrollStore)
 
 on:
   workflow_dispatch:
@@ -112,6 +112,22 @@ jobs:
             exit 1
           fi
 
+      - name: Package unsigned IPA for AltStore / SideStore re-signing
+        run: |
+          APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          mkdir -p ipa/Payload
+          cp -R "$APP_PATH" ipa/Payload/
+          (cd ipa && zip -qry "$GITHUB_WORKSPACE/HolySic-unsigned.ipa" Payload)
+          unzip -l HolySic-unsigned.ipa | grep -m1 'Payload/HolySic.app/Info.plist'
+
+      - name: Upload unsigned HolySic IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HolySic-unsigned-IPA
+          path: HolySic-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Widget extension + embed entitlements (App Group) with ldid
         run: |
           APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
@@ -163,8 +179,9 @@ jobs:
       - name: Release notes (credits)
         run: |
           {
-            echo "## HolySic iOS — TrollStore build"
+            echo "## HolySic iOS builds"
             echo ""
+            echo "Unsigned, re-signable IPA: HolySic-unsigned.ipa (AltStore / SideStore)."
             echo "TrollStore: HolySic-TrollStore.tipa (widget-ready). Minimum iOS 15.1."
             echo ""
             echo "HolySic started life as a fork of **Mochy Music** by realidkroo — https://github.com/realidkroo/Mochy-Music (GPL-3.0)."
