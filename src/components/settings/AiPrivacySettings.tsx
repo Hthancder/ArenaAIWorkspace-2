@@ -11,10 +11,12 @@ import {
   setAiMasterEnabled,
 } from '../../services/ai/appRuntime';
 import { aiApiKeyStore } from '../../services/ai/providers/secureApiKeyStore';
+import { isSafeCustomHeaderName, type CustomProviderSecretHeader } from '../../services/ai/providers/apiKeyStoreCore';
 import {
   fetchCustomProviderModels,
   normalizeCustomProviderConfig,
   validateCustomEndpoint,
+  type CustomProviderApiFormat,
   type CustomProviderConfig,
   type CustomProviderModel,
 } from '../../services/ai/providers/customOpenAiCompatible';
@@ -24,6 +26,35 @@ import { T as UI, themedSheet } from '../../theme/ui';
 import { Tap } from '../ui/Tap';
 
 type ModelMode = 'manual' | 'auto';
+type HeaderDraft = { id: string; name: string; value: string };
+
+const makeHeaderDraft = (): HeaderDraft => ({ id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, name: '', value: '' });
+const makeHeaderDraftFromStored = (name: string): HeaderDraft => ({ ...makeHeaderDraft(), name });
+
+function resolveHeaderDrafts(
+  drafts: readonly HeaderDraft[],
+  stored: readonly CustomProviderSecretHeader[]
+): { value?: CustomProviderSecretHeader[]; error?: 'invalid_custom_headers' | 'missing_header_value' } {
+  const names = new Set<string>();
+  const result: CustomProviderSecretHeader[] = [];
+  let size = 0;
+  if (drafts.length > 10) return { error: 'invalid_custom_headers' };
+  for (const draft of drafts) {
+    const name = draft.name.trim();
+    const value = draft.value.trim();
+    if (!name && !value) continue;
+    if (!name || !isSafeCustomHeaderName(name) || names.has(name.toLowerCase())) return { error: 'invalid_custom_headers' };
+    names.add(name.toLowerCase());
+    const old = stored.find((entry) => entry.name.toLowerCase() === name.toLowerCase());
+    const effectiveValue = value || old?.value;
+    if (!effectiveValue) return { error: 'missing_header_value' };
+    if (effectiveValue.length > 2_048 || /[\u0000-\u001f\u007f]/.test(effectiveValue)) return { error: 'invalid_custom_headers' };
+    size += name.length + effectiveValue.length;
+    if (size > 5_000) return { error: 'invalid_custom_headers' };
+    result.push({ name, value: effectiveValue });
+  }
+  return { value: result };
+}
 
 const messageFor = (code: string | undefined, vi: boolean) => {
   if (code === 'unauthorized') return vi ? 'Endpoint từ chối API key hoặc quyền truy cập.' : 'The endpoint rejected the API key or access.';
@@ -33,6 +64,9 @@ const messageFor = (code: string | undefined, vi: boolean) => {
   if (code === 'rate_limited') return vi ? 'Endpoint đang giới hạn yêu cầu.' : 'The endpoint is rate limiting requests.';
   if (code === 'provider_error') return vi ? 'Endpoint báo lỗi máy chủ khi tải model. Cấu hình endpoint đã được lưu; thử Tải model lại hoặc nhập Model ID thủ công.' : 'The endpoint returned a server error while listing models. The endpoint config was saved; retry Fetch models or enter a model ID manually.';
   if (code === 'api_key_storage_error') return vi ? 'Endpoint đã lưu nhưng không lưu được API key vào kho bảo mật của thiết bị. Hãy thử lại hoặc bỏ trống key nếu endpoint không yêu cầu.' : 'Endpoint saved, but the API key could not be stored in device secure storage. Retry, or leave the key blank if the endpoint does not require one.';
+  if (code === 'secure_storage_unavailable' || code === 'api_key_storage_error' || code === 'custom_header_storage_error') return vi ? `Kho bảo mật của thiết bị từ chối thao tác (${code}). Key/header không được lưu vào bộ nhớ thường. Hãy mở khoá thiết bị và thử lại; nếu vẫn lỗi, gửi mã này để chẩn đoán (không gửi key).` : `Device secure storage rejected the operation (${code}). Secrets were not written to ordinary app storage. Unlock the device and retry; if it persists, share this code for diagnosis (never the key).`;
+  if (code === 'invalid_custom_headers') return vi ? 'Tên header không hợp lệ, trùng nhau hoặc dùng tên dành riêng như Content-Type/Host.' : 'A header name is invalid, duplicated, or reserved (such as Content-Type/Host).';
+  if (code === 'missing_header_value') return vi ? 'Nhập giá trị cho header mới, hoặc xoá dòng đó.' : 'Enter a value for the new header or remove that row.';
   if (code === 'storage_error') return vi ? 'Không lưu được cấu hình vào bộ nhớ trên thiết bị. Kiểm tra dung lượng/quyền lưu trữ rồi thử lại.' : 'Could not persist settings on this device. Check available storage and retry.';
   return vi ? 'Không thể hoàn tất thao tác. Cấu hình có thể đã được lưu; kiểm tra trạng thái bên dưới rồi thử lại.' : 'Could not complete the operation. The config may already be saved; check the status below and retry.';
 };
@@ -50,6 +84,9 @@ export const AiPrivacySettings: React.FC = () => {
   const [clearKey, setClearKey] = useState(false);
   const [modelId, setModelId] = useState('');
   const [modelMode, setModelMode] = useState<ModelMode>('manual');
+  const [apiFormat, setApiFormat] = useState<CustomProviderApiFormat>('chat_completions');
+  const [headerDrafts, setHeaderDrafts] = useState<HeaderDraft[]>([]);
+  const [storedHeaderSecrets, setStoredHeaderSecrets] = useState<readonly CustomProviderSecretHeader[]>([]);
   const [models, setModels] = useState<readonly CustomProviderModel[]>([]);
   const [allowInsecureHttp, setAllowInsecureHttp] = useState(false);
   const [settings, setSettings] = useState({ masterEnabled: false, featureEnabled: false, consented: false });
@@ -59,11 +96,18 @@ export const AiPrivacySettings: React.FC = () => {
   useEffect(() => {
     let current = true;
     (async () => {
-      const [config, storedSettings, secret] = await Promise.all([
+      const [config, storedSettings] = await Promise.all([
         customProviderConfigRepository.load(),
         loadAiPlatformSettings(),
-        aiApiKeyStore.get(),
       ]);
+      let secret: string | undefined;
+      let headerSecrets: readonly CustomProviderSecretHeader[] = [];
+      let secureError = false;
+      try {
+        [secret, headerSecrets] = await Promise.all([aiApiKeyStore.get(), aiApiKeyStore.getCustomHeaders()]);
+      } catch {
+        secureError = true;
+      }
       if (!current) return;
       if (config) {
         setEndpoint(config.baseUrl);
@@ -71,23 +115,30 @@ export const AiPrivacySettings: React.FC = () => {
         setProviderLabel(config.label);
         setModelId(config.modelId || '');
         setModelMode(config.modelMode);
+        setApiFormat(config.apiFormat || 'chat_completions');
         setAllowInsecureHttp(config.allowInsecureHttp);
         setModels(config.models);
+        setHeaderDrafts(config.customHeaderNames.map((name) => makeHeaderDraftFromStored(name)));
       }
+      setStoredHeaderSecrets(headerSecrets);
       setApiKeyConfigured(!!secret);
       setSettings({
         masterEnabled: storedSettings.masterEnabled,
         featureEnabled: storedSettings.enabledFeatureIds.includes('ai-dj'),
         consented: storedSettings.consents.some((receipt) => receipt.providerId === 'custom-openai-compatible' && receipt.featureId === 'ai-dj' && receipt.policyVersion === AI_DJ_POLICY_VERSION && receipt.categories.includes('prompt')),
       });
+      if (secureError) setErrorCode('secure_storage_unavailable');
       setLoading(false);
     })().catch(() => { if (current) { setErrorCode('storage_error'); setLoading(false); } });
     return () => { current = false; };
   }, []);
 
+  const headerResolution = resolveHeaderDrafts(headerDrafts, storedHeaderSecrets);
   const draftConfig = (overrides: Partial<CustomProviderConfig> = {}) => ({
     label: providerLabel.trim() || 'Custom provider',
     baseUrl: endpoint.trim(),
+    apiFormat,
+    customHeaderNames: headerDrafts.map((header) => header.name.trim()).filter(Boolean),
     ...(modelId.trim() ? { modelId: modelId.trim() } : {}),
     modelMode,
     allowInsecureHttp,
@@ -95,16 +146,17 @@ export const AiPrivacySettings: React.FC = () => {
     ...overrides,
   });
   const validEndpoint = !!validateCustomEndpoint(endpoint, allowInsecureHttp);
-  const readyToSave = !!providerLabel.trim() && validEndpoint && (modelMode === 'auto' || !!modelId.trim());
+  const readyToSave = !!providerLabel.trim() && validEndpoint && (modelMode === 'auto' || !!modelId.trim()) && !headerResolution.error;
   const recipientChanged = validateCustomEndpoint(endpoint, allowInsecureHttp) !== (savedEndpoint || undefined);
 
   const fetchModels = async (configInput = draftConfig(), key = apiKeyDraft.trim()) => {
     const config = normalizeCustomProviderConfig(configInput);
     if (!config) { setErrorCode('unsupported'); return; }
+    if (headerResolution.error || !headerResolution.value) { setErrorCode(headerResolution.error || 'invalid_custom_headers'); return; }
     setBusy(true); setErrorCode(undefined); setStatus('');
     try {
       const apiKey = key || (clearKey ? undefined : await aiApiKeyStore.get());
-      const list = await fetchCustomProviderModels(config, apiKey);
+      const list = await fetchCustomProviderModels(config, apiKey, {}, headerResolution.value);
       setModels(list);
       if (modelMode === 'auto' && (!modelId || !list.some((item) => item.id === modelId))) setModelId(list[0].id);
       setStatus(vi ? `Đã tải ${list.length} model từ endpoint.` : `Fetched ${list.length} models from the endpoint.`);
@@ -114,10 +166,11 @@ export const AiPrivacySettings: React.FC = () => {
   };
 
   const save = async () => {
-    const config = normalizeCustomProviderConfig(draftConfig());
+    if (headerResolution.error || !headerResolution.value) { setErrorCode(headerResolution.error || 'invalid_custom_headers'); return; }
+    const config = normalizeCustomProviderConfig(draftConfig({ customHeaderNames: headerResolution.value.map((header) => header.name) }));
     if (!config || (modelMode === 'manual' && !modelId.trim())) { setErrorCode('unsupported'); return; }
     setBusy(true); setErrorCode(undefined); setStatus('');
-    let stage: 'save_config' | 'save_key' | 'fetch_models' | 'save_models' = 'save_config';
+    let stage: 'save_config' | 'save_key' | 'save_headers' | 'fetch_models' | 'save_models' = 'save_config';
     let configSaved = false;
     try {
       const previous = await customProviderConfigRepository.load();
@@ -143,9 +196,13 @@ export const AiPrivacySettings: React.FC = () => {
         setApiKeyConfigured(false);
         setClearKey(false);
       }
+      stage = 'save_headers';
+      await aiApiKeyStore.setCustomHeaders(headerResolution.value);
+      setStoredHeaderSecrets(headerResolution.value);
+      setHeaderDrafts((rows) => rows.map((row) => ({ ...row, value: '' })));
       if (saved.modelMode === 'auto') {
         stage = 'fetch_models';
-        const fetched = await fetchCustomProviderModels(saved, apiKeyDraft.trim() || (clearKey ? undefined : await aiApiKeyStore.get()));
+        const fetched = await fetchCustomProviderModels(saved, apiKeyDraft.trim() || (clearKey ? undefined : await aiApiKeyStore.get()), {}, headerResolution.value);
         const chosen = saved.modelId && fetched.some((model) => model.id === saved.modelId) ? saved.modelId : fetched[0].id;
         stage = 'save_models';
         const updated = await saveAiDjProviderConfig({ ...saved, models: fetched, modelId: chosen });
@@ -158,8 +215,10 @@ export const AiPrivacySettings: React.FC = () => {
         setStatus(vi ? 'Endpoint đã lưu nhưng chưa tải được danh sách model. Bạn vẫn có thể nhập Model ID thủ công hoặc bấm Tải model.' : 'Endpoint is saved, but model discovery did not finish. You can enter a model ID manually or press Fetch models.');
       } else if (configSaved && stage === 'save_key') {
         setStatus(vi ? 'Endpoint đã lưu; API key chưa được lưu.' : 'Endpoint is saved; the API key was not saved.');
+      } else if (configSaved && stage === 'save_headers') {
+        setStatus(vi ? 'Endpoint đã lưu; header bí mật chưa được lưu.' : 'Endpoint is saved; custom header secrets were not saved.');
       }
-      const fallbackCode = stage === 'save_key' ? 'api_key_storage_error' : stage === 'fetch_models' ? 'provider_error' : 'storage_error';
+      const fallbackCode = stage === 'save_key' ? 'api_key_storage_error' : stage === 'save_headers' ? 'custom_header_storage_error' : stage === 'fetch_models' ? 'provider_error' : 'storage_error';
       setErrorCode(error?.code || fallbackCode);
     } finally { setBusy(false); }
   };
@@ -203,10 +262,16 @@ export const AiPrivacySettings: React.FC = () => {
       </View>
 
       <Text style={styles.heading}>{vi ? 'Provider tương thích OpenAI' : 'OpenAI-compatible provider'}</Text>
-      <Text style={styles.helper}>{vi ? 'HolySic dùng /chat/completions cho intent JSON và /models để tải danh sách. Endpoint phải tương thích giao thức OpenAI Chat Completions.' : 'HolySic uses /chat/completions for JSON intent and /models for model discovery. The endpoint must implement the OpenAI Chat Completions-compatible protocol.'}</Text>
+      <Text style={styles.helper}>{vi ? 'Chọn Responses API hoặc Chat Completions; tải danh sách model dùng /models theo kiểu OpenAI-compatible.' : 'Choose the Responses API or Chat Completions; model discovery uses the OpenAI-compatible /models endpoint.'}</Text>
       <Field label={vi ? 'Tên hiển thị' : 'Display name'} value={providerLabel} onChangeText={setProviderLabel} placeholder="My AI" />
       <Field label={vi ? 'API base URL' : 'API base URL'} value={endpoint} onChangeText={setEndpoint} placeholder="https://api.example.com/v1" autoCapitalize="none" keyboardType="url" />
       {endpoint.trim() && !validEndpoint ? <Text style={styles.error}>{vi ? 'URL không hợp lệ. Dùng HTTPS; không nhập query, fragment hay username/password.' : 'Invalid URL. Use HTTPS; do not include query, fragment, username, or password.'}</Text> : null}
+      <Text style={styles.heading}>{vi ? 'Định dạng API tạo nội dung' : 'Generation API format'}</Text>
+      <View style={styles.modeRow}>
+        <ModePill selected={apiFormat === 'chat_completions'} label="Chat Completions" onPress={() => setApiFormat('chat_completions')} />
+        <ModePill selected={apiFormat === 'responses'} label="Responses" onPress={() => setApiFormat('responses')} />
+      </View>
+      <Text style={styles.helper}>{vi ? `Yêu cầu gọi ${apiFormat === 'responses' ? '/responses' : '/chat/completions'} trên API base URL đã nhập; tải model gọi /models.` : `Generation uses ${apiFormat === 'responses' ? '/responses' : '/chat/completions'} on the configured API base URL; model discovery uses /models.`}</Text>
       <View style={styles.toggleRow}>
         <View style={{ flex: 1 }}>
           <Text style={styles.rowTitle}>{vi ? 'Cho phép HTTP không mã hoá' : 'Allow unencrypted HTTP'}</Text>
@@ -223,7 +288,7 @@ export const AiPrivacySettings: React.FC = () => {
         autoCapitalize="none"
         autoCorrect={false}
       />
-      {!aiApiKeyStore.persistentSecurely ? <Text style={styles.warning}>{vi ? 'Trên web, API key chỉ giữ trong bộ nhớ đến khi tải lại trang; không lưu vào localStorage.' : 'On web, the API key stays in memory until reload; it is never stored in localStorage.'}</Text> : null}
+      {!aiApiKeyStore.persistentSecurely ? <Text style={styles.warning}>{vi ? 'Trên web, API key và giá trị header chỉ giữ trong bộ nhớ đến khi tải lại trang; không lưu vào localStorage.' : 'On web, API keys and header values stay in memory until reload; they are never stored in localStorage.'}</Text> : null}
       {apiKeyConfigured ? (
         <View style={styles.keyActions}>
           <Text style={styles.helper}>{vi ? 'Đã có API key trong kho bảo mật.' : 'An API key is present in secure storage.'}</Text>
@@ -232,6 +297,25 @@ export const AiPrivacySettings: React.FC = () => {
           </Tap>
         </View>
       ) : null}
+
+      <Text style={styles.heading}>{vi ? 'Header yêu cầu tuỳ chỉnh' : 'Custom request headers'}</Text>
+      <Text style={styles.helper}>{vi ? 'Header name/value sẽ gửi tới endpoint cả khi tải model lẫn tạo intent. Giá trị được lưu riêng trong kho bảo mật, không xuất cùng cài đặt. Nếu thêm Authorization, header này sẽ thay Bearer token từ trường API key.' : 'Header names and values are sent to this endpoint for model discovery and generation. Values stay in secure storage and are excluded from settings export. A custom Authorization header takes precedence over the API-key Bearer header.'}</Text>
+      {headerDrafts.map((header) => {
+        const saved = storedHeaderSecrets.some((entry) => entry.name.toLowerCase() === header.name.trim().toLowerCase());
+        return <View key={header.id} style={styles.headerLine}>
+          <View style={styles.headerField}>
+            <Text style={styles.fieldLabel}>{vi ? 'Tên header' : 'Header name'}</Text>
+            <TextInput value={header.name} onChangeText={(name) => setHeaderDrafts((rows) => rows.map((row) => row.id === header.id ? { ...row, name } : row))} placeholder="x-api-key" autoCapitalize="none" autoCorrect={false} style={styles.field} accessibilityLabel={vi ? 'Tên header tuỳ chỉnh' : 'Custom header name'} />
+          </View>
+          <View style={styles.headerField}>
+            <Text style={styles.fieldLabel}>{vi ? 'Giá trị bí mật' : 'Secret value'}</Text>
+            <TextInput value={header.value} onChangeText={(value) => setHeaderDrafts((rows) => rows.map((row) => row.id === header.id ? { ...row, value } : row))} placeholder={saved ? (vi ? 'Đã lưu · nhập để thay' : 'Saved · enter to replace') : 'value'} secureTextEntry autoCapitalize="none" autoCorrect={false} style={styles.field} accessibilityLabel={vi ? 'Giá trị bí mật của header' : 'Custom header secret value'} />
+          </View>
+          <Tap onPress={() => setHeaderDrafts((rows) => rows.filter((row) => row.id !== header.id))} style={styles.headerRemove} accessibilityRole="button" accessibilityLabel={vi ? 'Xoá header' : 'Remove header'}><Ionicons name="close" size={18} color={UI.text2} /></Tap>
+        </View>;
+      })}
+      {headerResolution.error ? <Text style={styles.error}>{messageFor(headerResolution.error, vi)}</Text> : null}
+      <View style={styles.buttonRow}><ActionButton disabled={headerDrafts.length >= 10} label={vi ? 'Thêm header' : 'Add header'} onPress={() => setHeaderDrafts((rows) => [...rows, makeHeaderDraft()])} /></View>
 
       <Text style={styles.heading}>{vi ? 'Chọn model' : 'Select a model'}</Text>
       <View style={styles.modeRow}>
@@ -316,6 +400,9 @@ const styles = themedSheet(() => ({
   rowTitle: { flex: 1, color: UI.text2, fontSize: 12.5, fontWeight: '600' },
   warning: { color: '#E9B861', fontSize: 11.5, lineHeight: 17 },
   keyActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  headerLine: { flexDirection: 'row', alignItems: 'flex-end', gap: 7 },
+  headerField: { flex: 1, gap: 5 },
+  headerRemove: { width: 40, height: 43, borderWidth: 1, borderColor: UI.fg(0.14), borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   link: { color: UI.gold, fontSize: 12, fontWeight: '700', paddingVertical: 6 },
   error: { color: '#E68181', fontSize: 12, lineHeight: 17 },
   success: { color: '#62C697', fontSize: 12, lineHeight: 17 },

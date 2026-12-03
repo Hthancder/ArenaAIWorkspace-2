@@ -26,7 +26,7 @@ export async function loadAiPlatformSettings() {
 
 const providerAdapter = createCustomOpenAiCompatibleAdapter(
   customProviderConfigRepository,
-  { getApiKey: () => aiApiKeyStore.get() }
+  { getApiKey: () => aiApiKeyStore.get(), getCustomHeaders: () => aiApiKeyStore.getCustomHeaders() }
 );
 
 const features = new AiFeatureRegistry();

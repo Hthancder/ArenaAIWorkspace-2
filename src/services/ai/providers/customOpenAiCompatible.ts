@@ -7,6 +7,7 @@ import type {
 } from '../contracts/types';
 import { makeAiServiceError } from '../runtime/errors';
 import { utf8ByteLength } from '../contracts/validation';
+import { isSafeCustomHeaderName, type CustomProviderSecretHeader } from './apiKeyStoreCore';
 
 export const CUSTOM_PROVIDER_ID = 'custom-openai-compatible';
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
@@ -18,10 +19,15 @@ export interface CustomProviderModel {
   readonly label: string;
 }
 
+export type CustomProviderApiFormat = 'chat_completions' | 'responses';
+
 export interface CustomProviderConfig {
   readonly label: string;
   /** OpenAI-compatible API base URL, usually ending in /v1. */
   readonly baseUrl: string;
+  readonly apiFormat: CustomProviderApiFormat;
+  /** Header names are ordinary config; secret values are stored separately in SecureStore. */
+  readonly customHeaderNames: readonly string[];
   readonly modelId?: string;
   readonly modelMode: 'manual' | 'auto';
   readonly allowInsecureHttp: boolean;
@@ -34,6 +40,7 @@ export interface CustomProviderConfigStore {
 
 export interface CustomProviderSecretStore {
   getApiKey(): Promise<string | undefined>;
+  getCustomHeaders?(): Promise<readonly CustomProviderSecretHeader[]>;
 }
 
 export interface CustomFetchOptions {
@@ -49,6 +56,17 @@ export function normalizeCustomProviderConfig(input: unknown): CustomProviderCon
   if (typeof raw.allowInsecureHttp !== 'boolean' || (raw.modelMode !== 'manual' && raw.modelMode !== 'auto')) return undefined;
   const baseUrl = validateCustomEndpoint(raw.baseUrl, raw.allowInsecureHttp);
   if (!baseUrl) return undefined;
+  const apiFormat = raw.apiFormat === undefined ? 'chat_completions' : raw.apiFormat;
+  if (apiFormat !== 'chat_completions' && apiFormat !== 'responses') return undefined;
+  const rawHeaderNames = raw.customHeaderNames === undefined ? [] : raw.customHeaderNames;
+  if (!Array.isArray(rawHeaderNames) || rawHeaderNames.length > 10) return undefined;
+  const customHeaderNames: string[] = [];
+  const seenHeaderNames = new Set<string>();
+  for (const item of rawHeaderNames) {
+    if (typeof item !== 'string' || !isSafeCustomHeaderName(item.trim()) || seenHeaderNames.has(item.trim().toLowerCase())) return undefined;
+    seenHeaderNames.add(item.trim().toLowerCase());
+    customHeaderNames.push(item.trim());
+  }
   const modelId = typeof raw.modelId === 'string' && MODEL_ID.test(raw.modelId) ? raw.modelId : undefined;
   const rawModels = Array.isArray(raw.models) ? raw.models.slice(0, MAX_MODEL_COUNT) : [];
   const seen = new Set<string>();
@@ -64,6 +82,8 @@ export function normalizeCustomProviderConfig(input: unknown): CustomProviderCon
   return Object.freeze({
     label: raw.label.trim(),
     baseUrl,
+    apiFormat,
+    customHeaderNames: Object.freeze(customHeaderNames),
     ...(modelId ? { modelId } : {}),
     modelMode: raw.modelMode,
     allowInsecureHttp: raw.allowInsecureHttp,
@@ -81,20 +101,33 @@ export function validateCustomEndpoint(input: string, allowInsecureHttp = false)
   if (url.protocol !== 'https:' && !allowInsecureHttp) return undefined;
   if (!url.hostname || url.hostname.length > 253) return undefined;
   const path = url.pathname.replace(/\/{2,}/g, '/').replace(/\/$/, '');
-  if (/\/(models|chat\/completions)$/i.test(path)) return undefined;
+  if (/\/(models|responses|chat\/completions)$/i.test(path)) return undefined;
   url.pathname = path;
   return url.toString().replace(/\/$/, '');
 }
 
 function modelsUrl(config: CustomProviderConfig): string { return `${config.baseUrl}/models`; }
-function completionsUrl(config: CustomProviderConfig): string { return `${config.baseUrl}/chat/completions`; }
+function generationUrl(config: CustomProviderConfig): string {
+  return config.apiFormat === 'responses' ? `${config.baseUrl}/responses` : `${config.baseUrl}/chat/completions`;
+}
 
-function authHeaders(apiKey?: string): Record<string, string> {
-  return {
+function applicableHeaders(config: CustomProviderConfig, headers: readonly CustomProviderSecretHeader[]): CustomProviderSecretHeader[] {
+  const allowed = new Set(config.customHeaderNames.map((name) => name.toLowerCase()));
+  return headers.filter((header) => allowed.has(header.name.toLowerCase()) && isSafeCustomHeaderName(header.name));
+}
+
+function authHeaders(apiKey?: string, customHeaders: readonly CustomProviderSecretHeader[] = []): Record<string, string> {
+  const headers: Record<string, string> = {
     Accept: 'application/json',
     'Content-Type': 'application/json',
     ...(apiKey?.trim() ? { Authorization: `Bearer ${apiKey.trim()}` } : {}),
   };
+  for (const header of customHeaders) {
+    const previous = Object.keys(headers).find((name) => name.toLowerCase() === header.name.toLowerCase());
+    if (previous) delete headers[previous];
+    headers[header.name] = header.value;
+  }
+  return headers;
 }
 
 async function readJson(response: Response): Promise<unknown> {
@@ -141,13 +174,14 @@ function parseRetryAfter(value: string | null): number | undefined {
 export async function fetchCustomProviderModels(
   configInput: unknown,
   apiKey: string | undefined,
-  options: CustomFetchOptions = {}
+  options: CustomFetchOptions = {},
+  customHeaders: readonly CustomProviderSecretHeader[] = []
 ): Promise<readonly CustomProviderModel[]> {
   const config = normalizeCustomProviderConfig(configInput);
   if (!config) throw makeAiServiceError('unsupported');
   const { body } = await requestJson(modelsUrl(config), {
     method: 'GET',
-    headers: authHeaders(apiKey),
+    headers: authHeaders(apiKey, applicableHeaders(config, customHeaders)),
   }, options);
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw makeAiServiceError('invalid_response');
   const data = (body as Record<string, unknown>).data;
@@ -177,17 +211,30 @@ function deadlineSignal(parent: AbortSignal, deadlineAt: number): { signal: Abor
   return { signal: controller.signal, cleanup: () => { clearTimeout(timer); parent.removeEventListener('abort', abort); } };
 }
 
-function extractStructuredOutput(body: unknown): NormalizedGenerationResponse {
+function extractStructuredOutput(body: unknown, apiFormat: CustomProviderApiFormat): NormalizedGenerationResponse {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw makeAiServiceError('invalid_response');
-  const choices = (body as Record<string, any>).choices;
-  const choice = Array.isArray(choices) ? choices[0] : undefined;
-  const message = choice?.message;
-  if (!message || typeof message !== 'object') throw makeAiServiceError('invalid_response');
-  if (typeof message.refusal === 'string' && message.refusal.length) return { status: 'refused' };
-  if (choice.finish_reason === 'length') return { status: 'incomplete', safeReason: 'output_limit' };
-  if (typeof message.content !== 'string' || !message.content.trim()) throw makeAiServiceError('invalid_response');
+  const raw = body as Record<string, any>;
+  let text = '';
+  if (apiFormat === 'chat_completions') {
+    const choice = Array.isArray(raw.choices) ? raw.choices[0] : undefined;
+    const message = choice?.message;
+    if (!message || typeof message !== 'object') throw makeAiServiceError('invalid_response');
+    if (typeof message.refusal === 'string' && message.refusal.length) return { status: 'refused' };
+    if (choice.finish_reason === 'length') return { status: 'incomplete', safeReason: 'output_limit' };
+    if (typeof message.content === 'string') text = message.content;
+  } else {
+    if (raw.status === 'incomplete' || raw.incomplete_details?.reason === 'max_output_tokens') {
+      return { status: 'incomplete', safeReason: 'output_limit' };
+    }
+    const outputItems = Array.isArray(raw.output) ? raw.output : [];
+    const contents = outputItems.flatMap((item: any) => Array.isArray(item?.content) ? item.content : []);
+    if (contents.some((item: any) => item?.type === 'refusal' || typeof item?.refusal === 'string')) return { status: 'refused' };
+    text = contents.filter((item: any) => item?.type === 'output_text' && typeof item.text === 'string').map((item: any) => item.text).join('');
+    if (!text && typeof raw.output_text === 'string') text = raw.output_text;
+  }
+  if (!text.trim()) throw makeAiServiceError('invalid_response');
   try {
-    return { status: 'completed', output: JSON.parse(message.content) };
+    return { status: 'completed', output: JSON.parse(text) };
   } catch {
     throw makeAiServiceError('invalid_response');
   }
@@ -215,7 +262,7 @@ export function createCustomOpenAiCompatibleAdapter(
       try {
         const config = await configStore.load();
         if (!config) return { ok: false, checkedAt, errorCode: 'unsupported' as const };
-        await fetchCustomProviderModels(config, await secretStore.getApiKey(), { fetchImpl });
+        await fetchCustomProviderModels(config, await secretStore.getApiKey(), { fetchImpl }, await secretStore.getCustomHeaders?.() || []);
         return { ok: true, checkedAt };
       } catch (error: any) {
         return { ok: false, checkedAt, errorCode: error?.code && typeof error.code === 'string' ? error.code : 'provider_error' };
@@ -228,28 +275,35 @@ export function createCustomOpenAiCompatibleAdapter(
       }
       const modelId = options.modelId || config.modelId;
       const apiKey = await secretStore.getApiKey();
+      const customHeaders = applicableHeaders(config, await secretStore.getCustomHeaders?.() || []);
       const deadline = deadlineSignal(options.signal, options.deadlineAt);
       try {
-        const body = {
-          model: modelId,
-          messages: request.messages.map((message) => ({ role: message.role, content: message.content })),
-          temperature: 0.2,
-          max_tokens: Math.max(64, Math.min(8_192, Math.ceil(request.maxOutputBytes / 2))),
-          response_format: {
-            type: 'json_schema',
-            json_schema: {
-              name: request.schemaId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
-              strict: true,
-              schema: request.responseSchema,
-            },
-          },
-        };
-        const { body: responseBody } = await requestJson(completionsUrl(config), {
+        const schemaName = request.schemaId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+        const schemaFormat = config.apiFormat === 'responses'
+          ? { type: 'json_schema', name: schemaName, strict: true, schema: request.responseSchema }
+          : { type: 'json_schema', json_schema: { name: schemaName, strict: true, schema: request.responseSchema } };
+        const maxTokens = Math.max(64, Math.min(8_192, Math.ceil(request.maxOutputBytes / 2)));
+        const body = config.apiFormat === 'responses'
+          ? {
+              model: modelId,
+              input: request.messages.map((message) => ({ role: message.role, content: message.content })),
+              temperature: 0.2,
+              max_output_tokens: maxTokens,
+              text: { format: schemaFormat },
+            }
+          : {
+              model: modelId,
+              messages: request.messages.map((message) => ({ role: message.role, content: message.content })),
+              temperature: 0.2,
+              max_tokens: maxTokens,
+              response_format: schemaFormat,
+            };
+        const { body: responseBody } = await requestJson(generationUrl(config), {
           method: 'POST',
-          headers: authHeaders(apiKey),
+          headers: authHeaders(apiKey, customHeaders),
           body: JSON.stringify(body),
         }, { signal: deadline.signal, fetchImpl });
-        return extractStructuredOutput(responseBody);
+        return extractStructuredOutput(responseBody, config.apiFormat);
       } catch (error: any) {
         if (options.signal.aborted) throw makeAiServiceError('cancelled', options.requestId);
         if (Date.now() >= options.deadlineAt) throw makeAiServiceError('timeout', options.requestId);

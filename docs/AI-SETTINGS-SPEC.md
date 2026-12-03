@@ -1,6 +1,6 @@
 # HolySic AI settings — product and behavior specification
 
-**Status:** the settings behavior and persistence contract are specified here; provider-free settings repositories now implement safe defaults, sanitization, and consent CRUD. No settings UI, provider, backend, or credentials are implemented. This spec complements [`AI-PLATFORM-FOUNDATION.md`](./AI-PLATFORM-FOUNDATION.md); it does not design AI DJ or any other feature.
+**Status:** the shared settings contract remains the product baseline. The current app also implements an opt-in custom OpenAI-compatible provider profile for AI DJ, including Chat Completions/Responses formats, model discovery/manual ID, secure API-key and custom-header-value storage, and consent controls. This spec complements [`AI-PLATFORM-FOUNDATION.md`](./AI-PLATFORM-FOUNDATION.md); AI DJ behavior is detailed in [`AI-DJ-FEATURE-SPEC.md`](./AI-DJ-FEATURE-SPEC.md).
 
 ## 1. Purpose
 
@@ -60,9 +60,11 @@ Feature controls are generated from a safe metadata manifest (`id`, localized na
 | Connection status | Read-only with last tested time | `Not configured`, `Testing`, `Connected`, `Failed`, `Expired`, or `Unavailable`. Connection tests are user-triggered, redact secret and do not send listening history or feature prompts. |
 | Test connection | Explicit button | Tests authentication and minimum required capabilities, not feature correctness. Show concise result and optional request ID; never display raw headers/body. |
 | Disconnect provider | Confirmed action | Clears the selected provider profile and any local authorization/session reference, marks the provider unavailable, and blocks requests. In the recommended proxy-first baseline there is no provider API key on-device. If backend account authorization is added later, explain whether disconnecting only removes this device's session or also revokes server authorization. |
-| Advanced provider profile | Collapsed section | Show adapter-supported options only, such as a validated model variant or endpoint profile. Arbitrary endpoint entry is not in initial scope. Do not expose provider keys in plaintext after entry. |
+| Advanced provider profile | Collapsed section | Show adapter-supported options only. The AI DJ custom profile is an explicit feature exception with a validated base URL, documented API format and secure custom-header values; do not turn this into a generic arbitrary-endpoint registry. Never expose provider keys in plaintext after entry. |
 
 The architecture default is one provider adapter initially, not one-provider assumptions throughout the code. Provider switch has no automatic silent cross-provider fallback. If the provider is not configured, show setup or the feature's explicitly labeled non-AI fallback.
+
+**Current AI DJ custom profile:** the user enters an API base URL, selects `Chat Completions` or `Responses`, and may add up to 10 custom HTTP headers. Header names are ordinary bounded configuration; header values and the API key are credentials and must be stored in native SecureStore (web keeps them memory-only). Custom headers are allowlisted by name for both explicit `/models` discovery and generation requests; reserved transport headers are rejected. The API base URL is combined with `/chat/completions` or `/responses` according to the selected format. A manually entered model ID remains usable when `/models` discovery is unsupported. Never fall back to AsyncStorage if secure credential storage fails.
 
 ### C. Data use, privacy, and consent
 

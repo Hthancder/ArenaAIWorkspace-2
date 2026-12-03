@@ -23,24 +23,29 @@ const request: NormalizedGenerationRequest = {
 
 async function main() {
   const tests: Array<[string, () => Promise<void>]> = [
-    ['API keys are memory-only on web and use SecureStore on native platforms', async () => {
-      let persisted = '';
+    ['API keys and custom header secrets stay in secure native storage and memory-only on web', async () => {
+      const persisted = new Map<string, string>();
       let nativeCalls = 0;
       const secure = {
-        getItemAsync: async () => { nativeCalls++; return persisted || null; },
-        setItemAsync: async (_key: string, value: string) => { nativeCalls++; persisted = value; },
-        deleteItemAsync: async () => { nativeCalls++; persisted = ''; },
+        isAvailableAsync: async () => true,
+        getItemAsync: async (key: string) => { assert.match(key, /^[A-Za-z0-9._-]+$/); nativeCalls++; return persisted.get(key) || null; },
+        setItemAsync: async (key: string, value: string) => { assert.match(key, /^[A-Za-z0-9._-]+$/); nativeCalls++; persisted.set(key, value); },
+        deleteItemAsync: async (key: string) => { assert.match(key, /^[A-Za-z0-9._-]+$/); nativeCalls++; persisted.delete(key); },
       } as any;
       const web = createAiApiKeyStore('web', secure);
       await web.set('web-secret');
+      await web.setCustomHeaders([{ name: 'x-api-key', value: 'web-header-secret' }]);
       assert.equal(await web.get(), 'web-secret');
+      assert.deepEqual(await web.getCustomHeaders(), [{ name: 'x-api-key', value: 'web-header-secret' }]);
       assert.equal(web.persistentSecurely, false);
       assert.equal(nativeCalls, 0);
       const native = createAiApiKeyStore('ios', secure);
       await native.set('native-secret');
+      await native.setCustomHeaders([{ name: 'x-api-key', value: 'native-header-secret' }]);
       assert.equal(await native.get(), 'native-secret');
+      assert.deepEqual(await native.getCustomHeaders(), [{ name: 'x-api-key', value: 'native-header-secret' }]);
       assert.equal(native.persistentSecurely, true);
-      assert.equal(nativeCalls, 2);
+      assert.equal(nativeCalls, 4);
       await native.clear();
       assert.equal(await native.get(), undefined);
     }],
@@ -56,18 +61,21 @@ async function main() {
     ['model endpoint requests use the configured bearer key and only retain bounded valid model IDs', async () => {
       let requested = '';
       let authorization = '';
-      const models = await fetchCustomProviderModels(config(), 'test-secret', {
+      let tenantHeader = '';
+      const models = await fetchCustomProviderModels(config({ customHeaderNames: ['x-tenant'] }), 'test-secret', {
         fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
           requested = String(url);
           authorization = new Headers(init?.headers).get('authorization') || '';
+          tenantHeader = new Headers(init?.headers).get('x-tenant') || '';
           return jsonResponse({ data: [
             { id: 'model-a', name: 'Model A' }, { id: 'model-a', name: 'Duplicate' },
             { id: 'org/model-b' }, { id: '../unsafe' }, { id: 123 },
           ] });
         }) as typeof fetch,
-      });
+      }, [{ name: 'x-tenant', value: 'tenant-42' }]);
       assert.equal(requested, 'https://ai.example.test/v1/models');
       assert.equal(authorization, 'Bearer test-secret');
+      assert.equal(tenantHeader, 'tenant-42');
       assert.deepEqual(models.map((model) => model.id), ['model-a', 'org/model-b']);
     }],
     ['adapter sends only normalized schema and prompt, uses configured model, and parses structured output', async () => {
@@ -96,6 +104,53 @@ async function main() {
       assert.equal(sentBody.response_format.json_schema.schema.type, 'object');
       assert.equal(JSON.stringify(sentBody).includes('private-key'), false);
       assert.deepEqual(response, { status: 'completed', output: { searchTerms: ['jazz'] } });
+    }],
+    ['Responses API uses /responses, structured output, and configured custom header secrets', async () => {
+      let sentUrl = '';
+      let sentHeaders = new Headers();
+      let sentBody: any;
+      const adapter = createCustomOpenAiCompatibleAdapter(
+        { load: async () => normalizeCustomProviderConfig(config({ apiFormat: 'responses', customHeaderNames: ['x-project-key'] })) },
+        { getApiKey: async () => undefined, getCustomHeaders: async () => [
+          { name: 'x-project-key', value: 'secret-project' },
+          { name: 'x-not-configured', value: 'must-not-send' },
+        ] },
+        (async (url: RequestInfo | URL, init?: RequestInit) => {
+          sentUrl = String(url);
+          sentHeaders = new Headers(init?.headers);
+          sentBody = JSON.parse(String(init?.body));
+          return jsonResponse({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ searchTerms: ['ambient'] }) }] }] });
+        }) as typeof fetch
+      );
+      const response = await adapter.generate(request, {
+        signal: new AbortController().signal, deadlineAt: Date.now() + 3_000,
+        requestId: 'responses-1', attempt: 1, modelId: 'model-a',
+      });
+      assert.equal(sentUrl, 'https://ai.example.test/v1/responses');
+      assert.equal(sentHeaders.get('x-project-key'), 'secret-project');
+      assert.equal(sentHeaders.has('x-not-configured'), false);
+      assert.equal(sentBody.text.format.type, 'json_schema');
+      assert.equal(sentBody.model, 'model-a');
+      assert.equal(JSON.stringify(sentBody).includes('secret-project'), false);
+      assert.deepEqual(response, { status: 'completed', output: { searchTerms: ['ambient'] } });
+    }],
+    ['provider config defaults old saved endpoints to Chat Completions and rejects unsafe headers', async () => {
+      const old = normalizeCustomProviderConfig(config({ apiFormat: undefined, customHeaderNames: undefined }));
+      assert.equal(old?.apiFormat, 'chat_completions');
+      assert.deepEqual(old?.customHeaderNames, []);
+      assert.equal(normalizeCustomProviderConfig(config({ customHeaderNames: ['Content-Length'] })), undefined);
+      assert.equal(normalizeCustomProviderConfig(config({ customHeaderNames: ['x-a', 'X-A'] })), undefined);
+      assert.equal(normalizeCustomProviderConfig(config({ apiFormat: 'legacy-completions' })), undefined);
+      assert.equal(validateCustomEndpoint('https://provider.example/v1/responses'), undefined);
+    }],
+    ['secure storage failures are safely classified without echoing native error text', async () => {
+      const broken = createAiApiKeyStore('ios', {
+        isAvailableAsync: async () => true,
+        getItemAsync: async () => null,
+        setItemAsync: async () => { throw Object.assign(new Error('secret-bearing-native-detail'), { code: 'E_KEYCHAIN_DENIED' }); },
+        deleteItemAsync: async () => undefined,
+      });
+      await assert.rejects(broken.set('key'), (error: any) => error.code === 'secure_storage_unavailable' && !error.message.includes('secret-bearing'));
     }],
     ['adapter refuses an unregistered model and does not make a network call', async () => {
       let calls = 0;
