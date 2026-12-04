@@ -46,6 +46,11 @@ export const AudioLabModal: React.FC = () => {
     haptic,
   } = useHolySic();
   useModalLayer('audiolab', isAudioLabOpen);
+  useEffect(() => {
+    if (!isAudioLabOpen) return;
+    audioEngine.setSpectrumSuppressed(true);
+    return () => audioEngine.setSpectrumSuppressed(false);
+  }, [isAudioLabOpen]);
   const vi = prefs.language === 'vi';
   const fontFamily = resolveFontFamily(prefs.fontStyle);
   const accent = palette.accent;
@@ -76,33 +81,56 @@ export const AudioLabModal: React.FC = () => {
 
   // ── draft: live preview while dragging, saved on release ──
   const [draft, setDraft] = useState<AudioLabSettings>(audioLab);
+  const draftRef = useRef(audioLab);
   const holding = useRef(0);
   useEffect(() => {
-    if (holding.current === 0) setDraft(audioLab);
+    if (holding.current === 0) {
+      draftRef.current = audioLab;
+      setDraft(audioLab);
+    }
   }, [audioLab]);
   const applyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const paintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pending = useRef<AudioLabSettings | null>(null);
   const preview = useCallback((patch: Partial<AudioLabSettings>) => {
-    setDraft((d) => {
-      const next = { ...d, ...patch };
-      pending.current = next;
-      if (!applyTimer.current) {
-        applyTimer.current = setTimeout(() => {
-          applyTimer.current = null;
-          if (pending.current) audioEngine.applyAudioLab(pending.current);
-        }, 24);
-      }
-      return next;
-    });
+    const next = { ...draftRef.current, ...patch };
+    draftRef.current = next;
+    pending.current = next;
+    // Avoid recalculating the SVG response curve and rerendering ten faders for every touch event.
+    if (!paintTimer.current) {
+      paintTimer.current = setTimeout(() => {
+        paintTimer.current = null;
+        setDraft(draftRef.current);
+      }, 33);
+    }
+    // Native filter coefficients are redesigned off the UI thread; 16 Hz preview is responsive
+    // while avoiding dozens of full filter redesigns per second during a drag.
+    if (!applyTimer.current) {
+      applyTimer.current = setTimeout(() => {
+        applyTimer.current = null;
+        if (pending.current) audioEngine.applyAudioLab(pending.current);
+      }, 60);
+    }
   }, []);
   const commit = useCallback(
     (patch: Partial<AudioLabSettings>) => {
       holding.current = 0;
-      setDraft((d) => ({ ...d, ...patch }));
+      const next = { ...draftRef.current, ...patch };
+      draftRef.current = next;
+      setDraft(next);
+      if (paintTimer.current) clearTimeout(paintTimer.current);
+      if (applyTimer.current) clearTimeout(applyTimer.current);
+      paintTimer.current = null;
+      applyTimer.current = null;
+      pending.current = null;
       updateAudioLab(patch);
     },
     [updateAudioLab]
   );
+  useEffect(() => () => {
+    if (paintTimer.current) clearTimeout(paintTimer.current);
+    if (applyTimer.current) clearTimeout(applyTimer.current);
+  }, []);
 
   const gains = draft.bands.map((b) => b.gainDb);
   const preampDb = useMemo(() => autoPreampDb(draft), [draft]);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { aiDjFeature, aiDjInputSchema, aiDjIntentSchema } from '../../src/services/ai-dj/intent';
+import { AI_DJ_REQUEST_DEADLINE_MS, aiDjFeature, aiDjInputSchema, aiDjIntentSchema } from '../../src/services/ai-dj/intent';
 import { AiFeatureRegistry } from '../../src/services/ai/registry/featureRegistry';
 import type { AiFeatureRuntime, AiGenerationRequest } from '../../src/services/ai/contracts/types';
 
@@ -35,6 +35,8 @@ async function main() {
       registry.register(aiDjFeature);
       registry.seal();
       assert.equal(registry.get('ai-dj')?.budget.maxProviderCalls, 1);
+      assert.equal(registry.get('ai-dj')?.budget.deadlineMs, AI_DJ_REQUEST_DEADLINE_MS);
+      assert.ok(AI_DJ_REQUEST_DEADLINE_MS >= 30_000);
       assert.deepEqual(registry.get('ai-dj')?.allowedToolIds, []);
 
       const input = aiDjInputSchema.parse({

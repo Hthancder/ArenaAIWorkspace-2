@@ -11,6 +11,9 @@ import { AI_DJ_CATALOG_SOURCES, type AiDjCatalogSource } from './catalogSearch';
 export type AiDjTarget = 'auto' | number;
 export type AiDjExplicitMode = 'default' | 'exclude_known_explicit' | 'metadata_confirmed_clean';
 
+/** Structured generation may need a cold-start/network round trip; keep the whole-run cap user-cancellable. */
+export const AI_DJ_REQUEST_DEADLINE_MS = 30_000;
+
 export interface AiDjInputV1 {
   readonly prompt: string;
   readonly target: AiDjTarget;
@@ -151,7 +154,7 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
     ]),
   }),
   budget: Object.freeze({
-    deadlineMs: 6_000,
+    deadlineMs: AI_DJ_REQUEST_DEADLINE_MS,
     maxProviderCalls: 1,
     maxToolCalls: 1,
     maxCallsPerTool: 1,

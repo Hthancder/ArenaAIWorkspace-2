@@ -5,7 +5,7 @@ import { useHolySic } from '../../context/HolySicContext';
 import { enabledAiDjCatalogSources, type AiDjCatalogCandidate, type AiDjCatalogSource, type AiDjCatalogSearchResult } from '../../services/ai-dj/catalogSearch';
 import { aiDjTrackIdentity, curateAiDjCandidates, filterAiDjReviewedTracks } from '../../services/ai-dj/curate';
 import type { AiDjCurationResult } from '../../services/ai-dj/curate';
-import type { AiDjExplicitMode, AiDjIntentV1, AiDjTarget } from '../../services/ai-dj/intent';
+import { AI_DJ_REQUEST_DEADLINE_MS, type AiDjExplicitMode, type AiDjIntentV1, type AiDjTarget } from '../../services/ai-dj/intent';
 import { tasteOf } from '../../services/home/tasteSignals';
 import { AI_DJ_POLICY_VERSION, interpretAiDjRequest, loadAiPlatformSettings } from '../../services/ai/appRuntime';
 import { customProviderConfigRepository } from '../../services/ai/providers/customProviderConfig';
@@ -23,6 +23,7 @@ const SOURCE_LABELS: Record<AiDjCatalogSource, { vi: string; en: string }> = {
 };
 const TARGETS: AiDjTarget[] = ['auto', 15, 30, 45, 60, 90];
 const RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+const AI_DJ_TIMEOUT_SECONDS = Math.round(AI_DJ_REQUEST_DEADLINE_MS / 1000);
 
 type ViewState = 'compose' | 'intent' | 'searching' | 'preview' | 'no_results';
 
@@ -31,7 +32,7 @@ const errorCopy = (code: string | undefined, vi: boolean) => {
   if (code === 'consent_required') return vi ? 'Cần bật đồng ý gửi prompt trong AI & Quyền riêng tư.' : 'Prompt consent is required in AI & Privacy.';
   if (code === 'unsupported') return vi ? 'Chưa có endpoint hoặc model hợp lệ. Kiểm tra AI & Quyền riêng tư.' : 'No valid endpoint or model is configured. Check AI & Privacy.';
   if (code === 'offline') return vi ? 'Không kết nối được provider AI. Mix hiện tại không bị thay đổi.' : 'Could not reach the AI provider. Your current queue is unchanged.';
-  if (code === 'timeout') return vi ? 'Provider AI phản hồi quá thời hạn.' : 'The AI provider timed out.';
+  if (code === 'timeout') return vi ? `AI chưa phản hồi trong ${AI_DJ_TIMEOUT_SECONDS} giây. Kiểm tra mạng, API key và model trong AI & Quyền riêng tư rồi thử lại; hàng chờ vẫn nguyên vẹn.` : `AI did not respond within ${AI_DJ_TIMEOUT_SECONDS} seconds. Check the network, API key, and model in AI & Privacy, then try again. Your queue is unchanged.`;
   if (code === 'rate_limited') return vi ? 'Provider đang giới hạn yêu cầu. Hãy thử lại sau.' : 'The provider is rate limiting requests. Try again later.';
   if (code === 'unauthorized') return vi ? 'Provider từ chối API key. Kiểm tra khoá trong AI & Quyền riêng tư.' : 'The provider rejected the API key. Check it in AI & Privacy.';
   if (code === 'cancelled') return vi ? 'Đã huỷ yêu cầu.' : 'Request cancelled.';
@@ -361,6 +362,24 @@ export const AiDjComposerModal: React.FC<{
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {view === 'compose' ? (
           <>
+            <View style={styles.hero}>
+              <View style={styles.heroIcon}><Ionicons name="sparkles" size={23} color={UI.gold} /></View>
+              <View style={styles.heroCopy}>
+                <Text style={styles.heroEyebrow}>{vi ? 'AI DJ · MIX THEO CÁCH CỦA BẠN' : 'AI DJ · YOUR PERSONAL MIX'}</Text>
+                <Text style={styles.heroTitle}>{vi ? 'Bắt đúng mood.' : 'Find your sound.'}</Text>
+                <Text style={styles.heroBody}>{vi ? 'Mô tả cảm giác, xem lại ý định, rồi tự chọn bài trước khi phát.' : 'Describe the mood, review the intent, then choose tracks before playback.'}</Text>
+              </View>
+              <View style={[styles.readyDot, allGuardsReady && styles.readyDotOn]} />
+            </View>
+            {!allGuardsReady ? <View style={styles.setupStatus}>
+              <Ionicons name="information-circle-outline" size={17} color={UI.gold} />
+              <Text style={styles.setupStatusText}>{aiAvailability} {vi ? 'Mix It vẫn dùng riêng, không cần AI.' : 'Mix It remains separate and works without AI.'}</Text>
+              <Tap onPress={onOpenSettings} accessibilityRole="button"><Text style={styles.link}>{vi ? 'Thiết lập' : 'Setup'}</Text></Tap>
+            </View> : <View style={styles.setupStatusReady}>
+              <Ionicons name="shield-checkmark-outline" size={16} color="#62C697" />
+              <Text style={styles.setupStatusReadyText}>{vi ? 'Endpoint, model và đồng ý đã sẵn sàng' : 'Endpoint, model, and consent are ready'}</Text>
+              <Text style={styles.setupLatency}>{AI_DJ_TIMEOUT_SECONDS}s max</Text>
+            </View>}
             <View style={styles.notice} accessibilityRole="summary">
               <Ionicons name="shield-checkmark-outline" size={18} color={UI.gold} />
               <Text style={styles.noticeText}>
@@ -408,10 +427,9 @@ export const AiDjComposerModal: React.FC<{
               ['exclude_known_explicit', vi ? 'Loại bài được đánh dấu explicit' : 'Exclude known explicit'],
               ['metadata_confirmed_clean', vi ? 'Chỉ metadata xác nhận sạch' : 'Only metadata-confirmed clean'],
             ] as const).map(([value, label]) => <Tap key={value} onPress={() => setExplicitMode(value)} style={[styles.modeRow, explicitMode === value && styles.modeSelected]} accessibilityRole="radio" accessibilityState={{ selected: explicitMode === value }}><Ionicons name={explicitMode === value ? 'radio-button-on' : 'radio-button-off'} size={18} color={explicitMode === value ? UI.gold : UI.text3} /><Text style={styles.modeText}>{label}</Text></Tap>)}</View>
-            {!allGuardsReady ? <View style={styles.lockedAction}><Ionicons name="lock-closed-outline" size={16} color={UI.text3} /><Text style={styles.lockedText}>{aiAvailability} {vi ? 'Mở AI & Quyền riêng tư trong Cài đặt để cấu hình.' : 'Open AI & Privacy in Settings to configure it.'}</Text><Tap onPress={onOpenSettings} accessibilityRole="button"><Text style={styles.link}>{vi ? 'Mở cài đặt' : 'Settings'}</Text></Tap></View> : null}
             {error ? <Text style={styles.error}>{error}</Text> : null}
             <ActionButton disabled={loading || !prompt.trim() || overLimit || !sources.length || (customTarget.length > 0 && !validCustom)} label={vi ? 'Tiếp tục · xem intent' : 'Continue · review intent'} onPress={() => void interpret()} primary />
-            {loading ? <View style={styles.loadingRow}><ActivityIndicator color={UI.gold} /><Text style={styles.helper}>{vi ? 'Đang diễn giải yêu cầu…' : 'Interpreting your request…'}</Text><Tap onPress={() => controller.current?.abort()}><Text style={styles.link}>{vi ? 'Huỷ' : 'Cancel'}</Text></Tap></View> : null}
+            {loading ? <View style={styles.loadingCard}><ActivityIndicator color={UI.gold} /><View style={styles.loadingCopy}><Text style={styles.loadingTitle}>{vi ? 'Đang kết nối model…' : 'Waiting for the model…'}</Text><Text style={styles.helper}>{vi ? `Provider có thể cần đến ${AI_DJ_TIMEOUT_SECONDS} giây cho lần gọi này. Bạn có thể huỷ bất cứ lúc nào.` : `This provider call may take up to ${AI_DJ_TIMEOUT_SECONDS} seconds. You can cancel at any time.`}</Text></View><Tap onPress={() => controller.current?.abort()} style={styles.cancelButton}><Text style={styles.link}>{vi ? 'Huỷ' : 'Cancel'}</Text></Tap></View> : null}
             <ActionButton label={vi ? 'Dùng Mix It 1 chạm' : 'Use one-tap Mix It'} onPress={onUseStandardMix} />
             <Text style={styles.footerNote}>{vi ? 'Mix It 1 chạm vẫn hoạt động như trước và chỉ chạy khi bạn chọn nút riêng.' : 'One-tap Mix It remains unchanged and runs only when you explicitly choose it.'}</Text>
           </>
@@ -506,8 +524,21 @@ const ActionButton: React.FC<{ disabled?: boolean; label: string; onPress: () =>
 );
 
 const styles = themedSheet(() => ({
-  content: { paddingHorizontal: 18, paddingBottom: 42, gap: 9 },
-  notice: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 13, borderRadius: 14, borderWidth: 1, borderColor: UI.gold + '55', backgroundColor: UI.gold + '0C', marginTop: 4 },
+  content: { paddingHorizontal: 18, paddingTop: 4, paddingBottom: 42, gap: 11 },
+  hero: { flexDirection: 'row', alignItems: 'center', gap: 13, minHeight: 114, padding: 16, borderRadius: 20, borderWidth: 1, borderColor: UI.gold + '55', backgroundColor: UI.gold + '0D', overflow: 'hidden' },
+  heroIcon: { width: 48, height: 48, borderRadius: 16, backgroundColor: UI.gold + '20', alignItems: 'center', justifyContent: 'center' },
+  heroCopy: { flex: 1, gap: 3 },
+  heroEyebrow: { color: UI.gold, fontSize: 9, fontWeight: '900', letterSpacing: 1.2 },
+  heroTitle: { color: UI.text, fontSize: 23, fontWeight: '900', letterSpacing: -0.4 },
+  heroBody: { color: UI.text2, fontSize: 11.5, lineHeight: 16 },
+  readyDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: '#E9B861' },
+  readyDotOn: { backgroundColor: '#62C697' },
+  setupStatus: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 13, backgroundColor: UI.fg(0.04), borderWidth: 1, borderColor: UI.fg(0.08) },
+  setupStatusText: { color: UI.text2, flex: 1, fontSize: 11.5, lineHeight: 16 },
+  setupStatusReady: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 13, backgroundColor: '#62C6970D', borderWidth: 1, borderColor: '#62C69733' },
+  setupStatusReadyText: { color: '#8BD7B4', flex: 1, fontSize: 11.5, fontWeight: '600' },
+  setupLatency: { color: UI.text3, fontSize: 10, fontVariant: ['tabular-nums'] },
+  notice: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 13, borderRadius: 14, borderWidth: 1, borderColor: UI.fg(0.1), backgroundColor: UI.fg(0.025), marginTop: 1 },
   noticeText: { color: UI.text2, flex: 1, fontSize: 12.5, lineHeight: 18 },
   quickGuide: { paddingHorizontal: 13, paddingVertical: 11, borderRadius: 13, backgroundColor: UI.fg(0.035), borderWidth: 1, borderColor: UI.fg(0.08), gap: 4 },
   quickGuideTitle: { color: UI.gold, fontSize: 10, fontWeight: '900', letterSpacing: 1.1, textTransform: 'uppercase' },
@@ -536,8 +567,6 @@ const styles = themedSheet(() => ({
   modeRow: { minHeight: 42, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, borderRadius: 11 },
   modeSelected: { backgroundColor: UI.gold + '0D' },
   modeText: { flex: 1, color: UI.text2, fontSize: 12.5 },
-  lockedAction: { flexDirection: 'row', alignItems: 'flex-start', gap: 9, marginTop: 18, padding: 12, borderRadius: 12, backgroundColor: UI.fg(0.04) },
-  lockedText: { flex: 1, color: UI.text3, fontSize: 12, lineHeight: 17 },
   link: { color: UI.gold, fontSize: 12, fontWeight: '700', paddingVertical: 4 },
   footerNote: { color: UI.text3, fontSize: 11, lineHeight: 16, textAlign: 'center', marginTop: 1 },
   intentSummary: { color: UI.text, fontSize: 18, lineHeight: 25, fontWeight: '700', marginVertical: 3 },
@@ -550,8 +579,11 @@ const styles = themedSheet(() => ({
   primaryButton: { backgroundColor: UI.gold, borderColor: UI.gold },
   actionText: { color: UI.text, fontSize: 12, fontWeight: '800' },
   loadingRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
+  loadingCard: { minHeight: 72, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 13, borderRadius: 15, borderWidth: 1, borderColor: UI.gold + '44', backgroundColor: UI.gold + '09' },
+  loadingCopy: { flex: 1, gap: 3 },
+  loadingTitle: { color: UI.text, fontSize: 12, fontWeight: '800' },
   center: { alignItems: 'center', justifyContent: 'center', paddingVertical: 32, gap: 12 },
-  cancelButton: { padding: 10 },
+  cancelButton: { paddingHorizontal: 4, paddingVertical: 8 },
   previewSummary: { paddingVertical: 8, gap: 5 },
   previewTitle: { color: UI.text, fontSize: 18, fontWeight: '800' },
   trackRow: { minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: 1, borderBottomColor: UI.fg(0.07), paddingVertical: 7 },

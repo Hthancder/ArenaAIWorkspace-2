@@ -81,6 +81,10 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   const tagColors = useTrackTagColors(track.id);
   const active = currentTrack?.id === track.id;
   const isOffline = Boolean(downloads[track.id]);
+  const rowTrack = useMemo(() => {
+    const artworkLocalUri = downloads[track.id]?.artworkLocalUri;
+    return artworkLocalUri ? { ...track, artworkUrl: artworkLocalUri } : track;
+  }, [track, downloads[track.id]?.artworkLocalUri]);
   const unavailable =
     !isOnline &&
     !isOffline &&
@@ -104,7 +108,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   };
   return (
     <TrackRowBody
-      track={track}
+      track={rowTrack}
       indexBadge={indexBadge}
       rankMove={rankMove}
       compact={compact}

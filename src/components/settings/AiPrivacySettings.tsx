@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { AI_DJ_REQUEST_DEADLINE_MS } from '../../services/ai-dj/intent';
 import {
   AI_DJ_POLICY_VERSION,
   grantAiDjPromptConsent,
@@ -27,6 +28,7 @@ import { Tap } from '../ui/Tap';
 
 type ModelMode = 'manual' | 'auto';
 type HeaderDraft = { id: string; name: string; value: string };
+const AI_DJ_TIMEOUT_SECONDS = Math.round(AI_DJ_REQUEST_DEADLINE_MS / 1000);
 
 const makeHeaderDraft = (): HeaderDraft => ({ id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, name: '', value: '' });
 const makeHeaderDraftFromStored = (name: string): HeaderDraft => ({ ...makeHeaderDraft(), name });
@@ -148,6 +150,7 @@ export const AiPrivacySettings: React.FC = () => {
   const validEndpoint = !!validateCustomEndpoint(endpoint, allowInsecureHttp);
   const readyToSave = !!providerLabel.trim() && validEndpoint && (modelMode === 'auto' || !!modelId.trim()) && !headerResolution.error;
   const recipientChanged = validateCustomEndpoint(endpoint, allowInsecureHttp) !== (savedEndpoint || undefined);
+  const aiDjReady = settings.masterEnabled && settings.featureEnabled && settings.consented && validEndpoint && !!modelId.trim() && !recipientChanged;
 
   const fetchModels = async (configInput = draftConfig(), key = apiKeyDraft.trim()) => {
     const config = normalizeCustomProviderConfig(configInput);
@@ -254,6 +257,21 @@ export const AiPrivacySettings: React.FC = () => {
   if (loading) return <ActivityIndicator style={{ margin: 28 }} color={UI.gold} />;
   return (
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <View style={styles.hero}>
+        <View style={styles.heroTop}>
+          <View style={styles.heroIcon}><Ionicons name="sparkles" size={22} color={UI.gold} /></View>
+          <View style={styles.heroCopy}>
+            <Text style={styles.heroEyebrow}>{vi ? 'TRUNG TÂM AI' : 'AI CONTROL CENTER'}</Text>
+            <Text style={styles.heroTitle}>{vi ? 'AI & Quyền riêng tư' : 'AI & Privacy'}</Text>
+          </View>
+          <View style={[styles.statusPill, aiDjReady ? styles.statusPillReady : null]}>
+            <View style={[styles.statusDot, aiDjReady ? styles.statusDotReady : null]} />
+            <Text style={[styles.statusText, aiDjReady ? styles.statusTextReady : null]}>{aiDjReady ? (vi ? 'Sẵn sàng' : 'Ready') : (vi ? 'Chưa thiết lập' : 'Setup needed')}</Text>
+          </View>
+        </View>
+        <Text style={styles.heroDescription}>{vi ? 'Kết nối endpoint của bạn, kiểm soát dữ liệu được gửi và xác nhận người nhận trước khi dùng AI DJ.' : 'Connect your endpoint, control what leaves this device, and confirm the recipient before using AI DJ.'}</Text>
+        <View style={styles.heroMeta}><Ionicons name="timer-outline" size={14} color={UI.text3} /><Text style={styles.heroMetaText}>{vi ? `AI DJ chờ tối đa ${AI_DJ_TIMEOUT_SECONDS} giây · có thể huỷ` : `AI DJ waits up to ${AI_DJ_TIMEOUT_SECONDS} seconds · cancellable`}</Text></View>
+      </View>
       <View style={styles.disclosure}>
         <Ionicons name="shield-checkmark-outline" size={20} color={UI.gold} />
         <Text style={styles.body}>
@@ -388,14 +406,29 @@ const ActionButton: React.FC<{ disabled?: boolean; label: string; onPress: () =>
 );
 
 const styles = themedSheet(() => ({
-  content: { paddingHorizontal: 16, paddingBottom: 44, gap: 10 },
-  disclosure: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 14, borderRadius: 15, borderWidth: 1, borderColor: UI.gold + '55', backgroundColor: UI.gold + '0B', marginBottom: 8 },
+  content: { paddingHorizontal: 16, paddingTop: 5, paddingBottom: 48, gap: 10 },
+  hero: { padding: 17, borderRadius: 20, borderWidth: 1, borderColor: UI.gold + '55', backgroundColor: UI.gold + '0D', gap: 10, marginBottom: 3 },
+  heroTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  heroIcon: { width: 46, height: 46, borderRadius: 15, backgroundColor: UI.gold + '20', alignItems: 'center', justifyContent: 'center' },
+  heroCopy: { flex: 1, gap: 2 },
+  heroEyebrow: { color: UI.gold, fontSize: 9, fontWeight: '900', letterSpacing: 1.25 },
+  heroTitle: { color: UI.text, fontSize: 21, fontWeight: '900' },
+  heroDescription: { color: UI.text2, fontSize: 12, lineHeight: 18 },
+  heroMeta: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  heroMetaText: { color: UI.text3, fontSize: 10.5 },
+  statusPill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 9, paddingVertical: 6, borderRadius: 14, backgroundColor: '#E9B86112', borderWidth: 1, borderColor: '#E9B86133' },
+  statusPillReady: { backgroundColor: '#62C69712', borderColor: '#62C69733' },
+  statusDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#E9B861' },
+  statusDotReady: { backgroundColor: '#62C697' },
+  statusText: { color: '#E9B861', fontSize: 10, fontWeight: '800' },
+  statusTextReady: { color: '#8BD7B4' },
+  disclosure: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 14, borderRadius: 15, borderWidth: 1, borderColor: UI.fg(0.1), backgroundColor: UI.fg(0.025), marginBottom: 3 },
   body: { flex: 1, color: UI.text2, fontSize: 12.5, lineHeight: 18 },
-  heading: { color: UI.text, fontSize: 15, fontWeight: '800', marginTop: 16 },
+  heading: { color: UI.gold, fontSize: 11, fontWeight: '900', letterSpacing: 0.9, marginTop: 17, paddingTop: 10, borderTopWidth: 1, borderTopColor: UI.fg(0.08) },
   helper: { color: UI.text3, fontSize: 11.5, lineHeight: 17 },
-  fieldWrap: { gap: 5, marginTop: 3 },
+  fieldWrap: { gap: 6, marginTop: 2 },
   fieldLabel: { color: UI.text2, fontSize: 11.5, fontWeight: '700' },
-  field: { minHeight: 43, borderWidth: 1, borderColor: UI.fg(0.14), borderRadius: 12, paddingHorizontal: 12, color: UI.text, backgroundColor: UI.fg(0.04), fontSize: 13 },
+  field: { minHeight: 46, borderWidth: 1, borderColor: UI.fg(0.12), borderRadius: 13, paddingHorizontal: 13, color: UI.text, backgroundColor: UI.fg(0.04), fontSize: 13 },
   toggleRow: { minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, borderBottomWidth: 1, borderBottomColor: UI.fg(0.07), paddingVertical: 5 },
   rowTitle: { flex: 1, color: UI.text2, fontSize: 12.5, fontWeight: '600' },
   warning: { color: '#E9B861', fontSize: 11.5, lineHeight: 17 },
@@ -417,6 +450,6 @@ const styles = themedSheet(() => ({
   actionButton: { minHeight: 40, paddingHorizontal: 14, borderRadius: 12, borderWidth: 1, borderColor: UI.fg(0.14), justifyContent: 'center', alignItems: 'center' },
   primaryButton: { backgroundColor: UI.gold, borderColor: UI.gold },
   actionText: { color: UI.text, fontSize: 12, fontWeight: '800' },
-  consentBox: { gap: 6, padding: 12, borderRadius: 13, borderWidth: 1, borderColor: UI.fg(0.1), backgroundColor: UI.fg(0.03) },
-  footer: { color: UI.text3, fontSize: 11, lineHeight: 16, marginTop: 4 },
+  consentBox: { gap: 8, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: UI.gold + '44', backgroundColor: UI.gold + '08' },
+  footer: { color: UI.text3, fontSize: 11, lineHeight: 16, marginTop: 4, paddingHorizontal: 3 },
 }));

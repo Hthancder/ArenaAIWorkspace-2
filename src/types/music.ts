@@ -191,6 +191,8 @@ export interface DownloadedTrackMeta {
   sizeBytes: number;
   downloadedAt: number;
   qualityLabel: string;
+  /** Offline copy of the cover when the source provides a downloadable image. */
+  artworkLocalUri?: string;
   /** the user's own grouping inside Downloads ("Nhạc buồn", "Gym"…); none = ungrouped */
   folder?: string;
   /** chosen when downloading: the lyrics were kept with it (undefined = older download) */

@@ -861,7 +861,7 @@ const DownloadRow = memo(
             color={checked ? accent : c.text3}
           />
         )}
-        <ArtworkImage source={{ uri: t.artworkUrl }} fallbackSeed={t.title} style={s.art} />
+        <ArtworkImage source={{ uri: meta.artworkLocalUri || t.artworkUrl }} fallbackSeed={t.title} style={s.art} />
         <View style={{ flex: 1 }}>
           <Text numberOfLines={1} style={[s.title, active && { color: accent }]}>
             {t.title}

@@ -43,6 +43,7 @@ import {
   webOfflineAudioKey,
   WEB_OFFLINE_AUDIO_CACHE,
 } from './webOfflineAudio';
+import { restoreWebOfflineArtwork, webOfflineArtworkKey, WEB_OFFLINE_ART_CACHE } from './webOfflineArtwork';
 
 const KEYS = {
   PREFS: '@holysic/preferences_v1',
@@ -303,8 +304,11 @@ export const StorageService = {
               const next: Record<string, DownloadedTrackMeta> = {};
               for (const [k, m] of Object.entries(sanitizeDownloads(r.value).value)) {
                 const uri = rebaseDocumentUri(m.localUri);
-                if (uri !== m.localUri) changed = true;
-                next[k] = uri === m.localUri ? m : { ...m, localUri: uri };
+                const artworkLocalUri = m.artworkLocalUri ? rebaseDocumentUri(m.artworkLocalUri) : undefined;
+                if (uri !== m.localUri || artworkLocalUri !== m.artworkLocalUri) changed = true;
+                next[k] = uri === m.localUri && artworkLocalUri === m.artworkLocalUri
+                  ? m
+                  : { ...m, localUri: uri, ...(artworkLocalUri ? { artworkLocalUri } : {}) };
               }
               if (changed) await durable.writeNow(KEYS.DOWNLOADS, next);
             },
@@ -437,11 +441,12 @@ export const StorageService = {
     const restored: Record<string, DownloadedTrackMeta> = {};
     await Promise.all(
       Object.entries(saved).map(async ([id, meta]) => {
-        const cached = await restoreWebOfflineAudio(id, window.caches, (blob) =>
-          URL.createObjectURL(blob)
-        );
+        const [cached, artworkLocalUri] = await Promise.all([
+          restoreWebOfflineAudio(id, window.caches, (blob) => URL.createObjectURL(blob)),
+          restoreWebOfflineArtwork(id, window.caches, (blob) => URL.createObjectURL(blob)),
+        ]);
         if (cached)
-          restored[id] = { ...meta, localUri: cached.localUri, sizeBytes: cached.sizeBytes };
+          restored[id] = { ...meta, localUri: cached.localUri, sizeBytes: cached.sizeBytes, artworkLocalUri };
       })
     );
     // Do not rewrite the index just because cache access failed during this read. A later launch
@@ -449,6 +454,80 @@ export const StorageService = {
     return restored;
   },
   saveDownloads: (map: Record<string, DownloadedTrackMeta>) => writeJson(KEYS.DOWNLOADS, map),
+
+  /** Best-effort cover copy: the audio download must still succeed if artwork is unavailable. */
+  removeTrackArtwork: async (trackId: string, artworkLocalUri?: string): Promise<void> => {
+    if (Platform.OS === 'web') {
+      try {
+        if (typeof window !== 'undefined' && 'caches' in window) {
+          const cache = await window.caches.open(WEB_OFFLINE_ART_CACHE);
+          await cache.delete(webOfflineArtworkKey(trackId));
+        }
+        if (artworkLocalUri?.startsWith('blob:')) URL.revokeObjectURL(artworkLocalUri);
+      } catch {
+        // optional cover cleanup must not block library changes
+      }
+      return;
+    }
+    if (artworkLocalUri?.startsWith('file:')) {
+      try {
+        const file = new File(artworkLocalUri);
+        if (file.exists) file.delete();
+      } catch {
+        // ignore stale container paths
+      }
+    }
+  },
+
+  downloadTrackArtwork: async (track: Track): Promise<string | undefined> => {
+    const url = track.artworkUrl?.trim();
+    if (!url) return undefined;
+    if (/^file:/i.test(url)) return url;
+    if (!/^https?:\/\//i.test(url)) return undefined;
+    const maxBytes = 8 * 1024 * 1024;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 9000);
+    let partialFile: File | null = null;
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) return undefined;
+      const contentType = response.headers.get('content-type') || '';
+      const declaredSize = Number(response.headers.get('content-length') || 0);
+      if ((contentType && !/^image\//i.test(contentType)) || declaredSize > maxBytes) return undefined;
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (!bytes.length || bytes.byteLength > maxBytes) return undefined;
+      const id = track.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+      if (Platform.OS === 'web') {
+        if (typeof window === 'undefined' || !('caches' in window)) return undefined;
+        const cache = await window.caches.open(WEB_OFFLINE_ART_CACHE);
+        const blob = new Blob([bytes], { type: contentType || 'image/jpeg' });
+        await cache.put(webOfflineArtworkKey(track.id), new Response(blob, { headers: { 'Content-Type': blob.type } }));
+        return URL.createObjectURL(blob);
+      }
+      const dir = new Directory(Paths.document, 'holysic-offline');
+      if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
+      const mime = contentType.toLowerCase().split(';', 1)[0];
+      const ext = mime.endsWith('png') ? 'png' : mime.endsWith('webp') ? 'webp' : mime.endsWith('gif') ? 'gif' : 'jpg';
+      const target = new File(dir, `${id}.artwork.${ext}`);
+      const part = new File(dir, `${id}.artwork.${ext}.part`);
+      partialFile = part;
+      if (part.exists) part.delete();
+      part.write(bytes);
+      if (target.exists) target.delete();
+      part.move(target);
+      partialFile = null;
+      return target.uri;
+    } catch {
+      try {
+        if (partialFile?.exists) partialFile.delete();
+      } catch {
+        // A cover is optional; never fail the audio download for a stale partial image.
+      }
+      return undefined;
+    } finally {
+      clearTimeout(timeout);
+    }
+  },
 
   /**
    * Downloads a resolved stream to persistent device storage:
@@ -503,23 +582,34 @@ export const StorageService = {
 
   removeDownloadedFile: async (meta: DownloadedTrackMeta): Promise<void> => {
     if (Platform.OS !== 'web') {
-      try {
-        const f = new File(meta.localUri);
-        if (f.exists) f.delete();
-      } catch {
-        // ignore
-      }
-    } else {
-      if (typeof window !== 'undefined' && 'caches' in window) {
+      for (const uri of [meta.localUri, meta.artworkLocalUri]) {
+        if (!uri || !uri.startsWith('file:')) continue;
         try {
-          const cache = await window.caches.open(WEB_OFFLINE_AUDIO_CACHE);
-          await cache.delete(webOfflineAudioKey(meta.track.id));
+          const f = new File(uri);
+          if (f.exists) f.delete();
         } catch {
           // ignore
         }
       }
-      if (meta.localUri.startsWith('blob:') && typeof URL.revokeObjectURL === 'function')
-        URL.revokeObjectURL(meta.localUri);
+    } else {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        try {
+          const [audioCache, artworkCache] = await Promise.all([
+            window.caches.open(WEB_OFFLINE_AUDIO_CACHE),
+            window.caches.open(WEB_OFFLINE_ART_CACHE),
+          ]);
+          await Promise.all([
+            audioCache.delete(webOfflineAudioKey(meta.track.id)),
+            artworkCache.delete(webOfflineArtworkKey(meta.track.id)),
+          ]);
+        } catch {
+          // ignore
+        }
+      }
+      if (typeof URL.revokeObjectURL === 'function') {
+        if (meta.localUri.startsWith('blob:')) URL.revokeObjectURL(meta.localUri);
+        if (meta.artworkLocalUri?.startsWith('blob:')) URL.revokeObjectURL(meta.artworkLocalUri);
+      }
     }
   },
 };

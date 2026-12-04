@@ -99,6 +99,14 @@ class HolySicAudioEngine {
   private loadSeq = 0;
   private nativeSub: { remove: () => void } | null = null;
 
+  /** Audio Lab covers the visualizer, so stop its FFT and JS event traffic until the sheet closes. */
+  setSpectrumSuppressed(suppressed: boolean): void {
+    if (this.spectrumSuppressed === suppressed) return;
+    this.spectrumSuppressed = suppressed;
+    this.updateSampling();
+    if (suppressed) this.setSpectrumStatus({ state: 'idle' });
+  }
+
   /** Where Audio Lab's EQ / bass / reverb / width / 8D really run */
   /** How often the native spectrum is sent to JS (the full player wants 60, the rest 30) */
   setSpectrumFps(fps: number): void {
@@ -321,6 +329,7 @@ class HolySicAudioEngine {
   // progressive files (MP3/AAC/M4A/FLAC, downloads, local files) — HLS streams expose no audio
   // track, so for those the status says so honestly instead of animating fake bars.
   private spectrumListeners = new Set<(bands: number[]) => void>();
+  private spectrumSuppressed = false;
   private spectrumStatusListeners = new Set<(s: SpectrumStatus) => void>();
   private spectrumStatus: SpectrumStatus = { state: 'idle' };
   private sampleSub: { remove: () => void } | null = null;
@@ -416,10 +425,10 @@ class HolySicAudioEngine {
     }
     // nothing visible to feed while the app is in the background or covered by the editor
     const want =
-      this.spectrumListeners.size > 0 && AppActivity.isActive() && !ScreenCover.isCovered();
+      this.spectrumListeners.size > 0 && !this.spectrumSuppressed && AppActivity.isActive() && !ScreenCover.isCovered();
     if (Platform.OS !== 'web' && HolySicDSP) {
-      // native FFT on the processed audio — only 32 numbers per frame reach JS
-      this.ensureNativeDsp();
+      // Only attach the DSP tap when someone actually needs spectrum; disabling it must not create one.
+      if (want) this.ensureNativeDsp();
       HolySicDSP.setSpectrumEnabled(want);
       if (want && this.spectrumStatus.state !== 'live') {
         if (this.dspTap.state === 'unsupported')
@@ -1416,7 +1425,7 @@ class HolySicAudioEngine {
         if (!this.pannerNode) return;
         const phase = ((Date.now() % periodMs) / periodMs) * 2 * Math.PI;
         this.pannerNode.pan.value = Math.sin(phase) * 0.85;
-      }, 60);
+      }, 100);
     } else if (this.pannerNode) {
       this.pannerNode.pan.value = 0;
     }

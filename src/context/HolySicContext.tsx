@@ -921,7 +921,11 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // iOS gives the app a new container path on every IPA update — re-point saved files
       const rebased: Record<string, DownloadedTrackMeta> = {};
       for (const [k, m] of Object.entries(cleanDownloads))
-        rebased[k] = { ...m, localUri: rebaseDocumentUri(m.localUri) };
+        rebased[k] = {
+          ...m,
+          localUri: rebaseDocumentUri(m.localUri),
+          ...(m.artworkLocalUri ? { artworkLocalUri: rebaseDocumentUri(m.artworkLocalUri) } : {}),
+        };
       setDownloads((cur) => {
         const next = mergeEarlyMap(rebased, cur);
         if (next !== rebased) StorageService.saveDownloads(next);
@@ -2473,6 +2477,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return;
       }
       activeDownloadIds.current.add(track.id);
+      let artworkTask: Promise<string | undefined> | undefined;
       try {
         triggerHaptic('medium');
         setDownloadingIds((prev) => ({ ...prev, [track.id]: true }));
@@ -2497,16 +2502,26 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
         if (!stream) throw new Error('No downloadable source');
         DownloadJobs.downloading(track.id, stream.qualityLabel);
+        // The Track record already carries whatever verified title/artist/album/IDs the catalogue
+        // supplied. Copy its cover while audio streams, but keep artwork optional and bounded so
+        // a missing or inaccessible image can never fail the actual audio download.
+        artworkTask = StorageService.downloadTrackArtwork(track).catch(() => undefined);
         const withLyrics = extras?.lyrics ?? prefs.downloadLyrics !== false;
         const withMv = extras?.mv ?? !!prefs.downloadMv;
-        const meta = {
-          ...(await StorageService.downloadTrackFile(
+        const [audioMeta, artworkLocalUri] = await Promise.all([
+          StorageService.downloadTrackFile(
             track,
             stream.url,
             stream.qualityLabel,
             stream.headers,
             (got, total) => DownloadJobs.progress(track.id, got, total)
-          )),
+          ),
+          artworkTask,
+        ]);
+        DownloadJobs.saving(track.id);
+        const meta = {
+          ...audioMeta,
+          ...(artworkLocalUri ? { artworkLocalUri } : {}),
           withLyrics,
           // a video saved earlier on its own stays when the download is removed
           withMv: withMv && !MvCache.byTrack(track.id),
@@ -2545,6 +2560,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
               );
           });
       } catch {
+        void artworkTask?.then((uri) => uri ? StorageService.removeTrackArtwork(track.id, uri) : undefined).catch(() => undefined);
         DownloadJobs.failed(track.id);
         showToast(
           prefs.language === 'vi'

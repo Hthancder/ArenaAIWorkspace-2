@@ -11,6 +11,7 @@
 #import <math.h>
 #import <os/lock.h>
 #import <stdatomic.h>
+#import <string.h>
 #import <time.h>
 
 #define HS_BANDS 10
@@ -21,6 +22,8 @@
 #define HS_RING 16384
 #define HS_FFT_LOG2 12
 #define HS_FFT_N (1 << HS_FFT_LOG2)
+#define HS_LFO_TABLE_SIZE 2048
+#define HS_LFO_TABLE_MASK (HS_LFO_TABLE_SIZE - 1)
 
 static const float kBandHz[HS_BANDS] = {32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
 static const int kCombLen[HS_COMBS] = {1116, 1188, 1277, 1356}; // Freeverb tunings @ 44.1 kHz
@@ -74,6 +77,8 @@ static _Atomic int64_t gPrimary = 0;
 static _Atomic int gSpectrumOn = 0;
 static _Atomic int64_t gFrames = 0;
 static _Atomic int gLiveTaps = 0;
+static float gOrbitLeft[HS_LFO_TABLE_SIZE];
+static float gOrbitRight[HS_LFO_TABLE_SIZE];
 
 static float gRing[HS_RING];
 static _Atomic uint64_t gRingCount = 0; // total samples ever written (write index = count % RING)
@@ -256,10 +261,14 @@ static void hs_tap_process(MTAudioProcessingTapRef tap, CMItemCount numberFrames
   // pick up new parameters without ever blocking the audio thread
   const int64_t v = atomic_load(&gVersion);
   if (v != t->version && os_unfair_lock_trylock(&gLock)) {
-    t->p = gParams;
+    const HSParams next = gParams;
     os_unfair_lock_unlock(&gLock);
+    const int filterChanged = t->version == 0 || t->p.bassDb != next.bassDb ||
+      memcmp(t->p.bands, next.bands, sizeof(next.bands)) != 0;
+    t->p = next;
     t->version = v;
-    hs_redesign(t);
+    // Reverb/width/8D sliders do not change EQ coefficients; avoid redesigning 11 filters for them.
+    if (filterChanged) hs_redesign(t);
   }
 
   const int on = t->p.enabled;
@@ -267,9 +276,14 @@ static void hs_tap_process(MTAudioProcessingTapRef tap, CMItemCount numberFrames
   const float wetTarget = on ? fmaxf(0.f, fminf(1.f, t->p.reverb)) : 0.f;
   const float eightTarget = on && t->p.eightD && nch == 2 ? 1.f : 0.f;
   const float width = on && nch == 2 ? fmaxf(0.f, fminf(2.f, t->p.width)) : 1.f;
+  int hasActiveFilter = 0;
+  if (on) for (int f = 0; f < HS_FILTERS; f++) hasActiveFilter |= t->f[f].on;
+  const int needsPreamp = fabsf(preampTarget - 1.f) > 1e-4f || fabsf(t->preamp - 1.f) > 1e-4f;
+  const int needsStereo = nch == 2 && (width != 1.f || wetTarget > 1e-4f || t->wet > 1e-4f ||
+    eightTarget > 1e-4f || t->eightDMix > 1e-4f);
 
-  const int idle = !on && fabsf(t->preamp - 1.f) < 1e-4f && t->wet < 1e-4f && t->eightDMix < 1e-4f;
-  if (!idle) {
+  // Flat/disabled settings are a true pass-through: don't walk every sample just to multiply by 1.
+  if (hasActiveFilter || needsPreamp || needsStereo) {
     // 1. pre-amp (ramped across the buffer) + EQ + bass, per channel
     const float p0 = t->preamp, dp = (preampTarget - p0) / (float)n;
     for (int c = 0; c < nch; c++) {
@@ -318,12 +332,16 @@ static void hs_tap_process(MTAudioProcessingTapRef tap, CMItemCount numberFrames
         }
         e += de;
         if (e > 1e-4f) {
-          // the source orbits the head: equal-power pan of the mid signal + a little dry stereo
-          const float pan = (float)sin(t->lfo) * 0.92f;
-          const float ang = (pan + 1.f) * (float)M_PI_4;
+          // Equal-power orbit from a precomputed table; linear interpolation keeps the slow sweep smooth.
+          const float tablePos = (float)(t->lfo * (HS_LFO_TABLE_SIZE / (2.0 * M_PI)));
+          const int idx = ((int)tablePos) & HS_LFO_TABLE_MASK;
+          const int next = (idx + 1) & HS_LFO_TABLE_MASK;
+          const float blend = tablePos - floorf(tablePos);
+          const float panL = gOrbitLeft[idx] + (gOrbitLeft[next] - gOrbitLeft[idx]) * blend;
+          const float panR = gOrbitRight[idx] + (gOrbitRight[next] - gOrbitRight[idx]) * blend;
           const float m = 0.5f * (l + r);
-          const float ol = 0.3f * l + 0.7f * m * cosf(ang) * 1.4142f;
-          const float orr = 0.3f * r + 0.7f * m * sinf(ang) * 1.4142f;
+          const float ol = 0.3f * l + 0.7f * m * panL;
+          const float orr = 0.3f * r + 0.7f * m * panR;
           l = l + (ol - l) * e;
           r = r + (orr - r) * e;
           t->lfo += lfoStep;
@@ -400,6 +418,14 @@ static float gWindow[HS_FFT_N];
   if (self == [HSDSPEngine class]) {
     gFFT = vDSP_create_fftsetup(HS_FFT_LOG2, kFFTRadix2);
     vDSP_hann_window(gWindow, HS_FFT_N, vDSP_HANN_DENORM);
+    // Precompute the 8D equal-power orbit once; the render callback must not run sin/cos per sample.
+    for (int i = 0; i < HS_LFO_TABLE_SIZE; i++) {
+      const double phase = (2.0 * M_PI * i) / HS_LFO_TABLE_SIZE;
+      const double pan = sin(phase) * 0.92;
+      const double angle = (pan + 1.0) * M_PI_4;
+      gOrbitLeft[i] = (float)(cos(angle) * 1.41421356237);
+      gOrbitRight[i] = (float)(sin(angle) * 1.41421356237);
+    }
   }
 }
 

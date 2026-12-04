@@ -201,7 +201,7 @@ export const TrackActionSheet: React.FC = () => {
                 {/* Header */}
                 <View style={styles.header}>
                   <ArtworkImage
-                    source={{ uri: sheetTrack.artworkUrl }}
+                    source={{ uri: dl?.artworkLocalUri || sheetTrack.artworkUrl }}
                     fallbackSeed={sheetTrack.title}
                     style={styles.art}
                   />

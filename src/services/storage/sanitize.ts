@@ -158,14 +158,31 @@ export function sanitizeDownloads(
   if (!isPlainObject(raw)) return { value: {}, fixed: raw == null ? [] : ['downloads:*'] };
   const out: Record<string, DownloadedTrackMeta> = {};
   let dropped = 0;
+  let repairedArtwork = 0;
   for (const [k, m] of Object.entries<any>(raw)) {
     if (!isPlainObject(m) || !isTrack(m.track) || typeof m.localUri !== 'string' || !m.localUri) {
       dropped++;
       continue;
     }
-    out[k] = m as DownloadedTrackMeta;
+    const artworkLocalUri =
+      typeof m.artworkLocalUri === 'string' &&
+      m.artworkLocalUri.length <= 2048 &&
+      /^(file|blob):/i.test(m.artworkLocalUri)
+        ? m.artworkLocalUri
+        : undefined;
+    if (m.artworkLocalUri !== undefined && artworkLocalUri === undefined) repairedArtwork++;
+    out[k] =
+      artworkLocalUri === m.artworkLocalUri
+        ? (m as DownloadedTrackMeta)
+        : ({ ...m, artworkLocalUri } as DownloadedTrackMeta);
   }
-  return { value: out, fixed: dropped ? [`downloads:${dropped}`] : [] };
+  return {
+    value: out,
+    fixed: [
+      ...(dropped ? [`downloads:${dropped}`] : []),
+      ...(repairedArtwork ? [`download-artwork:${repairedArtwork}`] : []),
+    ],
+  };
 }
 
 export function sanitizeStrings(raw: unknown, max: number): string[] {

@@ -296,7 +296,7 @@ export const StorageSettings: React.FC<{
         subtitle: [d.track.artist, d.qualityLabel].filter(Boolean).join(' · '),
         bytes: d.sizeBytes || 0,
         date: d.downloadedAt,
-        artworkUrl: d.track.artworkUrl || '',
+        artworkUrl: d.artworkLocalUri || d.track.artworkUrl || '',
       })),
     [downloadList]
   );
