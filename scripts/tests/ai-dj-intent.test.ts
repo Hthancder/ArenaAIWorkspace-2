@@ -19,19 +19,32 @@ async function main() {
       assert.equal(aiDjInputSchema.parse(hostile).ok, false);
       assert.equal(getterInvoked, false);
     }],
-    ['intent parser bounds plans, rejects unknown/model-authored fields, and requires clarification text', async () => {
+    ['intent parser accepts simple model output and normalizes it to bounded app-owned fields', async () => {
       const valid = {
         summary: 'Nhạc indie Việt', searchTerms: ['indie Viet', 'Vietnam indie'],
         proposedExclusions: ['Artist X'], uncertainties: [], needsClarification: true,
         clarificationQuestion: 'Bạn muốn loại trừ nghệ sĩ nào?',
       };
       assert.equal(aiDjIntentSchema.parse(valid).ok, true);
-      assert.equal(aiDjIntentSchema.parse({ ...valid, inventedTracks: [{ id: 'fake' }] }).ok, false);
-      assert.equal(aiDjIntentSchema.parse({ ...valid, needsClarification: true, clarificationQuestion: undefined }).ok, false);
-      assert.equal(aiDjIntentSchema.parse({ ...valid, needsClarification: false, clarificationQuestion: null }).ok, true);
-      assert.equal(aiDjIntentSchema.parse({ ...valid, searchTerms: ['a', 'b', 'c'] }).ok, false);
+      const extraFields = aiDjIntentSchema.parse({ ...valid, inventedTracks: [{ id: 'fake' }] });
+      assert.equal(extraFields.ok, true);
+      if (extraFields.ok) assert.equal('inventedTracks' in extraFields.value, false);
+      const noQuestion = aiDjIntentSchema.parse({ ...valid, needsClarification: true, clarificationQuestion: null });
+      assert.equal(noQuestion.ok, true);
+      if (noQuestion.ok) assert.equal(noQuestion.value.needsClarification, false);
+      const shortModel = aiDjIntentSchema.parse({ summary: 'Vietnam indie rock', searchTerms: 'Vietnamese indie rock', needsClarification: false });
+      assert.equal(shortModel.ok, true);
+      if (shortModel.ok) {
+        assert.deepEqual(shortModel.value.searchTerms, ['Vietnamese indie rock']);
+        assert.deepEqual(shortModel.value.proposedExclusions, []);
+        assert.deepEqual(shortModel.value.uncertainties, []);
+      }
+      const oldArrayOutput = aiDjIntentSchema.parse({ ...valid, searchTerms: ['a', 'b', 'c'] });
+      assert.equal(oldArrayOutput.ok, true);
+      if (oldArrayOutput.ok) assert.deepEqual(oldArrayOutput.value.searchTerms, ['a', 'b']);
       const providerSchema = aiDjIntentSchema.jsonSchema as any;
       assert.deepEqual(providerSchema.required, Object.keys(providerSchema.properties));
+      assert.equal(providerSchema.properties.searchTerms.type, 'string');
       assert.deepEqual(providerSchema.properties.clarificationQuestion.type, ['string', 'null']);
     }],
     ['feature registry accepts the provider-neutral contract and enforces one call/no tools', async () => {
@@ -72,19 +85,21 @@ async function main() {
       assert.equal(JSON.stringify(captured).includes('useListeningTaste'), false);
       assert.equal(JSON.stringify(captured).includes('avoidRecentlyPlayed'), false);
     }],
-    ['malformed structured model output is rejected and does not become catalogue results', async () => {
+    ['model-authored track fields are discarded; only normalized intent leaves the feature', async () => {
       const input = {
         prompt: 'lofi', target: 'auto' as const, useListeningTaste: false,
         avoidRecentlyPlayed: false, explicitMode: 'default' as const, sources: ['itunes' as const],
       };
       const runtime = {
-        requestId: 'bad-output',
+        requestId: 'extra-output',
         generate: async () => ({ status: 'completed' as const, output: {
-          summary: 'lofi', searchTerms: ['lofi'], proposedExclusions: [], uncertainties: [],
+          summary: 'lofi', searchTerms: 'lofi', proposedExclusions: [], uncertainties: [],
           needsClarification: false, tracks: [{ id: 'fabricated-track' }],
         } }),
       } as unknown as AiFeatureRuntime;
-      await assert.rejects(aiDjFeature.run(input, runtime), (error: any) => error.code === 'invalid_output' && error.validationPath === 'intent');
+      const result = await aiDjFeature.run(input, runtime);
+      assert.deepEqual(result.searchTerms, ['lofi']);
+      assert.equal('tracks' in result, false);
     }],
   ];
 

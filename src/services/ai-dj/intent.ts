@@ -41,6 +41,34 @@ const fail = <T>(path: string, code: 'type' | 'required' | 'too_small' | 'too_la
 const isText = (value: unknown, max: number, min = 1): value is string =>
   typeof value === 'string' && value.trim().length >= min && value.trim().length <= max;
 
+function fitSearchTerm(value: string): string {
+  let fitted = value.trim().slice(0, 120);
+  const finalCodeUnit = fitted.length ? fitted.charCodeAt(fitted.length - 1) : 0;
+  if (finalCodeUnit >= 0xD800 && finalCodeUnit <= 0xDBFF) fitted = fitted.slice(0, -1);
+  const boundary = fitted.lastIndexOf(' ');
+  if (boundary >= 72) fitted = fitted.slice(0, boundary);
+  return fitted.trim();
+}
+
+function normalizeSearchTerms(value: unknown, summary: string): string[] {
+  const candidates = typeof value === 'string' ? [value] : Array.isArray(value) ? value : [];
+  const terms = candidates
+    .filter((item): item is string => typeof item === 'string')
+    .map(fitSearchTerm)
+    .filter(Boolean)
+    .slice(0, 2);
+  return terms.length ? terms : [fitSearchTerm(summary)].filter(Boolean);
+}
+
+function normalizeTextList(value: unknown, maxItems: number, maxLength: number): string[] {
+  const items = typeof value === 'string' ? value.split(/[;\r\n]+/) : Array.isArray(value) ? value : [];
+  return items
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0 && item.length <= maxLength)
+    .slice(0, maxItems);
+}
+
 function inspectObject(input: unknown, maxBytes: number): Record<string, unknown> | undefined {
   const checked = validateJsonValue(input, {
     maxDepth: 8,
@@ -64,7 +92,7 @@ export const aiDjIntentSchema: RuntimeSchema<AiDjIntentV1> = Object.freeze({
     required: ['summary', 'searchTerms', 'proposedExclusions', 'uncertainties', 'needsClarification', 'clarificationQuestion'],
     properties: {
       summary: { type: 'string' },
-      searchTerms: { type: 'array', items: { type: 'string' } },
+      searchTerms: { type: 'string' },
       proposedExclusions: { type: 'array', items: { type: 'string' } },
       uncertainties: { type: 'array', items: { type: 'string' } },
       needsClarification: { type: 'boolean' },
@@ -74,32 +102,33 @@ export const aiDjIntentSchema: RuntimeSchema<AiDjIntentV1> = Object.freeze({
   parse(input: unknown): ValidationResult<AiDjIntentV1> {
     const raw = inspectObject(input, 4_096);
     if (!raw) return fail('intent', 'type', 'Expected bounded plain JSON intent');
-    const allowed = new Set(['summary', 'searchTerms', 'proposedExclusions', 'uncertainties', 'needsClarification', 'clarificationQuestion']);
-    if (Object.keys(raw).some((key) => !allowed.has(key))) return fail('intent', 'invalid_value', 'Intent contains an unknown field');
-    if (!isText(raw.summary, 240)) return fail('summary', 'invalid_value', 'Summary must contain 1–240 characters');
-    if (!Array.isArray(raw.searchTerms) || raw.searchTerms.length < 1 || raw.searchTerms.length > 2 || !raw.searchTerms.every((term) => isText(term, 120))) {
-      return fail('searchTerms', 'invalid_value', 'Intent must contain one or two search terms, each at most 120 characters');
-    }
-    const stringList = (value: unknown, maxItems: number, maxLength: number) =>
-      Array.isArray(value) && value.length <= maxItems && value.every((item) => isText(item, maxLength));
-    if (!stringList(raw.proposedExclusions, 8, 100)) return fail('proposedExclusions', 'invalid_value', 'Proposed exclusions are malformed');
-    if (!stringList(raw.uncertainties, 4, 160)) return fail('uncertainties', 'invalid_value', 'Uncertainties are malformed');
-    if (typeof raw.needsClarification !== 'boolean') return fail('needsClarification', 'type', 'needsClarification must be boolean');
-    if (raw.clarificationQuestion !== undefined && raw.clarificationQuestion !== null && !isText(raw.clarificationQuestion, 180)) {
-      return fail('clarificationQuestion', 'invalid_value', 'Clarification question is malformed');
-    }
-    if (raw.needsClarification && !isText(raw.clarificationQuestion, 180)) {
-      return fail('clarificationQuestion', 'required', 'A clarification question is required when intent is uncertain');
-    }
+    // Providers vary widely: accept the preferred single query string, legacy arrays, and
+    // a best-effort query derived from the model's summary. Only the final canonical shape
+    // leaves this parser; catalogue search remains bounded to two short terms.
+    const rawSummary = typeof raw.summary === 'string' && isText(raw.summary, 240) ? raw.summary.trim() : '';
+    const searchTerms = normalizeSearchTerms(raw.searchTerms, rawSummary);
+    const summary = rawSummary || searchTerms[0] || '';
+    if (!summary) return fail('summary', 'invalid_value', 'A short summary or usable search query is required');
+    if (!searchTerms.length) return fail('searchTerms', 'invalid_value', 'A usable catalogue query is required');
+    const proposedExclusions = normalizeTextList(raw.proposedExclusions, 8, 100);
+    const uncertainties = normalizeTextList(raw.uncertainties, 4, 160);
+    const question = typeof raw.clarificationQuestion === 'string' && isText(raw.clarificationQuestion, 180)
+      ? raw.clarificationQuestion.trim()
+      : undefined;
+    const clarificationFlag = raw.needsClarification;
+    const wantsClarification = clarificationFlag === true || clarificationFlag === 'true' ||
+      (clarificationFlag !== false && clarificationFlag !== 'false' && !!question);
+    // A missing follow-up must not make otherwise usable output fail closed.
+    const needsClarification = wantsClarification && !!question;
     return {
       ok: true,
       value: Object.freeze({
-        summary: raw.summary.trim(),
-        searchTerms: Object.freeze((raw.searchTerms as string[]).map((term) => term.trim())),
-        proposedExclusions: Object.freeze((raw.proposedExclusions as string[]).map((term) => term.trim())),
-        uncertainties: Object.freeze((raw.uncertainties as string[]).map((term) => term.trim())),
-        needsClarification: raw.needsClarification,
-        ...(typeof raw.clarificationQuestion === 'string' ? { clarificationQuestion: raw.clarificationQuestion.trim() } : {}),
+        summary,
+        searchTerms: Object.freeze(searchTerms),
+        proposedExclusions: Object.freeze(proposedExclusions),
+        uncertainties: Object.freeze(uncertainties),
+        needsClarification,
+        ...(question ? { clarificationQuestion: question } : {}),
       }),
     };
   },
@@ -172,7 +201,7 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
       messages: [
         {
           role: 'system',
-          content: 'Interpret the user request as a concise music-catalogue search plan. Return only the registered structured intent. Do not invent tracks, IDs, sources, BPM, mood measurements, or playback claims. Search terms are suggestions. Proposed exclusions are not enforced until the user reviews and confirms them. If a negation or constraint is ambiguous, set needsClarification and ask one short question.',
+          content: 'Create a simple music-catalogue search plan from the request. Follow the response format exactly: summary is a short sentence; searchTerms is ONE short plain-text query (not an array); proposedExclusions and uncertainties are arrays, use [] when none; needsClarification is true or false; clarificationQuestion is a short string when true and null when false. Keep the query broad enough to find real tracks. Do not return markdown, extra fields, tracks, IDs, sources, BPM, mood measurements, or playback claims. Search terms are suggestions only. If unsure, prefer a useful best-effort query over asking a question unless the request cannot be interpreted.',
         },
         {
           role: 'user',

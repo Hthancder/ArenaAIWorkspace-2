@@ -20,10 +20,11 @@ from typing import Any
 TIMEOUT_SECONDS = 30
 MAX_RESPONSE_BYTES = 1_000_000
 SYSTEM_PROMPT = (
-    "Interpret the user request as a concise music-catalogue search plan. Return only the registered structured intent. "
-    "Do not invent tracks, IDs, sources, BPM, mood measurements, or playback claims. Search terms are suggestions. "
-    "Proposed exclusions are not enforced until the user reviews and confirms them. If a negation or constraint is ambiguous, "
-    "set needsClarification and ask one short question."
+    "Create a simple music-catalogue search plan from the request. Follow the response format exactly: summary is a short sentence; "
+    "searchTerms is ONE short plain-text query (not an array); proposedExclusions and uncertainties are arrays, use [] when none; "
+    "needsClarification is true or false; clarificationQuestion is a short string when true and null when false. "
+    "Keep the query broad enough to find real tracks. Do not return markdown, extra fields, tracks, IDs, sources, BPM, mood measurements, or playback claims. "
+    "Search terms are suggestions only. If unsure, prefer a useful best-effort query over asking a question unless the request cannot be interpreted."
 )
 
 # Kept in sync with aiDjIntentSchema.jsonSchema. Bounds are validated locally by the app;
@@ -37,7 +38,7 @@ INTENT_SCHEMA = {
     ],
     "properties": {
         "summary": {"type": "string"},
-        "searchTerms": {"type": "array", "items": {"type": "string"}},
+        "searchTerms": {"type": "string"},
         "proposedExclusions": {"type": "array", "items": {"type": "string"}},
         "uncertainties": {"type": "array", "items": {"type": "string"}},
         "needsClarification": {"type": "boolean"},
@@ -190,32 +191,85 @@ def parse_provider_message(text: str, api_format: str) -> tuple[str, Any | None,
     return "completed", intent, facts
 
 
-def validate_intent(value: Any) -> list[str]:
+def normalize_intent(value: Any) -> tuple[list[str], list[str]]:
+    """Mirror the app parser: coerce common simple-model output and report normalizations."""
     issues: list[str] = []
+    changes: list[str] = []
     if not isinstance(value, dict):
-        return ["intent: expected a JSON object"]
-    allowed = set(INTENT_SCHEMA["properties"])
-    extra_count = len(set(value) - allowed)
+        return ["intent: expected a JSON object"], changes
+    extra_count = len(set(value) - set(INTENT_SCHEMA["properties"]))
     if extra_count:
-        issues.append(f"intent: {extra_count} unexpected field(s); names withheld")
-    if not isinstance(value.get("summary"), str) or not (1 <= len(value["summary"].strip()) <= 240):
-        issues.append("summary: required string, 1–240 characters")
-    terms = value.get("searchTerms")
-    if not isinstance(terms, list) or not (1 <= len(terms) <= 2) or any(not isinstance(x, str) or not (1 <= len(x.strip()) <= 120) for x in (terms if isinstance(terms, list) else [])):
-        issues.append("searchTerms: expected 1–2 non-empty strings, max 120 characters each")
-    for key, count, max_len in (("proposedExclusions", 8, 100), ("uncertainties", 4, 160)):
-        items = value.get(key)
-        if not isinstance(items, list) or len(items) > count or any(not isinstance(x, str) or not (1 <= len(x.strip()) <= max_len) for x in (items if isinstance(items, list) else [])):
-            issues.append(f"{key}: expected at most {count} non-empty strings, max {max_len} characters each")
+        changes.append(f"ignored {extra_count} unused extra field(s); names withheld")
+
+    summary = value.get("summary")
+    summary = summary.strip() if isinstance(summary, str) and summary.strip() else ""
+    if summary and len(summary) > 240:
+        summary = summary[:240].rstrip()
+        changes.append("trimmed summary to app limit")
+
+    raw_terms = value.get("searchTerms")
+    if isinstance(raw_terms, str):
+        candidates = [raw_terms]
+        changes.append("accepted searchTerms as a simple string")
+    elif isinstance(raw_terms, list):
+        candidates = raw_terms
+        changes.append("normalized legacy searchTerms array")
+    else:
+        candidates = []
+    terms: list[str] = []
+    for candidate in candidates:
+        if not isinstance(candidate, str) or not candidate.strip():
+            continue
+        term = candidate.strip()
+        if len(term) > 120:
+            term = term[:120].rstrip()
+            changes.append("trimmed a search term to 120 characters")
+        if term and term not in terms:
+            terms.append(term)
+        if len(terms) == 2:
+            if len(candidates) > 2:
+                changes.append("kept the first two search terms only")
+            break
+    if not terms and summary:
+        terms = [summary[:120].rstrip()]
+        changes.append("used summary as fallback catalogue query")
+    if not summary and terms:
+        summary = terms[0]
+        changes.append("used the first query as fallback summary")
+    if not terms:
+        issues.append("searchTerms: no usable query and no summary fallback")
+    if not summary:
+        issues.append("summary: required short summary or usable query")
+
+    def normalize_list(key: str, limit: int, max_len: int) -> list[str]:
+        raw = value.get(key)
+        if isinstance(raw, str):
+            items = re.split(r"[;\r\n]+", raw)
+            changes.append(f"accepted {key} as plain text")
+        elif isinstance(raw, list):
+            items = raw
+        else:
+            items = []
+            if raw not in (None, ""):
+                changes.append(f"defaulted malformed {key} to empty")
+        result = [item.strip() for item in items if isinstance(item, str) and item.strip() and len(item.strip()) <= max_len][:limit]
+        if len(items) > limit:
+            changes.append(f"kept at most {limit} {key}")
+        return result
+
+    normalize_list("proposedExclusions", 8, 100)
+    normalize_list("uncertainties", 4, 160)
     needs = value.get("needsClarification")
-    if type(needs) is not bool:
-        issues.append("needsClarification: expected boolean true/false")
     question = value.get("clarificationQuestion")
-    if question is not None and (not isinstance(question, str) or not (1 <= len(question.strip()) <= 180)):
-        issues.append("clarificationQuestion: expected null or a non-empty string, max 180 characters")
-    if needs is True and not isinstance(question, str):
-        issues.append("clarificationQuestion: required as a string when needsClarification=true")
-    return issues
+    has_question = isinstance(question, str) and bool(question.strip()) and len(question.strip()) <= 180
+    if needs in ("true", "false"):
+        changes.append("coerced needsClarification string to boolean")
+    if needs is True or needs == "true":
+        if not has_question:
+            changes.append("cleared clarification flag because no usable question was returned")
+    elif needs not in (False, "false", True, "true", None) and has_question:
+        changes.append("inferred clarification flag from returned question")
+    return issues, changes
 
 
 def extract_safe_error(body: bytes, secrets: list[str], prompt: str) -> tuple[str, str]:
@@ -407,6 +461,7 @@ def main() -> int:
     content_type = response_headers.get("content-type", "not provided") if response_headers else "not provided"
     result = "unknown"
     fields: list[str] = []
+    normalizations: list[str] = []
     safe_message = ""
     safe_error_code = ""
     shape: dict[str, Any] = {}
@@ -428,7 +483,7 @@ def main() -> int:
         decoded = response_bytes.decode("utf-8", errors="replace")
         result, intent, shape = parse_provider_message(decoded, api_format)
         if result == "completed":
-            fields = validate_intent(intent)
+            fields, normalizations = normalize_intent(intent)
             if fields:
                 result = "invalid_intent"
 
@@ -451,6 +506,8 @@ def main() -> int:
         print("Intent validation failures (field names only):")
         for issue in fields:
             print(f"  - {issue}")
+    if normalizations:
+        print("Compatibility normalizations: " + "; ".join(normalizations))
     if safe_message:
         print("Provider/transport detail (redacted): " + safe_message.replace("\n", " "))
     print("Next step: " + advice(result, status, fields))
@@ -463,6 +520,8 @@ def main() -> int:
         print(f"provider_error_code={safe_error_code}")
     if fields:
         print("field_failures=" + " | ".join(fields))
+    if normalizations:
+        print("normalizations=" + " | ".join(normalizations))
     if shape:
         print("response_shape=" + json.dumps(shape, ensure_ascii=False, sort_keys=True))
     if safe_message:
