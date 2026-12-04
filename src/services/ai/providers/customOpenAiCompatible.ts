@@ -201,12 +201,18 @@ export async function fetchCustomProviderModels(
   return Object.freeze(models);
 }
 
+function monotonicNow(): number {
+  const now = globalThis.performance?.now;
+  return typeof now === 'function' ? now.call(globalThis.performance) : Date.now();
+}
+
 function deadlineSignal(parent: AbortSignal, deadlineAt: number): { signal: AbortSignal; cleanup: () => void } {
   const controller = new AbortController();
   const abort = () => controller.abort();
   parent.addEventListener('abort', abort, { once: true });
   if (parent.aborted) abort();
-  const remaining = Math.max(0, deadlineAt - Date.now());
+  // deadlineAt comes from AiOrchestrator's monotonic clock (performance.now in supported runtimes).
+  const remaining = Math.max(0, deadlineAt - monotonicNow());
   const timer = setTimeout(abort, remaining);
   return { signal: controller.signal, cleanup: () => { clearTimeout(timer); parent.removeEventListener('abort', abort); } };
 }
@@ -306,7 +312,7 @@ export function createCustomOpenAiCompatibleAdapter(
         return extractStructuredOutput(responseBody, config.apiFormat);
       } catch (error: any) {
         if (options.signal.aborted) throw makeAiServiceError('cancelled', options.requestId);
-        if (Date.now() >= options.deadlineAt) throw makeAiServiceError('timeout', options.requestId);
+        if (monotonicNow() >= options.deadlineAt) throw makeAiServiceError('timeout', options.requestId);
         if (error?.code) throw makeAiServiceError(error.code, options.requestId, error.retryAfterMs);
         throw makeAiServiceError('provider_error', options.requestId);
       } finally {

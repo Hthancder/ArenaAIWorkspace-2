@@ -243,7 +243,14 @@ export interface AiProviderAdapter {
   capabilities(): Promise<AiProviderCapabilities>;
   generate(
     request: NormalizedGenerationRequest,
-    options: { signal: AbortSignal; deadlineAt: number; requestId: AiRequestId; attempt: number; modelId?: string }
+    options: {
+      signal: AbortSignal;
+      /** Absolute deadline in the runtime's monotonic clock domain (performance.now where available). */
+      deadlineAt: number;
+      requestId: AiRequestId;
+      attempt: number;
+      modelId?: string;
+    }
   ): Promise<NormalizedGenerationResponse>;
   testConnection(): Promise<{ ok: boolean; checkedAt: number; errorCode?: AiErrorCode }>;
 }

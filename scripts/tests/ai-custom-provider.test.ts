@@ -14,6 +14,7 @@ const config = (overrides: Record<string, unknown> = {}) => ({
   allowInsecureHttp: false, models: [{ id: 'model-a', label: 'Model A' }], ...overrides,
 });
 const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const monotonicNow = () => globalThis.performance?.now?.() ?? Date.now();
 const request: NormalizedGenerationRequest = {
   schemaId: 'ai-dj-intent', schemaVersion: 1,
   messages: [{ role: 'user', content: 'make a mix' }],
@@ -95,7 +96,7 @@ async function main() {
       assert.equal(adapter.id, CUSTOM_PROVIDER_ID);
       assert.equal((await adapter.capabilities()).proposedToolCalls, false);
       const response = await adapter.generate(request, {
-        signal: new AbortController().signal, deadlineAt: Date.now() + 3_000,
+        signal: new AbortController().signal, deadlineAt: monotonicNow() + 3_000,
         requestId: 'req1', attempt: 1, modelId: 'model-a',
       });
       assert.equal(sentUrl, 'https://ai.example.test/v1/chat/completions');
@@ -123,7 +124,7 @@ async function main() {
         }) as typeof fetch
       );
       const response = await adapter.generate(request, {
-        signal: new AbortController().signal, deadlineAt: Date.now() + 3_000,
+        signal: new AbortController().signal, deadlineAt: monotonicNow() + 3_000,
         requestId: 'responses-1', attempt: 1, modelId: 'model-a',
       });
       assert.equal(sentUrl, 'https://ai.example.test/v1/responses');
@@ -160,7 +161,7 @@ async function main() {
         (async () => { calls++; return jsonResponse({}); }) as typeof fetch
       );
       await assert.rejects(adapter.generate(request, {
-        signal: new AbortController().signal, deadlineAt: Date.now() + 1_000,
+        signal: new AbortController().signal, deadlineAt: monotonicNow() + 1_000,
         requestId: 'req2', attempt: 1, modelId: 'not-allowed',
       }), (error: any) => error.code === 'unsupported');
       assert.equal(calls, 0);
@@ -172,7 +173,7 @@ async function main() {
         (async () => jsonResponse({ error: { message: 'never-echo-this' } }, 401)) as typeof fetch
       );
       await assert.rejects(adapter.generate(request, {
-        signal: new AbortController().signal, deadlineAt: Date.now() + 2_000,
+        signal: new AbortController().signal, deadlineAt: monotonicNow() + 2_000,
         requestId: 'req3', attempt: 1, modelId: 'model-a',
       }), (error: any) => error.code === 'unauthorized' && !String(error.message).includes('never-echo-this'));
     }],
