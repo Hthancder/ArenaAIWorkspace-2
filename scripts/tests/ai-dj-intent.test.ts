@@ -28,7 +28,11 @@ async function main() {
       assert.equal(aiDjIntentSchema.parse(valid).ok, true);
       assert.equal(aiDjIntentSchema.parse({ ...valid, inventedTracks: [{ id: 'fake' }] }).ok, false);
       assert.equal(aiDjIntentSchema.parse({ ...valid, needsClarification: true, clarificationQuestion: undefined }).ok, false);
+      assert.equal(aiDjIntentSchema.parse({ ...valid, needsClarification: false, clarificationQuestion: null }).ok, true);
       assert.equal(aiDjIntentSchema.parse({ ...valid, searchTerms: ['a', 'b', 'c'] }).ok, false);
+      const providerSchema = aiDjIntentSchema.jsonSchema as any;
+      assert.deepEqual(providerSchema.required, Object.keys(providerSchema.properties));
+      assert.deepEqual(providerSchema.properties.clarificationQuestion.type, ['string', 'null']);
     }],
     ['feature registry accepts the provider-neutral contract and enforces one call/no tools', async () => {
       const registry = new AiFeatureRegistry();

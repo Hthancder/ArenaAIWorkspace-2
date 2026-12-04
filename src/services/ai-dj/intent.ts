@@ -59,14 +59,16 @@ export const aiDjIntentSchema: RuntimeSchema<AiDjIntentV1> = Object.freeze({
   jsonSchema: Object.freeze({
     type: 'object',
     additionalProperties: false,
-    required: ['summary', 'searchTerms', 'proposedExclusions', 'uncertainties', 'needsClarification'],
+    // OpenAI strict JSON Schema requires every key to be required. Represent the optional
+    // clarification as nullable; local parsing below still enforces lengths and array bounds.
+    required: ['summary', 'searchTerms', 'proposedExclusions', 'uncertainties', 'needsClarification', 'clarificationQuestion'],
     properties: {
-      summary: { type: 'string', minLength: 1, maxLength: 240 },
-      searchTerms: { type: 'array', minItems: 1, maxItems: 2, items: { type: 'string', minLength: 1, maxLength: 120 } },
-      proposedExclusions: { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 100 } },
-      uncertainties: { type: 'array', maxItems: 4, items: { type: 'string', minLength: 1, maxLength: 160 } },
+      summary: { type: 'string' },
+      searchTerms: { type: 'array', items: { type: 'string' } },
+      proposedExclusions: { type: 'array', items: { type: 'string' } },
+      uncertainties: { type: 'array', items: { type: 'string' } },
       needsClarification: { type: 'boolean' },
-      clarificationQuestion: { type: 'string', minLength: 1, maxLength: 180 },
+      clarificationQuestion: { type: ['string', 'null'] },
     },
   }),
   parse(input: unknown): ValidationResult<AiDjIntentV1> {
@@ -83,10 +85,10 @@ export const aiDjIntentSchema: RuntimeSchema<AiDjIntentV1> = Object.freeze({
     if (!stringList(raw.proposedExclusions, 8, 100)) return fail('proposedExclusions', 'invalid_value', 'Proposed exclusions are malformed');
     if (!stringList(raw.uncertainties, 4, 160)) return fail('uncertainties', 'invalid_value', 'Uncertainties are malformed');
     if (typeof raw.needsClarification !== 'boolean') return fail('needsClarification', 'type', 'needsClarification must be boolean');
-    if (raw.clarificationQuestion !== undefined && !isText(raw.clarificationQuestion, 180)) {
+    if (raw.clarificationQuestion !== undefined && raw.clarificationQuestion !== null && !isText(raw.clarificationQuestion, 180)) {
       return fail('clarificationQuestion', 'invalid_value', 'Clarification question is malformed');
     }
-    if (raw.needsClarification && raw.clarificationQuestion === undefined) {
+    if (raw.needsClarification && !isText(raw.clarificationQuestion, 180)) {
       return fail('clarificationQuestion', 'required', 'A clarification question is required when intent is uncertain');
     }
     return {
@@ -97,7 +99,7 @@ export const aiDjIntentSchema: RuntimeSchema<AiDjIntentV1> = Object.freeze({
         proposedExclusions: Object.freeze((raw.proposedExclusions as string[]).map((term) => term.trim())),
         uncertainties: Object.freeze((raw.uncertainties as string[]).map((term) => term.trim())),
         needsClarification: raw.needsClarification,
-        ...(raw.clarificationQuestion === undefined ? {} : { clarificationQuestion: (raw.clarificationQuestion as string).trim() }),
+        ...(typeof raw.clarificationQuestion === 'string' ? { clarificationQuestion: raw.clarificationQuestion.trim() } : {}),
       }),
     };
   },
