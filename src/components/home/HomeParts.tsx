@@ -661,12 +661,13 @@ export const MemoryBanner: React.FC<{
   kicker: string;
   /** [before, bold, after] */
   quote: [string, string, string];
+  detail?: string;
   tracks: Track[];
   onPlay: () => void;
   onShuffle: () => void;
   onDismiss: () => void;
   vi: boolean;
-}> = ({ kicker, quote, tracks, onPlay, onShuffle, onDismiss, vi }) => {
+}> = ({ kicker, quote, detail, tracks, onPlay, onShuffle, onDismiss, vi }) => {
   const tint = useCoverColors(tracks[0]?.artworkUrl);
   const narrow = useWindowDimensions().width < 360;
   const glow = tint ? tint.primary : '#7D61AB';
@@ -698,6 +699,10 @@ export const MemoryBanner: React.FC<{
           {quote[1] ? <Text style={styles.memoBold}>{quote[1]}</Text> : null}
           {quote[2]}
         </Text>
+        <View style={styles.memoryMeta}>
+          <View style={styles.memoryDot} />
+          <Text numberOfLines={1} style={styles.memoryMetaText}>{detail || `${tracks.length} ${vi ? 'bài trong ký ức này' : 'tracks in this memory'}`}</Text>
+        </View>
         <View style={styles.memoActs}>
           <Tap
             onPress={onPlay}
@@ -1354,7 +1359,10 @@ const styles = themedSheet(() => ({
     marginTop: 8,
   },
   memoBold: { fontStyle: 'normal', fontWeight: '600' },
-  memoActs: { flexDirection: 'row', gap: 8, marginTop: 14 },
+  memoryMeta: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 9 },
+  memoryDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: UI.gold },
+  memoryMetaText: { flex: 1, color: UI.text3, fontSize: 10.5, fontWeight: '700', letterSpacing: 0.2 },
+  memoActs: { flexDirection: 'row', gap: 8, marginTop: 12 },
   ghost: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -367,6 +367,12 @@ export const AiDjComposerModal: React.FC<{
                 {vi ? 'Khi bấm Tiếp tục, prompt gửi đến endpoint AI bạn chọn. Sau khi xem intent và bấm Tìm bài, các cụm từ tìm kiếm mới gửi đến những catalogue được chọn. Lịch sử, danh sách kết quả và stream URL không gửi đến model.' : 'Continue sends your prompt to the configured AI endpoint. After reviewing the intent, Find tracks sends only the approved search terms to the selected catalogues. Listening history, results, and stream URLs are not sent to the model.'}
               </Text>
             </View>
+            <View style={styles.quickGuide}>
+              <Text style={styles.quickGuideTitle}>{vi ? 'Cách dùng' : 'How it works'}</Text>
+              <Text style={styles.quickGuideText}>{vi ? '1  Cài endpoint, model và API key trong Cài đặt → AI & Quyền riêng tư.' : '1  Set an endpoint, model, and API key in Settings → AI & Privacy.'}</Text>
+              <Text style={styles.quickGuideText}>{vi ? '2  Bật AI + AI DJ và đồng ý gửi prompt đến đúng endpoint.' : '2  Enable AI + AI DJ and consent to sending prompts to that endpoint.'}</Text>
+              <Text style={styles.quickGuideText}>{vi ? '3  Mô tả → xem/sửa ý định → Tìm bài → duyệt rồi chọn Phát, Thêm hoặc Lưu.' : '3  Describe → review/edit intent → Find tracks → review, then Play, Add, or Save.'}</Text>
+            </View>
             <Text style={styles.sectionTitle}>{vi ? 'Bạn muốn nghe gì?' : 'What would you like to hear?'}</Text>
             <TextInput value={prompt} onChangeText={setPrompt} placeholder={vi ? 'Ví dụ: Indie Việt nhẹ nhàng, không có ballad buồn…' : 'For example: mellow Vietnamese indie, no sad ballads…'} placeholderTextColor={UI.text3} multiline textAlignVertical="top" accessibilityLabel={vi ? 'Mô tả mix, tối đa 500 ký tự' : 'Describe a mix, up to 500 characters'} style={styles.prompt} />
             <View style={styles.counterRow}>
@@ -503,6 +509,9 @@ const styles = themedSheet(() => ({
   content: { paddingHorizontal: 18, paddingBottom: 42, gap: 9 },
   notice: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 13, borderRadius: 14, borderWidth: 1, borderColor: UI.gold + '55', backgroundColor: UI.gold + '0C', marginTop: 4 },
   noticeText: { color: UI.text2, flex: 1, fontSize: 12.5, lineHeight: 18 },
+  quickGuide: { paddingHorizontal: 13, paddingVertical: 11, borderRadius: 13, backgroundColor: UI.fg(0.035), borderWidth: 1, borderColor: UI.fg(0.08), gap: 4 },
+  quickGuideTitle: { color: UI.gold, fontSize: 10, fontWeight: '900', letterSpacing: 1.1, textTransform: 'uppercase' },
+  quickGuideText: { color: UI.text2, fontSize: 11, lineHeight: 16 },
   body: { color: UI.text2, fontSize: 12.5, lineHeight: 18 },
   sectionTitle: { color: UI.text, fontSize: 14, fontWeight: '700', marginTop: 14 },
   prompt: { minHeight: 96, maxHeight: 170, padding: 13, borderRadius: 14, borderWidth: 1, borderColor: UI.fg(0.14), backgroundColor: UI.fg(0.045), color: UI.text, fontSize: 14, lineHeight: 20 },

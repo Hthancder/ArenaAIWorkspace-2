@@ -892,6 +892,7 @@ export const HomeScreen: React.FC = () => {
           <MemoryBanner
             kicker={`${memoryKicker(memory, vi)} · ${d.getDate()}/${d.getMonth() + 1}`}
             quote={quote}
+            detail={memoryLine(memory, vi)}
             tracks={memory.tracks}
             vi={vi}
             onPlay={() => play(memory.tracks)}
@@ -1165,6 +1166,16 @@ export const HomeScreen: React.FC = () => {
                 {dateLine(vi)}
               </Text>
               <Tap
+                onPress={() => setAiDjVisible(true)}
+                style={styles.aiDjEntry}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel={vi ? 'Mở AI DJ và nhập yêu cầu nghe nhạc' : 'Open AI DJ and describe what to hear'}
+              >
+                <Ionicons name="sparkles" size={14} color={UI.gold} />
+                <Text style={styles.aiDjEntryText}>AI DJ</Text>
+              </Tap>
+              <Tap
                 onPress={HomeEditorStore.open}
                 style={styles.iconBtn}
                 hitSlop={6}
@@ -1335,6 +1346,19 @@ const styles = themedSheet(() => ({
     fontWeight: '700',
     letterSpacing: 1.8,
   },
+  aiDjEntry: {
+    height: 34,
+    paddingHorizontal: 11,
+    borderRadius: 17,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: UI.gold + '18',
+    borderWidth: 1,
+    borderColor: UI.gold + '55',
+  },
+  aiDjEntryText: { color: UI.gold, fontSize: 10, fontWeight: '900', letterSpacing: 0.9 },
   iconBtn: {
     width: 38,
     height: 38,
