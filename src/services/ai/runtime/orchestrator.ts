@@ -252,16 +252,18 @@ function assertValidRequest(
 function parseSchemaValue<T>(
   schema: RuntimeSchema<T>,
   input: unknown,
-  code: 'policy_rejected' | 'invalid_response' | 'tool_error',
+  code: 'policy_rejected' | 'invalid_response' | 'invalid_output' | 'tool_error',
   requestId: AiRequestId
 ): T {
+  let validationPath: string | undefined;
   try {
     const result = schema.parse(input);
     if (result.ok) return result.value;
+    validationPath = result.issues[0]?.path;
   } catch {
     // Runtime schema failures are normalized; raw values/errors never reach logs or the UI.
   }
-  throw makeAiServiceError(code, requestId);
+  throw makeAiServiceError(code, requestId, undefined, undefined, validationPath);
 }
 
 class AiRunScope {
@@ -504,13 +506,13 @@ class AiRunScope {
     }
     response = safeEnvelope.value as unknown as NormalizedGenerationResponse;
     if (response.status === 'refused') {
-      throw makeAiServiceError('policy_rejected', this.run.requestId);
+      throw makeAiServiceError('provider_refused', this.run.requestId);
     }
     if (response.status === 'incomplete') {
-      throw makeAiServiceError('invalid_response', this.run.requestId);
+      throw makeAiServiceError('incomplete_response', this.run.requestId);
     }
     if (response.status === 'completed') {
-      const parsed = parseSchemaValue(responseSchema, response.output, 'invalid_response', this.run.requestId);
+      const parsed = parseSchemaValue(responseSchema, response.output, 'invalid_output', this.run.requestId);
       const safe = validateJsonValue(parsed, {
         maxDepth: 20,
         maxNodes: 10_000,
@@ -975,6 +977,8 @@ export class AiOrchestrator {
         code: normalized.code,
         retryable: normalized.retryable,
         retryAfterMs: normalized.retryAfterMs,
+        providerStatus: normalized.providerStatus,
+        validationPath: normalized.validationPath,
         requestId,
       });
     } finally {

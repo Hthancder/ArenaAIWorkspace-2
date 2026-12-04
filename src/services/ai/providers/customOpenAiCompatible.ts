@@ -142,6 +142,7 @@ function safeErrorCode(status: number): AiErrorCode {
   if (status === 401 || status === 403) return 'unauthorized';
   if (status === 429) return 'rate_limited';
   if (status >= 500) return 'provider_error';
+  if (status >= 400) return 'provider_request_rejected';
   return 'invalid_response';
 }
 
@@ -153,7 +154,12 @@ async function requestJson(
   if (options.signal?.aborted) throw makeAiServiceError('cancelled');
   try {
     const response = await (options.fetchImpl ?? fetch)(url, { ...init, signal: options.signal });
-    if (!response.ok) throw makeAiServiceError(safeErrorCode(response.status), undefined, response.status === 429 ? parseRetryAfter(response.headers.get('retry-after')) : undefined);
+    if (!response.ok) throw makeAiServiceError(
+      safeErrorCode(response.status),
+      undefined,
+      response.status === 429 ? parseRetryAfter(response.headers.get('retry-after')) : undefined,
+      response.status
+    );
     return { response, body: await readJson(response) };
   } catch (error) {
     if (options.signal?.aborted) throw makeAiServiceError('cancelled');
@@ -313,7 +319,7 @@ export function createCustomOpenAiCompatibleAdapter(
       } catch (error: any) {
         if (options.signal.aborted) throw makeAiServiceError('cancelled', options.requestId);
         if (monotonicNow() >= options.deadlineAt) throw makeAiServiceError('timeout', options.requestId);
-        if (error?.code) throw makeAiServiceError(error.code, options.requestId, error.retryAfterMs);
+        if (error?.code) throw makeAiServiceError(error.code, options.requestId, error.retryAfterMs, error.providerStatus);
         throw makeAiServiceError('provider_error', options.requestId);
       } finally {
         deadline.cleanup();

@@ -330,7 +330,7 @@ const tests: Array<[string, () => void | Promise<void>]> = [
       );
       await assert.rejects(
         orchestrator.run({ featureId: 'test-feature', input: { prompt: 'hello' } }),
-        (error: any) => error.code === 'invalid_response'
+        (error: any) => error.code === 'invalid_output'
       );
     },
   ],
@@ -449,6 +449,25 @@ const tests: Array<[string, () => void | Promise<void>]> = [
       assert.equal(result.value.answer, 'recovered');
       assert.equal(provider.generateCount, 2);
       assert.equal(policy.transfers.length, 2);
+    },
+  ],
+  [
+    'safe HTTP status survives provider and orchestrator error normalization',
+    async () => {
+      const provider = new FakeProvider();
+      provider.onGenerate = async () => { throw makeAiServiceError('provider_request_rejected', undefined, undefined, 400); };
+      const { orchestrator } = makeOrchestrator(
+        testFeature(async (_input, runtime) => {
+          const response = await runtime.generate(generationRequest());
+          return response.status === 'completed' ? (response.output as Output) : { answer: '' };
+        }),
+        provider
+      );
+      await assert.rejects(
+        orchestrator.run({ featureId: 'test-feature', input: { prompt: 'hello' } }),
+        (error: any) => error.code === 'provider_request_rejected' && error.providerStatus === 400
+      );
+      assert.equal(provider.generateCount, 1);
     },
   ],
   [

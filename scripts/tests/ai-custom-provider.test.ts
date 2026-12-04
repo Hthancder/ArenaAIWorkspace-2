@@ -177,6 +177,18 @@ async function main() {
         requestId: 'req3', attempt: 1, modelId: 'model-a',
       }), (error: any) => error.code === 'unauthorized' && !String(error.message).includes('never-echo-this'));
     }],
+    ['HTTP 400 rejection is classified with safe status metadata and never exposes provider body text', async () => {
+      const adapter = createCustomOpenAiCompatibleAdapter(
+        { load: async () => normalizeCustomProviderConfig(config()) },
+        { getApiKey: async () => 'private-key' },
+        (async () => jsonResponse({ error: { message: 'private provider diagnostic' } }, 400)) as typeof fetch
+      );
+      await assert.rejects(adapter.generate(request, {
+        signal: new AbortController().signal, deadlineAt: monotonicNow() + 2_000,
+        requestId: 'req-http-400', attempt: 1, modelId: 'model-a',
+      }), (error: any) => error.code === 'provider_request_rejected' && error.providerStatus === 400 &&
+        !String(error.message).includes('private provider diagnostic') && !String(error.message).includes('private-key'));
+    }],
     ['oversized or malformed model lists fail closed', async () => {
       await assert.rejects(fetchCustomProviderModels(config(), undefined, {
         fetchImpl: (async () => jsonResponse({ data: Array.from({ length: 2_001 }, (_, index) => ({ id: `m${index}` })) })) as typeof fetch,

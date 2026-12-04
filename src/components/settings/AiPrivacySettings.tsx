@@ -58,13 +58,18 @@ function resolveHeaderDrafts(
   return { value: result };
 }
 
-const messageFor = (code: string | undefined, vi: boolean) => {
+const messageFor = (code: string | undefined, vi: boolean, providerStatus?: number) => {
+  const status = Number.isInteger(providerStatus) && providerStatus! >= 100 && providerStatus! <= 599 ? ` (HTTP ${providerStatus})` : '';
   if (code === 'unauthorized') return vi ? 'Endpoint từ chối API key hoặc quyền truy cập.' : 'The endpoint rejected the API key or access.';
   if (code === 'offline') return vi ? 'Không kết nối được endpoint. Kiểm tra mạng và URL.' : 'Could not reach the endpoint. Check the network and URL.';
-  if (code === 'timeout') return vi ? 'Endpoint phản hồi quá thời hạn.' : 'The endpoint timed out.';
-  if (code === 'invalid_response') return vi ? 'Phản hồi không đúng API OpenAI-compatible hoặc danh sách model không hợp lệ.' : 'Response is not valid OpenAI-compatible data or the model list is invalid.';
+  if (code === 'timeout') return vi ? 'Endpoint không phản hồi trong thời hạn. Kiểm tra mạng, proxy và log endpoint.' : 'The endpoint did not respond before the deadline. Check the network, proxy, and endpoint logs.';
+  if (code === 'provider_request_rejected') return providerStatus === 404
+    ? (vi ? 'Không tìm thấy route /models. API base URL phải là gốc OpenAI-compatible, không thêm /models.' : 'The /models route was not found. Set the OpenAI-compatible API base URL, without appending /models.')
+    : (vi ? `Endpoint từ chối request${status}. Kiểm tra URL, quyền tải model và custom headers.` : `The endpoint rejected the request${status}. Check the URL, model-list permission, and custom headers.`);
+  if (code === 'invalid_response') return vi ? 'Endpoint trả dữ liệu không phải JSON hợp lệ hoặc sai định dạng OpenAI-compatible. Kiểm tra route /models và định dạng JSON.' : 'The endpoint returned invalid JSON or a non-OpenAI-compatible model-list shape. Check the /models route and JSON format.';
+  if (code === 'invalid_output') return vi ? 'Model trả output không đúng schema AI DJ. Chọn model hỗ trợ JSON Schema/Structured Outputs và đúng API format.' : 'The model output did not match the AI DJ schema. Select a JSON Schema/Structured Outputs-capable model and the matching API format.';
   if (code === 'rate_limited') return vi ? 'Endpoint đang giới hạn yêu cầu.' : 'The endpoint is rate limiting requests.';
-  if (code === 'provider_error') return vi ? 'Endpoint báo lỗi máy chủ khi tải model. Cấu hình endpoint đã được lưu; thử Tải model lại hoặc nhập Model ID thủ công.' : 'The endpoint returned a server error while listing models. The endpoint config was saved; retry Fetch models or enter a model ID manually.';
+  if (code === 'provider_error') return vi ? `Endpoint báo lỗi máy chủ${status} khi tải model. Cấu hình endpoint đã được lưu; thử Tải model lại hoặc nhập Model ID thủ công.` : `The endpoint returned a server error${status} while listing models. The endpoint config was saved; retry Fetch models or enter a Model ID manually.`;
   if (code === 'api_key_storage_error') return vi ? 'Endpoint đã lưu nhưng không lưu được API key vào kho bảo mật của thiết bị. Hãy thử lại hoặc bỏ trống key nếu endpoint không yêu cầu.' : 'Endpoint saved, but the API key could not be stored in device secure storage. Retry, or leave the key blank if the endpoint does not require one.';
   if (code === 'secure_storage_unavailable' || code === 'api_key_storage_error' || code === 'custom_header_storage_error') return vi ? `Kho bảo mật của thiết bị từ chối thao tác (${code}). Key/header không được lưu vào bộ nhớ thường. Hãy mở khoá thiết bị và thử lại; nếu vẫn lỗi, gửi mã này để chẩn đoán (không gửi key).` : `Device secure storage rejected the operation (${code}). Secrets were not written to ordinary app storage. Unlock the device and retry; if it persists, share this code for diagnosis (never the key).`;
   if (code === 'invalid_custom_headers') return vi ? 'Tên header không hợp lệ, trùng nhau hoặc dùng tên dành riêng như Content-Type/Host.' : 'A header name is invalid, duplicated, or reserved (such as Content-Type/Host).';
@@ -94,6 +99,7 @@ export const AiPrivacySettings: React.FC = () => {
   const [settings, setSettings] = useState({ masterEnabled: false, featureEnabled: false, consented: false });
   const [status, setStatus] = useState('');
   const [errorCode, setErrorCode] = useState<string>();
+  const [errorStatus, setErrorStatus] = useState<number>();
 
   useEffect(() => {
     let current = true;
@@ -156,7 +162,7 @@ export const AiPrivacySettings: React.FC = () => {
     const config = normalizeCustomProviderConfig(configInput);
     if (!config) { setErrorCode('unsupported'); return; }
     if (headerResolution.error || !headerResolution.value) { setErrorCode(headerResolution.error || 'invalid_custom_headers'); return; }
-    setBusy(true); setErrorCode(undefined); setStatus('');
+    setBusy(true); setErrorCode(undefined); setErrorStatus(undefined); setStatus('');
     try {
       const apiKey = key || (clearKey ? undefined : await aiApiKeyStore.get());
       const list = await fetchCustomProviderModels(config, apiKey, {}, headerResolution.value);
@@ -165,6 +171,7 @@ export const AiPrivacySettings: React.FC = () => {
       setStatus(vi ? `Đã tải ${list.length} model từ endpoint.` : `Fetched ${list.length} models from the endpoint.`);
     } catch (error: any) {
       setErrorCode(error?.code || 'provider_error');
+      setErrorStatus(error?.providerStatus);
     } finally { setBusy(false); }
   };
 
@@ -172,7 +179,7 @@ export const AiPrivacySettings: React.FC = () => {
     if (headerResolution.error || !headerResolution.value) { setErrorCode(headerResolution.error || 'invalid_custom_headers'); return; }
     const config = normalizeCustomProviderConfig(draftConfig({ customHeaderNames: headerResolution.value.map((header) => header.name) }));
     if (!config || (modelMode === 'manual' && !modelId.trim())) { setErrorCode('unsupported'); return; }
-    setBusy(true); setErrorCode(undefined); setStatus('');
+    setBusy(true); setErrorCode(undefined); setErrorStatus(undefined); setStatus('');
     let stage: 'save_config' | 'save_key' | 'save_headers' | 'fetch_models' | 'save_models' = 'save_config';
     let configSaved = false;
     try {
@@ -223,6 +230,7 @@ export const AiPrivacySettings: React.FC = () => {
       }
       const fallbackCode = stage === 'save_key' ? 'api_key_storage_error' : stage === 'save_headers' ? 'custom_header_storage_error' : stage === 'fetch_models' ? 'provider_error' : 'storage_error';
       setErrorCode(error?.code || fallbackCode);
+      setErrorStatus(error?.providerStatus);
     } finally { setBusy(false); }
   };
 
@@ -356,7 +364,7 @@ export const AiPrivacySettings: React.FC = () => {
       </View>
       {busy ? <ActivityIndicator style={{ margin: 8 }} color={UI.gold} /> : null}
       {status ? <Text style={styles.success}>{status}</Text> : null}
-      {errorCode ? <Text style={styles.error}>{messageFor(errorCode, vi)}</Text> : null}
+      {errorCode ? <Text style={styles.error}>{messageFor(errorCode, vi, errorStatus)}</Text> : null}
 
       <Text style={styles.heading}>{vi ? 'Quyền riêng tư & bật AI' : 'Privacy & AI enablement'}</Text>
       <ToggleRow label={vi ? 'Cho phép tính năng AI' : 'Enable AI features'} value={settings.masterEnabled} onChange={(value) => void toggleMaster(value)} />

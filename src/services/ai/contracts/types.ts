@@ -35,7 +35,11 @@ export type AiErrorCode =
   | 'rate_limited'
   | 'unauthorized'
   | 'provider_error'
+  | 'provider_request_rejected'
   | 'invalid_response'
+  | 'invalid_output'
+  | 'incomplete_response'
+  | 'provider_refused'
   | 'policy_rejected'
   | 'tool_error'
   | 'storage_error'
@@ -46,6 +50,10 @@ export interface AiErrorInfo {
   code: AiErrorCode;
   retryable: boolean;
   retryAfterMs?: number;
+  /** Sanitized HTTP status from the configured provider; never includes its response body. */
+  providerStatus?: number;
+  /** Allowlisted schema field path for a structured-output validation failure. */
+  validationPath?: string;
   requestId?: AiRequestId;
 }
 

@@ -24,19 +24,41 @@ const SOURCE_LABELS: Record<AiDjCatalogSource, { vi: string; en: string }> = {
 const TARGETS: AiDjTarget[] = ['auto', 15, 30, 45, 60, 90];
 const RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const AI_DJ_TIMEOUT_SECONDS = Math.round(AI_DJ_REQUEST_DEADLINE_MS / 1000);
+const OUTPUT_FIELD_LABELS: Record<string, { vi: string; en: string }> = {
+  intent: { vi: 'toàn bộ cấu trúc intent', en: 'the overall intent structure' },
+  summary: { vi: 'summary (mô tả mix)', en: 'summary (mix description)' },
+  searchTerms: { vi: 'searchTerms (1–2 cụm từ tìm kiếm)', en: 'searchTerms (1–2 catalogue queries)' },
+  proposedExclusions: { vi: 'proposedExclusions (danh sách cần tránh)', en: 'proposedExclusions (items to avoid)' },
+  uncertainties: { vi: 'uncertainties (điểm chưa chắc chắn)', en: 'uncertainties (uncertain details)' },
+  needsClarification: { vi: 'needsClarification (true/false)', en: 'needsClarification (true/false)' },
+  clarificationQuestion: { vi: 'clarificationQuestion (câu hỏi làm rõ)', en: 'clarificationQuestion (follow-up question)' },
+};
 
 type ViewState = 'compose' | 'intent' | 'searching' | 'preview' | 'no_results';
 
-const errorCopy = (code: string | undefined, vi: boolean) => {
+const errorCopy = (code: string | undefined, vi: boolean, providerStatus?: number, validationPath?: string) => {
+  const status = Number.isInteger(providerStatus) && providerStatus! >= 100 && providerStatus! <= 599 ? ` · HTTP ${providerStatus}` : '';
+  const outputField = validationPath ? OUTPUT_FIELD_LABELS[validationPath] : undefined;
+  const outputFieldCopy = outputField ? (vi ? ` Sai trường: ${outputField.vi}.` : ` Invalid field: ${outputField.en}.`) : '';
   if (code === 'disabled') return vi ? 'AI đang tắt trong AI & Quyền riêng tư.' : 'AI is disabled in AI & Privacy.';
   if (code === 'consent_required') return vi ? 'Cần bật đồng ý gửi prompt trong AI & Quyền riêng tư.' : 'Prompt consent is required in AI & Privacy.';
-  if (code === 'unsupported') return vi ? 'Chưa có endpoint hoặc model hợp lệ. Kiểm tra AI & Quyền riêng tư.' : 'No valid endpoint or model is configured. Check AI & Privacy.';
-  if (code === 'offline') return vi ? 'Không kết nối được provider AI. Mix hiện tại không bị thay đổi.' : 'Could not reach the AI provider. Your current queue is unchanged.';
-  if (code === 'timeout') return vi ? `AI chưa phản hồi trong ${AI_DJ_TIMEOUT_SECONDS} giây. Kiểm tra mạng, API key và model trong AI & Quyền riêng tư rồi thử lại; hàng chờ vẫn nguyên vẹn.` : `AI did not respond within ${AI_DJ_TIMEOUT_SECONDS} seconds. Check the network, API key, and model in AI & Privacy, then try again. Your queue is unchanged.`;
-  if (code === 'rate_limited') return vi ? 'Provider đang giới hạn yêu cầu. Hãy thử lại sau.' : 'The provider is rate limiting requests. Try again later.';
-  if (code === 'unauthorized') return vi ? 'Provider từ chối API key. Kiểm tra khoá trong AI & Quyền riêng tư.' : 'The provider rejected the API key. Check it in AI & Privacy.';
+  if (code === 'unsupported') return vi ? 'Chưa có endpoint hoặc model hợp lệ. Mở AI & Quyền riêng tư, kiểm tra Model ID đã lưu và bấm Lưu cấu hình.' : 'No valid endpoint or model is configured. In AI & Privacy, verify the saved Model ID and press Save config.';
+  if (code === 'offline') return vi ? 'Không kết nối được endpoint. Kiểm tra URL, DNS/mạng và thử mở endpoint từ thiết bị. Hàng chờ vẫn nguyên vẹn.' : 'Could not reach the endpoint. Check its URL and device network/DNS. Your queue is unchanged.';
+  if (code === 'timeout') return vi ? `Endpoint không trả lời trong ${AI_DJ_TIMEOUT_SECONDS} giây. Kiểm tra mạng, API key, model và log của provider; hàng chờ vẫn nguyên vẹn.` : `The endpoint did not respond within ${AI_DJ_TIMEOUT_SECONDS} seconds. Check the network, API key, model, and provider logs. Your queue is unchanged.`;
+  if (code === 'rate_limited') return vi ? `Provider đang giới hạn yêu cầu${status}. Chờ theo giới hạn của provider rồi thử lại.` : `The provider is rate limiting requests${status}. Wait for its retry window, then try again.`;
+  if (code === 'unauthorized') return vi ? `Provider từ chối xác thực${status}. Kiểm tra API key hoặc header Authorization đã lưu.` : `The provider rejected authentication${status}. Check the saved API key or Authorization header.`;
+  if (code === 'provider_request_rejected') {
+    if (providerStatus === 404) return vi ? 'Không tìm thấy route API (HTTP 404). Sửa API base URL — nhập gốc /v1, không thêm /chat/completions hay /responses — và chọn đúng định dạng API.' : 'API route not found (HTTP 404). Set the base URL to the API root (for example /v1, without /chat/completions or /responses) and select the matching API format.';
+    if (providerStatus === 400 || providerStatus === 422) return vi ? `Provider từ chối nội dung request${status}. Thường do model không hỗ trợ Structured Outputs/JSON Schema hoặc chọn sai Chat Completions/Responses. Thử model hỗ trợ JSON Schema và đổi đúng định dạng API trong Cài đặt.` : `The provider rejected the request${status}. Common causes: the model does not support Structured Outputs/JSON Schema, or the Chat Completions/Responses format is wrong. Choose a schema-capable model and matching API format in Settings.`;
+    if (providerStatus === 413) return vi ? 'Provider báo request quá lớn (HTTP 413). Kiểm tra proxy/gateway giới hạn body của endpoint.' : 'The provider rejected the request as too large (HTTP 413). Check the endpoint proxy/gateway body limit.';
+    return vi ? `Provider từ chối request${status}. Đối chiếu API base URL, định dạng API và khả năng JSON Schema của model trong AI & Quyền riêng tư.` : `The provider rejected the request${status}. Check the API base URL, API format, and whether the model supports JSON Schema in AI & Privacy.`;
+  }
+  if (code === 'invalid_response') return vi ? 'Endpoint đã trả lời nhưng response không đúng JSON OpenAI-compatible mà app hỗ trợ. Kiểm tra API base URL và chọn đúng Chat Completions hoặc Responses; endpoint phải trả JSON, không phải SSE/streaming.' : 'The endpoint responded, but not with a supported OpenAI-compatible JSON response. Check the API base URL and choose the correct Chat Completions or Responses format; the endpoint must return JSON, not SSE/streaming.';
+  if (code === 'invalid_output') return vi ? `Model có trả lời nhưng intent không khớp schema AI DJ.${outputFieldCopy} Cần summary, 1–2 searchTerms, proposedExclusions, uncertainties và needsClarification. Chọn model hỗ trợ JSON Schema/Structured Outputs; nếu đã đúng, thử prompt ngắn và cụ thể hơn.` : `The model replied, but its intent did not match the AI DJ schema.${outputFieldCopy} Required: summary, 1–2 searchTerms, proposedExclusions, uncertainties, and needsClarification. Select a model that supports JSON Schema/Structured Outputs; if it already does, try a shorter, clearer prompt.`;
+  if (code === 'incomplete_response') return vi ? 'Provider/model đã cắt cụt câu trả lời trước khi hoàn tất. Thử prompt ngắn hơn hoặc model có giới hạn output lớn hơn.' : 'The provider/model truncated its response. Try a shorter prompt or a model with a larger output limit.';
+  if (code === 'provider_refused') return vi ? 'Provider/model từ chối yêu cầu theo chính sách của họ. Thử mô tả trung tính hơn hoặc kiểm tra policy của provider.' : 'The provider/model refused this request under its policy. Rephrase it neutrally or check the provider policy.';
+  if (code === 'provider_error') return vi ? `Máy chủ provider báo lỗi${status}. Thử lại sau; nếu lặp lại, kiểm tra trạng thái dịch vụ hoặc log provider.` : `The provider server returned an error${status}. Retry later; if it repeats, check provider service status or logs.`;
   if (code === 'cancelled') return vi ? 'Đã huỷ yêu cầu.' : 'Request cancelled.';
-  if (code === 'invalid_response') return vi ? 'Provider trả về intent không hợp lệ. Hãy chỉnh yêu cầu và thử lại.' : 'The provider returned an invalid intent. Edit the request and try again.';
   return vi ? 'Không thể hoàn tất yêu cầu AI DJ. Hàng chờ không thay đổi.' : 'AI DJ could not complete this request. The queue is unchanged.';
 };
 
@@ -190,7 +212,7 @@ export const AiDjComposerModal: React.FC<{
       setConfirmedSuggestions([]);
       setView('intent');
     } catch (caught: any) {
-      if (!aborter.signal.aborted) setError(errorCopy(caught?.code, vi));
+      if (!aborter.signal.aborted) setError(errorCopy(caught?.code, vi, caught?.providerStatus, caught?.validationPath));
     } finally {
       if (controller.current === aborter) controller.current = null;
       setLoading(false);

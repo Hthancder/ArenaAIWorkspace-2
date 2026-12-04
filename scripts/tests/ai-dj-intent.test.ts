@@ -80,7 +80,7 @@ async function main() {
           needsClarification: false, tracks: [{ id: 'fabricated-track' }],
         } }),
       } as unknown as AiFeatureRuntime;
-      await assert.rejects(aiDjFeature.run(input, runtime), (error: any) => error.code === 'invalid_response');
+      await assert.rejects(aiDjFeature.run(input, runtime), (error: any) => error.code === 'invalid_output' && error.validationPath === 'intent');
     }],
   ];
 

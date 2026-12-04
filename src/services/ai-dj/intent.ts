@@ -180,9 +180,9 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
       dataCategories: ['prompt'],
       maxOutputBytes: 4_096,
     });
-    if (response.status !== 'completed') throw makeAiServiceError('invalid_response', runtime.requestId);
+    if (response.status !== 'completed') throw makeAiServiceError('invalid_output', runtime.requestId);
     const parsed = aiDjIntentSchema.parse(response.output);
-    if (!parsed.ok) throw makeAiServiceError('invalid_response', runtime.requestId);
+    if (!parsed.ok) throw makeAiServiceError('invalid_output', runtime.requestId, undefined, undefined, parsed.issues[0]?.path);
     return parsed.value;
   },
 });

@@ -37,7 +37,8 @@ const MAX_EVENTS = 200;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const CODES = new Set<AiErrorCode>([
   'disabled', 'consent_required', 'unsupported', 'offline', 'timeout', 'rate_limited', 'unauthorized',
-  'provider_error', 'invalid_response', 'policy_rejected', 'tool_error', 'storage_error', 'cancelled', 'internal',
+  'provider_error', 'provider_request_rejected', 'invalid_response', 'invalid_output', 'incomplete_response', 'provider_refused',
+  'policy_rejected', 'tool_error', 'storage_error', 'cancelled', 'internal',
 ]);
 const STAGES = new Set<AiDiagnosticStage>([
   'preflight', 'validating_input', 'authorizing', 'feature', 'provider_call', 'tool_dispatch', 'validating_output', 'completed',
