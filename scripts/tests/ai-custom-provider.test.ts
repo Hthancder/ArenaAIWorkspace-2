@@ -18,7 +18,7 @@ const monotonicNow = () => globalThis.performance?.now?.() ?? Date.now();
 const request: NormalizedGenerationRequest = {
   schemaId: 'ai-dj-intent', schemaVersion: 1,
   messages: [{ role: 'user', content: 'make a mix' }],
-  dataCategories: ['prompt'], maxOutputBytes: 4096,
+  dataCategories: ['prompt'], temperature: 0.6, maxOutputBytes: 4096,
   responseSchema: { type: 'object', additionalProperties: false },
 };
 
@@ -94,7 +94,7 @@ async function main() {
         }) as typeof fetch
       );
       assert.equal(adapter.id, CUSTOM_PROVIDER_ID);
-      assert.equal((await adapter.capabilities()).proposedToolCalls, false);
+      assert.equal((await adapter.capabilities()).proposedToolCalls, true);
       const response = await adapter.generate(request, {
         signal: new AbortController().signal, deadlineAt: monotonicNow() + 3_000,
         requestId: 'req1', attempt: 1, modelId: 'model-a',
@@ -102,6 +102,7 @@ async function main() {
       assert.equal(sentUrl, 'https://ai.example.test/v1/chat/completions');
       assert.equal(sentHeaders.get('authorization'), 'Bearer private-key');
       assert.equal(sentBody.model, 'model-a');
+      assert.equal(sentBody.temperature, 0.6);
       assert.equal(sentBody.response_format.json_schema.schema.type, 'object');
       assert.equal(JSON.stringify(sentBody).includes('private-key'), false);
       assert.deepEqual(response, { status: 'completed', output: { searchTerms: ['jazz'] } });
@@ -132,8 +133,67 @@ async function main() {
       assert.equal(sentHeaders.has('x-not-configured'), false);
       assert.equal(sentBody.text.format.type, 'json_schema');
       assert.equal(sentBody.model, 'model-a');
+      assert.equal(sentBody.temperature, 0.6);
       assert.equal(JSON.stringify(sentBody).includes('secret-project'), false);
       assert.deepEqual(response, { status: 'completed', output: { searchTerms: ['ambient'] } });
+    }],
+    ['Chat Completions maps app-owned tools to strict function calls and normalizes the model proposal', async () => {
+      let sentBody: any;
+      const toolRequest: NormalizedGenerationRequest = {
+        ...request,
+        tools: [{ id: 'search-ai-dj-catalog', description: 'Search confirmed catalogue terms', inputSchema: {
+          type: 'object', additionalProperties: false, required: ['query'], properties: { query: { type: 'string' } },
+        } }],
+        toolChoice: 'required',
+      };
+      const adapter = createCustomOpenAiCompatibleAdapter(
+        { load: async () => normalizeCustomProviderConfig(config()) },
+        { getApiKey: async () => undefined },
+        (async (_url: RequestInfo | URL, init?: RequestInit) => {
+          sentBody = JSON.parse(String(init?.body));
+          return jsonResponse({ choices: [{ finish_reason: 'tool_calls', message: { tool_calls: [{
+            id: 'call-1', type: 'function', function: { name: 'search-ai-dj-catalog', arguments: '{"query":"jazz"}' },
+          }] } }] });
+        }) as typeof fetch
+      );
+      const response = await adapter.generate(toolRequest, {
+        signal: new AbortController().signal, deadlineAt: monotonicNow() + 3_000,
+        requestId: 'tool-chat-1', attempt: 1, modelId: 'model-a',
+      });
+      assert.equal(sentBody.tool_choice, 'required');
+      assert.equal(sentBody.parallel_tool_calls, false);
+      assert.equal('response_format' in sentBody, false);
+      assert.equal(sentBody.tools[0].function.strict, true);
+      assert.deepEqual(response, { status: 'tool_calls', calls: [{ callId: 'call-1', toolId: 'search-ai-dj-catalog', args: { query: 'jazz' } }] });
+    }],
+    ['Responses API maps app-owned tools and normalizes function_call output', async () => {
+      let sentBody: any;
+      const toolRequest: NormalizedGenerationRequest = {
+        ...request,
+        tools: [{ id: 'search-ai-dj-catalog', description: 'Search confirmed catalogue terms', inputSchema: {
+          type: 'object', additionalProperties: false, required: ['query'], properties: { query: { type: 'string' } },
+        } }],
+        toolChoice: 'required',
+      };
+      const adapter = createCustomOpenAiCompatibleAdapter(
+        { load: async () => normalizeCustomProviderConfig(config({ apiFormat: 'responses' })) },
+        { getApiKey: async () => undefined },
+        (async (_url: RequestInfo | URL, init?: RequestInit) => {
+          sentBody = JSON.parse(String(init?.body));
+          return jsonResponse({ status: 'completed', output: [{
+            type: 'function_call', call_id: 'call-r1', name: 'search-ai-dj-catalog', arguments: '{"query":"ambient"}',
+          }] });
+        }) as typeof fetch
+      );
+      const response = await adapter.generate(toolRequest, {
+        signal: new AbortController().signal, deadlineAt: monotonicNow() + 3_000,
+        requestId: 'tool-responses-1', attempt: 1, modelId: 'model-a',
+      });
+      assert.equal(sentBody.tool_choice, 'required');
+      assert.equal(sentBody.parallel_tool_calls, false);
+      assert.equal('text' in sentBody, false);
+      assert.equal(sentBody.tools[0].strict, true);
+      assert.deepEqual(response, { status: 'tool_calls', calls: [{ callId: 'call-r1', toolId: 'search-ai-dj-catalog', args: { query: 'ambient' } }] });
     }],
     ['provider config defaults old saved endpoints to Chat Completions and rejects unsafe headers', async () => {
       const old = normalizeCustomProviderConfig(config({ apiFormat: undefined, customHeaderNames: undefined }));

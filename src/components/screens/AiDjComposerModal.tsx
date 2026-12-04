@@ -1,13 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Platform, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, Animated, Easing, Image, Platform, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
 import { enabledAiDjCatalogSources, type AiDjCatalogCandidate, type AiDjCatalogSource, type AiDjCatalogSearchResult } from '../../services/ai-dj/catalogSearch';
 import { aiDjTrackIdentity, curateAiDjCandidates, filterAiDjReviewedTracks } from '../../services/ai-dj/curate';
 import type { AiDjCurationResult } from '../../services/ai-dj/curate';
-import { AI_DJ_REQUEST_DEADLINE_MS, type AiDjExplicitMode, type AiDjIntentV1, type AiDjTarget } from '../../services/ai-dj/intent';
+import type { AiDjExplicitMode, AiDjIntentV1, AiDjTarget } from '../../services/ai-dj/intent';
+import { loadAiDjPreferences } from '../../services/ai-dj/preferences';
+import { createAiDjCatalogSearchSessionId, registerAiDjCatalogSearchSession } from '../../services/ai-dj/searchTool';
 import { tasteOf } from '../../services/home/tasteSignals';
-import { AI_DJ_POLICY_VERSION, interpretAiDjRequest, loadAiPlatformSettings } from '../../services/ai/appRuntime';
+import { AI_DJ_POLICY_VERSION, interpretAiDjRequest, loadAiPlatformSettings, runAiDjCatalogSearchWithAi } from '../../services/ai/appRuntime';
 import { customProviderConfigRepository } from '../../services/ai/providers/customProviderConfig';
 import type { Track } from '../../types/music';
 import { T as UI, themedSheet } from '../../theme/ui';
@@ -23,7 +26,6 @@ const SOURCE_LABELS: Record<AiDjCatalogSource, { vi: string; en: string }> = {
 };
 const TARGETS: AiDjTarget[] = ['auto', 15, 30, 45, 60, 90];
 const RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
-const AI_DJ_TIMEOUT_SECONDS = Math.round(AI_DJ_REQUEST_DEADLINE_MS / 1000);
 const OUTPUT_FIELD_LABELS: Record<string, { vi: string; en: string }> = {
   intent: { vi: 'toàn bộ cấu trúc intent', en: 'the overall intent structure' },
   summary: { vi: 'summary (mô tả mix)', en: 'summary (mix description)' },
@@ -36,7 +38,7 @@ const OUTPUT_FIELD_LABELS: Record<string, { vi: string; en: string }> = {
 
 type ViewState = 'compose' | 'intent' | 'searching' | 'preview' | 'no_results';
 
-const errorCopy = (code: string | undefined, vi: boolean, providerStatus?: number, validationPath?: string) => {
+const errorCopy = (code: string | undefined, vi: boolean, providerStatus?: number, validationPath?: string, timeoutSeconds = 30) => {
   const status = Number.isInteger(providerStatus) && providerStatus! >= 100 && providerStatus! <= 599 ? ` · HTTP ${providerStatus}` : '';
   const outputField = validationPath ? OUTPUT_FIELD_LABELS[validationPath] : undefined;
   const outputFieldCopy = outputField ? (vi ? ` Sai trường: ${outputField.vi}.` : ` Invalid field: ${outputField.en}.`) : '';
@@ -44,7 +46,7 @@ const errorCopy = (code: string | undefined, vi: boolean, providerStatus?: numbe
   if (code === 'consent_required') return vi ? 'Cần bật đồng ý gửi prompt trong AI & Quyền riêng tư.' : 'Prompt consent is required in AI & Privacy.';
   if (code === 'unsupported') return vi ? 'Chưa có endpoint hoặc model hợp lệ. Mở AI & Quyền riêng tư, kiểm tra Model ID đã lưu và bấm Lưu cấu hình.' : 'No valid endpoint or model is configured. In AI & Privacy, verify the saved Model ID and press Save config.';
   if (code === 'offline') return vi ? 'Không kết nối được endpoint. Kiểm tra URL, DNS/mạng và thử mở endpoint từ thiết bị. Hàng chờ vẫn nguyên vẹn.' : 'Could not reach the endpoint. Check its URL and device network/DNS. Your queue is unchanged.';
-  if (code === 'timeout') return vi ? `Endpoint không trả lời trong ${AI_DJ_TIMEOUT_SECONDS} giây. Kiểm tra mạng, API key, model và log của provider; hàng chờ vẫn nguyên vẹn.` : `The endpoint did not respond within ${AI_DJ_TIMEOUT_SECONDS} seconds. Check the network, API key, model, and provider logs. Your queue is unchanged.`;
+  if (code === 'timeout') return vi ? `Endpoint không trả lời trong ${timeoutSeconds} giây. Kiểm tra mạng, API key, model và log của provider; hàng chờ vẫn nguyên vẹn.` : `The endpoint did not respond within ${timeoutSeconds} seconds. Check the network, API key, model, and provider logs. Your queue is unchanged.`;
   if (code === 'rate_limited') return vi ? `Provider đang giới hạn yêu cầu${status}. Chờ theo giới hạn của provider rồi thử lại.` : `The provider is rate limiting requests${status}. Wait for its retry window, then try again.`;
   if (code === 'unauthorized') return vi ? `Provider từ chối xác thực${status}. Kiểm tra API key hoặc header Authorization đã lưu.` : `The provider rejected authentication${status}. Check the saved API key or Authorization header.`;
   if (code === 'provider_request_rejected') {
@@ -100,12 +102,48 @@ export const AiDjComposerModal: React.FC<{
   const [aiReady, setAiReady] = useState(false);
   const [endpointReady, setEndpointReady] = useState(false);
   const [consentReady, setConsentReady] = useState(false);
+  const [timeoutSeconds, setTimeoutSeconds] = useState(30);
+  const [reduceMotion, setReduceMotion] = useState(true);
   const [error, setError] = useState('');
+  const stageOpacity = useRef(new Animated.Value(1)).current;
+  const stageOffset = useRef(new Animated.Value(0)).current;
   const [queueConfirm, setQueueConfirm] = useState<'play' | 'add' | null>(null);
   const [allowDuplicates, setAllowDuplicates] = useState(false);
   const [playlistName, setPlaylistName] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const controller = useRef<AbortController | null>(null);
+  const stageScroll = useRef<ScrollView>(null);
+  useEffect(() => {
+    let mounted = true;
+    AccessibilityInfo.isReduceMotionEnabled?.().then((enabled) => {
+      if (mounted) setReduceMotion(enabled);
+    }).catch(() => {});
+    const subscription = AccessibilityInfo.addEventListener?.('reduceMotionChanged', setReduceMotion);
+    return () => { mounted = false; subscription?.remove(); };
+  }, []);
+
+  useEffect(() => {
+    stageOpacity.stopAnimation();
+    stageOffset.stopAnimation();
+    if (!visible || reduceMotion) {
+      stageOpacity.setValue(1);
+      stageOffset.setValue(0);
+      return;
+    }
+    stageOpacity.setValue(0);
+    stageOffset.setValue(10);
+    Animated.parallel([
+      Animated.timing(stageOpacity, { toValue: 1, duration: 230, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+      Animated.timing(stageOffset, { toValue: 0, duration: 260, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+    ]).start();
+    return () => { stageOpacity.stopAnimation(); stageOffset.stopAnimation(); };
+  }, [reduceMotion, stageOffset, stageOpacity, view, visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    requestAnimationFrame(() => stageScroll.current?.scrollTo({ y: 0, animated: false }));
+  }, [view, visible]);
+
   const formSignature = JSON.stringify({ prompt, mustAvoid, target, customTarget, useTaste, avoidRecent, explicitMode, sources });
   const formSignatureRef = useRef(formSignature);
   formSignatureRef.current = formSignature;
@@ -135,10 +173,13 @@ export const AiDjComposerModal: React.FC<{
     let current = true;
     (async () => {
       await customProviderConfigRepository.load();
-      const [settings, config] = await Promise.all([loadAiPlatformSettings(), customProviderConfigRepository.load()]);
+      const [settings, config, behavior] = await Promise.all([
+        loadAiPlatformSettings(), customProviderConfigRepository.load(), loadAiDjPreferences(),
+      ]);
       if (!current) return;
+      setTimeoutSeconds(behavior.timeoutSeconds);
       const consent = settings.consents.some((entry) => entry.providerId === 'custom-openai-compatible' && entry.featureId === 'ai-dj' && entry.policyVersion === AI_DJ_POLICY_VERSION && entry.categories.includes('prompt'));
-      setAiReady(settings.masterEnabled && settings.enabledFeatureIds.includes('ai-dj') && settings.providerProfileId === 'custom-openai-compatible' && !!settings.modelId);
+      setAiReady(settings.masterEnabled && settings.enabledFeatureIds.includes('ai-dj') && settings.enabledFeatureIds.includes('ai-dj-search') && settings.providerProfileId === 'custom-openai-compatible' && !!settings.modelId);
       setEndpointReady(!!config?.baseUrl && !!config.modelId);
       setConsentReady(consent && settings.remoteDataCategories.includes('prompt'));
     })().catch(() => { if (current) setError(vi ? 'Không đọc được cấu hình AI. Không gửi yêu cầu.' : 'Could not read AI settings. No request was sent.'); });
@@ -212,7 +253,7 @@ export const AiDjComposerModal: React.FC<{
       setConfirmedSuggestions([]);
       setView('intent');
     } catch (caught: any) {
-      if (!aborter.signal.aborted) setError(errorCopy(caught?.code, vi, caught?.providerStatus, caught?.validationPath));
+      if (!aborter.signal.aborted) setError(errorCopy(caught?.code, vi, caught?.providerStatus, caught?.validationPath, timeoutSeconds));
     } finally {
       if (controller.current === aborter) controller.current = null;
       setLoading(false);
@@ -251,13 +292,21 @@ export const AiDjComposerModal: React.FC<{
     if (!intent || terms.length < 1 || terms.length > 2 || terms.some((term) => !term.trim() || term.trim().length > 120) || !sources.length) return;
     setError(''); setActionMessage(''); setLoading(true); setView('searching');
     const aborter = new AbortController(); controller.current = aborter;
+    const confirmedQueries = terms.map((term) => term.trim());
+    const sessionId = createAiDjCatalogSearchSessionId();
+    const searchSession = registerAiDjCatalogSearchSession(
+      { sessionId, queries: confirmedQueries, sources },
+      (signal) => searchAiDjCatalog(confirmedQueries, sources, signal)
+    );
     try {
-      const result = await searchAiDjCatalog(terms.map((term) => term.trim()), sources, aborter.signal);
+      await runAiDjCatalogSearchWithAi({ sessionId, queries: confirmedQueries, sources }, aborter.signal);
       if (aborter.signal.aborted) {
         setView('intent');
         setActionMessage(vi ? 'Đã huỷ tìm kiếm; chưa thay đổi hàng chờ.' : 'Search cancelled; your queue was not changed.');
         return;
       }
+      const result = searchSession.getResult();
+      if (!result) throw Object.assign(new Error('Search tool did not return an app-owned result'), { code: 'tool_error' });
       const ranked = curate(result.candidates, `${requestId}:0`);
       setCatalogResult(result);
       setCandidatePool(result.candidates);
@@ -266,14 +315,33 @@ export const AiDjComposerModal: React.FC<{
       setReserveTracks([...ranked.reserve]);
       setAlternate(0);
       setView(ranked.tracks.length ? 'preview' : 'no_results');
-    } catch {
+    } catch (caught: any) {
       if (aborter.signal.aborted) {
         setView('intent');
+      } else if (caught?.code === 'invalid_output' || caught?.code === 'policy_rejected' || caught?.code === 'invalid_response') {
+        setError(vi
+          ? 'Model không gọi đúng tool tìm catalogue (cần đúng 1 lần gọi với cụm từ và nguồn bạn đã xác nhận). Chưa tìm catalogue nào; hãy thử lại hoặc dùng model hỗ trợ function calling.'
+          : 'The model did not make exactly one valid catalogue-tool call with your confirmed terms and sources. No catalogue search ran; retry or use a model that supports function calling.');
+        setView('intent');
+      } else if (caught?.code === 'provider_request_rejected') {
+        setError(vi
+          ? `Provider từ chối yêu cầu tool${caught?.providerStatus ? ` (HTTP ${caught.providerStatus})` : ''}. Kiểm tra model có hỗ trợ function calling/JSON Schema và API format đã chọn; chưa tìm catalogue nào.`
+          : `The provider rejected the tool request${caught?.providerStatus ? ` (HTTP ${caught.providerStatus})` : ''}. Check function-calling/JSON Schema support and the selected API format; no catalogue search ran.`);
+        setView('intent');
+      } else if (caught?.code === 'timeout') {
+        setError(vi
+          ? `Tool AI hoặc tìm catalogue vượt quá thời hạn ${timeoutSeconds} giây. Giảm số nguồn đã chọn hoặc tăng thời hạn trong AI & Quyền riêng tư; hàng chờ không đổi.`
+          : `The AI tool call or catalogue search exceeded the ${timeoutSeconds}-second deadline. Reduce selected sources or raise the timeout in AI & Privacy; your queue is unchanged.`);
+        setView('intent');
+      } else if (['offline', 'unauthorized', 'rate_limited', 'provider_error', 'incomplete_response', 'provider_refused'].includes(caught?.code)) {
+        setError(errorCopy(caught?.code, vi, caught?.providerStatus, caught?.validationPath, timeoutSeconds));
+        setView('intent');
       } else {
-        setError(vi ? 'Không tìm được catalogue. Hàng chờ hiện tại được giữ nguyên.' : 'Catalogue search failed. Your current queue was preserved.');
+        setError(vi ? 'Không thể chạy tool tìm catalogue. Cụm từ và hàng chờ vẫn được giữ nguyên.' : 'The catalogue tool could not run. Your confirmed terms and queue were preserved.');
         setView('intent');
       }
     } finally {
+      searchSession.dispose();
       if (controller.current === aborter) controller.current = null;
       setLoading(false);
     }
@@ -373,6 +441,7 @@ export const AiDjComposerModal: React.FC<{
       : !consentReady
         ? (vi ? 'Chưa bật đồng ý gửi prompt.' : 'Prompt consent is off.')
         : '';
+  const activeStep = view === 'compose' ? 0 : view === 'intent' ? 1 : 2;
   return (
     <SheetModal
       visible={visible}
@@ -381,18 +450,23 @@ export const AiDjComposerModal: React.FC<{
       subtitle="AI DJ"
       closeLabel={vi ? 'Đóng AI DJ' : 'Close AI DJ'}
     >
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView ref={stageScroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <StepProgress current={activeStep} vi={vi} />
+        <Animated.View style={[styles.stageContent, { opacity: stageOpacity, transform: [{ translateY: stageOffset }] }]}>
         {view === 'compose' ? (
           <>
-            <View style={styles.hero}>
+            <LinearGradient colors={[UI.gold + '20', '#6F4C9E22', UI.fg(0.025)]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
               <View style={styles.heroIcon}><Ionicons name="sparkles" size={23} color={UI.gold} /></View>
               <View style={styles.heroCopy}>
                 <Text style={styles.heroEyebrow}>{vi ? 'AI DJ · MIX THEO CÁCH CỦA BẠN' : 'AI DJ · YOUR PERSONAL MIX'}</Text>
                 <Text style={styles.heroTitle}>{vi ? 'Bắt đúng mood.' : 'Find your sound.'}</Text>
                 <Text style={styles.heroBody}>{vi ? 'Mô tả cảm giác, xem lại ý định, rồi tự chọn bài trước khi phát.' : 'Describe the mood, review the intent, then choose tracks before playback.'}</Text>
               </View>
-              <View style={[styles.readyDot, allGuardsReady && styles.readyDotOn]} />
-            </View>
+              <View style={styles.heroBadge}>
+                <Equalizer active={false} reduced={reduceMotion} />
+                <Text style={styles.heroBadgeText}>{vi ? 'BẠN CẦM NHỊP' : 'YOUR CALL'}</Text>
+              </View>
+            </LinearGradient>
             {!allGuardsReady ? <View style={styles.setupStatus}>
               <Ionicons name="information-circle-outline" size={17} color={UI.gold} />
               <Text style={styles.setupStatusText}>{aiAvailability} {vi ? 'Mix It vẫn dùng riêng, không cần AI.' : 'Mix It remains separate and works without AI.'}</Text>
@@ -400,12 +474,13 @@ export const AiDjComposerModal: React.FC<{
             </View> : <View style={styles.setupStatusReady}>
               <Ionicons name="shield-checkmark-outline" size={16} color="#62C697" />
               <Text style={styles.setupStatusReadyText}>{vi ? 'Endpoint, model và đồng ý đã sẵn sàng' : 'Endpoint, model, and consent are ready'}</Text>
-              <Text style={styles.setupLatency}>{AI_DJ_TIMEOUT_SECONDS}s max</Text>
+              <Text style={styles.setupLatency}>{timeoutSeconds}s max</Text>
+              <Tap onPress={onOpenSettings} accessibilityRole="button"><Text style={styles.link}>{vi ? 'Cài đặt' : 'Settings'}</Text></Tap>
             </View>}
             <View style={styles.notice} accessibilityRole="summary">
               <Ionicons name="shield-checkmark-outline" size={18} color={UI.gold} />
               <Text style={styles.noticeText}>
-                {vi ? 'Khi bấm Tiếp tục, prompt gửi đến endpoint AI bạn chọn. Sau khi xem intent và bấm Tìm bài, các cụm từ tìm kiếm mới gửi đến những catalogue được chọn. Lịch sử, danh sách kết quả và stream URL không gửi đến model.' : 'Continue sends your prompt to the configured AI endpoint. After reviewing the intent, Find tracks sends only the approved search terms to the selected catalogues. Listening history, results, and stream URLs are not sent to the model.'}
+                {vi ? 'Tiếp tục gửi yêu cầu và system prompt đến endpoint AI. Sau khi duyệt intent và bấm Tìm bài, endpoint AI nhận lại cụm từ/nguồn bạn xác nhận để gọi tool; tool chỉ tìm trên catalogue được chọn. Lịch sử nghe, kết quả catalogue và stream URL không gửi đến model.' : 'Continue sends your request and system prompt to the AI endpoint. After you review the intent and press Find tracks, that endpoint receives your confirmed terms and sources for a tool call; the tool searches only the selected catalogues. Listening history, catalogue results, and stream URLs are never sent to the model.'}
               </Text>
             </View>
             <View style={styles.quickGuide}>
@@ -414,6 +489,8 @@ export const AiDjComposerModal: React.FC<{
               <Text style={styles.quickGuideText}>{vi ? '2  Bật AI + AI DJ và đồng ý gửi prompt đến đúng endpoint.' : '2  Enable AI + AI DJ and consent to sending prompts to that endpoint.'}</Text>
               <Text style={styles.quickGuideText}>{vi ? '3  Mô tả → xem/sửa ý định → Tìm bài → duyệt rồi chọn Phát, Thêm hoặc Lưu.' : '3  Describe → review/edit intent → Find tracks → review, then Play, Add, or Save.'}</Text>
             </View>
+            <View style={styles.composeCard}>
+            <Text style={styles.cardHeading}>{vi ? 'Mô tả mix' : 'Describe the mix'}</Text>
             <Text style={styles.sectionTitle}>{vi ? 'Bạn muốn nghe gì?' : 'What would you like to hear?'}</Text>
             <TextInput value={prompt} onChangeText={setPrompt} placeholder={vi ? 'Ví dụ: Indie Việt nhẹ nhàng, không có ballad buồn…' : 'For example: mellow Vietnamese indie, no sad ballads…'} placeholderTextColor={UI.text3} multiline textAlignVertical="top" accessibilityLabel={vi ? 'Mô tả mix, tối đa 500 ký tự' : 'Describe a mix, up to 500 characters'} style={styles.prompt} />
             <View style={styles.counterRow}>
@@ -425,6 +502,9 @@ export const AiDjComposerModal: React.FC<{
             </ScrollView>
             <Text style={styles.sectionTitle}>{vi ? 'Phải tránh (nghệ sĩ/bài hát chính xác, mỗi dòng một mục)' : 'Must avoid (exact artist/song, one per line)'}</Text>
             <TextInput value={mustAvoid} onChangeText={setMustAvoid} placeholder={vi ? 'Tên nghệ sĩ hoặc bài hát cần tránh' : 'Artist or song names to avoid'} placeholderTextColor={UI.text3} multiline style={[styles.prompt, styles.avoidInput]} accessibilityLabel={vi ? 'Các nghệ sĩ hoặc bài hát bắt buộc tránh' : 'Must-avoid artists or songs'} />
+            </View>
+            <View style={styles.composeCard}>
+            <Text style={styles.cardHeading}>{vi ? 'Điều chỉnh lựa chọn' : 'Tune your mix'}</Text>
             <Text style={styles.sectionTitle}>{vi ? 'Thời lượng mục tiêu' : 'Target length'}</Text>
             <View style={styles.chipRowWrap}>
               {TARGETS.map((value) => {
@@ -449,9 +529,10 @@ export const AiDjComposerModal: React.FC<{
               ['exclude_known_explicit', vi ? 'Loại bài được đánh dấu explicit' : 'Exclude known explicit'],
               ['metadata_confirmed_clean', vi ? 'Chỉ metadata xác nhận sạch' : 'Only metadata-confirmed clean'],
             ] as const).map(([value, label]) => <Tap key={value} onPress={() => setExplicitMode(value)} style={[styles.modeRow, explicitMode === value && styles.modeSelected]} accessibilityRole="radio" accessibilityState={{ selected: explicitMode === value }}><Ionicons name={explicitMode === value ? 'radio-button-on' : 'radio-button-off'} size={18} color={explicitMode === value ? UI.gold : UI.text3} /><Text style={styles.modeText}>{label}</Text></Tap>)}</View>
+            </View>
             {error ? <Text style={styles.error}>{error}</Text> : null}
             <ActionButton disabled={loading || !prompt.trim() || overLimit || !sources.length || (customTarget.length > 0 && !validCustom)} label={vi ? 'Tiếp tục · xem intent' : 'Continue · review intent'} onPress={() => void interpret()} primary />
-            {loading ? <View style={styles.loadingCard}><ActivityIndicator color={UI.gold} /><View style={styles.loadingCopy}><Text style={styles.loadingTitle}>{vi ? 'Đang kết nối model…' : 'Waiting for the model…'}</Text><Text style={styles.helper}>{vi ? `Provider có thể cần đến ${AI_DJ_TIMEOUT_SECONDS} giây cho lần gọi này. Bạn có thể huỷ bất cứ lúc nào.` : `This provider call may take up to ${AI_DJ_TIMEOUT_SECONDS} seconds. You can cancel at any time.`}</Text></View><Tap onPress={() => controller.current?.abort()} style={styles.cancelButton}><Text style={styles.link}>{vi ? 'Huỷ' : 'Cancel'}</Text></Tap></View> : null}
+            {loading ? <View style={styles.loadingCard}><Equalizer active={!reduceMotion} reduced={reduceMotion} /><View style={styles.loadingCopy}><Text style={styles.loadingTitle}>{vi ? 'Đang kết nối model…' : 'Waiting for the model…'}</Text><Text style={styles.helper}>{vi ? `Provider có thể cần đến ${timeoutSeconds} giây cho lần gọi này. Bạn có thể huỷ bất cứ lúc nào.` : `This provider call may take up to ${timeoutSeconds} seconds. You can cancel at any time.`}</Text></View><Tap onPress={() => controller.current?.abort()} style={styles.cancelButton}><Text style={styles.link}>{vi ? 'Huỷ' : 'Cancel'}</Text></Tap></View> : null}
             <ActionButton label={vi ? 'Dùng Mix It 1 chạm' : 'Use one-tap Mix It'} onPress={onUseStandardMix} />
             <Text style={styles.footerNote}>{vi ? 'Mix It 1 chạm vẫn hoạt động như trước và chỉ chạy khi bạn chọn nút riêng.' : 'One-tap Mix It remains unchanged and runs only when you explicitly choose it.'}</Text>
           </>
@@ -475,12 +556,12 @@ export const AiDjComposerModal: React.FC<{
             </> : null}
             {confirmedExclusions.length ? <Text style={styles.helper}>{vi ? `Đang áp dụng ${confirmedExclusions.length} mục loại trừ đã xác nhận.` : `Applying ${confirmedExclusions.length} confirmed exclusions.`}</Text> : null}
             <View style={styles.buttonRow}><ActionButton label={vi ? 'Quay lại sửa' : 'Edit request'} onPress={() => setView('compose')} /><ActionButton disabled={loading || intent.needsClarification || !sources.length || terms.length < 1 || terms.some((term) => !term.trim() || term.length > 120)} label={vi ? 'Tìm bài' : 'Find tracks'} onPress={() => void search()} primary /></View>
-            {loading ? <View style={styles.loadingRow}><ActivityIndicator color={UI.gold} /><Text style={styles.helper}>{vi ? 'Đang tìm trên các catalogue đã chọn…' : 'Searching selected catalogues…'}</Text><Tap onPress={() => controller.current?.abort()}><Text style={styles.link}>{vi ? 'Huỷ' : 'Cancel'}</Text></Tap></View> : null}
+            {loading ? <View style={styles.loadingRow}><Equalizer active={!reduceMotion} reduced={reduceMotion} /><Text style={styles.helper}>{vi ? 'Đang tìm trên các catalogue đã chọn…' : 'Searching selected catalogues…'}</Text><Tap onPress={() => controller.current?.abort()}><Text style={styles.link}>{vi ? 'Huỷ' : 'Cancel'}</Text></Tap></View> : null}
             {error ? <Text style={styles.error}>{error}</Text> : null}
           </>
         ) : null}
 
-        {view === 'searching' ? <View style={styles.center}><ActivityIndicator size="large" color={UI.gold} /><Text style={styles.helper}>{vi ? 'Đang tìm bài trong các nguồn đã chọn…' : 'Searching the selected catalogues…'}</Text><Tap onPress={() => controller.current?.abort()} style={styles.cancelButton}><Text style={styles.link}>{vi ? 'Huỷ tìm kiếm' : 'Cancel search'}</Text></Tap></View> : null}
+        {view === 'searching' ? <View style={styles.searchingCard}><View style={styles.searchingOrb}><Equalizer active={!reduceMotion} reduced={reduceMotion} large /></View><Text style={styles.searchingTitle}>{vi ? 'Đang tìm đúng gu của bạn' : 'Tuning into your request'}</Text><Text style={styles.helper}>{vi ? 'Đang yêu cầu model gọi tool tìm catalogue bằng đúng cụm từ/nguồn bạn đã duyệt…' : 'Asking the model to call the catalogue tool with your exact reviewed terms and sources…'}</Text><Tap onPress={() => controller.current?.abort()} style={styles.cancelButton}><Text style={styles.link}>{vi ? 'Huỷ tìm kiếm' : 'Cancel search'}</Text></Tap></View> : null}
 
         {(view === 'preview' || view === 'no_results') ? (
           <>
@@ -532,8 +613,50 @@ export const AiDjComposerModal: React.FC<{
             {error ? <Text style={styles.error}>{error}</Text> : null}
           </>
         ) : null}
+        </Animated.View>
       </ScrollView>
     </SheetModal>
+  );
+};
+
+const StepProgress: React.FC<{ current: number; vi: boolean }> = ({ current, vi }) => {
+  const labels = vi ? ['Ý tưởng', 'Duyệt', 'Mix'] : ['Describe', 'Review', 'Mix'];
+  return (
+    <View style={styles.progressRow} accessibilityRole="summary" accessibilityLabel={`${vi ? 'Bước' : 'Step'} ${current + 1} ${vi ? 'trên 3' : 'of 3'}: ${labels[current]}`}>
+      {labels.map((label, index) => (
+        <React.Fragment key={label}>
+          <View style={styles.progressStep}>
+            <View style={[styles.progressDot, index < current && styles.progressDotDone, index === current && styles.progressDotActive]}>
+              {index < current ? <Ionicons name="checkmark" size={13} color={UI.bg} /> : <Text style={[styles.progressNumber, index === current && styles.progressNumberActive]}>{`0${index + 1}`}</Text>}
+            </View>
+            <Text style={[styles.progressLabel, index === current && styles.progressLabelActive]}>{label}</Text>
+          </View>
+          {index < labels.length - 1 ? <View style={[styles.progressConnector, index < current && styles.progressConnectorDone]} /> : null}
+        </React.Fragment>
+      ))}
+    </View>
+  );
+};
+
+const Equalizer: React.FC<{ active: boolean; reduced: boolean; large?: boolean }> = ({ active, reduced, large = false }) => {
+  const bars = useRef([0.35, 0.72, 0.48, 0.88].map((value) => new Animated.Value(value))).current;
+  useEffect(() => {
+    if (!active || reduced) {
+      bars.forEach((bar, index) => bar.setValue([0.35, 0.72, 0.48, 0.88][index]));
+      return;
+    }
+    const loops = bars.map((bar, index) => Animated.loop(Animated.sequence([
+      Animated.delay(index * 75),
+      Animated.timing(bar, { toValue: index % 2 ? 0.26 : 1, duration: 280 + index * 28, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
+      Animated.timing(bar, { toValue: index % 2 ? 0.96 : 0.32, duration: 360 + index * 24, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
+    ])));
+    loops.forEach((loop) => loop.start());
+    return () => loops.forEach((loop) => loop.stop());
+  }, [active, bars, reduced]);
+  return (
+    <View style={[styles.equalizer, large && styles.equalizerLarge]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      {bars.map((bar, index) => <Animated.View key={index} style={[styles.equalizerBar, large && styles.equalizerBarLarge, { transform: [{ scaleY: bar }] }]} />)}
+    </View>
   );
 };
 
@@ -546,15 +669,31 @@ const ActionButton: React.FC<{ disabled?: boolean; label: string; onPress: () =>
 );
 
 const styles = themedSheet(() => ({
-  content: { paddingHorizontal: 18, paddingTop: 4, paddingBottom: 42, gap: 11 },
-  hero: { flexDirection: 'row', alignItems: 'center', gap: 13, minHeight: 114, padding: 16, borderRadius: 20, borderWidth: 1, borderColor: UI.gold + '55', backgroundColor: UI.gold + '0D', overflow: 'hidden' },
-  heroIcon: { width: 48, height: 48, borderRadius: 16, backgroundColor: UI.gold + '20', alignItems: 'center', justifyContent: 'center' },
-  heroCopy: { flex: 1, gap: 3 },
+  content: { paddingHorizontal: 18, paddingTop: 8, paddingBottom: 42, gap: 12 },
+  stageContent: { gap: 11 },
+  progressRow: { flexDirection: 'row', alignItems: 'flex-start', paddingHorizontal: 8, paddingBottom: 4 },
+  progressStep: { minWidth: 64, alignItems: 'center', gap: 5 },
+  progressDot: { width: 27, height: 27, borderRadius: 14, borderWidth: 1, borderColor: UI.fg(0.16), backgroundColor: UI.fg(0.045), alignItems: 'center', justifyContent: 'center' },
+  progressDotActive: { backgroundColor: UI.gold, borderColor: UI.gold, shadowColor: UI.gold, shadowOpacity: 0.24, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 2 },
+  progressDotDone: { backgroundColor: '#62C697', borderColor: '#62C697' },
+  progressNumber: { color: UI.text3, fontSize: 9, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  progressNumberActive: { color: UI.bg },
+  progressLabel: { color: UI.text3, fontSize: 10, fontWeight: '600' },
+  progressLabelActive: { color: UI.text, fontWeight: '800' },
+  progressConnector: { flex: 1, height: 2, borderRadius: 2, backgroundColor: UI.fg(0.1), marginTop: 12 },
+  progressConnectorDone: { backgroundColor: '#62C69788' },
+  hero: { flexDirection: 'row', alignItems: 'center', gap: 13, minHeight: 122, padding: 16, borderRadius: 22, borderWidth: 1, borderColor: UI.gold + '55', overflow: 'hidden' },
+  heroIcon: { width: 48, height: 48, borderRadius: 16, backgroundColor: UI.gold + '20', borderWidth: 1, borderColor: UI.gold + '38', alignItems: 'center', justifyContent: 'center' },
+  heroBadge: { minWidth: 48, alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 5, paddingVertical: 8, borderRadius: 13, backgroundColor: '#07070B44', borderWidth: 1, borderColor: '#FFFFFF14' },
+  heroBadgeText: { color: UI.text2, fontSize: 7, fontWeight: '900', letterSpacing: 0.6 },
+  equalizer: { height: 21, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 3 },
+  equalizerLarge: { height: 46, gap: 5 },
+  equalizerBar: { width: 3, height: 17, borderRadius: 2, backgroundColor: UI.gold },
+  equalizerBarLarge: { width: 5, height: 40, borderRadius: 3 },
+  heroCopy: { flex: 1, gap: 4 },
   heroEyebrow: { color: UI.gold, fontSize: 9, fontWeight: '900', letterSpacing: 1.2 },
   heroTitle: { color: UI.text, fontSize: 23, fontWeight: '900', letterSpacing: -0.4 },
   heroBody: { color: UI.text2, fontSize: 11.5, lineHeight: 16 },
-  readyDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: '#E9B861' },
-  readyDotOn: { backgroundColor: '#62C697' },
   setupStatus: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 13, backgroundColor: UI.fg(0.04), borderWidth: 1, borderColor: UI.fg(0.08) },
   setupStatusText: { color: UI.text2, flex: 1, fontSize: 11.5, lineHeight: 16 },
   setupStatusReady: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 13, backgroundColor: '#62C6970D', borderWidth: 1, borderColor: '#62C69733' },
@@ -563,6 +702,8 @@ const styles = themedSheet(() => ({
   notice: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 13, borderRadius: 14, borderWidth: 1, borderColor: UI.fg(0.1), backgroundColor: UI.fg(0.025), marginTop: 1 },
   noticeText: { color: UI.text2, flex: 1, fontSize: 12.5, lineHeight: 18 },
   quickGuide: { paddingHorizontal: 13, paddingVertical: 11, borderRadius: 13, backgroundColor: UI.fg(0.035), borderWidth: 1, borderColor: UI.fg(0.08), gap: 4 },
+  composeCard: { padding: 14, borderRadius: 17, borderWidth: 1, borderColor: UI.fg(0.09), backgroundColor: UI.fg(0.025), gap: 8 },
+  cardHeading: { color: UI.gold, fontSize: 11, fontWeight: '900', letterSpacing: 0.8, textTransform: 'uppercase' },
   quickGuideTitle: { color: UI.gold, fontSize: 10, fontWeight: '900', letterSpacing: 1.1, textTransform: 'uppercase' },
   quickGuideText: { color: UI.text2, fontSize: 11, lineHeight: 16 },
   body: { color: UI.text2, fontSize: 12.5, lineHeight: 18 },
@@ -591,7 +732,7 @@ const styles = themedSheet(() => ({
   modeText: { flex: 1, color: UI.text2, fontSize: 12.5 },
   link: { color: UI.gold, fontSize: 12, fontWeight: '700', paddingVertical: 4 },
   footerNote: { color: UI.text3, fontSize: 11, lineHeight: 16, textAlign: 'center', marginTop: 1 },
-  intentSummary: { color: UI.text, fontSize: 18, lineHeight: 25, fontWeight: '700', marginVertical: 3 },
+  intentSummary: { color: UI.text, fontSize: 18, lineHeight: 25, fontWeight: '700', marginVertical: 3, padding: 16, borderRadius: 17, borderWidth: 1, borderColor: UI.gold + '30', backgroundColor: UI.gold + '08' },
   warningBox: { padding: 12, borderRadius: 12, borderWidth: 1, borderColor: '#E9B86155', backgroundColor: '#E9B8610D', gap: 6 },
   warningTitle: { color: UI.gold, fontSize: 13, fontWeight: '800' },
   termField: { minHeight: 42, borderRadius: 12, borderWidth: 1, borderColor: UI.fg(0.14), backgroundColor: UI.fg(0.04), color: UI.text, paddingHorizontal: 12, fontSize: 13 },
@@ -600,17 +741,19 @@ const styles = themedSheet(() => ({
   actionButton: { minHeight: 42, paddingHorizontal: 13, borderRadius: 13, borderWidth: 1, borderColor: UI.fg(0.14), justifyContent: 'center', alignItems: 'center', backgroundColor: UI.fg(0.035) },
   primaryButton: { backgroundColor: UI.gold, borderColor: UI.gold },
   actionText: { color: UI.text, fontSize: 12, fontWeight: '800' },
-  loadingRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
-  loadingCard: { minHeight: 72, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 13, borderRadius: 15, borderWidth: 1, borderColor: UI.gold + '44', backgroundColor: UI.gold + '09' },
+  loadingRow: { minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 10, borderRadius: 14, backgroundColor: UI.gold + '08' },
+  loadingCard: { minHeight: 78, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 17, borderWidth: 1, borderColor: UI.gold + '44', backgroundColor: UI.gold + '09' },
   loadingCopy: { flex: 1, gap: 3 },
   loadingTitle: { color: UI.text, fontSize: 12, fontWeight: '800' },
-  center: { alignItems: 'center', justifyContent: 'center', paddingVertical: 32, gap: 12 },
+  searchingCard: { minHeight: 220, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 13, borderRadius: 24, borderWidth: 1, borderColor: UI.gold + '35', backgroundColor: '#14121B' },
+  searchingOrb: { width: 92, height: 92, alignItems: 'center', justifyContent: 'center', borderRadius: 46, backgroundColor: UI.gold + '12', borderWidth: 1, borderColor: UI.gold + '36', shadowColor: UI.gold, shadowOpacity: 0.16, shadowRadius: 22, shadowOffset: { width: 0, height: 0 }, elevation: 3 },
+  searchingTitle: { color: UI.text, fontSize: 17, fontWeight: '800', textAlign: 'center' },
   cancelButton: { paddingHorizontal: 4, paddingVertical: 8 },
-  previewSummary: { paddingVertical: 8, gap: 5 },
-  previewTitle: { color: UI.text, fontSize: 18, fontWeight: '800' },
-  trackRow: { minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: 1, borderBottomColor: UI.fg(0.07), paddingVertical: 7 },
-  trackArtwork: { width: 48, height: 48, borderRadius: 9, backgroundColor: UI.fg(0.07) },
-  trackArtworkFallback: { width: 48, height: 48, borderRadius: 9, backgroundColor: UI.fg(0.07), alignItems: 'center', justifyContent: 'center' },
+  previewSummary: { padding: 15, gap: 7, borderRadius: 18, borderWidth: 1, borderColor: UI.gold + '30', backgroundColor: UI.gold + '08' },
+  previewTitle: { color: UI.text, fontSize: 19, fontWeight: '900', letterSpacing: -0.2 },
+  trackRow: { minHeight: 76, flexDirection: 'row', alignItems: 'center', gap: 9, borderWidth: 1, borderColor: UI.fg(0.08), borderRadius: 15, paddingHorizontal: 9, paddingVertical: 9, backgroundColor: UI.fg(0.025) },
+  trackArtwork: { width: 50, height: 50, borderRadius: 11, backgroundColor: UI.fg(0.07) },
+  trackArtworkFallback: { width: 50, height: 50, borderRadius: 11, backgroundColor: UI.fg(0.07), alignItems: 'center', justifyContent: 'center' },
   trackCopy: { flex: 1, gap: 2 },
   trackTitle: { color: UI.text, fontSize: 13, fontWeight: '700' },
   trackArtist: { color: UI.text2, fontSize: 12 },

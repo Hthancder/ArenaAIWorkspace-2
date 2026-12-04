@@ -1,7 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, ScrollView, Switch, Text, TextInput, View } from 'react-native';
-import { AI_DJ_REQUEST_DEADLINE_MS } from '../../services/ai-dj/intent';
+import { AI_DJ_DEFAULT_SYSTEM_PROMPT } from '../../services/ai-dj/intent';
+import {
+  AI_DJ_MAX_TIMEOUT_SECONDS,
+  AI_DJ_MIN_TIMEOUT_SECONDS,
+  loadAiDjPreferences,
+  saveAiDjPreferences,
+} from '../../services/ai-dj/preferences';
 import {
   AI_DJ_POLICY_VERSION,
   grantAiDjPromptConsent,
@@ -28,7 +34,6 @@ import { Tap } from '../ui/Tap';
 
 type ModelMode = 'manual' | 'auto';
 type HeaderDraft = { id: string; name: string; value: string };
-const AI_DJ_TIMEOUT_SECONDS = Math.round(AI_DJ_REQUEST_DEADLINE_MS / 1000);
 
 const makeHeaderDraft = (): HeaderDraft => ({ id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, name: '', value: '' });
 const makeHeaderDraftFromStored = (name: string): HeaderDraft => ({ ...makeHeaderDraft(), name });
@@ -97,6 +102,12 @@ export const AiPrivacySettings: React.FC = () => {
   const [models, setModels] = useState<readonly CustomProviderModel[]>([]);
   const [allowInsecureHttp, setAllowInsecureHttp] = useState(false);
   const [settings, setSettings] = useState({ masterEnabled: false, featureEnabled: false, consented: false });
+  const [systemPrompt, setSystemPrompt] = useState(AI_DJ_DEFAULT_SYSTEM_PROMPT);
+  const [timeoutSeconds, setTimeoutSeconds] = useState(30);
+  const [appliedTimeoutSeconds, setAppliedTimeoutSeconds] = useState(30);
+  const [temperature, setTemperature] = useState(0.2);
+  const [behaviorStatus, setBehaviorStatus] = useState('');
+  const [behaviorError, setBehaviorError] = useState('');
   const [status, setStatus] = useState('');
   const [errorCode, setErrorCode] = useState<string>();
   const [errorStatus, setErrorStatus] = useState<number>();
@@ -104,9 +115,10 @@ export const AiPrivacySettings: React.FC = () => {
   useEffect(() => {
     let current = true;
     (async () => {
-      const [config, storedSettings] = await Promise.all([
+      const [config, storedSettings, behavior] = await Promise.all([
         customProviderConfigRepository.load(),
         loadAiPlatformSettings(),
+        loadAiDjPreferences(),
       ]);
       let secret: string | undefined;
       let headerSecrets: readonly CustomProviderSecretHeader[] = [];
@@ -129,6 +141,10 @@ export const AiPrivacySettings: React.FC = () => {
         setHeaderDrafts(config.customHeaderNames.map((name) => makeHeaderDraftFromStored(name)));
       }
       setStoredHeaderSecrets(headerSecrets);
+      setSystemPrompt(behavior.systemPrompt);
+      setTimeoutSeconds(behavior.timeoutSeconds);
+      setAppliedTimeoutSeconds(behavior.timeoutSeconds);
+      setTemperature(behavior.temperature);
       setApiKeyConfigured(!!secret);
       setSettings({
         masterEnabled: storedSettings.masterEnabled,
@@ -262,6 +278,24 @@ export const AiPrivacySettings: React.FC = () => {
     finally { setBusy(false); }
   };
 
+  const saveBehavior = async () => {
+    const cleanedPrompt = systemPrompt.trim();
+    if (!cleanedPrompt || cleanedPrompt.length > 4_000) {
+      setBehaviorError(vi ? 'System prompt không được để trống và tối đa 4.000 ký tự.' : 'The system prompt must not be empty and cannot exceed 4,000 characters.');
+      setBehaviorStatus('');
+      return;
+    }
+    setBusy(true); setBehaviorError(''); setBehaviorStatus('');
+    try {
+      const saved = await saveAiDjPreferences({ systemPrompt: cleanedPrompt, timeoutSeconds, temperature });
+      setSystemPrompt(saved.systemPrompt);
+      setAppliedTimeoutSeconds(saved.timeoutSeconds);
+      setBehaviorStatus(vi ? 'Đã lưu hướng dẫn AI DJ và thời hạn chờ.' : 'AI DJ prompt and timeout saved.');
+    } catch (error: any) {
+      setBehaviorError(messageFor(error?.code || 'storage_error', vi));
+    } finally { setBusy(false); }
+  };
+
   if (loading) return <ActivityIndicator style={{ margin: 28 }} color={UI.gold} />;
   return (
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -278,15 +312,17 @@ export const AiPrivacySettings: React.FC = () => {
           </View>
         </View>
         <Text style={styles.heroDescription}>{vi ? 'Kết nối endpoint của bạn, kiểm soát dữ liệu được gửi và xác nhận người nhận trước khi dùng AI DJ.' : 'Connect your endpoint, control what leaves this device, and confirm the recipient before using AI DJ.'}</Text>
-        <View style={styles.heroMeta}><Ionicons name="timer-outline" size={14} color={UI.text3} /><Text style={styles.heroMetaText}>{vi ? `AI DJ chờ tối đa ${AI_DJ_TIMEOUT_SECONDS} giây · có thể huỷ` : `AI DJ waits up to ${AI_DJ_TIMEOUT_SECONDS} seconds · cancellable`}</Text></View>
+        <View style={styles.heroMeta}><Ionicons name="timer-outline" size={14} color={UI.text3} /><Text style={styles.heroMetaText}>{vi ? `AI DJ chờ tối đa ${appliedTimeoutSeconds} giây · có thể huỷ` : `AI DJ waits up to ${appliedTimeoutSeconds} seconds · cancellable`}</Text></View>
       </View>
       <View style={styles.disclosure}>
         <Ionicons name="shield-checkmark-outline" size={20} color={UI.gold} />
         <Text style={styles.body}>
-          {vi ? 'AI DJ chỉ gửi yêu cầu tối đa 500 ký tự đến endpoint bạn cấu hình sau khi bạn bật AI và đồng ý. Lịch sử nghe, danh sách bài tìm được và stream URL không gửi đến model.' : 'AI DJ sends only your request (up to 500 characters) to your configured endpoint after you enable AI and consent. Listening history, catalog results, and stream URLs are not sent to the model.'}
+          {vi ? 'Sau khi bật AI và đồng ý, AI DJ gửi yêu cầu của bạn (tối đa 500 ký tự) cùng system prompt đã cấu hình đến endpoint bạn chọn. Lịch sử nghe, kết quả catalogue và stream URL không gửi đến model.' : 'After AI is enabled and you consent, AI DJ sends your request (up to 500 characters) and configured system prompt to your chosen endpoint. Listening history, catalogue results, and stream URLs are not sent to the model.'}
         </Text>
       </View>
 
+      <View style={styles.card}>
+      <Text style={styles.cardTitle}>{vi ? 'Kết nối AI' : 'AI connection'}</Text>
       <Text style={styles.heading}>{vi ? 'Provider tương thích OpenAI' : 'OpenAI-compatible provider'}</Text>
       <Text style={styles.helper}>{vi ? 'Chọn Responses API hoặc Chat Completions; tải danh sách model dùng /models theo kiểu OpenAI-compatible.' : 'Choose the Responses API or Chat Completions; model discovery uses the OpenAI-compatible /models endpoint.'}</Text>
       <Field label={vi ? 'Tên hiển thị' : 'Display name'} value={providerLabel} onChangeText={setProviderLabel} placeholder="My AI" />
@@ -365,20 +401,57 @@ export const AiPrivacySettings: React.FC = () => {
       {busy ? <ActivityIndicator style={{ margin: 8 }} color={UI.gold} /> : null}
       {status ? <Text style={styles.success}>{status}</Text> : null}
       {errorCode ? <Text style={styles.error}>{messageFor(errorCode, vi, errorStatus)}</Text> : null}
+      </View>
 
-      <Text style={styles.heading}>{vi ? 'Quyền riêng tư & bật AI' : 'Privacy & AI enablement'}</Text>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>{vi ? 'Hành vi AI DJ' : 'AI DJ behavior'}</Text>
+        <Text style={styles.helper}>{vi ? 'Tuỳ chỉnh hướng dẫn cho bước phân tích intent, thời hạn chờ và độ ngẫu hứng. Bước gọi tool dùng hợp đồng riêng để giữ nguyên cụm từ/nguồn bạn đã duyệt; schema JSON của app vẫn được bảo vệ.' : 'Customize intent-analysis instructions, timeout, and response variation. Tool routing uses a separate fixed contract so reviewed terms/sources stay unchanged; the app’s JSON schema remains protected.'}</Text>
+        <Text style={styles.fieldLabel}>{vi ? 'System prompt · phân tích intent' : 'System prompt · intent analysis'}</Text>
+        <TextInput
+          value={systemPrompt}
+          onChangeText={(value) => { setSystemPrompt(value); setBehaviorError(''); setBehaviorStatus(''); }}
+          multiline
+          textAlignVertical="top"
+          maxLength={4_000}
+          placeholder={AI_DJ_DEFAULT_SYSTEM_PROMPT}
+          placeholderTextColor={UI.text3}
+          style={[styles.field, styles.promptField]}
+          accessibilityLabel={vi ? 'System prompt của AI DJ' : 'AI DJ system prompt'}
+        />
+        <Text style={styles.helper}>{vi ? `${systemPrompt.length}/4000 ký tự · chỉ gửi cùng yêu cầu AI DJ sau khi bạn đã đồng ý.` : `${systemPrompt.length}/4000 characters · sent only with an AI DJ request after consent.`}</Text>
+        <Text style={styles.fieldLabel}>{vi ? 'Thời hạn chờ model' : 'Model request timeout'}</Text>
+        <View style={styles.modeRow}>
+          {[10, 15, 30, 45, 60, 90, 120].map((seconds) => <ModePill key={seconds} selected={timeoutSeconds === seconds} label={`${seconds}s`} onPress={() => { setTimeoutSeconds(seconds); setBehaviorError(''); setBehaviorStatus(''); }} />)}
+        </View>
+        <Text style={styles.helper}>{vi ? `Chọn ${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} giây. Yêu cầu vẫn có thể huỷ bất cứ lúc nào.` : `Choose ${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} seconds. Requests remain cancellable at any time.`}</Text>
+        <Text style={styles.fieldLabel}>{vi ? 'Độ ngẫu hứng (temperature)' : 'Response variation (temperature)'}</Text>
+        <View style={styles.modeRow}>
+          {[0, 0.2, 0.4, 0.6, 0.8, 1].map((value) => <ModePill key={value} selected={temperature === value} label={value.toFixed(1)} onPress={() => { setTemperature(value); setBehaviorError(''); setBehaviorStatus(''); }} />)}
+        </View>
+        <Text style={styles.helper}>{vi ? 'Thấp = kết quả ổn định hơn; cao = cách diễn đạt đa dạng hơn. Hỗ trợ tuỳ model/provider.' : 'Lower is more consistent; higher allows more variation. Support depends on the selected model/provider.'}</Text>
+        <View style={styles.buttonRow}>
+          <ActionButton disabled={busy} label={vi ? 'Khôi phục mặc định' : 'Restore default'} onPress={() => { setSystemPrompt(AI_DJ_DEFAULT_SYSTEM_PROMPT); setBehaviorError(''); setBehaviorStatus(''); }} />
+          <ActionButton disabled={busy || !systemPrompt.trim() || systemPrompt.length > 4_000} label={vi ? 'Lưu hành vi AI' : 'Save AI behavior'} onPress={() => void saveBehavior()} primary />
+        </View>
+        {behaviorStatus ? <Text style={styles.success}>{behaviorStatus}</Text> : null}
+        {behaviorError ? <Text style={styles.error}>{behaviorError}</Text> : null}
+      </View>
+
+      <View style={styles.card}>
+      <Text style={styles.cardTitle}>{vi ? 'Quyền riêng tư & bật AI' : 'Privacy & AI enablement'}</Text>
       <ToggleRow label={vi ? 'Cho phép tính năng AI' : 'Enable AI features'} value={settings.masterEnabled} onChange={(value) => void toggleMaster(value)} />
       <ToggleRow label={vi ? 'Bật AI DJ' : 'Enable AI DJ'} value={settings.featureEnabled} onChange={(value) => void toggleFeature(value)} disabled={!settings.masterEnabled && !settings.featureEnabled} />
       <View style={styles.consentBox}>
-        <Text style={styles.rowTitle}>{vi ? 'Đồng ý gửi prompt đến endpoint' : 'Consent to send prompts to this endpoint'}</Text>
+        <Text style={styles.rowTitle}>{vi ? 'Đồng ý gửi yêu cầu AI DJ và tham số gọi tool' : 'Consent to send AI DJ requests and tool-call parameters'}</Text>
         <Text selectable style={styles.helper}>{endpoint || (vi ? 'Chưa cấu hình endpoint' : 'No endpoint configured')}</Text>
         <Text style={styles.helper}>{vi ? `Chính sách ${AI_DJ_POLICY_VERSION}. Đổi endpoint sẽ thu hồi đồng ý.` : `Policy ${AI_DJ_POLICY_VERSION}. Changing the endpoint revokes consent.`}</Text>
         {recipientChanged ? <Text style={styles.warning}>{vi ? 'Endpoint đang sửa chưa lưu; lưu trước rồi xác nhận lại người nhận prompt.' : 'The endpoint edit is unsaved; save it, then re-consent to the prompt recipient.'}</Text> : null}
-        <ToggleRow label={vi ? 'Tôi đồng ý gửi prompt AI DJ đến endpoint này' : 'I consent to send AI DJ prompts to this endpoint'} value={settings.consented && !recipientChanged} onChange={(value) => void toggleConsent(value)} disabled={!validEndpoint || recipientChanged} />
+        <ToggleRow label={vi ? 'Tôi đồng ý gửi prompt và cụm từ đã duyệt để gọi tool tới endpoint này' : 'I consent to send AI DJ prompts and reviewed terms for tool calls to this endpoint'} value={settings.consented && !recipientChanged} onChange={(value) => void toggleConsent(value)} disabled={!validEndpoint || recipientChanged} />
       </View>
       <Text style={styles.footer}>
-        {vi ? 'Yêu cầu chỉ gửi khi bạn bấm Tiếp tục trong AI DJ. Tải model chỉ gọi endpoint /models sau thao tác rõ ràng hoặc khi bạn lưu ở chế độ Tải tự động.' : 'A prompt is sent only when you press Continue in AI DJ. Model discovery calls /models only after an explicit action or when you save in Auto-fetch mode.'}
+        {vi ? 'AI chỉ được gọi sau thao tác rõ ràng: Tiếp tục gửi mô tả/system prompt; Tìm bài gửi cụm từ và nguồn đã duyệt để yêu cầu tool. Catalogue chỉ được tìm sau thao tác Tìm bài. Tải model gọi /models sau thao tác rõ ràng hoặc khi lưu chế độ Tải tự động.' : 'AI is contacted only after explicit actions: Continue sends your description/system prompt; Find tracks sends reviewed terms and sources to request the tool. Catalogue search starts only after Find tracks. Model discovery calls /models only after an explicit action or when saving Auto-fetch mode.'}
       </Text>
+      </View>
     </ScrollView>
   );
 };
@@ -414,7 +487,10 @@ const ActionButton: React.FC<{ disabled?: boolean; label: string; onPress: () =>
 );
 
 const styles = themedSheet(() => ({
-  content: { paddingHorizontal: 16, paddingTop: 5, paddingBottom: 48, gap: 10 },
+  content: { paddingHorizontal: 16, paddingTop: 5, paddingBottom: 48, gap: 12 },
+  card: { padding: 14, borderRadius: 18, borderWidth: 1, borderColor: UI.fg(0.1), backgroundColor: UI.fg(0.025), gap: 9 },
+  cardTitle: { color: UI.text, fontSize: 15, fontWeight: '800', marginBottom: 2 },
+  promptField: { minHeight: 150, maxHeight: 250, paddingTop: 12, lineHeight: 19 },
   hero: { padding: 17, borderRadius: 20, borderWidth: 1, borderColor: UI.gold + '55', backgroundColor: UI.gold + '0D', gap: 10, marginBottom: 3 },
   heroTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   heroIcon: { width: 46, height: 46, borderRadius: 15, backgroundColor: UI.gold + '20', alignItems: 'center', justifyContent: 'center' },
@@ -432,7 +508,7 @@ const styles = themedSheet(() => ({
   statusTextReady: { color: '#8BD7B4' },
   disclosure: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 14, borderRadius: 15, borderWidth: 1, borderColor: UI.fg(0.1), backgroundColor: UI.fg(0.025), marginBottom: 3 },
   body: { flex: 1, color: UI.text2, fontSize: 12.5, lineHeight: 18 },
-  heading: { color: UI.gold, fontSize: 11, fontWeight: '900', letterSpacing: 0.9, marginTop: 17, paddingTop: 10, borderTopWidth: 1, borderTopColor: UI.fg(0.08) },
+  heading: { color: UI.gold, fontSize: 10.5, fontWeight: '900', letterSpacing: 0.8, marginTop: 8, paddingTop: 6 },
   helper: { color: UI.text3, fontSize: 11.5, lineHeight: 17 },
   fieldWrap: { gap: 6, marginTop: 2 },
   fieldLabel: { color: UI.text2, fontSize: 11.5, fontWeight: '700' },

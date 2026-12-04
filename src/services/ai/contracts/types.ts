@@ -221,8 +221,12 @@ export interface AiGenerationRequest {
   messages: readonly ProviderMessage[];
   /** App-registered tool IDs to expose for this one generation call. */
   tools?: readonly AiToolId[];
+  /** `required` forces a tool proposal; `auto` lets the model choose; `none` hides tool execution. */
+  toolChoice?: 'auto' | 'required' | 'none';
   /** Data categories in this exact outbound inference payload, verified against the manifest. */
   dataCategories: readonly AiDataCategory[];
+  /** Optional provider generation temperature, bounded by the app runtime. */
+  temperature?: number;
   maxOutputBytes: number;
 }
 

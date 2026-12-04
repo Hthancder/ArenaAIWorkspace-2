@@ -79,6 +79,8 @@ export interface AiRunOptions<I> {
   signal?: AbortSignal;
   /** Cancels an older interactive request for this feature before starting the new one. */
   replaceExisting?: boolean;
+  /** Optional shorter interactive deadline; it can never exceed the registered feature budget. */
+  deadlineMs?: number;
   onEvent?: (event: AiRunEvent) => void;
 }
 
@@ -236,6 +238,8 @@ function assertValidRequest(
   }
   const tools = request.tools ?? [];
   if (!Array.isArray(tools) || tools.length > 32) throw makeAiServiceError('policy_rejected');
+  if (request.toolChoice !== undefined && !['auto', 'required', 'none'].includes(request.toolChoice)) throw makeAiServiceError('policy_rejected');
+  if (request.toolChoice === 'required' && tools.length === 0) throw makeAiServiceError('policy_rejected');
   const seenTools = new Set<string>();
   for (const toolId of tools) {
     if (typeof toolId !== 'string' || !feature.allowedToolIds.includes(toolId)) {
@@ -370,13 +374,15 @@ class AiRunScope {
       throw makeAiServiceError('policy_rejected', this.run.requestId);
     }
     const remainingOutputBytes = this.feature.budget.maxOutputBytes - this.run.providerOutputBytes;
-    if (remainingOutputBytes < 1 || request.maxOutputBytes > this.feature.budget.maxOutputBytes) {
+    if (remainingOutputBytes < 1 || request.maxOutputBytes > this.feature.budget.maxOutputBytes ||
+        (request.temperature !== undefined && (!Number.isFinite(request.temperature) || request.temperature < 0 || request.temperature > 1))) {
       throw makeAiServiceError('policy_rejected', this.run.requestId);
     }
     const boundedRequest: NormalizedGenerationRequest = {
       schemaId: request.schemaId,
       schemaVersion: request.schemaVersion,
       messages: request.messages.map((message) => ({ role: message.role, content: message.content })),
+      ...(request.toolChoice ? { toolChoice: request.toolChoice } : {}),
       ...(request.tools?.length ? {
         tools: request.tools.map((toolId) => {
           const tool = this.tools.get(toolId);
@@ -396,6 +402,7 @@ class AiRunScope {
         }),
       } : {}),
       dataCategories: [...request.dataCategories],
+      ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
       maxOutputBytes: Math.min(request.maxOutputBytes, remainingOutputBytes, caps.maxOutputBytes),
       responseSchema: providerSchema.value,
     };
@@ -829,6 +836,10 @@ export class AiOrchestrator {
     if (this.active.size - superseded >= this.maxConcurrentRequests) {
       throw new AiServiceError({ code: 'rate_limited', retryable: true, retryAfterMs: 250 });
     }
+    const deadlineMs = options.deadlineMs ?? feature.budget.deadlineMs;
+    if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > feature.budget.deadlineMs) {
+      throw makeAiServiceError('policy_rejected');
+    }
     const requestId = this.createRequestId();
     if (typeof requestId !== 'string' || requestId.length < 1 || requestId.length > 160) {
       throw new Error('AI request ID factory returned an invalid ID');
@@ -839,7 +850,7 @@ export class AiOrchestrator {
       requestId,
       featureId: feature.id,
       controller,
-      deadlineAt: this.now() + feature.budget.deadlineMs,
+      deadlineAt: this.now() + deadlineMs,
       timedOut: false,
       onEvent: options.onEvent,
       toolCalls: 0,
@@ -863,7 +874,7 @@ export class AiOrchestrator {
       run.timedOut = true;
       run.isCurrent = false;
       controller.abort();
-    }, feature.budget.deadlineMs);
+    }, deadlineMs);
     const emit = (stage: AiRunStage, errorCode?: string) => {
       if (!run.isCurrent && stage !== 'cancelled' && stage !== 'failed') return;
       try {

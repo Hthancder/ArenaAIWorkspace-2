@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { AI_DJ_REQUEST_DEADLINE_MS, aiDjFeature, aiDjInputSchema, aiDjIntentSchema } from '../../src/services/ai-dj/intent';
+import { AI_DJ_MAX_REQUEST_DEADLINE_MS, AI_DJ_REQUEST_DEADLINE_MS, aiDjFeature, aiDjInputSchema, aiDjIntentSchema } from '../../src/services/ai-dj/intent';
+import { AI_DJ_SEARCH_FEATURE_ID, aiDjCatalogSearchTool, aiDjSearchFeature, createAiDjCatalogSearchSessionId, hasActiveAiDjCatalogSearchSession, registerAiDjCatalogSearchSession } from '../../src/services/ai-dj/searchTool';
 import { AiFeatureRegistry } from '../../src/services/ai/registry/featureRegistry';
 import type { AiFeatureRuntime, AiGenerationRequest } from '../../src/services/ai/contracts/types';
 
@@ -11,6 +12,9 @@ async function main() {
         avoidRecentlyPlayed: false, explicitMode: 'default', sources: ['itunes'],
       };
       assert.equal(aiDjInputSchema.parse(base).ok, true);
+      assert.equal(aiDjInputSchema.parse({ ...base, systemPrompt: 'a'.repeat(4_000) }).ok, true);
+      assert.equal(aiDjInputSchema.parse({ ...base, systemPrompt: 'a'.repeat(4_001) }).ok, false);
+      assert.equal(aiDjInputSchema.parse({ ...base, temperature: 1.1 }).ok, false);
       assert.equal(aiDjInputSchema.parse({ ...base, target: 180 }).ok, true);
       assert.equal(aiDjInputSchema.parse({ ...base, target: 181 }).ok, false);
       assert.equal(aiDjInputSchema.parse({ ...base, prompt: `${base.prompt}x` }).ok, false);
@@ -50,15 +54,18 @@ async function main() {
     ['feature registry accepts the provider-neutral contract and enforces one call/no tools', async () => {
       const registry = new AiFeatureRegistry();
       registry.register(aiDjFeature);
+      registry.register(aiDjSearchFeature);
       registry.seal();
       assert.equal(registry.get('ai-dj')?.budget.maxProviderCalls, 1);
-      assert.equal(registry.get('ai-dj')?.budget.deadlineMs, AI_DJ_REQUEST_DEADLINE_MS);
+      assert.equal(registry.get(AI_DJ_SEARCH_FEATURE_ID)?.budget.maxToolCalls, 1);
+      assert.deepEqual(registry.get(AI_DJ_SEARCH_FEATURE_ID)?.allowedToolIds, ['search-ai-dj-catalog']);
+      assert.equal(registry.get('ai-dj')?.budget.deadlineMs, AI_DJ_MAX_REQUEST_DEADLINE_MS);
       assert.ok(AI_DJ_REQUEST_DEADLINE_MS >= 30_000);
       assert.deepEqual(registry.get('ai-dj')?.allowedToolIds, []);
 
       const input = aiDjInputSchema.parse({
         prompt: 'indie Viet', target: 'auto', useListeningTaste: true,
-        avoidRecentlyPlayed: true, explicitMode: 'default', sources: ['itunes'],
+        avoidRecentlyPlayed: true, explicitMode: 'default', sources: ['itunes'], systemPrompt: 'Prefer broad artist-based queries.', temperature: 0.6,
       });
       assert.equal(input.ok, true);
       if (!input.ok) return;
@@ -82,8 +89,62 @@ async function main() {
       assert.equal(result.searchTerms[0], 'indie Viet');
       assert.deepEqual(captured?.dataCategories, ['prompt']);
       assert.equal(captured?.tools, undefined);
+      assert.equal(captured?.messages[0]?.content, 'Prefer broad artist-based queries.');
+      assert.match(captured?.messages[1]?.content || '', /Follow the response format exactly/);
+      assert.equal(captured?.temperature, 0.6);
       assert.equal(JSON.stringify(captured).includes('useListeningTaste'), false);
       assert.equal(JSON.stringify(captured).includes('avoidRecentlyPlayed'), false);
+    }],
+    ['catalogue tool session enforces the exact confirmed terms/sources and is one-shot', async () => {
+      const sessionId = createAiDjCatalogSearchSessionId();
+      const fakeResult = {
+        candidates: [{ track: { id: 'real-track' }, matches: [] }],
+        sources: [{ sourceId: 'itunes', status: 'success', resultCount: 1, latencyMs: 1 }],
+        cancelled: false, timedOut: false,
+      } as any;
+      const session = registerAiDjCatalogSearchSession(
+        { sessionId, queries: ['confirmed artist'], sources: ['itunes'] },
+        async () => fakeResult
+      );
+      assert.equal(hasActiveAiDjCatalogSearchSession(), true);
+      const context = { requestId: 'tool-test', featureId: AI_DJ_SEARCH_FEATURE_ID, signal: new AbortController().signal, deadlineAt: Date.now() + 1_000 } as any;
+      await assert.rejects(
+        aiDjCatalogSearchTool.execute({ sessionId, queries: ['invented query'], sources: ['itunes'] }, context),
+        (error: any) => error.code === 'policy_rejected'
+      );
+      const summary = await aiDjCatalogSearchTool.execute({ sessionId, queries: ['confirmed artist'], sources: ['itunes'] }, context);
+      assert.deepEqual(summary, { candidateCount: 1, sourceCount: 1, cancelled: false, timedOut: false });
+      assert.equal(session.getResult(), fakeResult);
+      await assert.rejects(
+        aiDjCatalogSearchTool.execute({ sessionId, queries: ['confirmed artist'], sources: ['itunes'] }, context),
+        (error: any) => error.code === 'policy_rejected'
+      );
+      session.dispose();
+      assert.equal(hasActiveAiDjCatalogSearchSession(), false);
+    }],
+    ['search feature dispatches exactly the registered required tool, not model-authored actions', async () => {
+      let dispatched = 0;
+      const input = {
+        sessionId: createAiDjCatalogSearchSessionId(), queries: ['artist title'], sources: ['itunes' as const],
+      };
+      const runtime = {
+        requestId: 'tool-flow', featureId: AI_DJ_SEARCH_FEATURE_ID, signal: new AbortController().signal,
+        deadlineAt: Date.now() + 5_000,
+        generate: async (request: AiGenerationRequest) => {
+          assert.deepEqual(request.tools, ['search-ai-dj-catalog']);
+          assert.equal(request.toolChoice, 'required');
+          return { status: 'tool_calls' as const, calls: [{ callId: 'call-1', toolId: 'search-ai-dj-catalog', args: input }] };
+        },
+        executeTool: async (toolId: string, args: unknown) => {
+          dispatched++;
+          assert.equal(toolId, 'search-ai-dj-catalog');
+          assert.deepEqual(args, input);
+          return { candidateCount: 1, sourceCount: 1, cancelled: false, timedOut: false };
+        },
+      } as unknown as AiFeatureRuntime;
+      const result = await aiDjSearchFeature.run(input, runtime);
+      assert.deepEqual(result, { completed: true });
+      assert.equal(dispatched, 1);
     }],
     ['model-authored track fields are discarded; only normalized intent leaves the feature', async () => {
       const input = {

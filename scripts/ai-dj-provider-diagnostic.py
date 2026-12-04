@@ -46,6 +46,22 @@ INTENT_SCHEMA = {
     },
 }
 
+TOOL_NAME = "search-ai-dj-catalog"
+TOOL_SESSION_ID = "search-diagnostic-tool-0001"
+TOOL_QUERIES = ["AI DJ tool compatibility check"]
+TOOL_SOURCES = ["itunes"]
+TOOL_ARGUMENTS = {"sessionId": TOOL_SESSION_ID, "queries": TOOL_QUERIES, "sources": TOOL_SOURCES}
+TOOL_ARGUMENT_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["sessionId", "queries", "sources"],
+    "properties": {
+        "sessionId": {"type": "string", "minLength": 12, "maxLength": 100},
+        "queries": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"type": "string", "minLength": 1, "maxLength": 120}},
+        "sources": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string", "enum": ["itunes", "jiosaavn", "monochrome", "innertube", "zing"]}},
+    },
+}
+
 HEADER_TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$")
 RESERVED_HEADERS = {
     "connection", "content-length", "content-type", "host", "keep-alive",
@@ -191,6 +207,49 @@ def parse_provider_message(text: str, api_format: str) -> tuple[str, Any | None,
     return "completed", intent, facts
 
 
+def parse_provider_tool_call(text: str, api_format: str) -> tuple[str, dict[str, Any]]:
+    """Validate a fake tool proposal without executing any app action or printing its arguments."""
+    try:
+        body = json.loads(text)
+    except Exception:
+        return "invalid_response_json", {"response_json": "invalid"}
+    if not isinstance(body, dict):
+        return "invalid_response_shape", {"top_level_type": type(body).__name__}
+
+    if api_format == "chat_completions":
+        choices = body.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        message = choice.get("message") if isinstance(choice, dict) else None
+        calls = message.get("tool_calls") if isinstance(message, dict) else None
+        if not isinstance(calls, list):
+            return "tool_call_missing", {"message_keys": sorted(set(message) & {"role", "content", "refusal", "tool_calls"}) if isinstance(message, dict) else []}
+        if len(calls) != 1:
+            return "tool_call_count_mismatch", {"tool_call_count": len(calls)}
+        call = calls[0]
+        function = call.get("function") if isinstance(call, dict) else None
+        name = function.get("name") if isinstance(function, dict) else None
+        arguments = function.get("arguments") if isinstance(function, dict) else None
+    else:
+        output = body.get("output") if isinstance(body.get("output"), list) else []
+        calls = [item for item in output if isinstance(item, dict) and item.get("type") == "function_call"]
+        if len(calls) != 1:
+            return "tool_call_count_mismatch" if calls else "tool_call_missing", {"tool_call_count": len(calls)}
+        name = calls[0].get("name")
+        arguments = calls[0].get("arguments")
+
+    if name != TOOL_NAME:
+        return "wrong_tool_name", {"expected_tool": TOOL_NAME, "returned_tool": "matching" if name == TOOL_NAME else "different_or_missing"}
+    try:
+        parsed_arguments = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except Exception:
+        return "tool_arguments_invalid", {"arguments_json": "invalid"}
+    if not isinstance(parsed_arguments, dict):
+        return "tool_arguments_invalid", {"arguments_shape": "not_object"}
+    if parsed_arguments != TOOL_ARGUMENTS:
+        return "tool_arguments_mismatch", {"arguments_match_confirmed_test": False}
+    return "tool_call_completed", {"tool_call_count": 1, "tool_name_match": True, "arguments_match_confirmed_test": True}
+
+
 def normalize_intent(value: Any) -> tuple[list[str], list[str]]:
     """Mirror the app parser: coerce common simple-model output and report normalizations."""
     issues: list[str] = []
@@ -307,7 +366,9 @@ def classify_http(status: int) -> str:
     return "http_error"
 
 
-def advice(result: str, status: int | None, fields: list[str]) -> str:
+def advice(result: str, status: int | None, fields: list[str], tool_probe: bool = False) -> str:
+    if tool_probe and result == "request_rejected":
+        return "The endpoint rejected the function-tool request. Confirm this model and API route support strict function calling; try the other API format if supported. No catalogue action was executed."
     if result == "authentication_rejected":
         return "Check the API key and custom Authorization header; a custom Authorization header overrides the Bearer key."
     if result == "route_not_found":
@@ -336,7 +397,44 @@ def advice(result: str, status: int | None, fields: list[str]) -> str:
         return "The provider/model cut off generation. Try a shorter prompt or a model/provider with a higher output-token allowance."
     if result == "provider_refused":
         return "The provider/model refused the request under its policy. Rephrase neutrally or check provider policy."
+    if result in ("tool_call_missing", "tool_call_count_mismatch", "wrong_tool_name", "tool_arguments_invalid", "tool_arguments_mismatch"):
+        return "The endpoint answered, but the model did not return exactly one matching function call. Choose a model/provider with tool calling and confirm the API format. This was a fake no-op test; no catalogue was searched."
     return "No actionable provider error was classified. Review the safe facts below and share them; do not send API keys or raw prompts."
+
+
+def send_json_request(endpoint: str, body: dict[str, Any], headers: dict[str, str]) -> tuple[int | None, Any, bytes, str, float]:
+    request = urllib.request.Request(
+        endpoint,
+        data=json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    opener = urllib.request.build_opener(NoRedirectHandler())
+    started = time.monotonic()
+    status: int | None = None
+    response_headers: Any = {}
+    response_bytes = b""
+    transport_error = ""
+    try:
+        with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+            status = response.status
+            response_headers = response.headers
+            response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as error:
+        status = error.code
+        response_headers = error.headers or {}
+        try:
+            response_bytes = error.read(MAX_RESPONSE_BYTES + 1)
+        except Exception:
+            response_bytes = b""
+    except urllib.error.URLError as error:
+        reason = getattr(error, "reason", error)
+        transport_error = f"{type(reason).__name__}: {reason}"
+    except TimeoutError:
+        transport_error = "TimeoutError: endpoint did not return within the socket timeout"
+    except Exception as error:
+        transport_error = f"{type(error).__name__}: {error}"
+    return status, response_headers, response_bytes, transport_error, time.monotonic() - started
 
 
 def response_id(headers: Any) -> str:
@@ -349,7 +447,8 @@ def response_id(headers: Any) -> str:
 
 def main() -> int:
     print("HolySic AI DJ provider diagnostic — Python 3, standard library only")
-    print("This sends one AI DJ intent request to the endpoint you enter (no /models or catalogue calls).")
+    print("This sends an AI DJ intent request and, if that passes, a fake no-op tool-call compatibility request.")
+    print("The tool probe uses fixed dummy arguments and NEVER searches a catalogue or executes an app action.")
     print("The API key and custom header values are hidden. Your prompt is sent but omitted from the report.\n")
 
     base_raw = ask("API base URL (for example https://api.example.com/v1)")
@@ -422,38 +521,7 @@ def main() -> int:
 
     headers = make_headers(api_key, custom_headers)
     secrets = [api_key, *(value for _, value in custom_headers)]
-    request = urllib.request.Request(
-        endpoint,
-        data=json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    opener = urllib.request.build_opener(NoRedirectHandler())
-    started = time.monotonic()
-    status: int | None = None
-    response_headers: Any = {}
-    response_bytes = b""
-    transport_error = ""
-    try:
-        with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
-            status = response.status
-            response_headers = response.headers
-            response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
-    except urllib.error.HTTPError as error:
-        status = error.code
-        response_headers = error.headers or {}
-        try:
-            response_bytes = error.read(MAX_RESPONSE_BYTES + 1)
-        except Exception:
-            response_bytes = b""
-    except urllib.error.URLError as error:
-        reason = getattr(error, "reason", error)
-        transport_error = f"{type(reason).__name__}: {reason}"
-    except TimeoutError:
-        transport_error = "TimeoutError: endpoint did not return within the socket timeout"
-    except Exception as error:
-        transport_error = f"{type(error).__name__}: {error}"
-    elapsed = time.monotonic() - started
+    status, response_headers, response_bytes, transport_error, elapsed = send_json_request(endpoint, body, headers)
 
     host_label = parsed_base.hostname or "unknown-host"
     safe_base = f"{parsed_base.scheme}://{host_label}{parsed_base.path}"
@@ -487,6 +555,52 @@ def main() -> int:
             if fields:
                 result = "invalid_intent"
 
+    tool_result = "not_run"
+    tool_status: int | None = None
+    tool_elapsed = 0.0
+    tool_request_id = "not provided"
+    tool_shape: dict[str, Any] = {}
+    tool_safe_message = ""
+    tool_error_code = ""
+    if result == "completed":
+        probe_instruction = (
+            "Compatibility check only. Call the required function exactly once with the fixed JSON arguments provided. "
+            "This is a synthetic no-op probe: do not search or access any catalogue, and do not claim that a search happened."
+        )
+        if api_format == "responses":
+            tool_body = {
+                "model": model,
+                "input": [{"role": "user", "content": probe_instruction + "\n" + json.dumps(TOOL_ARGUMENTS, separators=(",", ":"))}],
+                "tools": [{"type": "function", "name": TOOL_NAME, "description": "Fake no-op diagnostic probe. Does not search or execute anything.", "parameters": TOOL_ARGUMENT_SCHEMA, "strict": True}],
+                "tool_choice": {"type": "function", "name": TOOL_NAME},
+                "parallel_tool_calls": False,
+                "max_output_tokens": 256,
+            }
+        else:
+            tool_body = {
+                "model": model,
+                "messages": [{"role": "user", "content": probe_instruction + "\n" + json.dumps(TOOL_ARGUMENTS, separators=(",", ":"))}],
+                "tools": [{"type": "function", "function": {"name": TOOL_NAME, "description": "Fake no-op diagnostic probe. Does not search or execute anything.", "parameters": TOOL_ARGUMENT_SCHEMA, "strict": True}}],
+                "tool_choice": {"type": "function", "function": {"name": TOOL_NAME}},
+                "parallel_tool_calls": False,
+                "max_tokens": 256,
+            }
+        tool_status, tool_headers, tool_bytes, tool_transport_error, tool_elapsed = send_json_request(endpoint, tool_body, headers)
+        tool_request_id = response_id(tool_headers)
+        if tool_transport_error:
+            tool_result = "transport_error"
+            tool_safe_message = scrub(tool_transport_error, secrets, prompt)
+        elif tool_status is None:
+            tool_result = "no_http_response"
+        elif tool_status < 200 or tool_status >= 300:
+            tool_result = classify_http(tool_status)
+            tool_error_code, tool_safe_message = extract_safe_error(tool_bytes, secrets, prompt)
+        elif len(tool_bytes) > MAX_RESPONSE_BYTES:
+            tool_result = "oversized_response"
+            tool_safe_message = f"Response exceeded the {MAX_RESPONSE_BYTES}-byte limit."
+        else:
+            tool_result, tool_shape = parse_provider_tool_call(tool_bytes.decode("utf-8", errors="replace"), api_format)
+
     print("\n=== Diagnostic ===")
     print(f"Endpoint: POST {safe_base}{suffix}")
     print(f"Model: {model}")
@@ -511,6 +625,21 @@ def main() -> int:
     if safe_message:
         print("Provider/transport detail (redacted): " + safe_message.replace("\n", " "))
     print("Next step: " + advice(result, status, fields))
+    if tool_result != "not_run":
+        print("\nTool-call compatibility probe (fake no-op; nothing executed):")
+        print(f"  HTTP status: {tool_status if tool_status is not None else 'no response'}")
+        print(f"  Elapsed: {tool_elapsed:.2f}s")
+        print(f"  Provider request ID: {tool_request_id}")
+        print(f"  Result: {tool_result}")
+        if tool_error_code:
+            print(f"  Provider error code: {tool_error_code}")
+        if tool_shape:
+            print("  Safe facts: " + json.dumps(tool_shape, ensure_ascii=False, sort_keys=True))
+        if tool_safe_message:
+            print("  Provider/transport detail (redacted): " + tool_safe_message.replace("\n", " "))
+        print("  Next step: " + advice(tool_result, tool_status, [], tool_probe=True))
+    else:
+        print("\nTool-call compatibility probe not run because the intent check failed.")
 
     print("\n=== SAFE SUMMARY TO SEND BACK ===")
     print(f"format={api_format}; model={model}; endpoint_host={host_label}; endpoint_path={parsed_base.path or '/'}")
@@ -526,8 +655,15 @@ def main() -> int:
         print("response_shape=" + json.dumps(shape, ensure_ascii=False, sort_keys=True))
     if safe_message:
         print("redacted_detail=" + safe_message.replace("\n", " "))
-    print("(This summary excludes the API key, custom header values, prompt, and raw response body.)")
-    return 0 if result == "completed" else 2
+    print(f"tool_probe_result={tool_result}; tool_probe_status={tool_status if tool_status is not None else 'none'}; tool_probe_elapsed_seconds={tool_elapsed:.2f}; tool_probe_request_id={tool_request_id}")
+    if tool_error_code:
+        print(f"tool_probe_error_code={tool_error_code}")
+    if tool_shape:
+        print("tool_probe_facts=" + json.dumps(tool_shape, ensure_ascii=False, sort_keys=True))
+    if tool_safe_message:
+        print("tool_probe_redacted_detail=" + tool_safe_message.replace("\n", " "))
+    print("(This summary excludes the API key, custom header values, prompt, and raw response bodies.)")
+    return 0 if result == "completed" and tool_result == "tool_call_completed" else 2
 
 
 if __name__ == "__main__":

@@ -13,6 +13,9 @@ export type AiDjExplicitMode = 'default' | 'exclude_known_explicit' | 'metadata_
 
 /** Structured generation may need a cold-start/network round trip; keep the whole-run cap user-cancellable. */
 export const AI_DJ_REQUEST_DEADLINE_MS = 30_000;
+export const AI_DJ_MAX_REQUEST_DEADLINE_MS = 120_000;
+export const AI_DJ_DEFAULT_SYSTEM_PROMPT = 'Create a simple music-catalogue search plan from the request. Keep the query broad enough to find real tracks. Do not return markdown, extra fields, tracks, IDs, sources, BPM, mood measurements, or playback claims. Search terms are suggestions only. If unsure, prefer a useful best-effort query over asking a question unless the request cannot be interpreted.';
+export const AI_DJ_SYSTEM_OUTPUT_CONTRACT = 'Follow the response format exactly: summary is a short sentence; searchTerms is ONE short plain-text query (not an array); proposedExclusions and uncertainties are arrays, use [] when none; needsClarification is true or false; clarificationQuestion is a short string when true and null when false. Do not ignore this output contract.';
 
 export interface AiDjInputV1 {
   readonly prompt: string;
@@ -21,6 +24,9 @@ export interface AiDjInputV1 {
   readonly avoidRecentlyPlayed: boolean;
   readonly explicitMode: AiDjExplicitMode;
   readonly sources: readonly AiDjCatalogSource[];
+  /** User-editable local instruction, sent only as part of the consented prompt. */
+  readonly systemPrompt?: string;
+  readonly temperature?: number;
 }
 
 /** Suggestions only. Proposed exclusions are not hard filters until the user reviews/confirms them. */
@@ -138,10 +144,12 @@ export const aiDjInputSchema: RuntimeSchema<AiDjInputV1> = Object.freeze({
   id: 'ai-dj-input',
   version: 1,
   parse(input: unknown): ValidationResult<AiDjInputV1> {
-    const raw = inspectObject(input, 2_048);
+    const raw = inspectObject(input, 20_000);
     if (!raw) return fail('input', 'type', 'Expected bounded plain JSON input');
-    const allowed = new Set(['prompt', 'target', 'useListeningTaste', 'avoidRecentlyPlayed', 'explicitMode', 'sources']);
+    const allowed = new Set(['prompt', 'target', 'useListeningTaste', 'avoidRecentlyPlayed', 'explicitMode', 'sources', 'systemPrompt', 'temperature']);
     if (Object.keys(raw).some((key) => !allowed.has(key))) return fail('input', 'invalid_value', 'Input contains an unknown field');
+    if (raw.systemPrompt !== undefined && (typeof raw.systemPrompt !== 'string' || raw.systemPrompt.length > 4_000)) return fail('systemPrompt', 'invalid_value', 'System prompt must be at most 4000 characters');
+    if (raw.temperature !== undefined && (typeof raw.temperature !== 'number' || !Number.isFinite(raw.temperature) || raw.temperature < 0 || raw.temperature > 1)) return fail('temperature', 'invalid_value', 'Temperature must be between 0 and 1');
     if (!isText(raw.prompt, 500)) return fail('prompt', 'invalid_value', 'Request must contain 1–500 characters');
     if (!(raw.target === 'auto' || (typeof raw.target === 'number' && Number.isSafeInteger(raw.target) && raw.target >= 15 && raw.target <= 180))) return fail('target', 'invalid_value', 'Target must be Auto or an integer duration from 15 to 180 minutes');
     if (typeof raw.useListeningTaste !== 'boolean' || typeof raw.avoidRecentlyPlayed !== 'boolean') return fail('controls', 'type', 'Personalization controls must be boolean');
@@ -158,6 +166,8 @@ export const aiDjInputSchema: RuntimeSchema<AiDjInputV1> = Object.freeze({
         avoidRecentlyPlayed: raw.avoidRecentlyPlayed,
         explicitMode: raw.explicitMode as AiDjExplicitMode,
         sources: Object.freeze([...(raw.sources as AiDjCatalogSource[])]),
+        ...(typeof raw.systemPrompt === 'string' ? { systemPrompt: raw.systemPrompt } : {}),
+        ...(typeof raw.temperature === 'number' ? { temperature: raw.temperature } : {}),
       }),
     };
   },
@@ -185,12 +195,12 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
     ]),
   }),
   budget: Object.freeze({
-    deadlineMs: AI_DJ_REQUEST_DEADLINE_MS,
+    deadlineMs: AI_DJ_MAX_REQUEST_DEADLINE_MS,
     maxProviderCalls: 1,
     maxToolCalls: 1,
     maxCallsPerTool: 1,
     maxToolConcurrency: 1,
-    maxInputBytes: 8_192,
+    maxInputBytes: 20_000,
     maxOutputBytes: 4_096,
     maxToolResultBytes: 1_024,
   }),
@@ -201,7 +211,11 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
       messages: [
         {
           role: 'system',
-          content: 'Create a simple music-catalogue search plan from the request. Follow the response format exactly: summary is a short sentence; searchTerms is ONE short plain-text query (not an array); proposedExclusions and uncertainties are arrays, use [] when none; needsClarification is true or false; clarificationQuestion is a short string when true and null when false. Keep the query broad enough to find real tracks. Do not return markdown, extra fields, tracks, IDs, sources, BPM, mood measurements, or playback claims. Search terms are suggestions only. If unsure, prefer a useful best-effort query over asking a question unless the request cannot be interpreted.',
+          content: (input.systemPrompt?.trim() || AI_DJ_DEFAULT_SYSTEM_PROMPT).slice(0, 4_000),
+        },
+        {
+          role: 'system',
+          content: AI_DJ_SYSTEM_OUTPUT_CONTRACT,
         },
         {
           role: 'user',
@@ -209,6 +223,7 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
         },
       ],
       dataCategories: ['prompt'],
+      temperature: input.temperature ?? 0.2,
       maxOutputBytes: 4_096,
     });
     if (response.status !== 'completed') throw makeAiServiceError('invalid_output', runtime.requestId);

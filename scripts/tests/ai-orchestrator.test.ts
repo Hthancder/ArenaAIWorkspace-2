@@ -509,6 +509,30 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     },
   ],
   [
+    'provider tool proposals are checked against the current tool allowlist and dispatched by the feature',
+    async () => {
+      let executions = 0;
+      const tool: AiToolDefinition<string, string> = {
+        id: 'safe-read', version: 1, description: 'Read a fixed local value', permission: 'read_local',
+        argsSchema: stringSchema, resultSchema: stringSchema,
+        dataAccess: { localCategories: [], transfers: [] }, timeoutMs: 500, maxCallsPerRequest: 1,
+        async execute(args) { executions++; return `ok:${args}`; },
+      };
+      const provider = new FakeProvider();
+      provider.onGenerate = async () => ({ status: 'tool_calls', calls: [{ callId: 'call-1', toolId: 'safe-read', args: 'catalogue-query' }] });
+      const feature = testFeature(async (_input, runtime) => {
+        const proposed = await runtime.generate(generationRequest({ tools: ['safe-read'], toolChoice: 'required' }));
+        if (proposed.status !== 'tool_calls' || proposed.calls.length !== 1) throw new Error('expected one tool call');
+        return { answer: await runtime.executeTool(proposed.calls[0].toolId, proposed.calls[0].args) as string };
+      }, { tools: ['safe-read'], budget: { maxToolCalls: 1, maxCallsPerTool: 1 } });
+      const { orchestrator } = makeOrchestrator(feature, provider, undefined, new Map([[tool.id, tool]]));
+      const result = await orchestrator.run({ featureId: 'test-feature', input: { prompt: 'hello' } });
+      assert.deepEqual(result.value, { answer: 'ok:catalogue-query' });
+      assert.equal(provider.generateCount, 1);
+      assert.equal(executions, 1);
+    },
+  ],
+  [
     'unlisted tools and invalid tool arguments cannot execute',
     async () => {
       let executions = 0;
@@ -673,6 +697,31 @@ const tests: Array<[string, () => void | Promise<void>]> = [
       );
       assert.equal(sawAbort, true);
       assert.equal(orchestrator.activeCount, 0);
+    },
+  ],
+  [
+    'request-specific timeout is enforced and cannot exceed the registered feature budget',
+    async () => {
+      const provider = new FakeProvider();
+      provider.onGenerate = async () => new Promise<NormalizedGenerationResponse>(() => undefined);
+      const { orchestrator } = makeOrchestrator(
+        testFeature(async (_input, runtime) => {
+          const response = await runtime.generate(generationRequest());
+          return response.status === 'completed' ? (response.output as Output) : { answer: '' };
+        }, { budget: { deadlineMs: 1_000 } }),
+        provider
+      );
+      const startedAt = Date.now();
+      await assert.rejects(
+        orchestrator.run({ featureId: 'test-feature', input: { prompt: 'hello' }, deadlineMs: 25 }),
+        (error: any) => error.code === 'timeout'
+      );
+      assert.ok(Date.now() - startedAt < 500);
+      assert.equal(orchestrator.activeCount, 0);
+      await assert.rejects(
+        orchestrator.run({ featureId: 'test-feature', input: { prompt: 'hello' }, deadlineMs: 1_001 }),
+        (error: any) => error.code === 'policy_rejected'
+      );
     },
   ],
   [

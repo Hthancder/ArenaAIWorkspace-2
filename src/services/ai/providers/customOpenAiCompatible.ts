@@ -223,6 +223,13 @@ function deadlineSignal(parent: AbortSignal, deadlineAt: number): { signal: Abor
   return { signal: controller.signal, cleanup: () => { clearTimeout(timer); parent.removeEventListener('abort', abort); } };
 }
 
+function parseFunctionArguments(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  if (value.length > 4_096) throw makeAiServiceError('invalid_response');
+  try { return JSON.parse(value); }
+  catch { throw makeAiServiceError('invalid_response'); }
+}
+
 function extractStructuredOutput(body: unknown, apiFormat: CustomProviderApiFormat): NormalizedGenerationResponse {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw makeAiServiceError('invalid_response');
   const raw = body as Record<string, any>;
@@ -233,12 +240,33 @@ function extractStructuredOutput(body: unknown, apiFormat: CustomProviderApiForm
     if (!message || typeof message !== 'object') throw makeAiServiceError('invalid_response');
     if (typeof message.refusal === 'string' && message.refusal.length) return { status: 'refused' };
     if (choice.finish_reason === 'length') return { status: 'incomplete', safeReason: 'output_limit' };
+    if (Array.isArray(message.tool_calls) && message.tool_calls.length) {
+      if (message.tool_calls.length > 32) throw makeAiServiceError('invalid_response');
+      return {
+        status: 'tool_calls',
+        calls: message.tool_calls.map((call: any) => {
+          if (call?.type !== 'function' || typeof call.id !== 'string' || typeof call.function?.name !== 'string') throw makeAiServiceError('invalid_response');
+          return { callId: call.id, toolId: call.function.name, args: parseFunctionArguments(call.function.arguments) };
+        }),
+      };
+    }
     if (typeof message.content === 'string') text = message.content;
   } else {
     if (raw.status === 'incomplete' || raw.incomplete_details?.reason === 'max_output_tokens') {
       return { status: 'incomplete', safeReason: 'output_limit' };
     }
     const outputItems = Array.isArray(raw.output) ? raw.output : [];
+    const functionCalls = outputItems.filter((item: any) => item?.type === 'function_call');
+    if (functionCalls.length) {
+      if (functionCalls.length > 32) throw makeAiServiceError('invalid_response');
+      return {
+        status: 'tool_calls',
+        calls: functionCalls.map((call: any) => {
+          if (typeof call.call_id !== 'string' || typeof call.name !== 'string') throw makeAiServiceError('invalid_response');
+          return { callId: call.call_id, toolId: call.name, args: parseFunctionArguments(call.arguments) };
+        }),
+      };
+    }
     const contents = outputItems.flatMap((item: any) => Array.isArray(item?.content) ? item.content : []);
     if (contents.some((item: any) => item?.type === 'refusal' || typeof item?.refusal === 'string')) return { status: 'refused' };
     text = contents.filter((item: any) => item?.type === 'output_text' && typeof item.text === 'string').map((item: any) => item.text).join('');
@@ -260,7 +288,7 @@ export function createCustomOpenAiCompatibleAdapter(
 ): AiProviderAdapter {
   const capabilities: AiProviderCapabilities = Object.freeze({
     structuredOutput: true,
-    proposedToolCalls: false,
+    proposedToolCalls: true,
     abortSignal: true,
     maxInputBytes: 200_000,
     maxOutputBytes: 64_000,
@@ -295,20 +323,28 @@ export function createCustomOpenAiCompatibleAdapter(
           ? { type: 'json_schema', name: schemaName, strict: true, schema: request.responseSchema }
           : { type: 'json_schema', json_schema: { name: schemaName, strict: true, schema: request.responseSchema } };
         const maxTokens = Math.max(64, Math.min(8_192, Math.ceil(request.maxOutputBytes / 2)));
+        const providerTools = request.tools?.length
+          ? request.tools.map((tool) => config.apiFormat === 'responses'
+            ? { type: 'function', name: tool.id, description: tool.description, parameters: tool.inputSchema, strict: true }
+            : { type: 'function', function: { name: tool.id, description: tool.description, parameters: tool.inputSchema, strict: true } })
+          : undefined;
+        const toolChoice = request.toolChoice === 'required' ? 'required' : request.toolChoice === 'none' ? 'none' : 'auto';
         const body = config.apiFormat === 'responses'
           ? {
               model: modelId,
               input: request.messages.map((message) => ({ role: message.role, content: message.content })),
-              temperature: 0.2,
+              temperature: request.temperature ?? 0.2,
               max_output_tokens: maxTokens,
-              text: { format: schemaFormat },
+              ...(request.toolChoice !== 'required' ? { text: { format: schemaFormat } } : {}),
+              ...(providerTools ? { tools: providerTools, tool_choice: toolChoice, parallel_tool_calls: false } : {}),
             }
           : {
               model: modelId,
               messages: request.messages.map((message) => ({ role: message.role, content: message.content })),
-              temperature: 0.2,
+              temperature: request.temperature ?? 0.2,
               max_tokens: maxTokens,
-              response_format: schemaFormat,
+              ...(request.toolChoice !== 'required' ? { response_format: schemaFormat } : {}),
+              ...(providerTools ? { tools: providerTools, tool_choice: toolChoice, parallel_tool_calls: false } : {}),
             };
         const { body: responseBody } = await requestJson(generationUrl(config), {
           method: 'POST',
