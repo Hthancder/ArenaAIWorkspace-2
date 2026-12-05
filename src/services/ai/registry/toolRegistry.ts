@@ -55,7 +55,7 @@ function validateTool(tool: AiToolDefinition): void {
     throw new TypeError(`${tool.id} must register a bounded provider argument JSON Schema`);
   }
   if (typeof tool.execute !== 'function') throw new TypeError(`${tool.id} has no handler`);
-  if (!Number.isSafeInteger(tool.timeoutMs) || tool.timeoutMs < 1 || tool.timeoutMs > 120_000) {
+  if (!Number.isSafeInteger(tool.timeoutMs) || tool.timeoutMs < 1 || tool.timeoutMs > 3_600_000) {
     throw new TypeError(`${tool.id} has an invalid timeout`);
   }
   if (!Number.isSafeInteger(tool.maxCallsPerRequest) || tool.maxCallsPerRequest < 1 || tool.maxCallsPerRequest > 100) {

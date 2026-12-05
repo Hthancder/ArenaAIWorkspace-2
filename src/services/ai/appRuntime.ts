@@ -2,7 +2,8 @@ import { AiSettingsRepository } from './settings/settingsRepository';
 import { createAiDurableStore } from './contracts/durableAdapter';
 import { appDurable } from '../storage/store';
 import { AiFeatureRegistry } from './registry/featureRegistry';
-import { AiOrchestrator, AiRuntimePolicy } from './runtime/orchestrator';
+import { AiOrchestrator, AiRuntimePolicy, type AiRunEvent } from './runtime/orchestrator';
+import type { AiStreamEvent } from './contracts/types';
 import { makeAiServiceError } from './runtime/errors';
 import { aiDjFeature, type AiDjInputV1, type AiDjIntentV1 } from '../ai-dj/intent';
 import {
@@ -118,7 +119,16 @@ const providers = {
 const tools = { get: (toolId: string) => aiDjToolRegistry.get(toolId) };
 export const aiOrchestrator = new AiOrchestrator({ features, providers, tools, policy });
 
-export async function interpretAiDjRequest(input: AiDjInputV1, signal?: AbortSignal): Promise<{ requestId: string; value: AiDjIntentV1 }> {
+export interface AiDjRunCallbacks {
+  readonly onEvent?: (event: AiRunEvent) => void;
+  readonly onStreamEvent?: (event: AiStreamEvent) => void;
+}
+
+export async function interpretAiDjRequest(
+  input: AiDjInputV1,
+  signal?: AbortSignal,
+  callbacks: AiDjRunCallbacks = {}
+): Promise<{ requestId: string; value: AiDjIntentV1 }> {
   const preferences = await loadAiDjPreferences();
   return aiOrchestrator.run({
     featureId: 'ai-dj',
@@ -126,10 +136,15 @@ export async function interpretAiDjRequest(input: AiDjInputV1, signal?: AbortSig
     signal,
     replaceExisting: true,
     deadlineMs: preferences.timeoutSeconds * 1_000,
+    ...callbacks,
   });
 }
 
-export async function runAiDjCatalogSearchWithAi(input: AiDjCatalogSearchSessionInput, signal?: AbortSignal): Promise<void> {
+export async function runAiDjCatalogSearchWithAi(
+  input: AiDjCatalogSearchSessionInput,
+  signal?: AbortSignal,
+  callbacks: AiDjRunCallbacks = {}
+): Promise<void> {
   const preferences = await loadAiDjPreferences();
   await aiOrchestrator.run({
     featureId: AI_DJ_SEARCH_FEATURE_ID,
@@ -137,6 +152,7 @@ export async function runAiDjCatalogSearchWithAi(input: AiDjCatalogSearchSession
     signal,
     replaceExisting: true,
     deadlineMs: preferences.timeoutSeconds * 1_000,
+    ...callbacks,
   });
 }
 

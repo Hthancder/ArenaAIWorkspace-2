@@ -42,6 +42,14 @@ export interface AiDjCatalogSearchResult {
   readonly timedOut: boolean;
 }
 
+export interface AiDjCatalogSearchProgress {
+  readonly sourceId: AiDjCatalogSource;
+  readonly query: string;
+  readonly status: 'searching' | AiDjSourceStatus['status'];
+  readonly resultCount?: number;
+  readonly latencyMs?: number;
+}
+
 export type AiDjCatalogSearchers = Partial<
   Record<AiDjCatalogSource, (query: string, signal: AbortSignal) => Promise<readonly Track[]>>
 >;
@@ -56,6 +64,7 @@ export interface AiDjCatalogSearchOptions {
   readonly maxConcurrency?: number;
   readonly timeoutMs?: number;
   readonly maxCandidates?: number;
+  readonly onProgress?: (event: AiDjCatalogSearchProgress) => void;
   readonly now?: () => number;
 }
 
@@ -108,12 +117,15 @@ export async function searchAiDjCatalog(options: AiDjCatalogSearchOptions): Prom
   }
   const concurrency = Math.max(1, Math.min(3, Math.floor(options.maxConcurrency ?? 3)));
   const maxCandidates = Math.max(1, Math.min(80, Math.floor(options.maxCandidates ?? 80)));
-  const timeoutMs = Math.max(1, Math.min(15_000, Math.floor(options.timeoutMs ?? 15_000)));
+  const timeoutMs = Math.max(1, Math.min(3_600_000, Math.floor(options.timeoutMs ?? 30_000)));
   const controllers = jobs.map(() => new AbortController());
   const results: Array<JobResult | undefined> = new Array(jobs.length);
   let cursor = 0;
   let timedOut = false;
   let cancelled = options.signal?.aborted === true;
+  const report = (event: AiDjCatalogSearchProgress) => {
+    try { options.onProgress?.(Object.freeze(event)); } catch { /* UI progress observers never affect catalogue work. */ }
+  };
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let removeAbortListener: () => void = () => {};
 
@@ -144,23 +156,24 @@ export async function searchAiDjCatalog(options: AiDjCatalogSearchOptions): Prom
       const job = jobs[index];
       if (!job) return;
       const began = now();
+      report({ sourceId: job.sourceId, query: job.query, status: 'searching' });
       try {
         const search = options.searchers[job.sourceId];
         if (!search) throw new Error('searcher unavailable');
         const tracks = await search(job.query, controllers[index].signal);
+        const latencyMs = Math.max(0, now() - began);
         results[index] = {
           ...job,
           status: tracks.length ? 'success' : 'empty',
           tracks: tracks.slice(0, 10),
-          latencyMs: Math.max(0, now() - began),
+          latencyMs,
         };
+        report({ sourceId: job.sourceId, query: job.query, status: tracks.length ? 'success' : 'empty', resultCount: Math.min(10, tracks.length), latencyMs });
       } catch {
-        results[index] = {
-          ...job,
-          status: controllers[index].signal.aborted ? (timedOut ? 'timed_out' : 'cancelled') : 'failed',
-          tracks: [],
-          latencyMs: Math.max(0, now() - began),
-        };
+        const status = controllers[index].signal.aborted ? (timedOut ? 'timed_out' : 'cancelled') : 'failed';
+        const latencyMs = Math.max(0, now() - began);
+        results[index] = { ...job, status, tracks: [], latencyMs };
+        report({ sourceId: job.sourceId, query: job.query, status, resultCount: 0, latencyMs });
       }
     }
   };
@@ -173,12 +186,10 @@ export async function searchAiDjCatalog(options: AiDjCatalogSearchOptions): Prom
   for (let index = 0; index < jobs.length; index++) {
     if (!results[index]) {
       const job = jobs[index];
-      results[index] = {
-        ...job,
-        status: timedOut ? 'timed_out' : cancelled ? 'cancelled' : 'failed',
-        tracks: [],
-        latencyMs: Math.max(0, now() - startedAt),
-      };
+      const status = timedOut ? 'timed_out' : cancelled ? 'cancelled' : 'failed';
+      const latencyMs = Math.max(0, now() - startedAt);
+      results[index] = { ...job, status, tracks: [], latencyMs };
+      report({ sourceId: job.sourceId, query: job.query, status, resultCount: 0, latencyMs });
     }
   }
 

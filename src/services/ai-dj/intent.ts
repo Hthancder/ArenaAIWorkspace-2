@@ -13,7 +13,7 @@ export type AiDjExplicitMode = 'default' | 'exclude_known_explicit' | 'metadata_
 
 /** Structured generation may need a cold-start/network round trip; keep the whole-run cap user-cancellable. */
 export const AI_DJ_REQUEST_DEADLINE_MS = 30_000;
-export const AI_DJ_MAX_REQUEST_DEADLINE_MS = 120_000;
+export const AI_DJ_MAX_REQUEST_DEADLINE_MS = 3_600_000;
 export const AI_DJ_DEFAULT_SYSTEM_PROMPT = 'Create a simple music-catalogue search plan from the request. Keep the query broad enough to find real tracks. Do not return markdown, extra fields, tracks, IDs, sources, BPM, mood measurements, or playback claims. Search terms are suggestions only. If unsure, prefer a useful best-effort query over asking a question unless the request cannot be interpreted.';
 export const AI_DJ_SYSTEM_OUTPUT_CONTRACT = 'Follow the response format exactly: summary is a short sentence; searchTerms is ONE short plain-text query (not an array); proposedExclusions and uncertainties are arrays, use [] when none; needsClarification is true or false; clarificationQuestion is a short string when true and null when false. Do not ignore this output contract.';
 

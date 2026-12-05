@@ -195,6 +195,113 @@ async function main() {
       assert.equal(sentBody.tools[0].strict, true);
       assert.deepEqual(response, { status: 'tool_calls', calls: [{ callId: 'call-r1', toolId: 'search-ai-dj-catalog', args: { query: 'ambient' } }] });
     }],
+    ['Chat Completions SSE streams structured text across arbitrary chunk boundaries', async () => {
+      const events: any[] = [];
+      const wire = [
+        'data: {"choices":[{"delta":{"content":"{\\"summary\\":"}}]}\r\n\r\n',
+        'data: {"choices":[{"delta":{"content":"\\"bright jazz\\",\\"searchTerms\\":[\\"jazz\\"]}"},"finish_reason":null}]}\n\n',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ].join('');
+      const adapter = createCustomOpenAiCompatibleAdapter(
+        { load: async () => normalizeCustomProviderConfig(config()) }, { getApiKey: async () => undefined },
+        (async (_url: RequestInfo | URL, init?: RequestInit) => {
+          const body = JSON.parse(String(init?.body));
+          assert.equal(body.stream, true);
+          assert.equal(init?.signal instanceof AbortSignal, true);
+          return new Response(new ReadableStream({ start(controller) {
+            const bytes = new TextEncoder().encode(wire);
+            for (let index = 0; index < bytes.length; index += 7) controller.enqueue(bytes.slice(index, index + 7));
+            controller.close();
+          } }), { headers: { 'Content-Type': 'text/event-stream' } });
+        }) as typeof fetch
+      );
+      const result = await adapter.generate(request, {
+        signal: new AbortController().signal, deadlineAt: monotonicNow() + 3_000, requestId: 'sse-chat', attempt: 1,
+        onStreamEvent: (event) => events.push(event),
+      });
+      assert.deepEqual(result, { status: 'completed', output: { summary: 'bright jazz', searchTerms: ['jazz'] } });
+      assert.equal(events.filter((event) => event.type === 'text_delta').length, 2);
+    }],
+    ['Chat Completions SSE exposes incremental and normalized function calls', async () => {
+      const events: any[] = [];
+      const wire = [
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"search-ai-dj-catalog","arguments":"{\\"queries\\":["}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"jazz\\"]}"}}]},"finish_reason":null}]}\n\n',
+        'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+      ].join('');
+      const toolRequest: NormalizedGenerationRequest = { ...request, tools: [{ id: 'search-ai-dj-catalog', description: 'search', inputSchema: { type: 'object' } }], toolChoice: 'required' };
+      const adapter = createCustomOpenAiCompatibleAdapter(
+        { load: async () => normalizeCustomProviderConfig(config()) }, { getApiKey: async () => undefined },
+        (async () => new Response(wire, { headers: { 'Content-Type': 'text/event-stream' } })) as typeof fetch
+      );
+      const result = await adapter.generate(toolRequest, {
+        signal: new AbortController().signal, deadlineAt: monotonicNow() + 3_000, requestId: 'sse-tool', attempt: 1,
+        onStreamEvent: (event) => events.push(event),
+      });
+      assert.deepEqual(result, { status: 'tool_calls', calls: [{ callId: 'call-1', toolId: 'search-ai-dj-catalog', args: { queries: ['jazz'] } }] });
+      assert.ok(events.some((event) => event.type === 'tool_call_delta' && event.argumentsDelta));
+    }],
+    ['Responses API SSE emits text and normalizes completed function_call output', async () => {
+      const events: any[] = [];
+      const finalResponse = { status: 'completed', output: [{ type: 'function_call', call_id: 'call-r', name: 'search-ai-dj-catalog', arguments: '{"queries":["ambient"]}' }] };
+      const wire = [
+        'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Checking "}\n\n',
+        'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"catalogues"}\n\n',
+        'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"id":"item-1","type":"function_call","call_id":"call-r","name":"search-ai-dj-catalog","arguments":""}}\n\n',
+        'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","output_index":0,"item_id":"item-1","delta":"{\\"queries\\":[\\"ambient\\"]}"}\n\n',
+        `event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: finalResponse })}\n\n`,
+      ].join('');
+      const toolRequest: NormalizedGenerationRequest = { ...request, tools: [{ id: 'search-ai-dj-catalog', description: 'search', inputSchema: { type: 'object' } }], toolChoice: 'required' };
+      const adapter = createCustomOpenAiCompatibleAdapter(
+        { load: async () => normalizeCustomProviderConfig(config({ apiFormat: 'responses' })) }, { getApiKey: async () => undefined },
+        (async (_url: RequestInfo | URL, init?: RequestInit) => {
+          assert.equal(JSON.parse(String(init?.body)).stream, true);
+          return new Response(wire, { headers: { 'Content-Type': 'text/event-stream' } });
+        }) as typeof fetch
+      );
+      const result = await adapter.generate(toolRequest, {
+        signal: new AbortController().signal, deadlineAt: monotonicNow() + 3_000, requestId: 'sse-responses', attempt: 1,
+        onStreamEvent: (event) => events.push(event),
+      });
+      assert.deepEqual(result, { status: 'tool_calls', calls: [{ callId: 'call-r', toolId: 'search-ai-dj-catalog', args: { queries: ['ambient'] } }] });
+      assert.deepEqual(events.filter((event) => event.type === 'text_delta').map((event) => event.delta), ['Checking ', 'catalogues']);
+    }],
+    ['malformed and oversized SSE fail closed without exposing response content', async () => {
+      let calls = 0;
+      const adapter = createCustomOpenAiCompatibleAdapter(
+        { load: async () => normalizeCustomProviderConfig(config()) }, { getApiKey: async () => undefined },
+        (async () => {
+          calls++;
+          if (calls === 2) return new Response(new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(1_000_001)); controller.close(); } }), { headers: { 'Content-Type': 'text/event-stream' } });
+          return new Response('data: {secret-not-to-echo}\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+        }) as typeof fetch
+      );
+      for (const attempt of [1, 2]) {
+        await assert.rejects(adapter.generate(request, {
+          signal: new AbortController().signal, deadlineAt: monotonicNow() + 3_000, requestId: `sse-${attempt}`, attempt: 1,
+          onStreamEvent: () => undefined,
+        }), (error: any) => error.code === 'invalid_response' && !String(error.message).includes('secret-not-to-echo'));
+      }
+    }],
+    ['aborting an in-flight SSE reader reports cancellation', async () => {
+      const controller = new AbortController();
+      const adapter = createCustomOpenAiCompatibleAdapter(
+        { load: async () => normalizeCustomProviderConfig(config()) }, { getApiKey: async () => undefined },
+        (async (_url: RequestInfo | URL, init?: RequestInit) => new Response(new ReadableStream({
+          start(streamController) {
+            init?.signal?.addEventListener('abort', () => streamController.error(new DOMException('aborted', 'AbortError')), { once: true });
+          },
+        }), { headers: { 'Content-Type': 'text/event-stream' } })) as typeof fetch
+      );
+      const pending = adapter.generate(request, {
+        signal: controller.signal, deadlineAt: monotonicNow() + 3_000, requestId: 'sse-cancel', attempt: 1,
+        onStreamEvent: () => undefined,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      controller.abort();
+      await assert.rejects(pending, (error: any) => error.code === 'cancelled');
+    }],
     ['provider config defaults old saved endpoints to Chat Completions and rejects unsafe headers', async () => {
       const old = normalizeCustomProviderConfig(config({ apiFormat: undefined, customHeaderNames: undefined }));
       assert.equal(old?.apiFormat, 'chat_completions');

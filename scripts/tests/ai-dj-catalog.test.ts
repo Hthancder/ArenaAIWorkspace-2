@@ -31,10 +31,12 @@ async function main() {
       assert.equal(result.sources.length, 3);
       assert.deepEqual(result.candidates[0].matches.map((m) => m.query), ['indie Viet', 'indie Viet', 'indie Việt', 'indie Việt']);
     }],
-    ['per-source errors do not discard settled catalog results', async () => {
+    ['per-source errors do not discard settled results and publish live progress safely', async () => {
+      const progress: Array<{ sourceId: string; status: string; resultCount?: number }> = [];
       const result = await searchAiDjCatalog({
         queries: ['jazz'],
         allowedSources: ['itunes', 'jiosaavn', 'monochrome'],
+        onProgress: (event) => { progress.push(event); },
         searchers: {
           itunes: async () => [track('one', 'One')],
           jiosaavn: async () => { throw new Error('provider details must not escape'); },
@@ -43,6 +45,10 @@ async function main() {
       });
       assert.equal(result.candidates.length, 1);
       assert.deepEqual(result.sources.map((s) => s.status), ['success', 'failed', 'empty']);
+      assert.equal(progress.filter((event) => event.status === 'searching').length, 3);
+      assert.deepEqual(progress.filter((event) => event.status !== 'searching').map((event) => [event.sourceId, event.status, event.resultCount]), [
+        ['itunes', 'success', 1], ['jiosaavn', 'failed', 0], ['monochrome', 'empty', 0],
+      ]);
     }],
     ['per-source outcome reports partial when one search term works and another fails', async () => {
       const result = await searchAiDjCatalog({

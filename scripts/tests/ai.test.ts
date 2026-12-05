@@ -144,7 +144,7 @@ const tests: Test[] = [
         /provider JSON Schema/
       );
       const base = feature('too-slow');
-      const badBudget = { ...base, budget: { ...base.budget, deadlineMs: 300_001 } };
+      const badBudget = { ...base, budget: { ...base.budget, deadlineMs: 3_600_001 } };
       assert.throws(() => registry.register(badBudget), /deadlineMs/);
     },
   ],

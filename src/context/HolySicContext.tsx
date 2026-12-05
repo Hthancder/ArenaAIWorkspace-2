@@ -115,6 +115,7 @@ import {
   enabledAiDjCatalogSources,
   searchAiDjCatalog as runAiDjCatalogSearch,
   type AiDjCatalogSource,
+  type AiDjCatalogSearchProgress,
   type AiDjCatalogSearchResult,
 } from '../services/ai-dj/catalogSearch';
 import { resolvePlayableStream } from '../services/providers/streamResolver';
@@ -351,7 +352,9 @@ interface HolySicContextValue extends HolySicExtras {
   searchAiDjCatalog: (
     queries: readonly string[],
     requestedSources?: readonly AiDjCatalogSource[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    timeoutMs?: number,
+    onProgress?: (event: AiDjCatalogSearchProgress) => void
   ) => Promise<AiDjCatalogSearchResult>;
   searchHistory: string[];
   addSearchHistory: (q: string) => void;
@@ -2204,7 +2207,9 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     async (
       queries: readonly string[],
       requestedSources?: readonly AiDjCatalogSource[],
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      timeoutMs = 30_000,
+      onProgress?: (event: AiDjCatalogSearchProgress) => void
     ): Promise<AiDjCatalogSearchResult> => {
       const current = prefsRef.current;
       const available = enabledAiDjCatalogSources(current.enabledModules, Platform.OS);
@@ -2225,7 +2230,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         signal,
         maxConcurrency: 3,
         maxCandidates: 80,
-        timeoutMs: 15_000,
+        timeoutMs,
+        onProgress,
         isBlocked: (track) => isBlacklisted(track, prefsRef.current.blacklist),
       });
     },

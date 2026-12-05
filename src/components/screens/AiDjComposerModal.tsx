@@ -3,14 +3,15 @@ import { LinearGradient } from 'expo-linear-gradient';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, Easing, Image, Platform, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
-import { enabledAiDjCatalogSources, type AiDjCatalogCandidate, type AiDjCatalogSource, type AiDjCatalogSearchResult } from '../../services/ai-dj/catalogSearch';
+import { enabledAiDjCatalogSources, type AiDjCatalogCandidate, type AiDjCatalogSearchProgress, type AiDjCatalogSource, type AiDjCatalogSearchResult } from '../../services/ai-dj/catalogSearch';
 import { aiDjTrackIdentity, curateAiDjCandidates, filterAiDjReviewedTracks } from '../../services/ai-dj/curate';
 import type { AiDjCurationResult } from '../../services/ai-dj/curate';
 import type { AiDjExplicitMode, AiDjIntentV1, AiDjTarget } from '../../services/ai-dj/intent';
 import { loadAiDjPreferences } from '../../services/ai-dj/preferences';
 import { createAiDjCatalogSearchSessionId, registerAiDjCatalogSearchSession } from '../../services/ai-dj/searchTool';
 import { tasteOf } from '../../services/home/tasteSignals';
-import { AI_DJ_POLICY_VERSION, interpretAiDjRequest, loadAiPlatformSettings, runAiDjCatalogSearchWithAi } from '../../services/ai/appRuntime';
+import { AI_DJ_POLICY_VERSION, interpretAiDjRequest, loadAiPlatformSettings, runAiDjCatalogSearchWithAi, type AiDjRunCallbacks } from '../../services/ai/appRuntime';
+import type { AiStreamEvent } from '../../services/ai/contracts/types';
 import { customProviderConfigRepository } from '../../services/ai/providers/customProviderConfig';
 import type { Track } from '../../types/music';
 import { T as UI, themedSheet } from '../../theme/ui';
@@ -36,7 +37,10 @@ const OUTPUT_FIELD_LABELS: Record<string, { vi: string; en: string }> = {
   clarificationQuestion: { vi: 'clarificationQuestion (câu hỏi làm rõ)', en: 'clarificationQuestion (follow-up question)' },
 };
 
-type ViewState = 'compose' | 'intent' | 'searching' | 'preview' | 'no_results';
+type ViewState = 'compose' | 'preview' | 'no_results';
+type ActivityKind = 'user' | 'status' | 'assistant' | 'tool' | 'source' | 'result' | 'error';
+interface ActivityEntry { readonly id: number; readonly at: number; readonly kind: ActivityKind; readonly title: string; readonly detail?: string; }
+interface ToolCallPreview { readonly toolId: string; readonly argumentsText: string; readonly phase: 'proposed' | 'running' | 'completed'; }
 
 const errorCopy = (code: string | undefined, vi: boolean, providerStatus?: number, validationPath?: string, timeoutSeconds = 30) => {
   const status = Number.isInteger(providerStatus) && providerStatus! >= 100 && providerStatus! <= 599 ? ` · HTTP ${providerStatus}` : '';
@@ -64,6 +68,55 @@ const errorCopy = (code: string | undefined, vi: boolean, providerStatus?: numbe
   return vi ? 'Không thể hoàn tất yêu cầu AI DJ. Hàng chờ không thay đổi.' : 'AI DJ could not complete this request. The queue is unchanged.';
 };
 
+function extractPartialSummary(jsonText: string): string {
+  const key = jsonText.indexOf('"summary"');
+  if (key < 0) return '';
+  const colon = jsonText.indexOf(':', key + 9);
+  if (colon < 0) return '';
+  let start = colon + 1;
+  while (/\s/.test(jsonText[start] || '') && start < jsonText.length) start++;
+  if (jsonText[start] !== '"') return '';
+  let raw = '';
+  let escaped = false;
+  for (let i = start + 1; i < jsonText.length; i++) {
+    const char = jsonText[i];
+    if (char === '"' && !escaped) {
+      try { return JSON.parse(`"${raw}"`); } catch { return ''; }
+    }
+    raw += char;
+    if (char === '\\' && !escaped) escaped = true;
+    else escaped = false;
+  }
+  let candidate = raw.replace(/\\$/, '').replace(/\\u[0-9a-fA-F]{0,3}$/, '');
+  try { return JSON.parse(`"${candidate}"`); } catch { return ''; }
+}
+
+function visibleToolArguments(value: unknown): string {
+  let parsed = value;
+  if (typeof value === 'string') {
+    try { parsed = JSON.parse(value); } catch {
+      return value.replace(/("sessionId"\s*:\s*")[^"]*/, '$1[bound to this confirmed search]').slice(0, 4_096);
+    }
+  }
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const safe = { ...(parsed as Record<string, unknown>) };
+    if ('sessionId' in safe) safe.sessionId = '[bound to this confirmed search]';
+    try { return JSON.stringify(safe, null, 2).slice(0, 4_096); } catch { return '{ … }'; }
+  }
+  return typeof parsed === 'string' ? parsed.slice(0, 4_096) : JSON.stringify(parsed) || '';
+}
+
+function safeProgressLabel(value: unknown): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
+  const row = value as Record<string, unknown>;
+  if (typeof row.candidateCount === 'number') return `${row.candidateCount} candidates · ${typeof row.sourceCount === 'number' ? row.sourceCount : 0} sources`;
+  if (typeof row.sourceId === 'string' && typeof row.status === 'string') {
+    const count = typeof row.resultCount === 'number' ? ` · ${row.resultCount} tracks` : '';
+    return `${row.sourceId} · ${row.status}${count}`;
+  }
+  return '';
+}
+
 export const AiDjComposerModal: React.FC<{
   visible: boolean;
   onClose: () => void;
@@ -89,7 +142,14 @@ export const AiDjComposerModal: React.FC<{
   const [sources, setSources] = useState<AiDjCatalogSource[]>([]);
   const [view, setView] = useState<ViewState>('compose');
   const [intent, setIntent] = useState<AiDjIntentV1 | null>(null);
+  const [intentSignature, setIntentSignature] = useState('');
   const [terms, setTerms] = useState<string[]>([]);
+  const [activity, setActivity] = useState<ActivityEntry[]>([]);
+  const [streamText, setStreamText] = useState('');
+  const [streamSummary, setStreamSummary] = useState('');
+  const [toolPreview, setToolPreview] = useState<ToolCallPreview | null>(null);
+  const [showRawStream, setShowRawStream] = useState(false);
+  const [currentTask, setCurrentTask] = useState<'intent' | 'tool' | null>(null);
   const [confirmedSuggestions, setConfirmedSuggestions] = useState<string[]>([]);
   const [catalogResult, setCatalogResult] = useState<AiDjCatalogSearchResult | null>(null);
   const [candidatePool, setCandidatePool] = useState<readonly AiDjCatalogCandidate[]>([]);
@@ -112,6 +172,9 @@ export const AiDjComposerModal: React.FC<{
   const [playlistName, setPlaylistName] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const controller = useRef<AbortController | null>(null);
+  const activityId = useRef(0);
+  const streamTextRef = useRef('');
+  const toolArgumentsRef = useRef('');
   const stageScroll = useRef<ScrollView>(null);
   useEffect(() => {
     let mounted = true;
@@ -155,6 +218,52 @@ export const AiDjComposerModal: React.FC<{
     () => [...new Set([...mustAvoid.split('\n').map((value) => value.trim()).filter(Boolean), ...confirmedSuggestions])],
     [mustAvoid, confirmedSuggestions]
   );
+  const intentIsCurrent = !!intent && intentSignature === formSignatureRef.current;
+  const pushActivity = (kind: ActivityKind, title: string, detail?: string) => {
+    const entry = { id: ++activityId.current, at: Date.now(), kind, title, ...(detail ? { detail } : {}) };
+    setActivity((current) => [...current, entry].slice(-36));
+  };
+  const resetStream = () => {
+    streamTextRef.current = '';
+    toolArgumentsRef.current = '';
+    setStreamText(''); setStreamSummary(''); setToolPreview(null); setShowRawStream(false);
+  };
+  const onStreamEvent = (event: AiStreamEvent) => {
+    if (event.type === 'text_delta') {
+      const next = `${streamTextRef.current}${event.delta}`.slice(0, 8_000);
+      streamTextRef.current = next;
+      setStreamText(next);
+      setStreamSummary(extractPartialSummary(next));
+    } else if (event.type === 'tool_call_delta') {
+      if (event.argumentsDelta) toolArgumentsRef.current = `${toolArgumentsRef.current}${event.argumentsDelta}`.slice(0, 4_096);
+      setToolPreview((current) => ({
+        toolId: event.toolId || current?.toolId || 'function',
+        argumentsText: event.argumentsDelta ? visibleToolArguments(toolArgumentsRef.current) : current?.argumentsText || '',
+        phase: current?.phase || 'proposed',
+      }));
+    } else if (event.type === 'tool_call') {
+      setToolPreview({ toolId: event.toolId, argumentsText: visibleToolArguments(event.arguments), phase: 'proposed' });
+      pushActivity('tool', vi ? 'Model đề xuất gọi tool' : 'Model proposed a tool call', event.toolId);
+    } else if (event.type === 'tool_started') {
+      setToolPreview({ toolId: event.toolId, argumentsText: visibleToolArguments(event.arguments), phase: 'running' });
+      pushActivity('status', vi ? 'App bắt đầu thực thi tool đã được kiểm tra' : 'App started the validated tool call', event.toolId);
+    } else if (event.type === 'tool_progress') {
+      const detail = event.data ? safeProgressLabel(event.data) : '';
+      pushActivity('source', event.title, detail || event.detail);
+    } else if (event.type === 'tool_completed') {
+      setToolPreview((current) => current ? { ...current, phase: 'completed' } : current);
+      pushActivity('result', vi ? 'Tool hoàn tất' : 'Tool completed', safeProgressLabel(event.result));
+    }
+  };
+  const onRunEvent: NonNullable<AiDjRunCallbacks['onEvent']> = (event) => {
+    if (event.stage === 'authorizing') pushActivity('status', vi ? 'Kiểm tra quyền và consent trên thiết bị' : 'Checking local permissions and consent');
+    if (event.stage === 'provider_call') pushActivity('status', vi ? 'Đã gửi request đến endpoint đã chọn' : 'Request sent to the selected endpoint');
+    if (event.stage === 'tool_dispatch') pushActivity('status', vi ? 'Runtime cho phép dispatch tool catalogue' : 'Runtime authorized catalogue-tool dispatch');
+    if (event.stage === 'completed') pushActivity('result', vi ? 'Runtime xác nhận hoàn tất' : 'Runtime confirmed completion');
+    if (event.stage === 'failed') pushActivity('error', vi ? 'AI DJ dừng do lỗi' : 'AI DJ stopped with an error', event.errorCode);
+    if (event.stage === 'cancelled') pushActivity('status', vi ? 'Đã huỷ request' : 'Request cancelled');
+  };
+  const runCallbacks: AiDjRunCallbacks = { onEvent: onRunEvent, onStreamEvent };
 
   useEffect(() => {
     if (!visible) {
@@ -166,8 +275,10 @@ export const AiDjComposerModal: React.FC<{
     setAiReady(false); setEndpointReady(false); setConsentReady(false);
     setPrompt(''); setMustAvoid(''); setTarget('auto'); setCustomTarget('');
     setUseTaste(false); setAvoidRecent(false); setExplicitMode('default');
-    setView('compose'); setIntent(null); setTerms([]); setConfirmedSuggestions([]);
+    setView('compose'); setIntent(null); setIntentSignature(''); setTerms([]); setConfirmedSuggestions([]);
     setCatalogResult(null); setCandidatePool([]); setCuration(null); setPreviewTracks([]); setReserveTracks([]);
+    setActivity([]); setStreamText(''); setStreamSummary(''); setToolPreview(null); setShowRawStream(false); setCurrentTask(null);
+    streamTextRef.current = ''; toolArgumentsRef.current = ''; activityId.current = 0;
     setError(''); setActionMessage(''); setQueueConfirm(null); setAlternate(0);
     setPlaylistName(vi ? `AI Mix · ${new Date().toLocaleDateString('vi-VN')}` : `AI Mix · ${new Date().toLocaleDateString('en-US')}`);
     let current = true;
@@ -216,6 +327,10 @@ export const AiDjComposerModal: React.FC<{
     }
     const signatureAtStart = formSignatureRef.current;
     const aborter = new AbortController(); controller.current = aborter;
+    resetStream();
+    pushActivity('user', vi ? 'Yêu cầu của bạn' : 'Your request', prompt.trim());
+    pushActivity('status', vi ? 'Chuẩn bị phân tích intent bằng model đã chọn' : 'Preparing intent analysis with the selected model');
+    setCurrentTask('intent');
     setLoading(true);
     try {
       const [configAtStart, settingsAtStart] = await Promise.all([
@@ -232,7 +347,7 @@ export const AiDjComposerModal: React.FC<{
       const result = await interpretAiDjRequest({
         prompt: prompt.trim(), target: selectedTarget, useListeningTaste: useTaste,
         avoidRecentlyPlayed: avoidRecent, explicitMode, sources,
-      }, aborter.signal);
+      }, aborter.signal, runCallbacks);
       if (aborter.signal.aborted) return;
       const [configNow, settingsNow] = await Promise.all([
         customProviderConfigRepository.load(),
@@ -249,14 +364,16 @@ export const AiDjComposerModal: React.FC<{
       }
       setRequestId(result.requestId);
       setIntent(result.value);
+      setIntentSignature(signatureAtStart);
       setTerms([...result.value.searchTerms]);
       setConfirmedSuggestions([]);
-      setView('intent');
+      pushActivity('assistant', vi ? 'Intent đã được phân tích · hãy kiểm tra gợi ý' : 'Intent parsed · review the suggestions', result.value.summary);
     } catch (caught: any) {
       if (!aborter.signal.aborted) setError(errorCopy(caught?.code, vi, caught?.providerStatus, caught?.validationPath, timeoutSeconds));
     } finally {
       if (controller.current === aborter) controller.current = null;
       setLoading(false);
+      setCurrentTask(null);
     }
   };
 
@@ -289,19 +406,24 @@ export const AiDjComposerModal: React.FC<{
   });
 
   const search = async () => {
-    if (!intent || terms.length < 1 || terms.length > 2 || terms.some((term) => !term.trim() || term.trim().length > 120) || !sources.length) return;
-    setError(''); setActionMessage(''); setLoading(true); setView('searching');
+    if (!intentIsCurrent || !intent || terms.length < 1 || terms.length > 2 || terms.some((term) => !term.trim() || term.trim().length > 120) || !sources.length) return;
+    setError(''); setActionMessage('');
     const aborter = new AbortController(); controller.current = aborter;
+    resetStream();
     const confirmedQueries = terms.map((term) => term.trim());
+    pushActivity('user', vi ? 'Bạn xác nhận tìm catalogue' : 'You confirmed catalogue search', `${confirmedQueries.join(' · ')} — ${sources.join(', ')}`);
+    pushActivity('status', vi ? 'Đang gửi lệnh tool bắt buộc đến model' : 'Sending the required tool-call request to the model');
+    setCurrentTask('tool');
+    setLoading(true);
     const sessionId = createAiDjCatalogSearchSessionId();
     const searchSession = registerAiDjCatalogSearchSession(
       { sessionId, queries: confirmedQueries, sources },
-      (signal) => searchAiDjCatalog(confirmedQueries, sources, signal)
+      (signal, onProgress) => searchAiDjCatalog(confirmedQueries, sources, signal, timeoutSeconds * 1_000, onProgress)
     );
     try {
-      await runAiDjCatalogSearchWithAi({ sessionId, queries: confirmedQueries, sources }, aborter.signal);
+      await runAiDjCatalogSearchWithAi({ sessionId, queries: confirmedQueries, sources }, aborter.signal, runCallbacks);
       if (aborter.signal.aborted) {
-        setView('intent');
+        setView('compose');
         setActionMessage(vi ? 'Đã huỷ tìm kiếm; chưa thay đổi hàng chờ.' : 'Search cancelled; your queue was not changed.');
         return;
       }
@@ -317,33 +439,34 @@ export const AiDjComposerModal: React.FC<{
       setView(ranked.tracks.length ? 'preview' : 'no_results');
     } catch (caught: any) {
       if (aborter.signal.aborted) {
-        setView('intent');
+        setView('compose');
       } else if (caught?.code === 'invalid_output' || caught?.code === 'policy_rejected' || caught?.code === 'invalid_response') {
         setError(vi
           ? 'Model không gọi đúng tool tìm catalogue (cần đúng 1 lần gọi với cụm từ và nguồn bạn đã xác nhận). Chưa tìm catalogue nào; hãy thử lại hoặc dùng model hỗ trợ function calling.'
           : 'The model did not make exactly one valid catalogue-tool call with your confirmed terms and sources. No catalogue search ran; retry or use a model that supports function calling.');
-        setView('intent');
+        setView('compose');
       } else if (caught?.code === 'provider_request_rejected') {
         setError(vi
           ? `Provider từ chối yêu cầu tool${caught?.providerStatus ? ` (HTTP ${caught.providerStatus})` : ''}. Kiểm tra model có hỗ trợ function calling/JSON Schema và API format đã chọn; chưa tìm catalogue nào.`
           : `The provider rejected the tool request${caught?.providerStatus ? ` (HTTP ${caught.providerStatus})` : ''}. Check function-calling/JSON Schema support and the selected API format; no catalogue search ran.`);
-        setView('intent');
+        setView('compose');
       } else if (caught?.code === 'timeout') {
         setError(vi
           ? `Tool AI hoặc tìm catalogue vượt quá thời hạn ${timeoutSeconds} giây. Giảm số nguồn đã chọn hoặc tăng thời hạn trong AI & Quyền riêng tư; hàng chờ không đổi.`
           : `The AI tool call or catalogue search exceeded the ${timeoutSeconds}-second deadline. Reduce selected sources or raise the timeout in AI & Privacy; your queue is unchanged.`);
-        setView('intent');
+        setView('compose');
       } else if (['offline', 'unauthorized', 'rate_limited', 'provider_error', 'incomplete_response', 'provider_refused'].includes(caught?.code)) {
         setError(errorCopy(caught?.code, vi, caught?.providerStatus, caught?.validationPath, timeoutSeconds));
-        setView('intent');
+        setView('compose');
       } else {
         setError(vi ? 'Không thể chạy tool tìm catalogue. Cụm từ và hàng chờ vẫn được giữ nguyên.' : 'The catalogue tool could not run. Your confirmed terms and queue were preserved.');
-        setView('intent');
+        setView('compose');
       }
     } finally {
       searchSession.dispose();
       if (controller.current === aborter) controller.current = null;
       setLoading(false);
+      setCurrentTask(null);
     }
   };
 
@@ -441,7 +564,6 @@ export const AiDjComposerModal: React.FC<{
       : !consentReady
         ? (vi ? 'Chưa bật đồng ý gửi prompt.' : 'Prompt consent is off.')
         : '';
-  const activeStep = view === 'compose' ? 0 : view === 'intent' ? 1 : 2;
   return (
     <SheetModal
       visible={visible}
@@ -451,7 +573,6 @@ export const AiDjComposerModal: React.FC<{
       closeLabel={vi ? 'Đóng AI DJ' : 'Close AI DJ'}
     >
       <ScrollView ref={stageScroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <StepProgress current={activeStep} vi={vi} />
         <Animated.View style={[styles.stageContent, { opacity: stageOpacity, transform: [{ translateY: stageOffset }] }]}>
         {view === 'compose' ? (
           <>
@@ -483,6 +604,11 @@ export const AiDjComposerModal: React.FC<{
                 {vi ? 'Tiếp tục gửi yêu cầu và system prompt đến endpoint AI. Sau khi duyệt intent và bấm Tìm bài, endpoint AI nhận lại cụm từ/nguồn bạn xác nhận để gọi tool; tool chỉ tìm trên catalogue được chọn. Lịch sử nghe, kết quả catalogue và stream URL không gửi đến model.' : 'Continue sends your request and system prompt to the AI endpoint. After you review the intent and press Find tracks, that endpoint receives your confirmed terms and sources for a tool call; the tool searches only the selected catalogues. Listening history, catalogue results, and stream URLs are never sent to the model.'}
               </Text>
             </View>
+            <LiveActivity
+              vi={vi} activity={activity} streamText={streamText} streamSummary={streamSummary}
+              toolPreview={toolPreview} currentTask={currentTask} hasIntent={!!intent} showRaw={showRawStream}
+              onToggleRaw={() => setShowRawStream((shown) => !shown)}
+            />
             <View style={styles.quickGuide}>
               <Text style={styles.quickGuideTitle}>{vi ? 'Cách dùng' : 'How it works'}</Text>
               <Text style={styles.quickGuideText}>{vi ? '1  Cài endpoint, model và API key trong Cài đặt → AI & Quyền riêng tư.' : '1  Set an endpoint, model, and API key in Settings → AI & Privacy.'}</Text>
@@ -530,41 +656,48 @@ export const AiDjComposerModal: React.FC<{
               ['metadata_confirmed_clean', vi ? 'Chỉ metadata xác nhận sạch' : 'Only metadata-confirmed clean'],
             ] as const).map(([value, label]) => <Tap key={value} onPress={() => setExplicitMode(value)} style={[styles.modeRow, explicitMode === value && styles.modeSelected]} accessibilityRole="radio" accessibilityState={{ selected: explicitMode === value }}><Ionicons name={explicitMode === value ? 'radio-button-on' : 'radio-button-off'} size={18} color={explicitMode === value ? UI.gold : UI.text3} /><Text style={styles.modeText}>{label}</Text></Tap>)}</View>
             </View>
+            {intent ? (
+              <View style={styles.intentReviewCard}>
+                <View style={styles.reviewHeader}>
+                  <View style={styles.reviewIcon}><Ionicons name="sparkles" size={18} color={UI.gold} /></View>
+                  <View style={styles.reviewHeaderCopy}>
+                    <Text style={styles.cardHeading}>{vi ? 'AI đang hiểu yêu cầu của bạn' : 'AI interpretation'}</Text>
+                    <Text style={styles.helper}>{vi ? 'Đây là nội dung model thực sự sinh ra. Hãy sửa trước khi tìm.' : 'This is the model output. Review or edit it before searching.'}</Text>
+                  </View>
+                </View>
+                <MarkdownBlock text={intent.summary} />
+                {!intentIsCurrent ? <Text style={styles.warningText}>{vi ? 'Yêu cầu hoặc tuỳ chọn đã đổi. Hãy phân tích lại trước khi tìm.' : 'Your request or options changed. Re-analyze before searching.'}</Text> : null}
+                {intent.needsClarification ? <View style={styles.warningBox}><Text style={styles.warningTitle}>{vi ? 'Cần làm rõ' : 'Clarification needed'}</Text><MarkdownBlock text={intent.clarificationQuestion || ''} /><Text style={styles.helper}>{vi ? 'Chưa tìm catalogue nào.' : 'No catalogue search has run.'}</Text></View> : null}
+                {intent.uncertainties.length ? <Text style={styles.helper}>{vi ? `Điểm model chưa chắc: ${intent.uncertainties.join(' · ')}` : `Model uncertainties: ${intent.uncertainties.join(' · ')}`}</Text> : null}
+                <Text style={styles.sectionTitle}>{vi ? 'Cụm tìm kiếm được đề xuất · có thể sửa' : 'Proposed catalogue terms · editable'}</Text>
+                {terms.map((term, index) => <TextInput key={`term${index}`} value={term} onChangeText={(value) => setTerms((current) => current.map((item, i) => i === index ? value : item))} placeholder={vi ? 'Cụm từ tìm kiếm' : 'Search term'} placeholderTextColor={UI.text3} style={styles.termField} accessibilityLabel={`${vi ? 'Cụm từ tìm kiếm' : 'Search term'} ${index + 1}`} />)}
+                <Text style={styles.helper}>{terms.some((term) => term.length > 120) ? (vi ? 'Mỗi cụm từ tối đa 120 ký tự.' : 'Each term must be at most 120 characters.') : vi ? `Nguồn đã chọn: ${sources.map((source) => SOURCE_LABELS[source].vi).join(', ')} · tối đa 2 cụm từ.` : `Selected sources: ${sources.map((source) => SOURCE_LABELS[source].en).join(', ')} · up to 2 terms.`}</Text>
+                {intent.proposedExclusions.length ? <>
+                  <Text style={styles.sectionTitle}>{vi ? 'Gợi ý cần tránh · chỉ mục bạn xác nhận mới có hiệu lực' : 'Suggested exclusions · only checked items are applied'}</Text>
+                  {intent.proposedExclusions.map((suggestion) => {
+                    const checked = confirmedSuggestions.includes(suggestion);
+                    return <Tap key={suggestion} onPress={() => setConfirmedSuggestions((current) => checked ? current.filter((item) => item !== suggestion) : [...current, suggestion])} style={styles.suggestionRow} accessibilityRole="checkbox" accessibilityState={{ checked }}><Ionicons name={checked ? 'checkbox' : 'square-outline'} size={19} color={checked ? UI.gold : UI.text3} /><Text style={styles.modeText}>{suggestion}</Text></Tap>;
+                  })}
+                </> : null}
+                {confirmedExclusions.length ? <Text style={styles.helper}>{vi ? `Đang áp dụng ${confirmedExclusions.length} mục loại trừ đã xác nhận.` : `Applying ${confirmedExclusions.length} confirmed exclusions.`}</Text> : null}
+                <ActionButton disabled={loading || !intentIsCurrent || intent.needsClarification || !sources.length || terms.length < 1 || terms.some((term) => !term.trim() || term.length > 120)} label={vi ? 'Gọi tool tìm catalogue bằng các mục này' : 'Run catalogue tool with these reviewed terms'} onPress={() => void search()} primary />
+              </View>
+            ) : null}
             {error ? <Text style={styles.error}>{error}</Text> : null}
-            <ActionButton disabled={loading || !prompt.trim() || overLimit || !sources.length || (customTarget.length > 0 && !validCustom)} label={vi ? 'Tiếp tục · xem intent' : 'Continue · review intent'} onPress={() => void interpret()} primary />
-            {loading ? <View style={styles.loadingCard}><Equalizer active={!reduceMotion} reduced={reduceMotion} /><View style={styles.loadingCopy}><Text style={styles.loadingTitle}>{vi ? 'Đang kết nối model…' : 'Waiting for the model…'}</Text><Text style={styles.helper}>{vi ? `Provider có thể cần đến ${timeoutSeconds} giây cho lần gọi này. Bạn có thể huỷ bất cứ lúc nào.` : `This provider call may take up to ${timeoutSeconds} seconds. You can cancel at any time.`}</Text></View><Tap onPress={() => controller.current?.abort()} style={styles.cancelButton}><Text style={styles.link}>{vi ? 'Huỷ' : 'Cancel'}</Text></Tap></View> : null}
+            <ActionButton disabled={loading || !prompt.trim() || overLimit || !sources.length || (customTarget.length > 0 && !validCustom)} label={intent ? (vi ? 'Phân tích lại yêu cầu' : 'Re-analyze request') : (vi ? 'Hỏi AI phân tích yêu cầu' : 'Ask AI to analyze')} onPress={() => void interpret()} primary={!intent} />
+            {loading ? <View style={styles.loadingCard}><Equalizer active={!reduceMotion} reduced={reduceMotion} /><View style={styles.loadingCopy}><Text style={styles.loadingTitle}>{currentTask === 'tool' ? (vi ? 'Đang stream lệnh tool và tìm catalogue…' : 'Streaming tool call and searching catalogues…') : (vi ? 'Đang stream câu trả lời từ model…' : 'Streaming the model response…')}</Text><Text style={styles.helper}>{vi ? `Thời hạn bạn đặt: ${timeoutSeconds} giây. Nội dung và hoạt động hiện dần bên trên; có thể huỷ.` : `Your configured deadline: ${timeoutSeconds} seconds. Text and activity appear live above; you can cancel.`}</Text></View><Tap onPress={() => controller.current?.abort()} style={styles.cancelButton}><Text style={styles.link}>{vi ? 'Huỷ' : 'Cancel'}</Text></Tap></View> : null}
             <ActionButton label={vi ? 'Dùng Mix It 1 chạm' : 'Use one-tap Mix It'} onPress={onUseStandardMix} />
-            <Text style={styles.footerNote}>{vi ? 'Mix It 1 chạm vẫn hoạt động như trước và chỉ chạy khi bạn chọn nút riêng.' : 'One-tap Mix It remains unchanged and runs only when you explicitly choose it.'}</Text>
+            <Text style={styles.footerNote}>{vi ? 'Mix It 1 chạm vẫn là luồng riêng, không gọi AI DJ.' : 'One-tap Mix It remains separate and does not invoke AI DJ.'}</Text>
           </>
         ) : null}
-
-        {view === 'intent' && intent ? (
-          <>
-            <View style={styles.notice}><Ionicons name="sparkles" size={18} color={UI.gold} /><Text style={styles.noticeText}>{vi ? 'Mình hiểu là… Hãy kiểm tra kỹ; gợi ý có thể sai hoặc bỏ sót ý phủ định.' : 'I understood… Review carefully; suggestions may be wrong or miss a negation.'}</Text></View>
-            <Text style={styles.intentSummary}>{intent.summary}</Text>
-            {intent.needsClarification ? <View style={styles.warningBox}><Text style={styles.warningTitle}>{vi ? 'Cần làm rõ' : 'Clarification needed'}</Text><Text style={styles.body}>{intent.clarificationQuestion}</Text><Text style={styles.helper}>{vi ? 'Sửa yêu cầu gốc rồi thử lại; chưa tìm bài nào.' : 'Edit the original request and retry; no catalogue search has run.'}</Text></View> : null}
-            {intent.uncertainties.map((item, index) => <Text key={`u${index}`} style={styles.helper}>• {item}</Text>)}
-            <Text style={styles.sectionTitle}>{vi ? 'Cụm từ tìm kiếm (có thể sửa)' : 'Search terms (editable)'}</Text>
-            {terms.map((term, index) => <TextInput key={`term${index}`} value={term} onChangeText={(value) => setTerms((current) => current.map((item, i) => i === index ? value : item))} placeholder={vi ? 'Cụm từ tìm kiếm' : 'Search term'} placeholderTextColor={UI.text3} style={styles.termField} accessibilityLabel={`${vi ? 'Cụm từ tìm kiếm' : 'Search term'} ${index + 1}`} />)}
-            <Text style={styles.helper}>{terms.some((term) => term.length > 120) ? (vi ? 'Mỗi cụm từ tối đa 120 ký tự.' : 'Each term must be at most 120 characters.') : vi ? 'Tối đa 2 cụm từ; chỉ cụm từ này được gửi đến catalogue.' : 'Up to 2 terms; only these are sent to catalogues.'}</Text>
-            {intent.proposedExclusions.length ? <>
-              <Text style={styles.sectionTitle}>{vi ? 'Gợi ý cần tránh · chỉ áp dụng mục bạn xác nhận' : 'Suggested exclusions · only checked items are enforced'}</Text>
-              {intent.proposedExclusions.map((suggestion) => {
-                const checked = confirmedSuggestions.includes(suggestion);
-                return <Tap key={suggestion} onPress={() => setConfirmedSuggestions((current) => checked ? current.filter((item) => item !== suggestion) : [...current, suggestion])} style={styles.suggestionRow} accessibilityRole="checkbox" accessibilityState={{ checked }}><Ionicons name={checked ? 'checkbox' : 'square-outline'} size={19} color={checked ? UI.gold : UI.text3} /><Text style={styles.modeText}>{suggestion}</Text></Tap>;
-              })}
-            </> : null}
-            {confirmedExclusions.length ? <Text style={styles.helper}>{vi ? `Đang áp dụng ${confirmedExclusions.length} mục loại trừ đã xác nhận.` : `Applying ${confirmedExclusions.length} confirmed exclusions.`}</Text> : null}
-            <View style={styles.buttonRow}><ActionButton label={vi ? 'Quay lại sửa' : 'Edit request'} onPress={() => setView('compose')} /><ActionButton disabled={loading || intent.needsClarification || !sources.length || terms.length < 1 || terms.some((term) => !term.trim() || term.length > 120)} label={vi ? 'Tìm bài' : 'Find tracks'} onPress={() => void search()} primary /></View>
-            {loading ? <View style={styles.loadingRow}><Equalizer active={!reduceMotion} reduced={reduceMotion} /><Text style={styles.helper}>{vi ? 'Đang tìm trên các catalogue đã chọn…' : 'Searching selected catalogues…'}</Text><Tap onPress={() => controller.current?.abort()}><Text style={styles.link}>{vi ? 'Huỷ' : 'Cancel'}</Text></Tap></View> : null}
-            {error ? <Text style={styles.error}>{error}</Text> : null}
-          </>
-        ) : null}
-
-        {view === 'searching' ? <View style={styles.searchingCard}><View style={styles.searchingOrb}><Equalizer active={!reduceMotion} reduced={reduceMotion} large /></View><Text style={styles.searchingTitle}>{vi ? 'Đang tìm đúng gu của bạn' : 'Tuning into your request'}</Text><Text style={styles.helper}>{vi ? 'Đang yêu cầu model gọi tool tìm catalogue bằng đúng cụm từ/nguồn bạn đã duyệt…' : 'Asking the model to call the catalogue tool with your exact reviewed terms and sources…'}</Text><Tap onPress={() => controller.current?.abort()} style={styles.cancelButton}><Text style={styles.link}>{vi ? 'Huỷ tìm kiếm' : 'Cancel search'}</Text></Tap></View> : null}
 
         {(view === 'preview' || view === 'no_results') ? (
           <>
+            <LiveActivity
+              vi={vi} activity={activity} streamText={streamText} streamSummary={streamSummary}
+              toolPreview={toolPreview} currentTask={currentTask} hasIntent={!!intent} showRaw={showRawStream}
+              onToggleRaw={() => setShowRawStream((shown) => !shown)}
+            />
             <View style={styles.previewSummary}>
               <Text style={styles.previewTitle}>{view === 'no_results' ? (vi ? 'Chưa tìm được bài phù hợp' : 'No matching tracks') : `${previewTracks.length} ${vi ? 'bài' : 'tracks'} · ${vi ? 'khoảng' : 'about'} ${Math.round(duration / 60)} ${vi ? 'phút' : 'min'}${durationUnknown ? ' ≈' : ''}`}</Text>
               <Text style={styles.helper}>{vi ? 'Đã tìm thấy trong catalogue, chưa kiểm tra khả năng phát. Kết quả và provenance chỉ ở trên thiết bị.' : 'Found in catalogues, not playback-verified. Results and source provenance stay on this device.'}</Text>
@@ -586,7 +719,7 @@ export const AiDjComposerModal: React.FC<{
                 <Tap onPress={() => setPreviewTracks((current) => current.filter((_, i) => i !== index))} accessibilityRole="button" accessibilityLabel={`${vi ? 'Bỏ khỏi preview' : 'Remove from preview'}: ${track.title}`} style={styles.removeButton}><Ionicons name="close" size={17} color={UI.text2} /></Tap>
               </View>;
             })}
-            {view === 'no_results' ? <View style={styles.buttonRow}><ActionButton label={vi ? 'Sửa intent' : 'Edit intent'} onPress={() => setView('intent')} /><ActionButton label={vi ? 'Dùng Mix It 1 chạm' : 'Use one-tap Mix It'} onPress={onUseStandardMix} primary /></View> : null}
+            {view === 'no_results' ? <View style={styles.buttonRow}><ActionButton label={vi ? 'Sửa intent' : 'Edit intent'} onPress={() => setView('compose')} /><ActionButton label={vi ? 'Dùng Mix It 1 chạm' : 'Use one-tap Mix It'} onPress={onUseStandardMix} primary /></View> : null}
             {view === 'preview' && previewTracks.length ? <>
               <Text style={styles.sectionTitle}>{vi ? 'Lưu tên playlist' : 'Playlist name'}</Text>
               <TextInput value={playlistName} onChangeText={setPlaylistName} maxLength={80} style={styles.termField} accessibilityLabel={vi ? 'Tên playlist đã chọn' : 'Playlist name'} />
@@ -619,23 +752,104 @@ export const AiDjComposerModal: React.FC<{
   );
 };
 
-const StepProgress: React.FC<{ current: number; vi: boolean }> = ({ current, vi }) => {
-  const labels = vi ? ['Ý tưởng', 'Duyệt', 'Mix'] : ['Describe', 'Review', 'Mix'];
-  return (
-    <View style={styles.progressRow} accessibilityRole="summary" accessibilityLabel={`${vi ? 'Bước' : 'Step'} ${current + 1} ${vi ? 'trên 3' : 'of 3'}: ${labels[current]}`}>
-      {labels.map((label, index) => (
-        <React.Fragment key={label}>
-          <View style={styles.progressStep}>
-            <View style={[styles.progressDot, index < current && styles.progressDotDone, index === current && styles.progressDotActive]}>
-              {index < current ? <Ionicons name="checkmark" size={13} color={UI.bg} /> : <Text style={[styles.progressNumber, index === current && styles.progressNumberActive]}>{`0${index + 1}`}</Text>}
-            </View>
-            <Text style={[styles.progressLabel, index === current && styles.progressLabelActive]}>{label}</Text>
-          </View>
-          {index < labels.length - 1 ? <View style={[styles.progressConnector, index < current && styles.progressConnectorDone]} /> : null}
-        </React.Fragment>
-      ))}
+const LiveActivity: React.FC<{
+  vi: boolean;
+  activity: readonly ActivityEntry[];
+  streamText: string;
+  streamSummary: string;
+  toolPreview: ToolCallPreview | null;
+  currentTask: 'intent' | 'tool' | null;
+  hasIntent: boolean;
+  showRaw: boolean;
+  onToggleRaw: () => void;
+}> = ({ vi, activity, streamText, streamSummary, toolPreview, currentTask, showRaw, onToggleRaw, hasIntent }) => (
+  <View style={styles.liveCard} accessibilityRole="summary">
+    <View style={styles.liveHeader}>
+      <View style={[styles.livePulse, currentTask && styles.livePulseActive]} />
+      <View style={styles.liveHeaderCopy}>
+        <Text style={styles.liveTitle}>{vi ? 'Phiên AI trực tiếp' : 'Live AI session'}</Text>
+        <Text style={styles.liveSubtitle}>{currentTask === 'intent'
+          ? (vi ? 'Đang stream nội dung model theo thời gian thực' : 'Streaming model output in real time')
+          : currentTask === 'tool'
+            ? (vi ? 'Đang theo dõi lệnh gọi tool và nguồn catalogue' : 'Watching the tool call and catalogue sources')
+            : (vi ? 'Yêu cầu, đầu ra và thao tác thật sẽ hiện theo thứ tự tại đây' : 'Real requests, output, and actions appear here in order')}</Text>
+      </View>
+      {currentTask ? <Equalizer active reduced={false} /> : <Ionicons name="radio-outline" size={18} color={UI.text3} />}
     </View>
-  );
+
+    {activity.length ? <View style={styles.activityList}>
+      {activity.slice(-10).map((entry) => {
+        const icon = entry.kind === 'user' ? 'person-outline' : entry.kind === 'tool' ? 'construct-outline' : entry.kind === 'source' ? 'search-outline' : entry.kind === 'result' ? 'checkmark-circle-outline' : entry.kind === 'error' ? 'alert-circle-outline' : 'sparkles-outline';
+        const color = entry.kind === 'error' ? '#E68181' : entry.kind === 'result' ? '#62C697' : entry.kind === 'tool' || entry.kind === 'source' ? UI.gold : UI.text3;
+        return <View key={entry.id} style={styles.activityItem}>
+          <View style={[styles.activityIcon, { borderColor: color + '44', backgroundColor: color + '12' }]}><Ionicons name={icon as any} size={13} color={color} /></View>
+          <View style={styles.activityCopy}>
+            <View style={styles.activityTitleRow}><Text style={styles.activityTitle}>{entry.title}</Text><Text style={styles.activityTime}>{new Date(entry.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</Text></View>
+            {entry.detail ? <Text style={styles.activityDetail}>{entry.detail}</Text> : null}
+          </View>
+        </View>;
+      })}
+    </View> : <Text style={styles.liveEmpty}>{vi ? 'Khi bạn hỏi AI, yêu cầu gửi đi, token trả về và lệnh tool sẽ xuất hiện tại đây — không dựng tiến trình giả.' : 'When you ask AI, the sent request, returned tokens, and tool calls appear here — no simulated progress.'}</Text>}
+
+    {currentTask ? <View style={styles.streamBubble}>
+      <View style={styles.streamLabelRow}><Text style={styles.streamLabel}>{currentTask === 'intent' ? (vi ? 'ĐẦU RA MODEL · LIVE' : 'MODEL OUTPUT · LIVE') : (vi ? 'VĂN BẢN MODEL · LIVE' : 'MODEL TEXT · LIVE')}</Text>{streamText ? <Text style={styles.streamCount}>{streamText.length.toLocaleString()} chars</Text> : null}</View>
+      {currentTask === 'intent' && streamSummary
+        ? <MarkdownBlock text={streamSummary} />
+        : streamText
+          ? <MarkdownBlock text={streamText} />
+          : <Text style={styles.streamPlaceholder}>{vi ? 'Đang chờ token đầu tiên từ endpoint…' : 'Waiting for the first token from the endpoint…'}</Text>}
+      {streamSummary && !hasIntent ? <Text style={styles.liveCursor}>▍</Text> : null}
+    </View> : null}
+
+    {toolPreview ? <View style={styles.toolCallCard}>
+      <View style={styles.streamLabelRow}><Text style={styles.streamLabel}>{vi ? 'FUNCTION CALL THẬT' : 'LIVE FUNCTION CALL'}</Text><Text style={toolPreview.phase === 'running' ? styles.runningBadge : styles.safeBadge}>{toolPreview.phase === 'running' ? (vi ? 'ĐANG CHẠY' : 'RUNNING') : toolPreview.phase === 'completed' ? (vi ? 'HOÀN TẤT' : 'COMPLETED') : (vi ? 'ĐANG ĐỀ XUẤT' : 'PROPOSED')}</Text></View>
+      <Text style={styles.toolName}>{toolPreview.toolId}</Text>
+      <Text style={styles.toolCode}>{toolPreview.argumentsText || (vi ? 'Đang nhận đối số…' : 'Receiving arguments…')}</Text>
+      <Text style={styles.helper}>{vi ? 'sessionId nội bộ đã được ẩn. Chỉ terms và sources bạn duyệt mới được dispatch; không có quyền phát/lưu bài.' : 'Internal session ID is hidden. Only your reviewed terms and sources are dispatched; no playback or save permission is granted.'}</Text>
+    </View> : null}
+
+    {currentTask === 'tool' && !toolPreview ? <View style={styles.toolWaiting}><Equalizer active reduced={false} /><Text style={styles.helper}>{vi ? 'Model chưa phát lệnh tool; chờ phản hồi thật từ endpoint.' : 'No tool command has arrived yet; waiting for the endpoint response.'}</Text></View> : null}
+
+    {streamText ? <>
+      <Tap onPress={onToggleRaw} feedback="opacity" accessibilityRole="button"><Text style={styles.link}>{showRaw ? (vi ? 'Ẩn raw stream' : 'Hide raw stream') : (vi ? 'Xem raw stream token' : 'Inspect raw streamed tokens')}</Text></Tap>
+      {showRaw ? <Text selectable style={styles.rawStream}>{streamText}</Text> : null}
+    </> : null}
+  </View>
+);
+
+const MarkdownBlock: React.FC<{ text: string }> = ({ text }) => {
+  const lines = text.replace(/\r/g, '').split('\n').slice(0, 40);
+  const renderInline = (line: string) => {
+    const pattern = /(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\*[^*]+\*|_[^_]+_)/g;
+    const parts: React.ReactNode[] = [];
+    let cursor = 0;
+    for (const match of line.matchAll(pattern)) {
+      const index = match.index ?? 0;
+      if (index > cursor) parts.push(line.slice(cursor, index));
+      const value = match[0];
+      const isBold = value.startsWith('**') || value.startsWith('__');
+      const isCode = value.startsWith('`');
+      const body = isBold ? value.slice(2, -2) : isCode ? value.slice(1, -1) : value.slice(1, -1);
+      parts.push(<Text key={`${index}:${value}`} style={isCode ? styles.markdownCode : isBold ? styles.markdownStrong : styles.markdownEmphasis}>{body}</Text>);
+      cursor = index + value.length;
+    }
+    if (cursor < line.length) parts.push(line.slice(cursor));
+    return parts;
+  };
+  return <View style={styles.markdownBlock}>
+    {lines.map((raw, index) => {
+      const line = raw.trimEnd();
+      if (!line.trim()) return null;
+      const heading = /^(#{1,3})\s+(.+)$/.exec(line);
+      const bullet = /^[-*]\s+(.+)$/.exec(line);
+      const numbered = /^\d+[.)]\s+(.+)$/.exec(line);
+      const quote = /^>\s*(.*)$/.exec(line);
+      if (heading) return <Text key={index} style={styles.markdownHeading}>{renderInline(heading[2])}</Text>;
+      if (bullet || numbered) return <Text key={index} style={styles.markdownListLine}><Text style={styles.markdownBullet}>{bullet ? '•  ' : `${line.match(/^\d+/)?.[0]}.  `}</Text>{renderInline((bullet || numbered)![1])}</Text>;
+      if (quote) return <Text key={index} style={styles.markdownQuote}>{renderInline(quote[1])}</Text>;
+      return <Text key={index} style={styles.markdownText}>{renderInline(line)}</Text>;
+    })}
+  </View>;
 };
 
 const Equalizer: React.FC<{ active: boolean; reduced: boolean; large?: boolean }> = ({ active, reduced, large = false }) => {
@@ -671,6 +885,48 @@ const ActionButton: React.FC<{ disabled?: boolean; label: string; onPress: () =>
 const styles = themedSheet(() => ({
   content: { paddingHorizontal: 18, paddingTop: 8, paddingBottom: 42, gap: 12 },
   stageContent: { gap: 11 },
+  intentReviewCard: { padding: 14, gap: 10, borderRadius: 18, borderWidth: 1, borderColor: UI.gold + '45', backgroundColor: UI.gold + '08' },
+  reviewHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  reviewIcon: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: UI.gold + '18' },
+  reviewHeaderCopy: { flex: 1, gap: 3 },
+  liveCard: { padding: 13, gap: 11, borderRadius: 17, borderWidth: 1, borderColor: UI.fg(0.12), backgroundColor: UI.fg(0.035) },
+  liveHeader: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  livePulse: { width: 9, height: 9, borderRadius: 5, backgroundColor: UI.text3 },
+  livePulseActive: { backgroundColor: '#62C697', shadowColor: '#62C697', shadowOpacity: 0.8, shadowRadius: 5, elevation: 2 },
+  liveHeaderCopy: { flex: 1, gap: 2 },
+  liveTitle: { color: UI.text, fontSize: 13, fontWeight: '800' },
+  liveSubtitle: { color: UI.text3, fontSize: 10.5, lineHeight: 14 },
+  liveEmpty: { color: UI.text3, fontSize: 11, lineHeight: 16 },
+  activityList: { gap: 8 },
+  activityItem: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  activityIcon: { width: 24, height: 24, borderRadius: 8, alignItems: 'center', justifyContent: 'center', borderWidth: 1, marginTop: 1 },
+  activityCopy: { flex: 1, gap: 2 },
+  activityTitleRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
+  activityTitle: { color: UI.text2, fontSize: 11, fontWeight: '700', flex: 1 },
+  activityTime: { color: UI.text3, fontSize: 9, fontVariant: ['tabular-nums'] },
+  activityDetail: { color: UI.text3, fontSize: 10, lineHeight: 14 },
+  streamBubble: { gap: 8, padding: 10, borderRadius: 13, borderWidth: 1, borderColor: UI.fg(0.1), backgroundColor: UI.bg + '99' },
+  streamLabelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  streamLabel: { color: UI.gold, fontSize: 9, fontWeight: '900', letterSpacing: 0.8 },
+  streamCount: { color: UI.text3, fontSize: 9, fontVariant: ['tabular-nums'] },
+  streamPlaceholder: { color: UI.text3, fontSize: 11, fontStyle: 'italic', lineHeight: 16 },
+  liveCursor: { color: UI.gold, fontSize: 15 },
+  toolCallCard: { gap: 8, padding: 10, borderRadius: 13, borderWidth: 1, borderColor: UI.gold + '40', backgroundColor: UI.gold + '07' },
+  toolName: { color: UI.text, fontSize: 12, fontWeight: '800' },
+  toolCode: { color: '#C9D5E7', fontSize: 10, lineHeight: 15, fontFamily: 'monospace' },
+  runningBadge: { color: '#62C697', fontSize: 8, fontWeight: '900', letterSpacing: 0.7 },
+  safeBadge: { color: UI.gold, fontSize: 8, fontWeight: '900', letterSpacing: 0.7 },
+  toolWaiting: { flexDirection: 'row', alignItems: 'center', gap: 9, padding: 8 },
+  rawStream: { color: UI.text3, fontSize: 9, lineHeight: 13, fontFamily: 'monospace', maxHeight: 180 },
+  markdownBlock: { gap: 5 },
+  markdownText: { color: UI.text2, fontSize: 12, lineHeight: 18 },
+  markdownHeading: { color: UI.text, fontSize: 13, fontWeight: '800', marginTop: 3 },
+  markdownListLine: { color: UI.text2, fontSize: 11.5, lineHeight: 17, paddingLeft: 3 },
+  markdownBullet: { color: UI.gold, fontWeight: '900' },
+  markdownQuote: { color: UI.text2, fontSize: 11.5, lineHeight: 17, borderLeftWidth: 2, borderLeftColor: UI.gold, paddingLeft: 8 },
+  markdownStrong: { color: UI.text, fontWeight: '800' },
+  markdownEmphasis: { color: UI.text2, fontStyle: 'italic' },
+  markdownCode: { color: UI.gold, fontFamily: 'monospace', backgroundColor: UI.fg(0.08) },
   progressRow: { flexDirection: 'row', alignItems: 'flex-start', paddingHorizontal: 8, paddingBottom: 4 },
   progressStep: { minWidth: 64, alignItems: 'center', gap: 5 },
   progressDot: { width: 27, height: 27, borderRadius: 14, borderWidth: 1, borderColor: UI.fg(0.16), backgroundColor: UI.fg(0.045), alignItems: 'center', justifyContent: 'center' },

@@ -9,6 +9,7 @@ import {
   AiProviderAdapter,
   AiProviderId,
   AiRequestId,
+  AiStreamEvent,
   AiToolDefinition,
   NormalizedGenerationRequest,
   NormalizedGenerationResponse,
@@ -82,6 +83,8 @@ export interface AiRunOptions<I> {
   /** Optional shorter interactive deadline; it can never exceed the registered feature budget. */
   deadlineMs?: number;
   onEvent?: (event: AiRunEvent) => void;
+  /** Ephemeral text/tool telemetry, delivered only to this interactive caller. */
+  onStreamEvent?: (event: AiStreamEvent) => void;
 }
 
 export interface AiRunResult<O> {
@@ -107,6 +110,7 @@ interface ActiveRun {
   deadlineAt: number;
   timedOut: boolean;
   onEvent?: (event: AiRunEvent) => void;
+  onStreamEvent?: (event: AiStreamEvent) => void;
   toolCalls: number;
   providerRetryUsed: boolean;
   providerInputBytes: number;
@@ -297,6 +301,11 @@ class AiRunScope {
     };
   }
 
+  private stream(event: AiStreamEvent): void {
+    if (!this.run.isCurrent) return;
+    try { this.run.onStreamEvent?.(event); } catch { /* UI observers never affect execution. */ }
+  }
+
   private remainingMs(): number {
     return Math.max(0, this.run.deadlineAt - this.now());
   }
@@ -440,6 +449,7 @@ class AiRunScope {
             requestId: this.run.requestId,
             attempt: this.providerCalls,
             ...(this.modelId ? { modelId: this.modelId } : {}),
+            ...(this.run.onStreamEvent ? { onStreamEvent: (event) => this.stream(event) } : {}),
           }),
           this.run.controller.signal,
           () => (this.run.timedOut ? makeAiServiceError('timeout', this.run.requestId) : makeAiServiceError('cancelled', this.run.requestId))
@@ -467,6 +477,11 @@ class AiRunScope {
           boundedRequest,
           responseSchema
         );
+        if (normalized.status === 'tool_calls') {
+          normalized.calls.forEach((call) => this.stream({
+            type: 'tool_call', callId: call.callId, toolId: call.toolId, arguments: call.args,
+          }));
+        }
         break;
       } catch (error) {
         const safeError = error instanceof AiServiceError ? error : toAiServiceError(error, this.run.requestId);
@@ -707,11 +722,23 @@ class AiRunScope {
         if (!accepted) throw makeAiServiceError('policy_rejected', this.run.requestId);
       }
       this.emit('tool_dispatch');
+      this.stream({ type: 'tool_started', toolId, arguments: safeArgs.value });
       const operation = tool.execute(safeArgs.value, {
         requestId: this.run.requestId,
         featureId: this.feature.id,
         signal: operationController.signal,
         deadlineAt: toolDeadline,
+        reportProgress: (event) => {
+          if (!event || typeof event.title !== 'string' || !event.title.trim() || event.title.length > 120 ||
+              (event.detail !== undefined && (typeof event.detail !== 'string' || event.detail.length > 500))) return;
+          let data: unknown;
+          if (event.data !== undefined) {
+            const checked = validateJsonValue(event.data, { maxDepth: 8, maxNodes: 128, maxStringBytes: 512, maxTotalBytes: 2_048, maxArrayLength: 32, maxObjectKeys: 32 });
+            if (!checked.ok) return;
+            data = checked.value;
+          }
+          this.stream({ type: 'tool_progress', toolId, title: event.title.trim(), ...(event.detail ? { detail: event.detail } : {}), ...(data !== undefined ? { data } : {}) });
+        },
         confirmation,
       });
       const rawResult = await raceAbort(operation, operationController.signal, () =>
@@ -738,6 +765,7 @@ class AiRunScope {
         throw makeAiServiceError('tool_error', this.run.requestId);
       }
       this.run.toolResultBytes += resultBytes;
+      this.stream({ type: 'tool_completed', toolId, result: safeResult.value });
       return safeResult.value;
     } catch (error) {
       if (error instanceof AiServiceError) throw error;
@@ -853,6 +881,7 @@ export class AiOrchestrator {
       deadlineAt: this.now() + deadlineMs,
       timedOut: false,
       onEvent: options.onEvent,
+      onStreamEvent: options.onStreamEvent,
       toolCalls: 0,
       providerRetryUsed: false,
       providerInputBytes: 0,

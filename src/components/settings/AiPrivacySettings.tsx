@@ -103,7 +103,7 @@ export const AiPrivacySettings: React.FC = () => {
   const [allowInsecureHttp, setAllowInsecureHttp] = useState(false);
   const [settings, setSettings] = useState({ masterEnabled: false, featureEnabled: false, consented: false });
   const [systemPrompt, setSystemPrompt] = useState(AI_DJ_DEFAULT_SYSTEM_PROMPT);
-  const [timeoutSeconds, setTimeoutSeconds] = useState(30);
+  const [timeoutDraft, setTimeoutDraft] = useState('30');
   const [appliedTimeoutSeconds, setAppliedTimeoutSeconds] = useState(30);
   const [temperature, setTemperature] = useState(0.2);
   const [behaviorStatus, setBehaviorStatus] = useState('');
@@ -111,6 +111,9 @@ export const AiPrivacySettings: React.FC = () => {
   const [status, setStatus] = useState('');
   const [errorCode, setErrorCode] = useState<string>();
   const [errorStatus, setErrorStatus] = useState<number>();
+  const parsedTimeout = timeoutDraft.trim() ? Number(timeoutDraft) : 30;
+  const timeoutSeconds = Number.isInteger(parsedTimeout) ? parsedTimeout : 30;
+  const validTimeout = !timeoutDraft.trim() || (Number.isInteger(parsedTimeout) && parsedTimeout >= AI_DJ_MIN_TIMEOUT_SECONDS && parsedTimeout <= AI_DJ_MAX_TIMEOUT_SECONDS);
 
   useEffect(() => {
     let current = true;
@@ -142,7 +145,7 @@ export const AiPrivacySettings: React.FC = () => {
       }
       setStoredHeaderSecrets(headerSecrets);
       setSystemPrompt(behavior.systemPrompt);
-      setTimeoutSeconds(behavior.timeoutSeconds);
+      setTimeoutDraft(String(behavior.timeoutSeconds));
       setAppliedTimeoutSeconds(behavior.timeoutSeconds);
       setTemperature(behavior.temperature);
       setApiKeyConfigured(!!secret);
@@ -285,10 +288,16 @@ export const AiPrivacySettings: React.FC = () => {
       setBehaviorStatus('');
       return;
     }
+    if (!validTimeout) {
+      setBehaviorError(vi ? `Thời hạn phải từ ${AI_DJ_MIN_TIMEOUT_SECONDS} đến ${AI_DJ_MAX_TIMEOUT_SECONDS} giây, hoặc để trống để dùng 30 giây.` : `Timeout must be ${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} seconds, or blank for the 30-second default.`);
+      setBehaviorStatus('');
+      return;
+    }
     setBusy(true); setBehaviorError(''); setBehaviorStatus('');
     try {
       const saved = await saveAiDjPreferences({ systemPrompt: cleanedPrompt, timeoutSeconds, temperature });
       setSystemPrompt(saved.systemPrompt);
+      setTimeoutDraft(String(saved.timeoutSeconds));
       setAppliedTimeoutSeconds(saved.timeoutSeconds);
       setBehaviorStatus(vi ? 'Đã lưu hướng dẫn AI DJ và thời hạn chờ.' : 'AI DJ prompt and timeout saved.');
     } catch (error: any) {
@@ -419,11 +428,22 @@ export const AiPrivacySettings: React.FC = () => {
           accessibilityLabel={vi ? 'System prompt của AI DJ' : 'AI DJ system prompt'}
         />
         <Text style={styles.helper}>{vi ? `${systemPrompt.length}/4000 ký tự · chỉ gửi cùng yêu cầu AI DJ sau khi bạn đã đồng ý.` : `${systemPrompt.length}/4000 characters · sent only with an AI DJ request after consent.`}</Text>
-        <Text style={styles.fieldLabel}>{vi ? 'Thời hạn chờ model' : 'Model request timeout'}</Text>
-        <View style={styles.modeRow}>
-          {[10, 15, 30, 45, 60, 90, 120].map((seconds) => <ModePill key={seconds} selected={timeoutSeconds === seconds} label={`${seconds}s`} onPress={() => { setTimeoutSeconds(seconds); setBehaviorError(''); setBehaviorStatus(''); }} />)}
+        <Text style={styles.fieldLabel}>{vi ? 'Thời hạn chờ AI DJ' : 'AI DJ request timeout'}</Text>
+        <View style={styles.timeoutInputRow}>
+          <TextInput
+            value={timeoutDraft}
+            onChangeText={(value) => { setTimeoutDraft(value.replace(/[^0-9]/g, '').slice(0, 4)); setBehaviorError(''); setBehaviorStatus(''); }}
+            keyboardType="number-pad"
+            placeholder="30"
+            placeholderTextColor={UI.text3}
+            style={[styles.field, styles.timeoutInput, !validTimeout && styles.invalidField]}
+            accessibilityLabel={vi ? 'Thời hạn chờ AI DJ tính bằng giây; để trống dùng 30 giây' : 'AI DJ timeout in seconds; blank uses 30 seconds'}
+          />
+          <Text style={styles.timeoutUnit}>{vi ? 'giây' : 'seconds'}</Text>
+          <ActionButton label={vi ? 'Mặc định 30' : 'Default 30'} onPress={() => { setTimeoutDraft(''); setBehaviorError(''); setBehaviorStatus(''); }} />
         </View>
-        <Text style={styles.helper}>{vi ? `Chọn ${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} giây. Yêu cầu vẫn có thể huỷ bất cứ lúc nào.` : `Choose ${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} seconds. Requests remain cancellable at any time.`}</Text>
+        <Text style={styles.helper}>{vi ? `Nhập ${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} giây. Để trống = 30 giây. Có thể huỷ bất cứ lúc nào.` : `Enter ${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} seconds. Blank = 30 seconds. Requests remain cancellable.`}</Text>
+        {!validTimeout ? <Text style={styles.error}>{vi ? `Nhập số giây từ ${AI_DJ_MIN_TIMEOUT_SECONDS} đến ${AI_DJ_MAX_TIMEOUT_SECONDS}.` : `Enter a timeout from ${AI_DJ_MIN_TIMEOUT_SECONDS} to ${AI_DJ_MAX_TIMEOUT_SECONDS} seconds.`}</Text> : null}
         <Text style={styles.fieldLabel}>{vi ? 'Độ ngẫu hứng (temperature)' : 'Response variation (temperature)'}</Text>
         <View style={styles.modeRow}>
           {[0, 0.2, 0.4, 0.6, 0.8, 1].map((value) => <ModePill key={value} selected={temperature === value} label={value.toFixed(1)} onPress={() => { setTemperature(value); setBehaviorError(''); setBehaviorStatus(''); }} />)}
@@ -431,7 +451,7 @@ export const AiPrivacySettings: React.FC = () => {
         <Text style={styles.helper}>{vi ? 'Thấp = kết quả ổn định hơn; cao = cách diễn đạt đa dạng hơn. Hỗ trợ tuỳ model/provider.' : 'Lower is more consistent; higher allows more variation. Support depends on the selected model/provider.'}</Text>
         <View style={styles.buttonRow}>
           <ActionButton disabled={busy} label={vi ? 'Khôi phục mặc định' : 'Restore default'} onPress={() => { setSystemPrompt(AI_DJ_DEFAULT_SYSTEM_PROMPT); setBehaviorError(''); setBehaviorStatus(''); }} />
-          <ActionButton disabled={busy || !systemPrompt.trim() || systemPrompt.length > 4_000} label={vi ? 'Lưu hành vi AI' : 'Save AI behavior'} onPress={() => void saveBehavior()} primary />
+          <ActionButton disabled={busy || !systemPrompt.trim() || systemPrompt.length > 4_000 || !validTimeout} label={vi ? 'Lưu hành vi AI' : 'Save AI behavior'} onPress={() => void saveBehavior()} primary />
         </View>
         {behaviorStatus ? <Text style={styles.success}>{behaviorStatus}</Text> : null}
         {behaviorError ? <Text style={styles.error}>{behaviorError}</Text> : null}
@@ -513,6 +533,10 @@ const styles = themedSheet(() => ({
   fieldWrap: { gap: 6, marginTop: 2 },
   fieldLabel: { color: UI.text2, fontSize: 11.5, fontWeight: '700' },
   field: { minHeight: 46, borderWidth: 1, borderColor: UI.fg(0.12), borderRadius: 13, paddingHorizontal: 13, color: UI.text, backgroundColor: UI.fg(0.04), fontSize: 13 },
+  timeoutInputRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  timeoutInput: { width: 100, textAlign: 'center', fontVariant: ['tabular-nums'] },
+  timeoutUnit: { color: UI.text2, fontSize: 13, flex: 1 },
+  invalidField: { borderColor: '#E68181' },
   toggleRow: { minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, borderBottomWidth: 1, borderBottomColor: UI.fg(0.07), paddingVertical: 5 },
   rowTitle: { flex: 1, color: UI.text2, fontSize: 12.5, fontWeight: '600' },
   warning: { color: '#E9B861', fontSize: 11.5, lineHeight: 17 },

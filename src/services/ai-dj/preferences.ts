@@ -3,8 +3,8 @@ import { makeAiServiceError } from '../ai/runtime/errors';
 import { AI_DJ_DEFAULT_SYSTEM_PROMPT } from './intent';
 
 const STORAGE_KEY = '@holysic/ai/ai_dj_preferences_v1';
-export const AI_DJ_MIN_TIMEOUT_SECONDS = 10;
-export const AI_DJ_MAX_TIMEOUT_SECONDS = 120;
+export const AI_DJ_MIN_TIMEOUT_SECONDS = 1;
+export const AI_DJ_MAX_TIMEOUT_SECONDS = 3_600;
 
 export interface AiDjPreferences {
   readonly systemPrompt: string;

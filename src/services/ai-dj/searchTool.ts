@@ -11,6 +11,7 @@ import { makeAiServiceError } from '../ai/runtime/errors';
 import { AiToolRegistry } from '../ai/registry/toolRegistry';
 import {
   AI_DJ_CATALOG_SOURCES,
+  type AiDjCatalogSearchProgress,
   type AiDjCatalogSearchResult,
   type AiDjCatalogSource,
 } from './catalogSearch';
@@ -36,7 +37,7 @@ interface SearchToolResult {
   readonly timedOut: boolean;
 }
 interface SearchSession extends AiDjCatalogSearchSessionInput {
-  run(signal: AbortSignal): Promise<AiDjCatalogSearchResult>;
+  run(signal: AbortSignal, onProgress?: (event: AiDjCatalogSearchProgress) => void): Promise<AiDjCatalogSearchResult>;
   used: boolean;
   result?: AiDjCatalogSearchResult;
 }
@@ -140,7 +141,7 @@ export const createAiDjCatalogSearchSessionId = () => `search-${Date.now().toStr
 /** Binds one user-confirmed search to one short-lived, read-only tool invocation. */
 export function registerAiDjCatalogSearchSession(
   input: AiDjCatalogSearchSessionInput,
-  run: (signal: AbortSignal) => Promise<AiDjCatalogSearchResult>
+  run: (signal: AbortSignal, onProgress?: (event: AiDjCatalogSearchProgress) => void) => Promise<AiDjCatalogSearchResult>
 ): { readonly sessionId: string; getResult(): AiDjCatalogSearchResult | undefined; dispose(): void } {
   const normalized = normalizeSearchInput(input);
   if (!normalized || typeof run !== 'function' || sessions.has(normalized.sessionId)) throw makeAiServiceError('policy_rejected');
@@ -166,7 +167,7 @@ export const aiDjCatalogSearchTool: AiToolDefinition<SearchToolArgs, SearchToolR
       Object.freeze({ destinationId: 'ai-dj-catalogue', categories: Object.freeze(['catalogue_query'] as const) }),
     ]),
   }),
-  timeoutMs: 15_000,
+  timeoutMs: 3_600_000,
   maxCallsPerRequest: 1,
   async execute(args: SearchToolArgs, context: AiToolExecutionContext): Promise<SearchToolResult> {
     if (context.featureId !== AI_DJ_SEARCH_FEATURE_ID) throw makeAiServiceError('policy_rejected', context.requestId);
@@ -177,7 +178,11 @@ export const aiDjCatalogSearchTool: AiToolDefinition<SearchToolArgs, SearchToolR
       throw makeAiServiceError('policy_rejected', context.requestId);
     }
     session.used = true;
-    const result = await session.run(context.signal);
+    const result = await session.run(context.signal, (event) => context.reportProgress?.({
+      title: event.status === 'searching' ? 'Searching catalogue' : 'Catalogue source finished',
+      detail: `${event.sourceId} · ${event.status}${event.resultCount !== undefined ? ` · ${event.resultCount} tracks` : ''}`,
+      data: event,
+    }));
     session.result = result;
     return {
       candidateCount: Math.min(80, result.candidates.length),
@@ -210,7 +215,7 @@ export const aiDjSearchFeature: AiFeatureDefinition<AiDjCatalogSearchSessionInpu
     ]),
   }),
   budget: Object.freeze({
-    deadlineMs: 120_000,
+    deadlineMs: 3_600_000,
     maxProviderCalls: 1,
     maxToolCalls: 1,
     maxCallsPerTool: 1,

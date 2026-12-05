@@ -142,7 +142,7 @@ function validateDefinition<I, O>(definition: AiFeatureDefinition<I, O>): void {
 
   const budget = definition.budget;
   if (!budget) throw new TypeError(`${definition.id} has no request budget`);
-  assertPositiveInteger(budget.deadlineMs, `${definition.id} deadlineMs`, 300_000);
+  assertPositiveInteger(budget.deadlineMs, `${definition.id} deadlineMs`, 3_600_000);
   assertPositiveInteger(budget.maxProviderCalls, `${definition.id} maxProviderCalls`, 20);
   assertPositiveInteger(budget.maxToolCalls, `${definition.id} maxToolCalls`, 100);
   assertPositiveInteger(budget.maxCallsPerTool, `${definition.id} maxCallsPerTool`, 100);

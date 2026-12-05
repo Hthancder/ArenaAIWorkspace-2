@@ -128,11 +128,19 @@ export interface AiToolDefinition<Args = unknown, Result = unknown> {
   execute(args: Args, context: AiToolExecutionContext): Promise<Result>;
 }
 
+export interface AiToolProgressEvent {
+  readonly title: string;
+  readonly detail?: string;
+  readonly data?: unknown;
+}
+
 export interface AiToolExecutionContext {
   readonly requestId: AiRequestId;
   readonly featureId: AiFeatureId;
   readonly signal: AbortSignal;
   readonly deadlineAt: number;
+  /** Safe progress reporting for the UI; payloads are bounded and revalidated by the runtime. */
+  readonly reportProgress?: (event: AiToolProgressEvent) => void;
   /** Exists only for user-confirmed writes; never supplied by a model. */
   readonly confirmation?: AiConfirmationGrant;
 }
@@ -244,6 +252,15 @@ export interface NormalizedToolCall {
   args: unknown;
 }
 
+/** Ephemeral stream telemetry for an interactive UI; never persisted in diagnostics or memory. */
+export type AiStreamEvent =
+  | { readonly type: 'text_delta'; readonly delta: string }
+  | { readonly type: 'tool_call_delta'; readonly index: number; readonly toolId?: AiToolId; readonly argumentsDelta?: string }
+  | { readonly type: 'tool_call'; readonly callId: string; readonly toolId: AiToolId; readonly arguments: unknown }
+  | { readonly type: 'tool_started'; readonly toolId: AiToolId; readonly arguments: unknown }
+  | { readonly type: 'tool_progress'; readonly toolId: AiToolId; readonly title: string; readonly detail?: string; readonly data?: unknown }
+  | { readonly type: 'tool_completed'; readonly toolId: AiToolId; readonly result: unknown };
+
 export type NormalizedGenerationResponse =
   | { status: 'completed'; output: unknown; providerRequestId?: string }
   | { status: 'tool_calls'; calls: readonly NormalizedToolCall[]; providerRequestId?: string }
@@ -262,6 +279,7 @@ export interface AiProviderAdapter {
       requestId: AiRequestId;
       attempt: number;
       modelId?: string;
+      onStreamEvent?: (event: AiStreamEvent) => void;
     }
   ): Promise<NormalizedGenerationResponse>;
   testConnection(): Promise<{ ok: boolean; checkedAt: number; errorCode?: AiErrorCode }>;

@@ -2,6 +2,7 @@ import type {
   AiErrorCode,
   AiProviderAdapter,
   AiProviderCapabilities,
+  AiStreamEvent,
   NormalizedGenerationRequest,
   NormalizedGenerationResponse,
 } from '../contracts/types';
@@ -280,6 +281,187 @@ function extractStructuredOutput(body: unknown, apiFormat: CustomProviderApiForm
   }
 }
 
+interface StreamedCall {
+  callId: string;
+  toolId: string;
+  argumentsText: string;
+}
+
+function notifyStream(callback: ((event: AiStreamEvent) => void) | undefined, event: AiStreamEvent): void {
+  try { callback?.(event); } catch { /* Stream observers must not break provider execution. */ }
+}
+
+function createSseParser(
+  apiFormat: CustomProviderApiFormat,
+  onStreamEvent?: (event: AiStreamEvent) => void
+): { push(block: string): void; finish(): NormalizedGenerationResponse } {
+  let content = '';
+  let finishReason = '';
+  let refused = false;
+  let finalResponse: unknown;
+  const calls = new Map<number, StreamedCall>();
+  const responseCalls = new Map<string, StreamedCall>();
+
+  const push = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    const eventName = lines.find((line) => line.startsWith('event:'))?.slice(6).trim() || '';
+    const data = lines.filter((line) => line.startsWith('data:')).map((line) => line.slice(5).replace(/^ /, '')).join('\n');
+    if (!data || data === '[DONE]') return;
+    let value: any;
+    try { value = JSON.parse(data); } catch { throw makeAiServiceError('invalid_response'); }
+    if (value?.error || eventName === 'response.failed') throw makeAiServiceError('provider_error');
+
+    if (apiFormat === 'chat_completions') {
+      const choice = value?.choices?.[0];
+      const delta = choice?.delta;
+      if (typeof delta?.content === 'string' && delta.content) {
+        content += delta.content;
+        notifyStream(onStreamEvent, { type: 'text_delta', delta: delta.content });
+      }
+      if (typeof delta?.refusal === 'string' && delta.refusal) refused = true;
+      if (typeof choice?.message?.refusal === 'string') refused = true;
+      if (Array.isArray(delta?.tool_calls)) {
+        for (const partial of delta.tool_calls) {
+          const index = Number.isInteger(partial?.index) && partial.index >= 0 ? partial.index : 0;
+          const call = calls.get(index) || { callId: '', toolId: '', argumentsText: '' };
+          if (typeof partial.id === 'string') call.callId = partial.id;
+          const fn = partial.function;
+          if (typeof fn?.name === 'string') call.toolId += fn.name;
+          if (typeof fn?.arguments === 'string') call.argumentsText += fn.arguments;
+          calls.set(index, call);
+          notifyStream(onStreamEvent, {
+            type: 'tool_call_delta', index,
+            ...(typeof fn?.name === 'string' ? { toolId: call.toolId } : {}),
+            ...(typeof fn?.arguments === 'string' ? { argumentsDelta: fn.arguments } : {}),
+          });
+        }
+      }
+      if (typeof choice?.finish_reason === 'string') finishReason = choice.finish_reason;
+      return;
+    }
+
+    if (eventName === 'response.output_text.delta' && typeof value.delta === 'string') {
+      content += value.delta;
+      notifyStream(onStreamEvent, { type: 'text_delta', delta: value.delta });
+    } else if (eventName === 'response.refusal.delta') {
+      refused = true;
+    } else if (eventName === 'response.output_item.added' || eventName === 'response.output_item.done') {
+      const item = value.item;
+      if (item?.type === 'function_call') {
+        const key = typeof item.id === 'string' ? item.id : String(value.output_index ?? 0);
+        const call = responseCalls.get(key) || { callId: '', toolId: '', argumentsText: '' };
+        if (typeof item.call_id === 'string') call.callId = item.call_id;
+        if (typeof item.name === 'string') call.toolId = item.name;
+        if (typeof item.arguments === 'string') call.argumentsText = item.arguments;
+        responseCalls.set(key, call);
+        if (eventName === 'response.output_item.added') notifyStream(onStreamEvent, {
+          type: 'tool_call_delta', index: Number.isInteger(value.output_index) ? value.output_index : responseCalls.size - 1,
+          ...(call.toolId ? { toolId: call.toolId } : {}),
+        });
+      }
+    } else if (eventName === 'response.function_call_arguments.delta' && typeof value.delta === 'string') {
+      const key = typeof value.item_id === 'string' ? value.item_id : String(value.output_index ?? 0);
+      const call = responseCalls.get(key) || { callId: '', toolId: '', argumentsText: '' };
+      call.argumentsText += value.delta;
+      responseCalls.set(key, call);
+      notifyStream(onStreamEvent, {
+        type: 'tool_call_delta', index: Number.isInteger(value.output_index) ? value.output_index : responseCalls.size - 1,
+        argumentsDelta: value.delta,
+      });
+    } else if (eventName === 'response.function_call_arguments.done') {
+      const key = typeof value.item_id === 'string' ? value.item_id : String(value.output_index ?? 0);
+      const call = responseCalls.get(key) || { callId: '', toolId: '', argumentsText: '' };
+      if (typeof value.arguments === 'string') call.argumentsText = value.arguments;
+      responseCalls.set(key, call);
+    }
+    if (eventName === 'response.completed' || eventName === 'response.incomplete') finalResponse = value.response;
+  };
+
+  return {
+    push,
+    finish() {
+      if (apiFormat === 'responses' && finalResponse) return extractStructuredOutput(finalResponse, apiFormat);
+      if (refused || finishReason === 'content_filter') return { status: 'refused' };
+      if (finishReason === 'length') return { status: 'incomplete', safeReason: 'output_limit' };
+      const streamedCalls = apiFormat === 'chat_completions' ? [...calls.values()] : [...responseCalls.values()];
+      if (streamedCalls.length) {
+        if (streamedCalls.length > 32) throw makeAiServiceError('invalid_response');
+        return {
+          status: 'tool_calls',
+          calls: streamedCalls.map((call, index) => ({
+            callId: call.callId || `stream-call-${index}`,
+            toolId: call.toolId,
+            args: parseFunctionArguments(call.argumentsText),
+          })),
+        };
+      }
+      if (!content.trim()) throw makeAiServiceError('invalid_response');
+      try { return { status: 'completed', output: JSON.parse(content) }; }
+      catch { throw makeAiServiceError('invalid_response'); }
+    },
+  };
+}
+
+function parseSseText(
+  text: string,
+  apiFormat: CustomProviderApiFormat,
+  onStreamEvent?: (event: AiStreamEvent) => void
+): NormalizedGenerationResponse {
+  if (utf8ByteLength(text) > MAX_RESPONSE_BYTES) throw makeAiServiceError('invalid_response');
+  const parser = createSseParser(apiFormat, onStreamEvent);
+  let rest = text;
+  while (rest) {
+    const match = /\r\n\r\n|\n\n|\r\r/.exec(rest);
+    if (!match || match.index === undefined) break;
+    parser.push(rest.slice(0, match.index));
+    rest = rest.slice(match.index + match[0].length);
+  }
+  if (rest.trim()) parser.push(rest);
+  return parser.finish();
+}
+
+async function readStreamingResponse(
+  response: Response,
+  apiFormat: CustomProviderApiFormat,
+  onStreamEvent?: (event: AiStreamEvent) => void
+): Promise<NormalizedGenerationResponse> {
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('text/event-stream')) {
+    return extractStructuredOutput(await readJson(response), apiFormat);
+  }
+  const reader = response.body?.getReader?.();
+  if (!reader) return parseSseText(await response.text(), apiFormat, onStreamEvent);
+
+  const decoder = new TextDecoder();
+  const parser = createSseParser(apiFormat, onStreamEvent);
+  let buffer = '';
+  let received = 0;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      received += next.value.byteLength;
+      if (received > MAX_RESPONSE_BYTES) {
+        await reader.cancel();
+        throw makeAiServiceError('invalid_response');
+      }
+      buffer += decoder.decode(next.value, { stream: true });
+      while (true) {
+        const match = /\r\n\r\n|\n\n|\r\r/.exec(buffer);
+        if (!match || match.index === undefined) break;
+        parser.push(buffer.slice(0, match.index));
+        buffer = buffer.slice(match.index + match[0].length);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) parser.push(buffer);
+    return parser.finish();
+  } catch (error) {
+    try { await reader.cancel(); } catch { /* best-effort stream cleanup */ }
+    throw error;
+  }
+}
+
 /** OpenAI Chat Completions-compatible adapter. It forwards only the platform-normalized payload. */
 export function createCustomOpenAiCompatibleAdapter(
   configStore: CustomProviderConfigStore,
@@ -329,12 +511,14 @@ export function createCustomOpenAiCompatibleAdapter(
             : { type: 'function', function: { name: tool.id, description: tool.description, parameters: tool.inputSchema, strict: true } })
           : undefined;
         const toolChoice = request.toolChoice === 'required' ? 'required' : request.toolChoice === 'none' ? 'none' : 'auto';
+        const streaming = typeof options.onStreamEvent === 'function';
         const body = config.apiFormat === 'responses'
           ? {
               model: modelId,
               input: request.messages.map((message) => ({ role: message.role, content: message.content })),
               temperature: request.temperature ?? 0.2,
               max_output_tokens: maxTokens,
+              ...(streaming ? { stream: true } : {}),
               ...(request.toolChoice !== 'required' ? { text: { format: schemaFormat } } : {}),
               ...(providerTools ? { tools: providerTools, tool_choice: toolChoice, parallel_tool_calls: false } : {}),
             }
@@ -343,15 +527,24 @@ export function createCustomOpenAiCompatibleAdapter(
               messages: request.messages.map((message) => ({ role: message.role, content: message.content })),
               temperature: request.temperature ?? 0.2,
               max_tokens: maxTokens,
+              ...(streaming ? { stream: true } : {}),
               ...(request.toolChoice !== 'required' ? { response_format: schemaFormat } : {}),
               ...(providerTools ? { tools: providerTools, tool_choice: toolChoice, parallel_tool_calls: false } : {}),
             };
-        const { body: responseBody } = await requestJson(generationUrl(config), {
+        const headers = authHeaders(apiKey, customHeaders);
+        if (streaming) headers.Accept = 'text/event-stream, application/json';
+        const response = await fetchImpl(generationUrl(config), {
           method: 'POST',
-          headers: authHeaders(apiKey, customHeaders),
+          headers,
           body: JSON.stringify(body),
-        }, { signal: deadline.signal, fetchImpl });
-        return extractStructuredOutput(responseBody, config.apiFormat);
+          signal: deadline.signal,
+        });
+        if (!response.ok) throw makeAiServiceError(
+          safeErrorCode(response.status), options.requestId,
+          response.status === 429 ? parseRetryAfter(response.headers.get('retry-after')) : undefined,
+          response.status
+        );
+        return await readStreamingResponse(response, config.apiFormat, options.onStreamEvent);
       } catch (error: any) {
         if (options.signal.aborted) throw makeAiServiceError('cancelled', options.requestId);
         if (monotonicNow() >= options.deadlineAt) throw makeAiServiceError('timeout', options.requestId);
