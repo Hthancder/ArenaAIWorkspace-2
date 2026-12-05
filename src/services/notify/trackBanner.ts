@@ -8,6 +8,8 @@
 
 import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
+import type { HolySicPreferences } from '../../constants/preferences';
+import type { Track } from '../../types/music';
 import type {
   BannerActionEvent,
   BannerOptions,
@@ -118,6 +120,30 @@ let webTimer: ReturnType<typeof setTimeout> | null = null;
 let webTap: ((trackId: string) => void) | null = null;
 export function onWebBannerTap(f: ((trackId: string) => void) | null) {
   webTap = f;
+}
+
+/** Reuses the user's opt-in song-banner permission for a hands-free skipped-track warning. */
+export function showPlaybackSkipNotification(
+  failedTrack: Track,
+  nextTrack: Track | null,
+  prefs: Pick<HolySicPreferences, 'language' | 'trackBanner' | 'trackBannerKeep' | 'trackBannerLocked'>
+): Promise<string> {
+  if (!prefs.trackBanner) return Promise.resolve('disabled');
+  const vi = prefs.language === 'vi';
+  return showTrackBanner({
+    trackId: nextTrack?.id || failedTrack.id,
+    title: vi ? 'Đã bỏ qua bài không phát được' : 'Skipped an unavailable track',
+    subtitle: `${failedTrack.title} — ${failedTrack.artist}`,
+    body: nextTrack
+      ? (vi ? `Đang phát tiếp: ${nextTrack.title} — ${nextTrack.artist}` : `Now playing: ${nextTrack.title} — ${nextTrack.artist}`)
+      : (vi ? 'Không còn bài tiếp theo phát được trong hàng chờ.' : 'No playable track remains in the queue.'),
+    artwork: failedTrack.artworkUrl || '',
+    test: false,
+    clearAfter: prefs.trackBannerKeep ? 0 : 8,
+    unlockedOnly: !prefs.trackBannerLocked,
+    nextLabel: vi ? 'Bài tiếp' : 'Next',
+    likeLabel: vi ? 'Thích' : 'Like',
+  });
 }
 
 export async function showTrackBanner(o: BannerOptions): Promise<string> {

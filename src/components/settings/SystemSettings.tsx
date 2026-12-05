@@ -533,8 +533,8 @@ export const TrackBannerCard: React.FC<{ fontFamily?: string }> = ({ fontFamily 
             </Text>
             <Text style={[styles.rowDesc, { marginTop: 3 }]}>
               {vi
-                ? 'Khi bạn đang ở app khác, bài mới hiện thành banner nhỏ có ảnh bìa.'
-                : 'While you are in another app, a new song shows as a small banner with its cover.'}
+                ? 'Khi ở app khác, bài mới hiện banner nhỏ; nếu bài tiếp theo lỗi, app báo lỗi và có thể tự chuyển sang bài phát được.'
+                : 'While in another app, show new-song banners and alert you when an unavailable next track is skipped.'}
             </Text>
           </View>
           <Switch

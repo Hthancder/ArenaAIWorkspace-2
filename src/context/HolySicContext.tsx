@@ -127,6 +127,8 @@ import { BUILD_INFO } from '../constants/buildInfo';
 import { DownloadJobs } from '../services/download/downloadJobs';
 import { PlaybackClock } from '../services/audio/playbackClock';
 import { SleepClock } from '../services/audio/sleepClock';
+import { isLyricsEditorActive } from '../services/lyrics/editingSession';
+import { showPlaybackSkipNotification } from '../services/notify/trackBanner';
 import { Instruments } from '../services/audio/sf/instruments';
 import { formatBytes } from '../services/storage/storageUsage';
 import { formatSleepLength } from '../services/audio/sleepClock';
@@ -1114,10 +1116,15 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [currentTrack, resolvedStream?.source, prefs.skipNonMusic]);
 
   const playTokenRef = useRef(0);
+  const playbackStartedTokenRef = useRef(-1);
+  const handledPlaybackErrorTokenRef = useRef(-1);
+  const pendingPlaybackFailureRef = useRef<Track | null>(null);
+  const lyricsEndHoldTokenRef = useRef(-1);
 
   const internalStartTrack = useCallback(
-    async (track: Track, startAtSec = 0, keepOld = false) => {
+    async (track: Track, startAtSec = 0, keepOld = false, quietFailure = false): Promise<'started' | 'failed' | 'superseded'> => {
       const token = ++playTokenRef.current;
+      playbackStartedTokenRef.current = -1;
       // the old song stops now, not when (or if) the new one's stream has been found
       if (!keepOld) audioEngine.releaseForSwitch();
       // music video mode: a video found earlier (prefetched) lets the audio come from it at once
@@ -1142,7 +1149,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setResolvedStream(null);
 
       await SourceMemory.load();
-      if (!isCurrent()) return;
+      if (!isCurrent()) return 'superseded';
 
       let offlineMeta: DownloadedTrackMeta | undefined = downloadsRef.current[track.id];
       const preSteps: DiagnosticStep[] = [];
@@ -1150,7 +1157,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // before the first library scan has finished)
       const isLocal = isLocalTrack(track);
       const located = isLocal ? await LocalLibrary.locate(track) : undefined;
-      if (!isCurrent()) return;
+      if (!isCurrent()) return 'superseded';
       const localUri = located?.uri;
       if (located) {
         preSteps.push({
@@ -1183,7 +1190,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (facts && !facts.exists) {
           const name = decodeURIComponent(offlineMeta.localUri.split('/').pop() || '');
           const found = name ? await LocalLibrary.locate({ ...track, id: 'lf:' + name }) : null;
-          if (!isCurrent()) return;
+          if (!isCurrent()) return 'superseded';
           preSteps.push({
             module: vi ? 'Bài đã tải' : 'Download',
             step: found?.uri
@@ -1240,7 +1247,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         // Try every candidate in priority order until one actually produces audio
         for (let attempt = 0; attempt < 8; attempt++) {
           const cand = await queue.next();
-          if (!isCurrent()) return;
+          if (!isCurrent()) return 'superseded';
           if (!cand) break;
 
           lastTried = cand;
@@ -1266,7 +1273,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             const t0 = Date.now();
             try {
               localUri = await StreamFileCache.ensureLocal(key, cand.url, cand.headers, 45000);
-              if (!isCurrent()) return;
+              if (!isCurrent()) return 'superseded';
               if (!cachedAlready) {
                 queue.diagnostics.push({
                   module: cand.sourceLabel,
@@ -1279,7 +1286,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
               playUrl = localUri;
               playHeaders = undefined;
             } catch {
-              if (!isCurrent()) return;
+              if (!isCurrent()) return 'superseded';
               queue.diagnostics.push({
                 module: cand.sourceLabel,
                 step: 'Download FLAC for iOS',
@@ -1346,7 +1353,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
               setResolvedStream({ ...cand, diagnostics: [...queue.diagnostics] });
               try {
                 const midi = await MidiRender.wavFor(playUrl, midiPlayOptions(vi, isCurrent));
-                if (!isCurrent()) return;
+                if (!isCurrent()) return 'superseded';
                 midiMissingNotice(midi, vi);
                 queue.diagnostics.push({
                   module: cand.sourceLabel,
@@ -1363,7 +1370,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 });
                 playUrl = midi.uri;
               } catch (e: any) {
-                if (!isCurrent()) return;
+                if (!isCurrent()) return 'superseded';
                 queue.diagnostics.push({
                   module: cand.sourceLabel,
                   step: vi ? 'Tổng hợp MIDI' : 'MIDI synth',
@@ -1420,7 +1427,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             // web preview: local MIDI through the same synth (TypeScript version)
             try {
               const midi = await MidiRender.wavFor(playUrl, midiPlayOptions(vi, isCurrent));
-              if (!isCurrent()) return;
+              if (!isCurrent()) return 'superseded';
               midiMissingNotice(midi, vi);
               queue.diagnostics.push({
                 module: cand.sourceLabel,
@@ -1450,12 +1457,12 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           if (prefsRef.current.bitPerfect)
             await AudioOutput.matchSampleRate(sourceFacts(track, cand).rateHz);
           await audioEngine.loadAndPlay(playUrl, track, volumeRef.current, playHeaders);
-          if (!isCurrent()) return;
+          if (!isCurrent()) return 'superseded';
 
           const local = cand.isOffline || cand.source === 'synth' || /^file:/i.test(playUrl);
           const timeoutMs = local ? 7000 : 12000;
           let result = await audioEngine.waitUntilAudible(timeoutMs);
-          if (!isCurrent() || result === 'superseded') return;
+          if (!isCurrent() || result === 'superseded') return 'superseded';
 
           // A device file AVPlayer refused: one more go from a plain-named copy in Caches (odd
           // characters in the name, a file still being written by the Files app, permissions…)
@@ -1486,9 +1493,9 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             setResolvedStream({ ...cand, diagnostics: [...queue.diagnostics] });
             if (copy) {
               await audioEngine.loadAndPlay(copy, track, volumeRef.current);
-              if (!isCurrent()) return;
+              if (!isCurrent()) return 'superseded';
               result = await audioEngine.waitUntilAudible(timeoutMs);
-              if (!isCurrent() || result === 'superseded') return;
+              if (!isCurrent() || result === 'superseded') return 'superseded';
             }
           }
 
@@ -1529,7 +1536,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         // handled below as "no playable source"
       }
 
-      if (!isCurrent()) return;
+      if (!isCurrent()) return 'superseded';
 
       if (!played) {
         audioEngine.stop();
@@ -1562,7 +1569,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           failed: true,
           diagnostics: [...queue.diagnostics],
         });
-        showToast(
+        if (!quietFailure) showToast(
           isLocal
             ? vi
               ? 'Không phát được tệp này trên máy. Mở “Chẩn đoán luồng” trong trình phát để xem lý do.'
@@ -1571,9 +1578,11 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
               ? 'Không tìm được bản đầy đủ phát được cho bài này. Xem “Chẩn đoán luồng” trong trình phát để biết lý do.'
               : 'No full-length source could play this track. Check Stream Diagnostics in the player.'
         );
-        return;
+        return 'failed';
       }
 
+      playbackStartedTokenRef.current = token;
+      handledPlaybackErrorTokenRef.current = -1;
       if (played.isPreview) {
         showToast(
           vi
@@ -1611,6 +1620,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         StorageService.saveHistory(updated);
         return updated;
       });
+      return 'started';
     },
     [showToast]
   );
@@ -1701,47 +1711,106 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const playNext = useCallback(() => {
     triggerHaptic('light');
     const q = queueRef.current;
-    if (q.length === 0) return;
-
-    if (shuffleRef.current && q.length > 1) {
-      const pool = q
-        .map((_t, i) => i)
-        .filter((i) => i !== queueIndexRef.current && playableNow(q[i]));
-      if (pool.length === 0) return;
-      const rand = pool[Math.floor(Math.random() * pool.length)];
-      setQueueIndex(rand);
-      internalStartTrack(q[rand]);
+    const pendingFailure = pendingPlaybackFailureRef.current;
+    pendingPlaybackFailureRef.current = null;
+    if (q.length === 0) {
+      if (pendingFailure) {
+        if (AppState.currentState !== 'background') showToast(prefsRef.current.language === 'vi' ? `Không phát được “${pendingFailure.title}”` : `Couldn't play “${pendingFailure.title}”`);
+        if (AppState.currentState === 'background' && prefsRef.current.trackBanner) {
+          setTimeout(() => {
+            if (AppState.currentState === 'background') void showPlaybackSkipNotification(pendingFailure, null, prefsRef.current);
+          }, 1_500);
+        }
+      }
       return;
     }
 
-    let nextIdx = queueIndexRef.current + 1;
-    const bl = prefsRef.current.blacklist;
-    while (nextIdx < q.length && (isBlacklisted(q[nextIdx], bl) || !playableNow(q[nextIdx])))
-      nextIdx += 1;
-    if (nextIdx >= q.length && repeatRef.current === 'ALL' && !isOnlineRef.current) {
-      // offline + repeat all: wrap to the first song that can play
-      const first = q.findIndex((t) => playableNow(t) && !isBlacklisted(t, bl));
-      if (first >= 0 && first !== queueIndexRef.current) {
-        setQueueIndex(first);
-        internalStartTrack(q[first]);
-        return;
+    const attempted = new Set<number>();
+    if (pendingFailure) attempted.add(queueIndexRef.current);
+    const isEligible = (index: number) => {
+      const track = q[index];
+      return !!track && !attempted.has(index) && !isBlacklisted(track, prefsRef.current.blacklist) && playableNow(track);
+    };
+    const findNext = (from: number): number => {
+      if (shuffleRef.current && q.length > 1) {
+        const candidates = q.map((_track, index) => index).filter((index) => index !== from && isEligible(index));
+        if (candidates.length) return candidates[Math.floor(Math.random() * candidates.length)];
+        return -1;
       }
+      for (let offset = 1; offset <= q.length; offset++) {
+        let index = from + offset;
+        if (index >= q.length) {
+          if (repeatRef.current !== 'ALL') return -1;
+          index %= q.length;
+        }
+        if (isEligible(index)) return index;
+      }
+      return -1;
+    };
+    const reportSkipped = (failed: Track, next: Track | null) => {
+      const vi = prefsRef.current.language === 'vi';
+      if (AppState.currentState !== 'background') {
+        showToast(next
+          ? (vi ? `Không phát được “${failed.title}” · đang chuyển sang bài tiếp theo` : `Couldn't play “${failed.title}” · skipping to the next track`)
+          : (vi ? `Không phát được “${failed.title}” · không còn bài tiếp theo khả dụng` : `Couldn't play “${failed.title}” · no playable track remains`));
+      }
+      if (AppState.currentState === 'background' && prefsRef.current.trackBanner) {
+        // The ordinary now-playing banner settles first; replace it with the more useful failure
+        // context so a listener wearing headphones knows why the queue moved (or stopped).
+        setTimeout(() => {
+          if (AppState.currentState === 'background') {
+            void showPlaybackSkipNotification(failed, next, prefsRef.current);
+          }
+        }, 1_500);
+      }
+    };
+    const startIndex = (index: number, firstFailure?: Track): void => {
+      if (!q[index] || attempted.has(index)) return;
+      attempted.add(index);
+      setQueueIndex(index);
+      const expectedToken = playTokenRef.current + 1;
+      void internalStartTrack(q[index], 0, false, true).then((result) => {
+        if (result === 'superseded' || playTokenRef.current !== expectedToken) return;
+        if (result === 'started') {
+          if (firstFailure) reportSkipped(firstFailure, q[index]);
+          return;
+        }
+        const failed = firstFailure || q[index];
+        const following = findNext(index);
+        if (following >= 0) {
+          startIndex(following, failed);
+          return;
+        }
+        reportSkipped(failed, null);
+        if (prefsRef.current.autoPlaySimilar && isOnlineRef.current && q.length > 0) {
+          continueWithSimilarRef.current?.(failed);
+        }
+      }).catch(() => {
+        if (playTokenRef.current === expectedToken) reportSkipped(firstFailure || q[index], null);
+      });
+    };
+
+    let nextIdx = -1;
+    if (shuffleRef.current && q.length > 1) {
+      const pool = q.map((_track, index) => index)
+        .filter((index) => index !== queueIndexRef.current && isEligible(index));
+      if (pool.length) nextIdx = pool[Math.floor(Math.random() * pool.length)];
+    } else {
+      nextIdx = findNext(queueIndexRef.current);
     }
-    if (nextIdx < q.length) {
-      setQueueIndex(nextIdx);
-      internalStartTrack(q[nextIdx]);
-    } else if (repeatRef.current === 'ALL') {
-      setQueueIndex(0);
-      internalStartTrack(q[0]);
+    if (nextIdx >= 0) {
+      startIndex(nextIdx, pendingFailure || undefined);
     } else if (prefsRef.current.autoPlaySimilar && isOnlineRef.current && q.length > 0) {
-      // Autoplay radio (Musike): keep the music going with songs like the last one
+      // Autoplay radio (Musike): keep the music going with songs like the last one.
       const seed = q[queueIndexRef.current] || q[q.length - 1];
+      if (pendingFailure) reportSkipped(pendingFailure, null);
       continueWithSimilarRef.current?.(seed);
     } else {
+      if (pendingFailure) reportSkipped(pendingFailure, null);
       audioEngine.pause();
       setIsPlaying(false);
     }
-  }, [internalStartTrack, playableNow]);
+  }, [internalStartTrack, playableNow, showToast]);
   const continueWithSimilarRef = useRef<((seed: Track) => void) | null>(null);
   /** play token of the song whose crossfade has already started */
   const crossfadeFiredRef = useRef(-1);
@@ -1787,6 +1856,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         st.isPlaying &&
         cur &&
         !cur.isLive &&
+        !isLyricsEditorActive(cur.id) &&
         st.durationSec > cf * 2 + 5 &&
         st.currentTimeSec >= st.durationSec - cf - 0.4 &&
         crossfadeFiredRef.current !== playTokenRef.current &&
@@ -1807,6 +1877,19 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
 
+      const failedTrack = currentTrackRef.current;
+      const playToken = playTokenRef.current;
+      if (
+        st.error && failedTrack &&
+        playbackStartedTokenRef.current === playToken &&
+        handledPlaybackErrorTokenRef.current !== playToken
+      ) {
+        handledPlaybackErrorTokenRef.current = playToken;
+        pendingPlaybackFailureRef.current = failedTrack;
+        playNext();
+        return;
+      }
+
       if (st.didJustFinish) {
         if (sleepEndTrackRef.current) {
           setSleepEndOfTrack(false);
@@ -1820,6 +1903,21 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
               ? 'Đã dừng nhạc theo hẹn giờ cuối bài'
               : 'Sleep timer: paused at the end of the track'
           );
+          return;
+        }
+        const timingTrack = currentTrackRef.current;
+        if (timingTrack && isLyricsEditorActive(timingTrack.id)) {
+          const end = st.durationSec > 0 ? st.durationSec : timingTrack.durationSec || 0;
+          audioEngine.pause();
+          audioEngine.seekTo(Math.max(0, end - 3));
+          setPositionSec(Math.max(0, end - 3));
+          setIsPlaying(false);
+          if (lyricsEndHoldTokenRef.current !== playTokenRef.current) {
+            lyricsEndHoldTokenRef.current = playTokenRef.current;
+            showToast(prefsRef.current.language === 'vi'
+              ? 'Đã giữ trình sửa lời ở cuối bài để bạn tiếp tục chỉnh sửa'
+              : 'Kept the lyrics editor on this track so you can continue editing');
+          }
           return;
         }
         if (repeatRef.current === 'ONE') {

@@ -50,6 +50,8 @@ import { LyricsData, Track } from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
 import { TapFlush } from '../../services/lyrics/tapBatch';
+import { clearLyricsDraft, loadLyricsDraft, saveLyricsDraft } from '../../services/lyrics/lyricsDrafts';
+import { beginLyricsEditSession } from '../../services/lyrics/editingSession';
 import { LyricsTimingPane } from './LyricsTimingPane';
 import { LyricsWritePane } from './LyricsWritePane';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
@@ -140,6 +142,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   useStoredLyrics();
   const info = storedLyricsInfo(track);
   const isCurrent = currentTrack?.id === track.id;
+  useEffect(() => beginLyricsEditSession(track.id), [track.id]);
   const offlineSong = isLocalTrack(track) || !!downloads[track.id];
 
   // what the song shows now
@@ -157,8 +160,12 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   }, []);
 
   const [tab, setTab] = useState<Tab>(startTab || 'search');
+  const discardDraftOnClose = useRef(false);
   const close = () => openLyricsEditor(null);
   const applied = (msg: string) => {
+    discardDraftOnClose.current = true;
+    drafts.delete(track.id);
+    void clearLyricsDraft(track.id);
     haptic('light');
     showToast(msg);
     if (isCurrent) reloadLyrics();
@@ -215,7 +222,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   );
   // null = untouched; an unsaved draft from earlier in this session comes back
   const [text, setTextRaw] = useState<string | null>(() => drafts.get(track.id) ?? null);
-  const [restored] = useState(() => drafts.has(track.id));
+  const [restored, setRestored] = useState(() => drafts.has(track.id));
   const shownText = text ?? initialText;
   // undo / redo for every change — typing too (a burst of typing is one step)
   const history = useRef<string[]>([]);
@@ -229,6 +236,19 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   // update, and a render in between mustn't take this back to an older text; until the first
   // edit it follows the loaded lyrics)
   if (text === null && !history.current.length) textNow.current = initialText;
+
+  useEffect(() => {
+    if (text !== null) return;
+    let active = true;
+    loadLyricsDraft(track.id).then((draft) => {
+      if (!active || draft === null || textNow.current !== initialText || history.current.length) return;
+      drafts.set(track.id, draft);
+      textNow.current = draft;
+      setRestored(true);
+      setTextRaw(draft);
+    });
+    return () => { active = false; };
+  }, [initialText, text, track.id]);
   // a run of the same kind of quick edit (tapping a line word by word, nudging) is one undo step
   const lastKind = useRef<{ kind: string; at: number } | null>(null);
   const push = (prev: string) => {
@@ -238,6 +258,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   };
   const changeRef = useRef<(next: string, kind?: string) => void>(() => {});
   changeRef.current = (next: string, kind?: string) => {
+    discardDraftOnClose.current = false;
     const prev = textNow.current;
     if (next === prev) return;
     const now = Date.now();
@@ -252,6 +273,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   };
   const change = useCallback((next: string, kind?: string) => changeRef.current(next, kind), []);
   const type = (next: string) => {
+    discardDraftOnClose.current = false;
     const now = Date.now();
     if (now - lastType.current > 1200) push(shownText);
     lastType.current = now;
@@ -307,11 +329,22 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
     [settledText]
   );
   const dirty = text !== null && text !== initialText;
-  // keep the draft while it differs from what is saved
+  // Persist drafts independently of the active lyrics so playback ending, remounting, or restarting
+  // the track never discards timing work. Writes are serialized by lyricsDrafts.
   useEffect(() => {
-    if (text !== null && text !== initialText) drafts.set(track.id, text);
-    else if (current) drafts.delete(track.id);
-  }, [text, initialText, current, track.id]);
+    if (text === null) return undefined;
+    if (text === initialText) {
+      drafts.delete(track.id);
+      void clearLyricsDraft(track.id);
+      return undefined;
+    }
+    drafts.set(track.id, text);
+    const timer = setTimeout(() => { void saveLyricsDraft(track.id, text); }, 250);
+    return () => {
+      clearTimeout(timer);
+      if (!discardDraftOnClose.current) void saveLyricsDraft(track.id, text);
+    };
+  }, [text, initialText, track.id]);
   const saveText = async () => {
     // word taps still waiting are written first; then the exact text as it is now (not the
     // settled copy used for the screen)
@@ -334,6 +367,8 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
     };
     await setLyricsOverride(track, data, 'user');
     drafts.delete(track.id);
+    await clearLyricsDraft(track.id);
+    discardDraftOnClose.current = true;
     haptic('light');
     showToast(
       untimedCount
