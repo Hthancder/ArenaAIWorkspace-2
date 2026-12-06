@@ -79,7 +79,7 @@ interface JobResult {
 const cleanQuery = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined;
   const query = value.trim();
-  return query.length > 0 && query.length <= 120 ? query : undefined;
+  return query.length > 0 && query.length <= 180 ? query : undefined;
 };
 
 const normalize = (value: string) =>
@@ -98,7 +98,7 @@ const identityOf = (track: Track): string => {
 export async function searchAiDjCatalog(options: AiDjCatalogSearchOptions): Promise<AiDjCatalogSearchResult> {
   const now = options.now ?? Date.now;
   const startedAt = now();
-  const queries = [...new Set((options.queries || []).slice(0, 2).map(cleanQuery).filter((x): x is string => !!x))];
+  const queries = [...new Set((options.queries || []).slice(0, 4).map(cleanQuery).filter((x): x is string => !!x))];
   const allowed = new Set(
     options.allowedSources.filter((source): source is AiDjCatalogSource =>
       (AI_DJ_CATALOG_SOURCES as readonly string[]).includes(source) &&
@@ -106,7 +106,7 @@ export async function searchAiDjCatalog(options: AiDjCatalogSearchOptions): Prom
     )
   );
   const sources = AI_DJ_CATALOG_SOURCES.filter((source) => allowed.has(source));
-  const jobs = queries.flatMap((query) => sources.map((sourceId) => ({ query, sourceId }))).slice(0, 10);
+  const jobs = queries.flatMap((query) => sources.map((sourceId) => ({ query, sourceId }))).slice(0, 20);
   if (!jobs.length) {
     return Object.freeze({
       candidates: Object.freeze([]),

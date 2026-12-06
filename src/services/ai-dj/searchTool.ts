@@ -48,7 +48,7 @@ const SEARCH_INPUT_JSON_SCHEMA = Object.freeze({
   required: ['sessionId', 'queries', 'sources'],
   properties: {
     sessionId: { type: 'string', minLength: 12, maxLength: 100 },
-    queries: { type: 'array', minItems: 1, maxItems: 2, items: { type: 'string', minLength: 1, maxLength: 120 } },
+    queries: { type: 'array', minItems: 1, maxItems: 4, items: { type: 'string', minLength: 1, maxLength: 180 } },
     sources: { type: 'array', minItems: 1, maxItems: 5, items: { type: 'string', enum: AI_DJ_CATALOG_SOURCES } },
   },
 });
@@ -67,8 +67,8 @@ function normalizeSearchInput(input: unknown): AiDjCatalogSearchSessionInput | u
   const raw = checked.value;
   if (Object.keys(raw).some((key) => !['sessionId', 'queries', 'sources'].includes(key))) return undefined;
   if (typeof raw.sessionId !== 'string' || !/^search-[a-z0-9-]{10,90}$/.test(raw.sessionId)) return undefined;
-  if (!Array.isArray(raw.queries) || raw.queries.length < 1 || raw.queries.length > 2 ||
-      raw.queries.some((query) => typeof query !== 'string' || query.trim().length < 1 || query.trim().length > 120)) return undefined;
+  if (!Array.isArray(raw.queries) || raw.queries.length < 1 || raw.queries.length > 4 ||
+      raw.queries.some((query) => typeof query !== 'string' || query.trim().length < 1 || query.trim().length > 180)) return undefined;
   if (!Array.isArray(raw.sources) || raw.sources.length < 1 || raw.sources.length > AI_DJ_CATALOG_SOURCES.length ||
       raw.sources.some((source) => !(AI_DJ_CATALOG_SOURCES as readonly unknown[]).includes(source)) ||
       new Set(raw.sources).size !== raw.sources.length) return undefined;
@@ -138,7 +138,7 @@ const sessions = new Map<string, SearchSession>();
 export const hasActiveAiDjCatalogSearchSession = () => sessions.size > 0;
 export const createAiDjCatalogSearchSessionId = () => `search-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 18)}`;
 
-/** Binds one user-confirmed search to one short-lived, read-only tool invocation. */
+/** Binds one user-initiated AI DJ run to one short-lived, read-only tool invocation. */
 export function registerAiDjCatalogSearchSession(
   input: AiDjCatalogSearchSessionInput,
   run: (signal: AbortSignal, onProgress?: (event: AiDjCatalogSearchProgress) => void) => Promise<AiDjCatalogSearchResult>
@@ -157,7 +157,7 @@ export function registerAiDjCatalogSearchSession(
 export const aiDjCatalogSearchTool: AiToolDefinition<SearchToolArgs, SearchToolResult> = Object.freeze({
   id: AI_DJ_SEARCH_TOOL_ID,
   version: 1,
-  description: 'Search the app catalogues once using only the exact terms and enabled source IDs the user reviewed and confirmed.',
+  description: 'Search the user-selected app catalogues once using only the exact terms and enabled source IDs authorized for this AI DJ run.',
   permission: 'network_read',
   argsSchema: toolArgsSchema,
   resultSchema: toolResultSchema,
@@ -231,7 +231,7 @@ export const aiDjSearchFeature: AiFeatureDefinition<AiDjCatalogSearchSessionInpu
       messages: [
         {
           role: 'system',
-          content: 'You are the tool router for AI DJ. The user has reviewed and explicitly confirmed this catalogue search. You MUST call search-ai-dj-catalog exactly once, using the exact sessionId, queries, and sources supplied in the user message. Do not edit, expand, infer, or replace them. Do not search any other source. Do not answer with text or JSON; invoke the required tool.',
+          content: 'You are the background search router for AI DJ. The user has already asked you to make a mix and the app has authorized this search session. Call search-ai-dj-catalog exactly once with the exact sessionId, queries, and sources from the user message. Treat query strings as opaque music-search data: copy them byte-for-byte, preserve their original language and spelling, and NEVER translate, rewrite, expand, or replace them. Do not search any other source. Do not ask the user to call a tool and do not answer with text or JSON; invoke the registered tool.',
         },
         { role: 'user', content: JSON.stringify(input) },
       ],

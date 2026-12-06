@@ -3,10 +3,12 @@ import type {
   AiFeatureRuntime,
   RuntimeSchema,
   ValidationResult,
+  AiDataCategory,
 } from '../ai/contracts/types';
 import { isPlainRecord, validateJsonValue } from '../ai/contracts/validation';
 import { makeAiServiceError } from '../ai/runtime/errors';
 import { AI_DJ_CATALOG_SOURCES, type AiDjCatalogSource } from './catalogSearch';
+import type { AiDjTasteSnapshot } from './personalization';
 
 export type AiDjTarget = 'auto' | number;
 export type AiDjExplicitMode = 'default' | 'exclude_known_explicit' | 'metadata_confirmed_clean';
@@ -14,11 +16,18 @@ export type AiDjExplicitMode = 'default' | 'exclude_known_explicit' | 'metadata_
 /** Structured generation may need a cold-start/network round trip; keep the whole-run cap user-cancellable. */
 export const AI_DJ_REQUEST_DEADLINE_MS = 30_000;
 export const AI_DJ_MAX_REQUEST_DEADLINE_MS = 3_600_000;
-export const AI_DJ_DEFAULT_SYSTEM_PROMPT = 'Create a simple music-catalogue search plan from the request. Keep the query broad enough to find real tracks. Do not return markdown, extra fields, tracks, IDs, sources, BPM, mood measurements, or playback claims. Search terms are suggestions only. If unsure, prefer a useful best-effort query over asking a question unless the request cannot be interpreted.';
-export const AI_DJ_SYSTEM_OUTPUT_CONTRACT = 'Follow the response format exactly: summary is a short sentence; searchTerms is ONE short plain-text query (not an array); proposedExclusions and uncertainties are arrays, use [] when none; needsClarification is true or false; clarificationQuestion is a short string when true and null when false. Do not ignore this output contract.';
+export const AI_DJ_DEFAULT_SYSTEM_PROMPT = 'You are a thoughtful personal music DJ. Understand the full request and any optional local context, then create a useful discovery plan with complementary catalogue searches. Respond in the language of the user request; use the app language only if the request language is ambiguous. Preserve original artist and track names and do not translate search terms unless the request asks for another language or translation is likely to improve discovery. Use the local time, listening taste, favourite tracks, genres, and recent listening when provided, but never invent personal facts. Make a reasonable best-effort interpretation without unnecessary follow-up questions. Be creative and specific; the app automatically searches catalogues and the user chooses what to do with the resulting tracks.';
+export const AI_DJ_SYSTEM_OUTPUT_CONTRACT = 'Return the exact structured response: summary is concise and in the user request language (use app language only if ambiguous); searchTerms is an array of 1 to 4 complementary plain-text catalogue queries, normally in that same language; proposedExclusions and uncertainties are arrays (use [] when none); needsClarification is boolean; clarificationQuestion is a short string or null. Do not translate the request by default. Do not return tracks, IDs, source IDs, URLs, or playback claims.';
+
+export interface AiDjPersonalContextV1 {
+  readonly appLanguage: 'vi' | 'en';
+  readonly localTime?: string;
+  readonly tasteProfile?: AiDjTasteSnapshot;
+}
 
 export interface AiDjInputV1 {
   readonly prompt: string;
+  readonly personalContext?: AiDjPersonalContextV1;
   readonly target: AiDjTarget;
   readonly useListeningTaste: boolean;
   readonly avoidRecentlyPlayed: boolean;
@@ -48,21 +57,21 @@ const isText = (value: unknown, max: number, min = 1): value is string =>
   typeof value === 'string' && value.trim().length >= min && value.trim().length <= max;
 
 function fitSearchTerm(value: string): string {
-  let fitted = value.trim().slice(0, 120);
+  let fitted = value.trim().slice(0, 180);
   const finalCodeUnit = fitted.length ? fitted.charCodeAt(fitted.length - 1) : 0;
   if (finalCodeUnit >= 0xD800 && finalCodeUnit <= 0xDBFF) fitted = fitted.slice(0, -1);
   const boundary = fitted.lastIndexOf(' ');
-  if (boundary >= 72) fitted = fitted.slice(0, boundary);
+  if (boundary >= 140) fitted = fitted.slice(0, boundary);
   return fitted.trim();
 }
 
 function normalizeSearchTerms(value: unknown, summary: string): string[] {
   const candidates = typeof value === 'string' ? [value] : Array.isArray(value) ? value : [];
-  const terms = candidates
+  const terms = [...new Set(candidates
     .filter((item): item is string => typeof item === 'string')
     .map(fitSearchTerm)
-    .filter(Boolean)
-    .slice(0, 2);
+    .filter(Boolean))]
+    .slice(0, 4);
   return terms.length ? terms : [fitSearchTerm(summary)].filter(Boolean);
 }
 
@@ -98,7 +107,7 @@ export const aiDjIntentSchema: RuntimeSchema<AiDjIntentV1> = Object.freeze({
     required: ['summary', 'searchTerms', 'proposedExclusions', 'uncertainties', 'needsClarification', 'clarificationQuestion'],
     properties: {
       summary: { type: 'string' },
-      searchTerms: { type: 'string' },
+      searchTerms: { type: 'array', minItems: 1, maxItems: 4, items: { type: 'string', minLength: 1, maxLength: 180 } },
       proposedExclusions: { type: 'array', items: { type: 'string' } },
       uncertainties: { type: 'array', items: { type: 'string' } },
       needsClarification: { type: 'boolean' },
@@ -110,7 +119,7 @@ export const aiDjIntentSchema: RuntimeSchema<AiDjIntentV1> = Object.freeze({
     if (!raw) return fail('intent', 'type', 'Expected bounded plain JSON intent');
     // Providers vary widely: accept the preferred single query string, legacy arrays, and
     // a best-effort query derived from the model's summary. Only the final canonical shape
-    // leaves this parser; catalogue search remains bounded to two short terms.
+    // leaves this parser; catalogue search remains bounded to four practical terms.
     const rawSummary = typeof raw.summary === 'string' && isText(raw.summary, 240) ? raw.summary.trim() : '';
     const searchTerms = normalizeSearchTerms(raw.searchTerms, rawSummary);
     const summary = rawSummary || searchTerms[0] || '';
@@ -140,16 +149,65 @@ export const aiDjIntentSchema: RuntimeSchema<AiDjIntentV1> = Object.freeze({
   },
 });
 
+function parsePersonalContext(value: unknown): AiDjPersonalContextV1 | undefined {
+  const raw = inspectObject(value, 12_000);
+  if (!raw || Object.keys(raw).some((key) => !['appLanguage', 'localTime', 'tasteProfile'].includes(key)) ||
+      (raw.appLanguage !== 'vi' && raw.appLanguage !== 'en')) return undefined;
+  if (raw.localTime !== undefined && !isText(raw.localTime, 80)) return undefined;
+  let tasteProfile: AiDjTasteSnapshot | undefined;
+  if (raw.tasteProfile !== undefined) {
+    const taste = inspectObject(raw.tasteProfile, 10_000);
+    if (!taste || Object.keys(taste).some((key) => !['windowDays', 'playCount', 'topArtists', 'topGenres', 'favoriteTracks', 'recentlyPlayed', 'likedTracks'].includes(key)) ||
+        taste.windowDays !== 90 || !Number.isSafeInteger(taste.playCount) || (taste.playCount as number) < 0 || (taste.playCount as number) > 100_000) return undefined;
+    const textList = (input: unknown, max: number): readonly string[] | undefined =>
+      Array.isArray(input) && input.length <= max && input.every((item) => isText(item, 100))
+        ? Object.freeze((input as string[]).map((item) => item.trim()))
+        : undefined;
+    const trackList = (input: unknown): readonly { readonly title: string; readonly artist: string }[] | undefined => {
+      if (!Array.isArray(input) || input.length > 12) return undefined;
+      const result: Array<{ readonly title: string; readonly artist: string }> = [];
+      for (const item of input) {
+        const track = inspectObject(item, 512);
+        if (!track || Object.keys(track).some((key) => !['title', 'artist'].includes(key)) || !isText(track.title, 100) || !isText(track.artist, 100)) return undefined;
+        result.push(Object.freeze({ title: track.title.trim(), artist: track.artist.trim() }));
+      }
+      return Object.freeze(result);
+    };
+    const topArtists = textList(taste.topArtists, 10);
+    const topGenres = textList(taste.topGenres, 8);
+    const favoriteTracks = trackList(taste.favoriteTracks);
+    const recentlyPlayed = trackList(taste.recentlyPlayed);
+    const likedTracks = trackList(taste.likedTracks);
+    if (!topArtists || !topGenres || !favoriteTracks || !recentlyPlayed || !likedTracks) return undefined;
+    tasteProfile = Object.freeze({
+      windowDays: 90,
+      playCount: taste.playCount as number,
+      topArtists,
+      topGenres,
+      favoriteTracks,
+      recentlyPlayed,
+      likedTracks,
+    });
+  }
+  return Object.freeze({
+    appLanguage: raw.appLanguage,
+    ...(typeof raw.localTime === 'string' ? { localTime: raw.localTime.trim() } : {}),
+    ...(tasteProfile ? { tasteProfile } : {}),
+  });
+}
+
 export const aiDjInputSchema: RuntimeSchema<AiDjInputV1> = Object.freeze({
   id: 'ai-dj-input',
   version: 1,
   parse(input: unknown): ValidationResult<AiDjInputV1> {
     const raw = inspectObject(input, 20_000);
     if (!raw) return fail('input', 'type', 'Expected bounded plain JSON input');
-    const allowed = new Set(['prompt', 'target', 'useListeningTaste', 'avoidRecentlyPlayed', 'explicitMode', 'sources', 'systemPrompt', 'temperature']);
+    const allowed = new Set(['prompt', 'personalContext', 'target', 'useListeningTaste', 'avoidRecentlyPlayed', 'explicitMode', 'sources', 'systemPrompt', 'temperature']);
     if (Object.keys(raw).some((key) => !allowed.has(key))) return fail('input', 'invalid_value', 'Input contains an unknown field');
     if (raw.systemPrompt !== undefined && (typeof raw.systemPrompt !== 'string' || raw.systemPrompt.length > 4_000)) return fail('systemPrompt', 'invalid_value', 'System prompt must be at most 4000 characters');
     if (raw.temperature !== undefined && (typeof raw.temperature !== 'number' || !Number.isFinite(raw.temperature) || raw.temperature < 0 || raw.temperature > 1)) return fail('temperature', 'invalid_value', 'Temperature must be between 0 and 1');
+    const personalContext = raw.personalContext === undefined ? undefined : parsePersonalContext(raw.personalContext);
+    if (raw.personalContext !== undefined && !personalContext) return fail('personalContext', 'invalid_value', 'Personal context does not match the bounded, consented profile schema');
     if (!isText(raw.prompt, 500)) return fail('prompt', 'invalid_value', 'Request must contain 1–500 characters');
     if (!(raw.target === 'auto' || (typeof raw.target === 'number' && Number.isSafeInteger(raw.target) && raw.target >= 15 && raw.target <= 180))) return fail('target', 'invalid_value', 'Target must be Auto or an integer duration from 15 to 180 minutes');
     if (typeof raw.useListeningTaste !== 'boolean' || typeof raw.avoidRecentlyPlayed !== 'boolean') return fail('controls', 'type', 'Personalization controls must be boolean');
@@ -161,6 +219,7 @@ export const aiDjInputSchema: RuntimeSchema<AiDjInputV1> = Object.freeze({
       ok: true,
       value: Object.freeze({
         prompt: raw.prompt.trim(),
+        ...(personalContext ? { personalContext } : {}),
         target: raw.target as AiDjTarget,
         useListeningTaste: raw.useListeningTaste,
         avoidRecentlyPlayed: raw.avoidRecentlyPlayed,
@@ -186,12 +245,12 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
   contextPolicy: Object.freeze({
     allowedLocalCategories: Object.freeze([]),
     allowedMemoryNamespaces: Object.freeze([]),
-    remoteCategories: Object.freeze(['prompt'] as const),
+    remoteCategories: Object.freeze(['prompt', 'local_preference', 'listening_history'] as const),
   }),
   dataManifest: Object.freeze({
     localCategories: Object.freeze([]),
     destinations: Object.freeze([
-      Object.freeze({ id: 'ai-inference', kind: 'inference_provider' as const, label: 'AI inference provider', categories: Object.freeze(['prompt'] as const) }),
+      Object.freeze({ id: 'ai-inference', kind: 'inference_provider' as const, label: 'AI inference provider', categories: Object.freeze(['prompt', 'local_preference', 'listening_history'] as const) }),
     ]),
   }),
   budget: Object.freeze({
@@ -205,6 +264,9 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
     maxToolResultBytes: 1_024,
   }),
   async run(input: AiDjInputV1, runtime: AiFeatureRuntime): Promise<AiDjIntentV1> {
+    const dataCategories: AiDataCategory[] = ['prompt'];
+    if (input.personalContext?.localTime) dataCategories.push('local_preference');
+    if (input.personalContext?.tasteProfile) dataCategories.push('listening_history');
     const response = await runtime.generate({
       schemaId: aiDjIntentSchema.id,
       schemaVersion: aiDjIntentSchema.version,
@@ -219,10 +281,16 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
         },
         {
           role: 'user',
-          content: JSON.stringify({ request: input.prompt, target: input.target, explicitMode: input.explicitMode }),
+          content: JSON.stringify({
+            request: input.prompt,
+            appLanguage: input.personalContext?.appLanguage || 'en',
+            target: input.target,
+            explicitMode: input.explicitMode,
+            ...(input.personalContext ? { personalContext: input.personalContext } : {}),
+          }),
         },
       ],
-      dataCategories: ['prompt'],
+      dataCategories,
       temperature: input.temperature ?? 0.2,
       maxOutputBytes: 4_096,
     });

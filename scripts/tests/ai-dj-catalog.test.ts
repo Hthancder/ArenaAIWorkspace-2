@@ -14,7 +14,7 @@ async function main() {
     }],
     ['enabled source allowlist is app-owned, dedupe keeps every catalogue match, blacklist stays local', async () => {
       const result = await searchAiDjCatalog({
-        queries: [' indie Viet ', 'indie Việt', 'ignored query'],
+        queries: [' indie Viet ', 'indie Việt'],
         allowedSources: ['itunes', 'zing', 'radio', 'jiosaavn'],
         searchers: {
           itunes: async () => [track('it-1', 'Bài hát', 'Nghệ sĩ')],
@@ -62,7 +62,7 @@ async function main() {
       assert.equal(result.sources[0].status, 'partial');
       assert.equal(result.candidates.length, 1);
     }],
-    ['catalog search is bounded to two terms, three in flight, ten jobs and ten results per source query', async () => {
+    ['catalog search is bounded to four terms, three in flight, twenty jobs and ten results per source query', async () => {
       let active = 0;
       let maxActive = 0;
       const calls: string[] = [];
@@ -76,14 +76,14 @@ async function main() {
       };
       const sources: AiDjCatalogSource[] = ['itunes', 'jiosaavn', 'monochrome', 'innertube', 'zing'];
       const result = await searchAiDjCatalog({
-        queries: ['one', 'two', 'three'],
+        queries: ['one', 'two', 'three', 'four'],
         allowedSources: sources,
         searchers: Object.fromEntries(sources.map((source) => [
           source,
           async (query: string) => (await searcher(query)).map((item) => ({ ...item, id: `${source}-${item.id}`, title: `${source} ${item.title}`, source })),
         ])) as any,
       });
-      assert.equal(calls.length, 10);
+      assert.equal(calls.length, 20);
       assert.ok(maxActive <= 3);
       assert.equal(result.candidates.length, 80);
     }],
@@ -113,7 +113,7 @@ async function main() {
     ['invalid terms and zero allowed sources do not start any search', async () => {
       let calls = 0;
       const result = await searchAiDjCatalog({
-        queries: ['x'.repeat(121)],
+        queries: ['x'.repeat(181)],
         allowedSources: ['itunes'],
         searchers: { itunes: async () => { calls++; return []; } },
       });

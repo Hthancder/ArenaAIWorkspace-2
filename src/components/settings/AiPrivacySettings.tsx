@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Modal, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { AI_DJ_DEFAULT_SYSTEM_PROMPT } from '../../services/ai-dj/intent';
 import {
   AI_DJ_MAX_TIMEOUT_SECONDS,
@@ -101,7 +101,10 @@ export const AiPrivacySettings: React.FC = () => {
   const [storedHeaderSecrets, setStoredHeaderSecrets] = useState<readonly CustomProviderSecretHeader[]>([]);
   const [models, setModels] = useState<readonly CustomProviderModel[]>([]);
   const [allowInsecureHttp, setAllowInsecureHttp] = useState(false);
-  const [settings, setSettings] = useState({ masterEnabled: false, featureEnabled: false, consented: false });
+  const [settings, setSettings] = useState({ masterEnabled: false, featureEnabled: false, consented: false, shareLocalTime: false, shareListeningTaste: false });
+  const [consentDialog, setConsentDialog] = useState(false);
+  const [shareLocalTimeDraft, setShareLocalTimeDraft] = useState(false);
+  const [shareTasteDraft, setShareTasteDraft] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState(AI_DJ_DEFAULT_SYSTEM_PROMPT);
   const [timeoutDraft, setTimeoutDraft] = useState('30');
   const [appliedTimeoutSeconds, setAppliedTimeoutSeconds] = useState(30);
@@ -149,10 +152,13 @@ export const AiPrivacySettings: React.FC = () => {
       setAppliedTimeoutSeconds(behavior.timeoutSeconds);
       setTemperature(behavior.temperature);
       setApiKeyConfigured(!!secret);
+      const consentReceipt = storedSettings.consents.find((receipt) => receipt.providerId === 'custom-openai-compatible' && receipt.featureId === 'ai-dj' && receipt.policyVersion === AI_DJ_POLICY_VERSION);
       setSettings({
         masterEnabled: storedSettings.masterEnabled,
         featureEnabled: storedSettings.enabledFeatureIds.includes('ai-dj'),
-        consented: storedSettings.consents.some((receipt) => receipt.providerId === 'custom-openai-compatible' && receipt.featureId === 'ai-dj' && receipt.policyVersion === AI_DJ_POLICY_VERSION && receipt.categories.includes('prompt')),
+        consented: !!consentReceipt?.categories.includes('prompt'),
+        shareLocalTime: !!consentReceipt?.categories.includes('local_preference'),
+        shareListeningTaste: !!consentReceipt?.categories.includes('listening_history'),
       });
       if (secureError) setErrorCode('secure_storage_unavailable');
       setLoading(false);
@@ -271,12 +277,29 @@ export const AiPrivacySettings: React.FC = () => {
     finally { setBusy(false); }
   };
 
-  const toggleConsent = async (value: boolean) => {
-    if (recipientChanged) { setErrorCode('unsupported'); return; }
+  const openConsentDialog = () => {
+    setShareLocalTimeDraft(settings.shareLocalTime);
+    setShareTasteDraft(settings.shareListeningTaste);
+    setConsentDialog(true);
+  };
+
+  const saveConsentChoices = async () => {
+    if (recipientChanged || !validEndpoint) { setErrorCode('unsupported'); return; }
     setBusy(true); setErrorCode(undefined);
     try {
-      if (value) await grantAiDjPromptConsent(); else await revokeAiDjPromptConsent();
-      setSettings((current) => ({ ...current, consented: value }));
+      await grantAiDjPromptConsent({ shareLocalTime: shareLocalTimeDraft, shareListeningTaste: shareTasteDraft });
+      setSettings((current) => ({ ...current, consented: true, shareLocalTime: shareLocalTimeDraft, shareListeningTaste: shareTasteDraft }));
+      setConsentDialog(false);
+    } catch (error: any) { setErrorCode(error?.code || 'storage_error'); }
+    finally { setBusy(false); }
+  };
+
+  const revokeConsent = async () => {
+    setBusy(true); setErrorCode(undefined);
+    try {
+      await revokeAiDjPromptConsent();
+      setSettings((current) => ({ ...current, consented: false, shareLocalTime: false, shareListeningTaste: false }));
+      setConsentDialog(false);
     } catch (error: any) { setErrorCode(error?.code || 'storage_error'); }
     finally { setBusy(false); }
   };
@@ -307,6 +330,7 @@ export const AiPrivacySettings: React.FC = () => {
 
   if (loading) return <ActivityIndicator style={{ margin: 28 }} color={UI.gold} />;
   return (
+    <>
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <View style={styles.hero}>
         <View style={styles.heroTop}>
@@ -464,15 +488,66 @@ export const AiPrivacySettings: React.FC = () => {
       <View style={styles.consentBox}>
         <Text style={styles.rowTitle}>{vi ? 'Đồng ý gửi yêu cầu AI DJ và tham số gọi tool' : 'Consent to send AI DJ requests and tool-call parameters'}</Text>
         <Text selectable style={styles.helper}>{endpoint || (vi ? 'Chưa cấu hình endpoint' : 'No endpoint configured')}</Text>
-        <Text style={styles.helper}>{vi ? `Chính sách ${AI_DJ_POLICY_VERSION}. Đổi endpoint sẽ thu hồi đồng ý.` : `Policy ${AI_DJ_POLICY_VERSION}. Changing the endpoint revokes consent.`}</Text>
-        {recipientChanged ? <Text style={styles.warning}>{vi ? 'Endpoint đang sửa chưa lưu; lưu trước rồi xác nhận lại người nhận prompt.' : 'The endpoint edit is unsaved; save it, then re-consent to the prompt recipient.'}</Text> : null}
-        <ToggleRow label={vi ? 'Tôi đồng ý gửi prompt và cụm từ đã duyệt để gọi tool tới endpoint này' : 'I consent to send AI DJ prompts and reviewed terms for tool calls to this endpoint'} value={settings.consented && !recipientChanged} onChange={(value) => void toggleConsent(value)} disabled={!validEndpoint || recipientChanged} />
+        <Text style={styles.helper}>{vi ? `Chính sách ${AI_DJ_POLICY_VERSION}. Thay endpoint sẽ yêu cầu xác nhận lại.` : `Policy ${AI_DJ_POLICY_VERSION}. Changing the endpoint requires fresh confirmation.`}</Text>
+        {recipientChanged ? <Text style={styles.warning}>{vi ? 'Endpoint đang sửa chưa lưu; lưu trước rồi xác nhận người nhận và dữ liệu chia sẻ.' : 'The endpoint edit is unsaved; save it before confirming the recipient and shared data.'}</Text> : null}
+        <View style={styles.consentSummary}>
+          <View style={[styles.statusDot, settings.consented && !recipientChanged ? styles.statusDotReady : null]} />
+          <Text style={styles.helper}>{settings.consented && !recipientChanged
+            ? (vi ? `Đã cho phép yêu cầu${settings.shareLocalTime ? ' · giờ địa phương' : ''}${settings.shareListeningTaste ? ' · gu nghe' : ''}.` : `Request allowed${settings.shareLocalTime ? ' · local time' : ''}${settings.shareListeningTaste ? ' · listening taste' : ''}.`)
+            : (vi ? 'Chưa xác nhận dữ liệu gửi tới endpoint.' : 'Sharing has not been confirmed for this endpoint.')}</Text>
+        </View>
+        <View style={styles.buttonRow}>
+          <ActionButton disabled={busy || !validEndpoint || recipientChanged} label={settings.consented ? (vi ? 'Xem quyền chia sẻ' : 'Review sharing') : (vi ? 'Xem và xác nhận' : 'Review and allow')} onPress={openConsentDialog} primary={!settings.consented} />
+          {settings.consented ? <ActionButton disabled={busy} label={vi ? 'Thu hồi' : 'Revoke'} onPress={() => void revokeConsent()} /> : null}
+        </View>
       </View>
       <Text style={styles.footer}>
-        {vi ? 'AI chỉ được gọi sau thao tác rõ ràng: Tiếp tục gửi mô tả/system prompt; Tìm bài gửi cụm từ và nguồn đã duyệt để yêu cầu tool. Catalogue chỉ được tìm sau thao tác Tìm bài. Tải model gọi /models sau thao tác rõ ràng hoặc khi lưu chế độ Tải tự động.' : 'AI is contacted only after explicit actions: Continue sends your description/system prompt; Find tracks sends reviewed terms and sources to request the tool. Catalogue search starts only after Find tracks. Model discovery calls /models only after an explicit action or when saving Auto-fetch mode.'}
+        {vi ? 'Bấm “Tạo mix” một lần để AI phân tích yêu cầu rồi tự tìm trong nguồn bạn đã chọn. AI không tự phát, thêm vào hàng chờ hoặc lưu playlist; các thao tác đó vẫn cần bạn chọn.' : 'Press “Build my mix” once and AI will interpret the request and search your selected catalogues automatically. It will not play, queue, or save anything without your choice.'}
       </Text>
       </View>
     </ScrollView>
+
+    <Modal visible={consentDialog} transparent animationType="fade" onRequestClose={() => setConsentDialog(false)}>
+      <View style={styles.dialogBackdrop}>
+        <View style={styles.dialogCard} accessibilityViewIsModal>
+          <ScrollView contentContainerStyle={styles.dialogScroll} keyboardShouldPersistTaps="handled">
+          <View style={styles.dialogIcon}><Ionicons name="shield-checkmark-outline" size={23} color={UI.gold} /></View>
+          <Text style={styles.dialogTitle}>{vi ? 'Chọn dữ liệu AI DJ được dùng' : 'Choose what AI DJ can use'}</Text>
+          <Text style={styles.dialogBody}>{vi
+            ? 'Khi bạn bấm “Tạo mix”, mô tả của bạn và hướng dẫn AI sẽ gửi tới endpoint dưới đây. AI sẽ tự chạy tìm kiếm catalogue sau đó; không cần gọi tool thủ công.'
+            : 'When you tap “Build my mix”, your request and AI instructions go to this endpoint. AI then runs the catalogue search automatically; there is no separate tool step.'}</Text>
+          <View style={styles.recipientCard}>
+            <Text style={styles.dialogEyebrow}>{vi ? 'ENDPOINT NHẬN DỮ LIỆU' : 'AI ENDPOINT'}</Text>
+            <Text selectable style={styles.recipientText}>{endpoint || (vi ? 'Chưa cấu hình endpoint' : 'No endpoint configured')}</Text>
+          </View>
+          <Text style={styles.dialogSectionTitle}>{vi ? 'Luôn gửi khi dùng AI DJ' : 'Always sent when using AI DJ'}</Text>
+          <View style={styles.scopeRow}><Ionicons name="checkmark-circle" size={18} color="#62C697" /><Text style={styles.scopeText}>{vi ? 'Mô tả mix, ngôn ngữ và hướng dẫn AI đã lưu.' : 'Your mix request, response language, and saved AI instructions.'}</Text></View>
+          <View style={styles.scopeRow}><Ionicons name="checkmark-circle" size={18} color="#62C697" /><Text style={styles.scopeText}>{vi ? 'Cụm tìm kiếm được gửi tới các catalogue bạn chọn trong AI DJ để tra cứu; kết quả trả về xử lý trên thiết bị, không gửi lại cho model.' : 'Search terms go to the catalogues you select in AI DJ for lookup; results are processed on-device and are not sent back to the model.'}</Text></View>
+          <Text style={styles.dialogSectionTitle}>{vi ? 'Tuỳ chọn cá nhân hoá' : 'Optional personalization'}</Text>
+          <ConsentChoiceRow
+            label={vi ? 'Giờ địa phương hiện tại' : 'Current local date and time'}
+            detail={vi ? 'Giúp chọn nhạc phù hợp thời điểm trong ngày; không gửi vị trí.' : 'Helps match the time of day; your location is not sent.'}
+            checked={shareLocalTimeDraft}
+            onPress={() => setShareLocalTimeDraft((value) => !value)}
+          />
+          <ConsentChoiceRow
+            label={vi ? 'Gu nghe và bài yêu thích' : 'Listening taste and favourites'}
+            detail={vi ? 'Tóm tắt tối đa 90 ngày: nghệ sĩ/thể loại nghe nhiều, bài hay nghe, bài gần đây và bài đã thích. Không gửi ID, thời điểm từng lượt nghe, ảnh bìa hay stream URL.' : 'A compact 90-day summary: top artists/genres, favourite and recent tracks, and liked songs. No IDs, per-play timestamps, artwork, or stream URLs.'}
+            checked={shareTasteDraft}
+            onPress={() => setShareTasteDraft((value) => !value)}
+          />
+          <Text style={styles.dialogFootnote}>{vi ? 'Kết quả catalogue và lịch sử nghe thô không gửi tới model. Có thể đổi lựa chọn hoặc thu hồi quyền bất kỳ lúc nào.' : 'Raw listening history and catalogue results are not sent to the model. You can change these choices or revoke consent at any time.'}</Text>
+          {errorCode ? <Text style={styles.error}>{messageFor(errorCode, vi, errorStatus)}</Text> : null}
+          </ScrollView>
+          <View style={styles.dialogActions}>
+            <ActionButton disabled={busy} label={vi ? 'Để sau' : 'Not now'} onPress={() => setConsentDialog(false)} />
+            <ActionButton disabled={busy || !validEndpoint || recipientChanged} label={busy ? (vi ? 'Đang lưu…' : 'Saving…') : (vi ? 'Cho phép và lưu' : 'Allow and save')} onPress={() => void saveConsentChoices()} primary />
+          </View>
+          {busy ? <ActivityIndicator color={UI.gold} /> : null}
+        </View>
+      </View>
+    </Modal>
+    </>
   );
 };
 
@@ -503,6 +578,13 @@ const ModePill: React.FC<{ selected: boolean; label: string; onPress: () => void
 const ActionButton: React.FC<{ disabled?: boolean; label: string; onPress: () => void; primary?: boolean }> = ({ disabled, label, onPress, primary }) => (
   <Tap onPress={onPress} disabled={disabled} style={[styles.actionButton, primary && styles.primaryButton, disabled && { opacity: 0.45 }]} accessibilityRole="button" accessibilityState={{ disabled: !!disabled }}>
     <Text style={[styles.actionText, primary && { color: UI.bg }]}>{label}</Text>
+  </Tap>
+);
+
+const ConsentChoiceRow: React.FC<{ label: string; detail: string; checked: boolean; onPress: () => void }> = ({ label, detail, checked, onPress }) => (
+  <Tap onPress={onPress} style={styles.choiceRow} accessibilityRole="checkbox" accessibilityState={{ checked }}>
+    <Ionicons name={checked ? 'checkbox' : 'square-outline'} size={21} color={checked ? UI.gold : UI.text3} />
+    <View style={styles.choiceCopy}><Text style={styles.choiceTitle}>{label}</Text><Text style={styles.choiceDetail}>{detail}</Text></View>
   </Tap>
 );
 
@@ -559,5 +641,24 @@ const styles = themedSheet(() => ({
   primaryButton: { backgroundColor: UI.gold, borderColor: UI.gold },
   actionText: { color: UI.text, fontSize: 12, fontWeight: '800' },
   consentBox: { gap: 8, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: UI.gold + '44', backgroundColor: UI.gold + '08' },
+  consentSummary: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingVertical: 3 },
+  dialogBackdrop: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 18, backgroundColor: '#000000B8' },
+  dialogCard: { width: '100%', maxWidth: 520, maxHeight: '92%', padding: 16, borderRadius: 24, borderWidth: 1, borderColor: UI.fg(0.14), backgroundColor: UI.surface('#111117') },
+  dialogScroll: { gap: 12, padding: 4 },
+  dialogIcon: { width: 44, height: 44, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: UI.gold + '16' },
+  dialogTitle: { color: UI.text, fontSize: 21, fontWeight: '800' },
+  dialogBody: { color: UI.text2, fontSize: 12.5, lineHeight: 19 },
+  recipientCard: { padding: 12, gap: 5, borderRadius: 14, backgroundColor: UI.fg(0.04), borderWidth: 1, borderColor: UI.fg(0.09) },
+  dialogEyebrow: { color: UI.text3, fontSize: 9, fontWeight: '900', letterSpacing: 1 },
+  recipientText: { color: UI.text, fontSize: 12, lineHeight: 17 },
+  dialogSectionTitle: { color: UI.text, fontSize: 12, fontWeight: '800', marginTop: 2 },
+  scopeRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
+  scopeText: { flex: 1, color: UI.text2, fontSize: 11.5, lineHeight: 17 },
+  choiceRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 12, borderRadius: 14, backgroundColor: UI.fg(0.035), borderWidth: 1, borderColor: UI.fg(0.09) },
+  choiceCopy: { flex: 1, gap: 4 },
+  choiceTitle: { color: UI.text, fontSize: 12, fontWeight: '700' },
+  choiceDetail: { color: UI.text3, fontSize: 10.5, lineHeight: 15 },
+  dialogFootnote: { color: UI.text3, fontSize: 10.5, lineHeight: 15 },
+  dialogActions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8, marginTop: 2 },
   footer: { color: UI.text3, fontSize: 11, lineHeight: 16, marginTop: 4, paddingHorizontal: 3 },
 }));

@@ -3,7 +3,7 @@ import { createAiDurableStore } from './contracts/durableAdapter';
 import { appDurable } from '../storage/store';
 import { AiFeatureRegistry } from './registry/featureRegistry';
 import { AiOrchestrator, AiRuntimePolicy, type AiRunEvent } from './runtime/orchestrator';
-import type { AiStreamEvent } from './contracts/types';
+import type { AiDataCategory, AiStreamEvent } from './contracts/types';
 import { makeAiServiceError } from './runtime/errors';
 import { aiDjFeature, type AiDjInputV1, type AiDjIntentV1 } from '../ai-dj/intent';
 import {
@@ -18,7 +18,7 @@ import { CUSTOM_PROVIDER_ID, createCustomOpenAiCompatibleAdapter } from './provi
 import { customProviderConfigRepository } from './providers/customProviderConfig';
 import { aiApiKeyStore } from './providers/secureApiKeyStore';
 
-const POLICY_VERSION = 'ai-dj-custom-endpoint-v2';
+const POLICY_VERSION = 'ai-dj-custom-endpoint-v3';
 
 export const aiSettingsRepository = new AiSettingsRepository(createAiDurableStore(appDurable), {
   featureIds: new Set(['ai-dj', AI_DJ_SEARCH_FEATURE_ID]),
@@ -85,14 +85,18 @@ const policy: AiRuntimePolicy = {
       const config = await customProviderConfigRepository.load();
       const current = await aiSettingsRepository.load();
       const consent = current.consents.some((entry) => entry.providerId === CUSTOM_PROVIDER_ID &&
-        entry.featureId === AI_DJ_SEARCH_FEATURE_ID && entry.policyVersion === POLICY_VERSION && entry.categories.includes('prompt'));
+        entry.featureId === AI_DJ_SEARCH_FEATURE_ID && entry.policyVersion === POLICY_VERSION &&
+        entry.categories.includes('prompt') && entry.categories.includes('catalogue_query'));
       if (!config || current.providerProfileId !== CUSTOM_PROVIDER_ID || current.modelId !== config.modelId ||
           !current.masterEnabled || !current.enabledFeatureIds.includes(AI_DJ_SEARCH_FEATURE_ID) ||
-          !current.remoteDataCategories.includes('prompt') || !consent) throw makeAiServiceError('consent_required');
+          !current.remoteDataCategories.includes('prompt') || !current.remoteDataCategories.includes('catalogue_query') || !consent) throw makeAiServiceError('consent_required');
       return;
     }
+    const allowedInferenceCategories: readonly AiDataCategory[] = input.featureId === 'ai-dj'
+      ? ['prompt', 'local_preference', 'listening_history']
+      : input.featureId === AI_DJ_SEARCH_FEATURE_ID ? ['prompt'] : [];
     if (input.destinationId !== 'ai-inference' || input.providerId !== CUSTOM_PROVIDER_ID ||
-      !['ai-dj', AI_DJ_SEARCH_FEATURE_ID].includes(input.featureId) || !input.categories.length || input.categories.some((category) => category !== 'prompt')) {
+      !allowedInferenceCategories.length || !input.categories.length || input.categories.some((category) => !allowedInferenceCategories.includes(category))) {
       throw makeAiServiceError('policy_rejected');
     }
     await customProviderConfigRepository.load();
@@ -100,11 +104,11 @@ const policy: AiRuntimePolicy = {
     const config = customProviderConfigRepository.getCached();
     const consent = settings.consents.find((entry) =>
       entry.providerId === CUSTOM_PROVIDER_ID && entry.featureId === input.featureId &&
-      entry.policyVersion === POLICY_VERSION && entry.categories.includes('prompt')
+      entry.policyVersion === POLICY_VERSION && input.categories.every((category) => entry.categories.includes(category))
     );
     if (!config || settings.providerProfileId !== CUSTOM_PROVIDER_ID || settings.modelId !== config.modelId ||
       !settings.masterEnabled || !settings.enabledFeatureIds.includes(input.featureId) ||
-      !settings.remoteDataCategories.includes('prompt') || !consent) throw makeAiServiceError('consent_required');
+      input.categories.some((category) => !settings.remoteDataCategories.includes(category)) || !consent) throw makeAiServiceError('consent_required');
   },
 };
 
@@ -187,25 +191,37 @@ export async function setAiMasterEnabled(enabled: boolean) {
   return aiSettingsRepository.save({ ...current, masterEnabled: enabled });
 }
 
-export async function grantAiDjPromptConsent() {
+export async function grantAiDjPromptConsent(options: { readonly shareLocalTime?: boolean; readonly shareListeningTaste?: boolean } = {}) {
   const current = await loadAiPlatformSettings();
-  await aiSettingsRepository.save({ ...current, remoteDataCategories: [...new Set([...current.remoteDataCategories, 'prompt'])] });
+  const categories: AiDataCategory[] = [
+    'prompt',
+    ...(options.shareLocalTime ? ['local_preference' as const] : []),
+    ...(options.shareListeningTaste ? ['listening_history' as const] : []),
+  ];
+  const remoteCategories: AiDataCategory[] = [...categories, 'catalogue_query'];
   const grantedAt = Date.now();
   try {
     await aiSettingsRepository.recordConsent({
       policyVersion: POLICY_VERSION,
       providerId: CUSTOM_PROVIDER_ID,
       featureId: 'ai-dj',
-      categories: ['prompt'],
+      categories,
       grantedAt,
     });
-    return await aiSettingsRepository.recordConsent({
+    await aiSettingsRepository.recordConsent({
       policyVersion: POLICY_VERSION,
       providerId: CUSTOM_PROVIDER_ID,
       featureId: AI_DJ_SEARCH_FEATURE_ID,
-      categories: ['prompt'],
+      categories: ['prompt', 'catalogue_query'],
       grantedAt,
     });
+    const latest = await aiSettingsRepository.load();
+    const retainedByOtherConsent = new Set(latest.consents
+      .filter((entry) => entry.providerId !== CUSTOM_PROVIDER_ID || !['ai-dj', AI_DJ_SEARCH_FEATURE_ID].includes(entry.featureId))
+      .flatMap((entry) => entry.categories));
+    const remoteDataCategories = latest.remoteDataCategories
+      .filter((category) => !(['local_preference', 'listening_history'] as AiDataCategory[]).includes(category) || categories.includes(category) || retainedByOtherConsent.has(category));
+    return await aiSettingsRepository.save({ ...latest, remoteDataCategories: [...new Set([...remoteDataCategories, ...remoteCategories])] });
   } catch (error) {
     await Promise.allSettled([
       aiSettingsRepository.revokeConsent(CUSTOM_PROVIDER_ID, 'ai-dj'),
@@ -216,10 +232,15 @@ export async function grantAiDjPromptConsent() {
 }
 
 export async function revokeAiDjPromptConsent() {
-  const current = await loadAiPlatformSettings();
   await aiSettingsRepository.revokeConsent(CUSTOM_PROVIDER_ID, 'ai-dj');
   await aiSettingsRepository.revokeConsent(CUSTOM_PROVIDER_ID, AI_DJ_SEARCH_FEATURE_ID);
-  return aiSettingsRepository.save({ ...current, remoteDataCategories: current.remoteDataCategories.filter((category) => category !== 'prompt') });
+  const current = await aiSettingsRepository.load();
+  const aiDjCategories = new Set<AiDataCategory>(['prompt', 'local_preference', 'listening_history', 'catalogue_query']);
+  const retainedByOtherConsent = new Set(current.consents.flatMap((entry) => entry.categories));
+  return aiSettingsRepository.save({
+    ...current,
+    remoteDataCategories: current.remoteDataCategories.filter((category) => !aiDjCategories.has(category) || retainedByOtherConsent.has(category)),
+  });
 }
 
 export const AI_DJ_POLICY_VERSION = POLICY_VERSION;

@@ -15,6 +15,10 @@ async function main() {
       assert.equal(aiDjInputSchema.parse({ ...base, systemPrompt: 'a'.repeat(4_000) }).ok, true);
       assert.equal(aiDjInputSchema.parse({ ...base, systemPrompt: 'a'.repeat(4_001) }).ok, false);
       assert.equal(aiDjInputSchema.parse({ ...base, temperature: 1.1 }).ok, false);
+      assert.equal(aiDjInputSchema.parse({ ...base, personalContext: { appLanguage: 'vi', localTime: 'Thứ tư, 19:30', tasteProfile: {
+        windowDays: 90, playCount: 4, topArtists: ['Nghệ sĩ A'], topGenres: ['Indie'], favoriteTracks: [], recentlyPlayed: [], likedTracks: [],
+      } } }).ok, true);
+      assert.equal(aiDjInputSchema.parse({ ...base, personalContext: { appLanguage: 'vi', tasteProfile: { windowDays: 90, playCount: 0, topArtists: [], topGenres: [], favoriteTracks: [], recentlyPlayed: [], likedTracks: [], streamUrl: 'https://private' } } }).ok, false);
       assert.equal(aiDjInputSchema.parse({ ...base, target: 180 }).ok, true);
       assert.equal(aiDjInputSchema.parse({ ...base, target: 181 }).ok, false);
       assert.equal(aiDjInputSchema.parse({ ...base, prompt: `${base.prompt}x` }).ok, false);
@@ -45,10 +49,11 @@ async function main() {
       }
       const oldArrayOutput = aiDjIntentSchema.parse({ ...valid, searchTerms: ['a', 'b', 'c'] });
       assert.equal(oldArrayOutput.ok, true);
-      if (oldArrayOutput.ok) assert.deepEqual(oldArrayOutput.value.searchTerms, ['a', 'b']);
+      if (oldArrayOutput.ok) assert.deepEqual(oldArrayOutput.value.searchTerms, ['a', 'b', 'c']);
       const providerSchema = aiDjIntentSchema.jsonSchema as any;
       assert.deepEqual(providerSchema.required, Object.keys(providerSchema.properties));
-      assert.equal(providerSchema.properties.searchTerms.type, 'string');
+      assert.equal(providerSchema.properties.searchTerms.type, 'array');
+      assert.equal(providerSchema.properties.searchTerms.maxItems, 4);
       assert.deepEqual(providerSchema.properties.clarificationQuestion.type, ['string', 'null']);
     }],
     ['feature registry accepts the provider-neutral contract and enforces one call/no tools', async () => {
@@ -64,7 +69,9 @@ async function main() {
       assert.deepEqual(registry.get('ai-dj')?.allowedToolIds, []);
 
       const input = aiDjInputSchema.parse({
-        prompt: 'indie Viet', target: 'auto', useListeningTaste: true,
+        prompt: 'indie Viet', personalContext: { appLanguage: 'vi', localTime: '19:30', tasteProfile: {
+          windowDays: 90, playCount: 3, topArtists: ['Nghệ sĩ A'], topGenres: ['Indie'], favoriteTracks: [], recentlyPlayed: [], likedTracks: [],
+        } }, target: 'auto', useListeningTaste: true,
         avoidRecentlyPlayed: true, explicitMode: 'default', sources: ['itunes'], systemPrompt: 'Prefer broad artist-based queries.', temperature: 0.6,
       });
       assert.equal(input.ok, true);
@@ -87,10 +94,13 @@ async function main() {
       const result = await aiDjFeature.run(input.value, runtime);
       assert.equal(callCount, 1);
       assert.equal(result.searchTerms[0], 'indie Viet');
-      assert.deepEqual(captured?.dataCategories, ['prompt']);
+      assert.deepEqual(captured?.dataCategories, ['prompt', 'local_preference', 'listening_history']);
+      assert.match(captured?.messages[2]?.content || '', /Nghệ sĩ A/);
+      assert.match(captured?.messages[2]?.content || '', /19:30/);
+      assert.equal(JSON.stringify(captured).includes('streamUrl'), false);
       assert.equal(captured?.tools, undefined);
       assert.equal(captured?.messages[0]?.content, 'Prefer broad artist-based queries.');
-      assert.match(captured?.messages[1]?.content || '', /Follow the response format exactly/);
+      assert.match(captured?.messages[1]?.content || '', /Return the exact structured response/);
       assert.equal(captured?.temperature, 0.6);
       assert.equal(JSON.stringify(captured).includes('useListeningTaste'), false);
       assert.equal(JSON.stringify(captured).includes('avoidRecentlyPlayed'), false);
