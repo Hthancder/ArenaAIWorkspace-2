@@ -123,6 +123,15 @@ holds the old code if an inferred-memory feature is ever decided on (§6).
 The rule that outlives them: **no new file under `src/services/ai/` may be written "for later".** If a
 module has zero production importers, it does not ship.
 
+### "Delete all AI data" is one list, and a test keeps it whole
+
+`services/ai/dataParts.ts` names every AI-owned store and the storage keys each one owns;
+`appRuntime.clearAllAiData()` walks it, catches per part and returns which parts refused. The
+settings screen shows the outcome per part instead of a blanket "done". A test walks `src/` for
+`@holysic/ai/...` keys and fails if any key is not covered — the failure it prevents is a future key
+that survives "delete everything" while the screen says it did not. Music data (history, likes,
+playlists, downloads, library) is deliberately not a part, and the test says so.
+
 ## 5. Open items
 
 1. ~~Consent helper~~ — done: one `AI_DJ_CONSENT_FEATURES` list (§3).

@@ -46,3 +46,15 @@ export async function saveAiDjPreferences(value: AiDjPreferences): Promise<AiDjP
   if (!(await appDurable.writeChecked(STORAGE_KEY, normalized))) throw makeAiServiceError('storage_error');
   return normalized;
 }
+
+/**
+ * Back to the defaults, for "Reset AI settings".
+ *
+ * Deliberately writes the defaults instead of removing the key: a removed key and a saved default
+ * look the same on the next read, but only one of them can fail in a way worth reporting. The
+ * prompt, timeout and temperature go back too — a reset that keeps a custom system prompt would be
+ * a reset that leaves the most personal text on the device.
+ */
+export async function resetAiDjPreferences(): Promise<AiDjPreferences> {
+  return saveAiDjPreferences(DEFAULT_AI_DJ_PREFERENCES);
+}

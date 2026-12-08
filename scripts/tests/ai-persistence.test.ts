@@ -8,6 +8,11 @@ import { AiDurableStore } from '../../src/services/ai/contracts/storage';
 import { RuntimeSchema, ValidationResult } from '../../src/services/ai/contracts/types';
 import { issue, makeRuntimeSchema } from '../../src/services/ai/contracts/validation';
 import { AiSettingsRepository } from '../../src/services/ai/settings/settingsRepository';
+import {
+  AI_DATA_PART_IDS, AI_DATA_PART_LABELS, AI_STORAGE_KEYS_BY_PART,
+} from '../../src/services/ai/dataParts';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 
 class FakeDurable implements AiDurableStore {
   readonly data = new Map<string, unknown>();
@@ -141,6 +146,36 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.equal(storage.data.has(settingsKey), false, 'a failed write leaves no partial value');
   }],
 ];
+
+tests.push(['every AI storage key in the source belongs to a part of "delete all AI data"', () => {
+  // Walk the real files. The bug this catches is a future key that nothing knows how to delete:
+  // the person taps "delete all AI data", sees a success message, and their text is still there.
+  const keys = new Set<string>();
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) { walk(full); continue; }
+      if (!/\.tsx?$/.test(entry) || /\.test\.ts$/.test(entry)) continue;
+      const source = readFileSync(full, 'utf8');
+      for (const match of source.matchAll(/'(@holysic\/ai\/[a-z0-9_]+)'/g)) keys.add(match[1]);
+    }
+  };
+  walk('src');
+  assert.ok(keys.size >= 5, `expected the AI keys to be found in src, saw ${keys.size}`);
+  const known = new Set(Object.values(AI_STORAGE_KEYS_BY_PART).flat());
+  assert.deepEqual([...keys].filter((key) => !known.has(key)), [], 'these AI storage keys are not covered by any deletable part');
+  // And the reverse: a key declared here that no longer exists in the source is a stale claim.
+  assert.deepEqual([...known].filter((key) => !keys.has(key)), [], 'these keys are claimed by a part but not found in the source');
+  // Every part has a name in both languages: a partial failure must be reportable.
+  for (const id of AI_DATA_PART_IDS) {
+    assert.ok(AI_DATA_PART_LABELS[id]?.vi && AI_DATA_PART_LABELS[id]?.en, `${id} needs a label`);
+  }
+  assert.equal(new Set(AI_DATA_PART_IDS).size, AI_DATA_PART_IDS.length, 'no duplicate parts');
+  assert.deepEqual([...AI_DATA_PART_IDS].sort(), Object.keys(AI_DATA_PART_LABELS).sort());
+  // Music data is not an AI part: "delete AI data" must never mean "delete my listening history".
+  const music = [...known].filter((key) => /history|playlist|liked|library|download/.test(key));
+  assert.deepEqual(music, [], 'AI data deletion must not reach music data');
+}]);
 
 async function main() {
   for (const [name, run] of tests) {

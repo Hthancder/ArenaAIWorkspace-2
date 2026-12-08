@@ -11,6 +11,7 @@ import {
 import {
   AI_DJ_POLICY_VERSION,
   aiSettingsRepository,
+  clearAllAiData,
   grantAiDjPromptConsent,
   loadAiPlatformSettings,
   revokeAiDjPromptConsent,
@@ -18,6 +19,7 @@ import {
   setAiDjEnabled,
   setAiMasterEnabled,
 } from '../../services/ai/appRuntime';
+import { AI_DATA_PART_LABELS, type AiDataPartId } from '../../services/ai/dataParts';
 import { aiApiKeyStore } from '../../services/ai/providers/secureApiKeyStore';
 import { isSafeCustomHeaderName, type CustomProviderSecretHeader } from '../../services/ai/providers/apiKeyStoreCore';
 import { CONTEXT_WINDOW_CHOICES } from '../../services/ai-dj/contextPlan';
@@ -396,6 +398,14 @@ export const AiPrivacySettings: React.FC = () => {
    */
   const [stored, setStored] = useState<{ sessions: number; lastTouched: number } | null>(null);
   const [clearState, setClearState] = useState<'idle' | 'confirm' | 'done' | 'failed'>('idle');
+  /**
+   * "Delete all AI data" (AI-SETTINGS-SPEC §4G).
+   *
+   * Two steps, then a list of exactly what happened: which parts were removed, and which storage
+   * refused. AI memory and conversations were deletable one at a time and never together, and a
+   * person who wants the DJ's data gone should not have to hunt through four panels for it.
+   */
+  const [resetState, setResetState] = useState<{ status: 'idle' } | { status: 'confirm' } | { status: 'busy' } | { status: 'done'; failed: readonly AiDataPartId[] }>({ status: 'idle' });
 
   const refreshStored = useCallback(async () => {
     try {
@@ -416,6 +426,25 @@ export const AiPrivacySettings: React.FC = () => {
       setClearState('failed');
     }
     await refreshStored();
+  };
+
+  const deleteAllAiData = async () => {
+    setResetState({ status: 'busy' });
+    const result = await clearAllAiData();
+    // Re-read the screen from storage rather than assuming: whatever was not removed must still be
+    // shown, so the person sees the real state instead of an optimistic one.
+    const [storedSettings, savedNotes] = await Promise.all([loadAiPlatformSettings(), loadAiDjMemoryNotes()]);
+    setSettings({
+      masterEnabled: storedSettings.masterEnabled,
+      featureEnabled: storedSettings.enabledFeatureIds.includes('ai-dj'),
+      consented: false,
+      shareLocalTime: false,
+      shareListeningTaste: false,
+    });
+    setMemoryNotes(savedNotes);
+    setClearState('idle');
+    await refreshStored();
+    setResetState({ status: 'done', failed: result.failed });
   };
 
   const removeMemoryNote = async (id: string) => {
@@ -836,6 +865,44 @@ export const AiPrivacySettings: React.FC = () => {
       <Text style={styles.footer}>
         {vi ? 'Bấm “Tạo mix” một lần để AI phân tích yêu cầu rồi tự tìm trong nguồn bạn đã chọn. AI không tự phát, thêm vào hàng chờ hoặc lưu playlist; các thao tác đó vẫn cần bạn chọn.' : 'Press “Build my mix” once and AI will interpret the request and search your selected catalogues automatically. It will not play, queue, or save anything without your choice.'}
       </Text>
+      </View>
+
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>{vi ? 'Xoá dữ liệu AI' : 'Delete AI data'}</Text>
+        <Text style={styles.helper}>
+          {vi
+            ? 'Xoá cấu hình endpoint, API key, đồng ý, ghi chú DJ, các cuộc trò chuyện và hướng dẫn AI DJ khỏi thiết bị này. Lịch sử nghe, bài đã thích, playlist, bản tải xuống và thư viện của bạn không bị đụng tới.'
+            : 'Removes the endpoint config, API key, consent, the DJ\'s notes, its conversations and its instructions from this device. Your listening history, liked songs, playlists, downloads and library are not touched.'}
+        </Text>
+        {resetState.status === 'confirm' ? (
+          <>
+            <Text style={styles.rowTitle}>{vi ? 'Xoá tất cả những thứ trên?' : 'Delete all of that?'}</Text>
+            <Text style={styles.helper}>
+              {vi ? 'Không khôi phục được. Nếu nội dung nằm ở phía endpoint của bạn (ví dụ lịch sử request), việc này không xoá được ở đó — hãy kiểm tra nhà cung cấp.' : 'This cannot be undone. Anything your endpoint already stored (for example a request log) is not removed by this — check your provider for that.'}
+            </Text>
+            <View style={styles.buttonRow}>
+              <ActionButton label={vi ? 'Giữ lại' : 'Keep my data'} onPress={() => setResetState({ status: 'idle' })} />
+              <ActionButton label={vi ? 'Xoá tất cả' : 'Delete everything'} onPress={() => void deleteAllAiData()} primary />
+            </View>
+          </>
+        ) : resetState.status === 'busy' ? (
+          <ActivityIndicator style={{ margin: 8 }} color={UI.gold} />
+        ) : (
+          <View style={styles.buttonRow}>
+            <ActionButton label={vi ? 'Xoá toàn bộ dữ liệu AI' : 'Delete all AI data'} onPress={() => setResetState({ status: 'confirm' })} />
+          </View>
+        )}
+        {resetState.status === 'done' ? (
+          resetState.failed.length === 0 ? (
+            <Text style={styles.success}>{vi ? 'Đã xoá toàn bộ dữ liệu AI khỏi thiết bị này.' : 'All AI data was removed from this device.'}</Text>
+          ) : (
+            <Text style={styles.warning}>
+              {vi
+                ? `Một phần chưa xoá được: ${resetState.failed.map((part) => AI_DATA_PART_LABELS[part].vi).join(', ')}. Phần còn lại đã xoá. Thử lại sau.`
+                : `Some parts could not be removed: ${resetState.failed.map((part) => AI_DATA_PART_LABELS[part].en).join(', ')}. The rest was deleted. Try again later.`}
+            </Text>
+          )
+        ) : null}
       </View>
     </ScrollView>
 

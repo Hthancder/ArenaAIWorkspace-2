@@ -14,7 +14,12 @@ import {
   hasActiveAiDjCatalogSearchSession,
   type AiDjCatalogSearchSessionInput,
 } from '../ai-dj/searchTool';
-import { loadAiDjPreferences } from '../ai-dj/preferences';
+import {
+  loadAiDjPreferences, resetAiDjPreferences,
+} from '../ai-dj/preferences';
+import { clearAiDjMemoryNotes } from '../ai-dj/memoryStore';
+import { clearAiDjSessions } from '../ai-dj/sessionStore';
+import { AI_DATA_PART_IDS, AI_DATA_PART_LABELS, type AiDataPartId } from './dataParts';
 import {
   AI_DJ_AGENT_DEADLINE_MS,
   AI_DJ_AGENT_FEATURE_ID,
@@ -304,6 +309,42 @@ export async function revokeAiDjPromptConsent() {
     ...current,
     remoteDataCategories: current.remoteDataCategories.filter((category) => !aiDjCategories.has(category) || retainedByOtherConsent.has(category)),
   });
+}
+
+/** Every AI-owned store on this device, bound to the way it is emptied. */
+export function aiDataParts(): readonly { readonly id: AiDataPartId; readonly clear: () => Promise<unknown> }[] {
+  const clearers: Record<AiDataPartId, () => Promise<unknown>> = {
+    settings: () => aiSettingsRepository.reset(),
+    conversations: () => clearAiDjSessions(),
+    memory: () => clearAiDjMemoryNotes(),
+    preferences: () => resetAiDjPreferences(),
+    provider_profile: () => customProviderConfigRepository.clear(),
+    credentials: async () => {
+      await aiApiKeyStore.clear();
+      await aiApiKeyStore.setCustomHeaders([]);
+    },
+  };
+  // Derived from the id list, not written out again: a part added to `dataParts.ts` without a
+  // clearer above is a type error, and a clearer without an id never runs.
+  return AI_DATA_PART_IDS.map((id) => ({ id, clear: clearers[id] }));
+}
+
+/**
+ * Remove every AI data store this device holds, and say which parts refused.
+ *
+ * The settings screen promises "delete all AI data" as a scoped action (AI-SETTINGS-SPEC §4G):
+ * memory, conversations, the DJ's preferences, the provider profile and its credentials — and
+ * nothing that belongs to the music app. Idempotent: removing a key that is not there is a success.
+ */
+export async function clearAllAiData(): Promise<{ readonly failed: readonly AiDataPartId[] }> {
+  const failed: AiDataPartId[] = [];
+  // Run them all even after a failure: stopping at the first refusal would leave the other stores
+  // populated for no benefit. Music data is untouched by construction — every part here is an
+  // AI-owned key or the Keychain.
+  for (const part of aiDataParts()) {
+    try { await part.clear(); } catch { failed.push(part.id); }
+  }
+  return Object.freeze({ failed: Object.freeze(failed) });
 }
 
 export const AI_DJ_POLICY_VERSION = POLICY_VERSION;
