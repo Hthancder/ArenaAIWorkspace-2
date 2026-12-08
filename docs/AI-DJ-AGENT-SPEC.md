@@ -170,9 +170,11 @@ Recorded because "the AI hangs" was the report and none of it was the model:
 - composer + conversation, three tools, propose-only safety
 - conversations persisted across sheet closes (30 kept, renameable, deletable), memory notes the
   person writes or promotes from a message, a context window they set
-- tests: 22 agent checks, 8 conversation checks through the real orchestrator, 20 adapter checks,
-  18 context/memory-budget checks, 8 readiness checks, 13 streaming checks, 5 settings-persistence
-  checks, 2 capability/tool-registry checks
+- tests: 19 suites under `scripts/tests/ai*.test.ts`, ~181 checks — 22 agent, 8 conversation through
+  the real orchestrator, 20 adapter, 21 context/memory-budget/turn-scope, 16 insight, 8 readiness,
+  10 streaming, 6 settings-persistence (including the storage-key coverage check), 2
+  capability/tool-registry, plus consent, curate, catalogue, composer, intent, personalization,
+  startup and error-copy checks. Run them with `npx tsx scripts/tests/ai-dj-context.test.ts` etc.
 
 **Next, only when there is a real need:**
 - a `dj-save-playlist` tool *proposing* a playlist (still user-confirmed)
