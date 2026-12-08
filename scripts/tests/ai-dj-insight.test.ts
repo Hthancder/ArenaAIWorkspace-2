@@ -2,7 +2,7 @@
 //   npx tsx scripts/tests/ai-dj-insight.test.ts
 
 import assert from 'node:assert/strict';
-import { aiDjMixSummary, aiDjReasonFor, countAiDjArtists, queueStartingAt } from '../../src/services/ai-dj/insight';
+import { aiDjMixSummary, aiDjReasonFor, aiDjWantedArtistNames, countAiDjArtists, queueStartingAt } from '../../src/services/ai-dj/insight';
 import type { Track } from '../../src/types/music';
 
 const track = (title: string, artist: string, extra: Partial<Track> = {}): Track =>
@@ -16,6 +16,17 @@ const test = (name: string, run: () => void) => {
 };
 
 const m = (sourceId: string, rank: number) => ({ sourceId: sourceId as any, query: 'q', rank });
+
+test('a track is only explained by names the person asked for, not names they excluded', () => {
+  // This is the bug, at the level it happened: the composer fed the *exclusion* list into
+  // `wantedArtists`, so a track could read "you asked for X" while X was the artist to avoid.
+  assert.deepEqual(aiDjWantedArtistNames(['Ngọt, Vũ']), ['Ngọt', 'Vũ']);
+  assert.deepEqual(aiDjWantedArtistNames(['indie việt; acoustic']), ['indie việt', 'acoustic']);
+  assert.deepEqual(aiDjWantedArtistNames(['  ']), ['  '], 'blank terms are passed through, not invented');
+  assert.deepEqual(aiDjWantedArtistNames([]), []);
+  // The signature takes search terms only; an exclusion list has no way in.
+  assert.equal(aiDjWantedArtistNames.length, 1);
+});
 
 // ── reasons ──────────────────────────────────────────────────────────────
 test('a liked track says so, before any other evidence', () => {

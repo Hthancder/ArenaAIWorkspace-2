@@ -6,7 +6,7 @@ import { useHolySic } from '../../context/HolySicContext';
 import { enabledAiDjCatalogSources, type AiDjCatalogCandidate, type AiDjCatalogSearchProgress, type AiDjCatalogSource, type AiDjCatalogSearchResult } from '../../services/ai-dj/catalogSearch';
 import { aiDjTrackIdentity, curateAiDjCandidates, filterAiDjReviewedTracks } from '../../services/ai-dj/curate';
 import type { AiDjCurationResult } from '../../services/ai-dj/curate';
-import { aiDjMixSummary, aiDjReasonFor, countAiDjArtists, queueStartingAt } from '../../services/ai-dj/insight';
+import { aiDjMixSummary, aiDjReasonFor, aiDjWantedArtistNames, countAiDjArtists, queueStartingAt } from '../../services/ai-dj/insight';
 import type { AiDjReasonKind } from '../../services/ai-dj/insight';
 import type { AiDjExplicitMode, AiDjIntentV1, AiDjTarget } from '../../services/ai-dj/intent';
 import { loadAiDjPreferences } from '../../services/ai-dj/preferences';
@@ -423,11 +423,10 @@ export const AiDjComposerModal: React.FC<{
   }, [localTaste]);
   const likedIdentities = useMemo(() => new Set(likedTracks.map(aiDjTrackIdentity)), [likedTracks]);
   // artists the user actually named in the request — used only to explain a pick, never to search
-  const wantedArtistNames = useMemo(() => {
-    const raw = [...(intent?.searchTerms || []), ...confirmedExclusions];
-    const words = raw.join(' ').split(/[,;/]|\s{2,}/).map((part) => part.trim()).filter(Boolean);
-    return words.length ? words : raw;
-  }, [intent, confirmedExclusions]);
+  // Artists the person asked *for*, from the search terms only — never the exclusion list, which
+  // once produced the exact opposite sentence under a track ("you asked for X" on a track chosen
+  // despite X). The rule lives in `aiDjWantedArtistNames` so it is tested.
+  const wantedArtistNames = useMemo(() => aiDjWantedArtistNames(intent?.searchTerms || []), [intent]);
 
   const curate = (pool: readonly AiDjCatalogCandidate[], seed: string) => curateAiDjCandidates({
     candidates: pool,

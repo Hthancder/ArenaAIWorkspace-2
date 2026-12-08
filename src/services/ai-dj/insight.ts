@@ -91,6 +91,23 @@ export function queueStartingAt<T>(tracks: readonly T[], index: number): T[] {
   return [...tracks.slice(at), ...tracks.slice(0, at)];
 }
 
+/**
+ * The names a track may be explained by ("you asked for Ngọt").
+ *
+ * Only the confirmed **search terms**. The composer used to build this list from the search terms
+ * *and the exclusion list*, so a track could be explained by the very artist the person asked to
+ * avoid: "Nghệ sĩ bạn nhắc: X" under a track chosen despite X. Suggesting exclusions are in the same
+ * category of mistake. They are separate lists, and this function does not accept them.
+ */
+export function aiDjWantedArtistNames(searchTerms: readonly string[]): readonly string[] {
+  const parts = searchTerms
+    .join(' ')
+    .split(/[,;/]|\s{2,}/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return parts.length ? parts : searchTerms.slice();
+}
+
 export interface AiDjMixSummaryInput {
   readonly trackCount: number;
   readonly durationSec: number;
