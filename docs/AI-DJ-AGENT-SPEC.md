@@ -335,6 +335,11 @@ second reading, so a note is never sent without the `memory` category. A refusal
 optimistically-added user turn and puts the text back in the box: a message that looks sent but was
 never sent is worse than an error message.
 
+**Export is an exit, and on web there is no share sheet.** `expo-sharing`'s `shareAsync` does not
+work in a browser, and this repo ships a web build (`vercel.json`). Rather than hide the button, the
+web path copies the same JSON to the clipboard with a line saying what is in it — and still points
+at reading it as sensitive. The native path is unchanged (file in the cache directory + share sheet).
+
 **Still open, stated plainly**
 - The context estimate is characters-based. A real tokenizer would be better and is not worth a
   dependency yet; the pessimistic ratio absorbs most of the error.

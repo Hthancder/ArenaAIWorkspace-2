@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Modal, Platform, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { AI_DJ_DEFAULT_SYSTEM_PROMPT } from '../../services/ai-dj/intent';
 import {
   AI_DJ_MAX_TIMEOUT_SECONDS,
@@ -22,6 +22,7 @@ import {
 import { AI_DATA_PART_LABELS, type AiDataPartId } from '../../services/ai/dataParts';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
+import * as Clipboard from 'expo-clipboard';
 import { aiApiKeyStore } from '../../services/ai/providers/secureApiKeyStore';
 import { isSafeCustomHeaderName, type CustomProviderSecretHeader } from '../../services/ai/providers/apiKeyStoreCore';
 import { CONTEXT_WINDOW_CHOICES } from '../../services/ai-dj/contextPlan';
@@ -408,7 +409,7 @@ export const AiPrivacySettings: React.FC = () => {
    * person who wants the DJ's data gone should not have to hunt through four panels for it.
    */
   const [resetState, setResetState] = useState<{ status: 'idle' } | { status: 'confirm' } | { status: 'busy' } | { status: 'done'; failed: readonly AiDataPartId[] }>({ status: 'idle' });
-  const [exportState, setExportState] = useState<{ status: 'idle' | 'busy' | 'done' | 'failed' }>({ status: 'idle' });
+  const [exportState, setExportState] = useState<{ status: 'idle' | 'busy' | 'done' | 'copied' | 'failed' }>({ status: 'idle' });
 
   const refreshStored = useCallback(async () => {
     try {
@@ -478,12 +479,19 @@ export const AiPrivacySettings: React.FC = () => {
         preferences: { systemPrompt: preferences.systemPrompt, timeoutSeconds: preferences.timeoutSeconds, temperature: preferences.temperature },
         settings: storedSettings,
       };
+      const json = JSON.stringify(payload, null, 2);
+      if (Platform.OS === 'web') {
+        // expo-sharing's shareAsync is a native API; in a browser it rejects. The web build still
+        // has this feature, so the same JSON goes to the clipboard instead of the button failing.
+        await Clipboard.setStringAsync(json);
+        setExportState({ status: 'copied' });
+        return;
+      }
       const file = new File(Paths.cache, 'holysic-ai-data.json');
       if (file.exists) file.delete();
       file.create();
-      file.write(JSON.stringify(payload, null, 2));
-      const uri = file.uri;
-      await Sharing.shareAsync(uri, { mimeType: 'application/json', dialogTitle: vi ? 'Dữ liệu AI của bạn' : 'Your AI data' });
+      file.write(json);
+      await Sharing.shareAsync(file.uri, { mimeType: 'application/json', dialogTitle: vi ? 'Dữ liệu AI của bạn' : 'Your AI data' });
       setExportState({ status: 'done' });
     } catch {
       setExportState({ status: 'failed' });
@@ -942,6 +950,9 @@ export const AiPrivacySettings: React.FC = () => {
         )}
         {exportState.status === 'done' ? (
           <Text style={styles.helper}>{vi ? 'Đã xuất — bạn chọn nơi lưu. Tệp này là dữ liệu nhạy cảm.' : 'Exported — you chose where it went. The file is sensitive.'}</Text>
+        ) : null}
+        {exportState.status === 'copied' ? (
+          <Text style={styles.helper}>{vi ? 'Đã sao chép JSON vào bộ nhớ tạm — dán vào ghi chú rồi xoá khi xong. Nội dung này là dữ liệu nhạy cảm.' : 'The JSON is on the clipboard — paste it somewhere and clear it when you are done. It is sensitive.'}</Text>
         ) : null}
         {exportState.status === 'failed' ? (
           <Text style={styles.warning}>{vi ? 'Không xuất được tệp. Không có dữ liệu nào rời khỏi thiết bị.' : 'The file could not be created. Nothing left this device.'}</Text>
