@@ -90,7 +90,18 @@ export const pageTitle = (id: SettingsPageId, vi: boolean) => (vi ? PAGES[id].vi
 
 // What lives on each page, so the search finds a setting by what it does, not only by page name.
 const KEYWORDS: Record<SettingsPageId, string[]> = {
-  ai: ['ai', 'ai dj', 'artificial intelligence', 'privacy', 'quyền riêng tư', 'provider', 'api key', 'model', 'endpoint', 'prompt'],
+  // Every term from AI-SETTINGS-SPEC §6, in both languages: a person who searches "ghi nhớ" or
+  // "xoá dữ liệu" must land on the page that can actually do it, not on "no settings match".
+  ai: [
+    'ai', 'ai dj', 'artificial intelligence', 'trí tuệ nhân tạo',
+    'privacy', 'quyền riêng tư',
+    'provider', 'nhà cung cấp', 'model', 'mô hình', 'api key', 'endpoint', 'prompt',
+    'memory', 'ghi nhớ', 'ghi chú', 'notes', 'điều dj nhớ',
+    'consent', 'đồng ý', 'data sharing', 'dữ liệu gửi đi', 'chia sẻ dữ liệu',
+    'conversation', 'cuộc trò chuyện', 'chat', 'trò chuyện',
+    'clear', 'delete', 'xoá', 'xoá dữ liệu', 'delete ai data',
+    'disconnect', 'ngắt kết nối', 'kiểm tra kết nối', 'connection',
+  ],
   player: [
     'standby',
     'sạc',
