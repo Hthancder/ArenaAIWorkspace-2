@@ -1,0 +1,44 @@
+# Building the IPA
+
+The app is built by GitHub Actions, not by this sandbox. This note says exactly how, what the
+outputs are, and what has been verified — so "the IPA was built" is a claim with a run id behind it
+rather than something to take on trust.
+
+## How a build happens
+
+`.github/workflows/ios-ipa.yml` runs on every push to `arena/fcb84bcf-arenaaiworkspace-2` (and on
+`workflow_dispatch`, and on `v*` tags). On `macos-26` it:
+
+1. `npm ci`, `npm run typecheck`
+2. `node scripts/ios/stamp-build.js` — stamps `CFBundleVersion` and `src/constants/buildInfo.ts`
+3. `npx expo prebuild --platform ios --clean`
+4. `node scripts/ios/harden-widget-target.js`, `node scripts/ios/patch-expo-audio.js`
+5. `pod install`, then `xcodebuild -configuration Release -sdk iphoneos` with signing disabled
+6. Verifies `MinimumOSVersion` is 15.1 and that `main.jsbundle` exists (a missing bundle is the
+   blank-screen failure)
+7. Packages `HolySic-unsigned.ipa` and, with `ldid`, `HolySic-TrollStore.tipa`
+
+Artifacts on the run page: `HolySic-unsigned-IPA`, `HolySic-TrollStore` (when `ldid` worked), plus
+`xcodebuild-log` and `npm-ci-log` — read those first when a build fails.
+
+## Where the binaries are
+
+- GitHub → **Actions** → "Build iOS IPA …" → the run for the commit → **Artifacts**.
+- Nothing is committed: `*.ipa`, `*.tipa` and `ios/` are ignored (prebuild output is generated).
+
+## What can and cannot be checked from a Linux sandbox
+
+Verified here for every commit in this branch:
+
+- `tsc --noEmit` clean, all `scripts/tests/*.test.ts` suites green (the AI ones: 19 suites, ~181
+  checks), `expo export --platform ios` produces a Hermes bundle. That catches TypeScript, the
+  bundler graph and missing modules — not Swift, not CocoaPods, not signing.
+
+Not available here, and therefore only proven by the workflow run:
+
+- `xcodebuild`, `pod install`, the widget target, `ldid` entitlements, the final `.ipa`.
+- Signing/installing on a device (AltStore/SideStore/TrollStore re-sign the unsigned build).
+
+`expo prebuild --platform ios` was run once in the sandbox to confirm the config generates a project
+(it warned only about a missing `ios.appleTeamId`, which the unsigned build does not need), and the
+generated `ios/` directory was deleted afterwards.
