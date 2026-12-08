@@ -304,13 +304,28 @@ function toProviderMessages(input: AiDjAgentInputV1): ProviderMessage[] {
  */
 const MAX_TOOL_ROUNDS = 4;
 
-export interface AiDjAgentRuntime extends AiFeatureRuntime {
-  /** App-owned: run the catalogue search and remember the tracks the model may reference. */
-  searchCatalogue(queries: readonly string[]): Promise<readonly Track[]>;
-  /** App-owned: what is playing right now. */
-  readNowPlaying(): Promise<{ title: string; artist: string } | undefined>;
-  /** App-owned: turn a set of already-seen track IDs into a proposal the UI can offer. */
-  proposeTracks(trackIds: readonly string[], note?: string): Promise<AiDjAgentProposal | undefined>;
+/** Read track IDs out of a tool result without trusting its shape. */
+function collectTrackIds(result: unknown, into: Set<string>): void {
+  const record = result as { tracks?: unknown; now?: unknown } | undefined;
+  const rows = Array.isArray(record?.tracks) ? record.tracks : Array.isArray(record?.now) ? record.now : [];
+  for (const row of rows) {
+    const id = (row as { id?: unknown } | undefined)?.id;
+    if (typeof id === 'string' && id.length > 0 && id.length <= 200) into.add(id);
+  }
+}
+
+/**
+ * Attach the proposal the propose tool actually built to the model's reply.
+ *
+ * The model cannot say what it offered, and the feature cannot see the track objects — only the app
+ * can, because it is the app that resolved them. So the app holds the proposal it built for this
+ * turn and merges it here. Pure, so the merge is testable without a provider.
+ */
+export function withAiDjAgentProposal(
+  value: AiDjAgentOutputV1,
+  proposal: AiDjAgentProposal | undefined
+): AiDjAgentOutputV1 {
+  return proposal ? { ...value, proposal } : value;
 }
 
 export const aiDjAgentFeature: AiFeatureDefinition<AiDjAgentInputV1, AiDjAgentOutputV1> = Object.freeze({
@@ -325,7 +340,9 @@ export const aiDjAgentFeature: AiFeatureDefinition<AiDjAgentInputV1, AiDjAgentOu
   contextPolicy: Object.freeze({
     allowedLocalCategories: Object.freeze([]),
     allowedMemoryNamespaces: Object.freeze([]),
-    remoteCategories: Object.freeze(['prompt', 'catalogue_query', 'library'] as const),
+    // What the agent actually sends: the person's words, and the query text the search tool hands
+    // to the catalogues. It does not read the library, so it does not declare one.
+    remoteCategories: Object.freeze(['prompt', 'catalogue_query'] as const),
   }),
   dataManifest: Object.freeze({
     localCategories: Object.freeze([]),
@@ -355,15 +372,10 @@ export const aiDjAgentFeature: AiFeatureDefinition<AiDjAgentInputV1, AiDjAgentOu
     maxToolResultBytes: 12_000,
   }),
   async run(input: AiDjAgentInputV1, runtime: AiFeatureRuntime): Promise<AiDjAgentOutputV1> {
-    const agent = runtime as AiDjAgentRuntime;
-    if (typeof agent.searchCatalogue !== 'function') {
-      throw makeAiServiceError('unsupported', runtime.requestId);
-    }
     const messages: ProviderMessage[] = toProviderMessages(input);
     const seenIds = new Set<string>();
     let searched = false;
     let toolCallCount = 0;
-    let proposal: AiDjAgentProposal | undefined;
     const dataCategories: AiDataCategory[] = ['prompt'];
 
     for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
@@ -384,61 +396,19 @@ export const aiDjAgentFeature: AiFeatureDefinition<AiDjAgentInputV1, AiDjAgentOu
         for (const call of response.calls) {
           // The provider returns raw args; the runtime already validated them against the tool's
           // registered schema before handing them over.
-          if (call.toolId === AI_DJ_AGENT_TOOLS.search) {
-            const parsed = djSearchArgsSchema.parse(call.args);
-            if (!parsed.ok) continue;
-            messages.push({ role: 'tool', content: JSON.stringify({ tool: 'search', queries: parsed.value.queries }) });
-            const tracks = await agent.searchCatalogue(parsed.value.queries);
-            searched = true;
-            tracks.forEach((track) => seenIds.add(track.id));
-            messages.push({
-              role: 'tool',
-              content: JSON.stringify({
-                tool: 'search',
-                results: tracks.slice(0, 24).map(describeTrack),
-                note: tracks.length ? `${tracks.length} tracks` : 'no results — try a different angle',
-              }),
-            });
-            continue;
-          }
-          if (call.toolId === AI_DJ_AGENT_TOOLS.nowPlaying) {
-            const now = await agent.readNowPlaying();
-            messages.push({
-              role: 'tool',
-              content: JSON.stringify({ tool: 'now_playing', ...(now ? { now } : { nothingPlaying: true }) }),
-            });
-            continue;
-          }
-          if (call.toolId === AI_DJ_AGENT_TOOLS.propose) {
-            const parsed = djProposeArgsSchema.parse(call.args);
-            if (!parsed.ok) continue;
-            // Only tracks the app itself returned this turn may be proposed.
-            const allowed = parsed.value.trackIds.filter((id) => seenIds.has(id));
-            if (!allowed.length) {
-              messages.push({
-                role: 'tool',
-                content: JSON.stringify({
-                  tool: 'propose',
-                  rejected: true,
-                  reason: 'those track IDs were not in any search result — search first, then propose',
-                }),
-              });
-              continue;
-            }
-            const built = await agent.proposeTracks(allowed, parsed.value.note);
-            if (!built) continue;
-            proposal = built;
-            messages.push({
-              role: 'tool',
-              content: JSON.stringify({
-                tool: 'propose',
-                accepted: true,
-                proposalId: built.proposalId,
-                trackCount: built.tracks.length,
-              }),
-            });
-            continue;
-          }
+          // Every app capability goes through `executeTool`: the runtime enforces the feature's
+          // tool allowlist, the tool's permission and schema, its timeout, the result byte ceiling
+          // and the redaction rules. `agentTools.ts` holds the three definitions; the app supplies
+          // what they read and where the proposal goes.
+          const result = await runtime.executeTool(call.toolId, call.args);
+          // Everything the model may name has to come from the app; a tool's own output is the only
+          // place a track ID can enter this run. Recorded here, once, for all three tools.
+          collectTrackIds(result, seenIds);
+          if (call.toolId === AI_DJ_AGENT_TOOLS.search) searched = true;
+          messages.push({
+            role: 'tool',
+            content: JSON.stringify({ tool: call.toolId, result: result ?? null }),
+          });
           // A tool the feature did not declare cannot arrive (the runtime rejects it), but be safe.
         }
         continue;
@@ -449,7 +419,6 @@ export const aiDjAgentFeature: AiFeatureDefinition<AiDjAgentInputV1, AiDjAgentOu
         if (!output.ok) throw makeAiServiceError('invalid_output', runtime.requestId, undefined, undefined, output.issues[0]?.path);
         return Object.freeze({
           reply: output.value.reply,
-          ...(proposal ? { proposal } : {}),
           searched,
           toolCallCount,
         });

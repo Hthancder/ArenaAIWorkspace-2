@@ -118,13 +118,16 @@ export const AiDjChatModal: React.FC<{
           async nowPlaying() {
             return currentTrack ? { title: currentTrack.title, artist: currentTrack.artist } : undefined;
           },
-          async propose(trackIds, note) {
-            const tracks = trackIds
+          // The app owns resolution: the model only ever names IDs it received from a search.
+          resolve(trackIds) {
+            return trackIds
               .map((id) => seen.current.get(id))
               .filter((track): track is Track => !!track)
               .filter((track) => {
                 try { return !isBlocked(track); } catch { return false; }
               });
+          },
+          async offer(tracks, note) {
             if (!tracks.length) return undefined;
             return { proposalId: `${Date.now()}`, tracks, ...(note ? { note } : {}) };
           },

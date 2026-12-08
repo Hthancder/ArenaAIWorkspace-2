@@ -5,6 +5,7 @@ import { AiFeatureRegistry } from './registry/featureRegistry';
 import { AiOrchestrator, AiRuntimePolicy, type AiRunEvent } from './runtime/orchestrator';
 import type { AiDataCategory, AiStreamEvent, AiToolDefinition } from './contracts/types';
 import { makeAiServiceError } from './runtime/errors';
+import type { Track } from '../../types/music';
 import { aiDjFeature, type AiDjInputV1, type AiDjIntentV1 } from '../ai-dj/intent';
 import {
   aiDjSearchFeature,
@@ -15,18 +16,35 @@ import {
 } from '../ai-dj/searchTool';
 import { loadAiDjPreferences } from '../ai-dj/preferences';
 import {
+  AI_DJ_AGENT_DEADLINE_MS,
   AI_DJ_AGENT_FEATURE_ID,
   aiDjAgentFeature,
+  withAiDjAgentProposal,
   type AiDjAgentInputV1,
   type AiDjAgentOutputV1,
+  type AiDjAgentProposal,
 } from '../ai-dj/agent';
 import { createAiDjAgentToolRegistry, type AiDjAgentToolHost } from '../ai-dj/agentTools';
-import { AI_DJ_AGENT_DEADLINE_MS } from '../ai-dj/agent';
 import { CUSTOM_PROVIDER_ID, createCustomOpenAiCompatibleAdapter } from './providers/customOpenAiCompatible';
 import { customProviderConfigRepository } from './providers/customProviderConfig';
 import { aiApiKeyStore } from './providers/secureApiKeyStore';
 
 const POLICY_VERSION = 'ai-dj-custom-endpoint-v3';
+
+/**
+ * Every AI DJ feature that needs a consent receipt on the same policy version.
+ *
+ * This list exists because adding `ai-dj-agent` without it silently produced a feature that could
+ * never be authorized. A new AI DJ feature must be added here and nowhere else.
+ */
+const AI_DJ_CONSENT_FEATURES = ['ai-dj', AI_DJ_SEARCH_FEATURE_ID, AI_DJ_AGENT_FEATURE_ID] as const;
+type AiDjConsentFeatureId = (typeof AI_DJ_CONSENT_FEATURES)[number];
+
+/** Categories the person is asked to allow, per feature. */
+function consentCategoriesFor(featureId: AiDjConsentFeatureId, granted: readonly AiDataCategory[]): AiDataCategory[] {
+  if (featureId === 'ai-dj') return [...granted];
+  return ['prompt', 'catalogue_query'];
+}
 
 export const aiSettingsRepository = new AiSettingsRepository(createAiDurableStore(appDurable), {
   featureIds: new Set(['ai-dj', AI_DJ_SEARCH_FEATURE_ID, AI_DJ_AGENT_FEATURE_ID]),
@@ -79,6 +97,10 @@ const policy: AiRuntimePolicy = {
     };
   },
   async authorizeFeature(feature, providerId) {
+    // A feature without a consent receipt cannot be authorized, so it can never send a prompt.
+    if (!AI_DJ_CONSENT_FEATURES.includes(feature.id as AiDjConsentFeatureId)) {
+      throw makeAiServiceError('unsupported');
+    }
     await customProviderConfigRepository.load();
     const settings = await aiSettingsRepository.load();
     const config = customProviderConfigRepository.getCached();
@@ -109,7 +131,7 @@ const policy: AiRuntimePolicy = {
     }
     const allowedInferenceCategories: readonly AiDataCategory[] = input.featureId === 'ai-dj'
       ? ['prompt', 'local_preference', 'listening_history']
-      : input.featureId === AI_DJ_SEARCH_FEATURE_ID ? ['prompt'] : [];
+      : (AI_DJ_CONSENT_FEATURES as readonly string[]).includes(input.featureId) ? ['prompt'] : [];
     if (input.destinationId !== 'ai-inference' || input.providerId !== CUSTOM_PROVIDER_ID ||
       !allowedInferenceCategories.length || !input.categories.length || input.categories.some((category) => !allowedInferenceCategories.includes(category))) {
       throw makeAiServiceError('policy_rejected');
@@ -146,7 +168,18 @@ const tools = {
 };
 export const aiOrchestrator = new AiOrchestrator({ features, providers, tools, policy });
 
-export type AiDjAgentHost = AiDjAgentToolHost;
+/**
+ * What the app must supply for one conversation turn. One type, one adapter — the agent reaches it
+ * only through the registry in `agentTools.ts`, never through ad-hoc runtime methods.
+ */
+export interface AiDjAgentHost {
+  search(queries: readonly string[]): Promise<readonly Track[]>;
+  nowPlaying(): Promise<{ title: string; artist: string } | undefined>;
+  /** Track objects behind IDs the agent may reference (the app is the source of truth). */
+  resolve(trackIds: readonly string[]): readonly Track[];
+  /** Hand a resolved set to the app as a proposal. Must never start playback. */
+  offer(tracks: readonly Track[], note?: string): Promise<AiDjAgentProposal | undefined>;
+}
 
 export interface AiDjRunCallbacks {
   readonly onEvent?: (event: AiRunEvent) => void;
@@ -189,8 +222,10 @@ export async function saveAiDjProviderConfig(value: unknown) {
   const previous = await customProviderConfigRepository.load();
   const next = await customProviderConfigRepository.save(value);
   if (previous && previous.baseUrl !== next.baseUrl) {
-    await aiSettingsRepository.revokeConsent(CUSTOM_PROVIDER_ID, 'ai-dj');
-    await aiSettingsRepository.revokeConsent(CUSTOM_PROVIDER_ID, AI_DJ_SEARCH_FEATURE_ID);
+    // A different endpoint is a different recipient: every prompt consent must be asked again.
+    await Promise.all(
+      AI_DJ_CONSENT_FEATURES.map((featureId) => aiSettingsRepository.revokeConsent(CUSTOM_PROVIDER_ID, featureId))
+    );
   }
   await aiSettingsRepository.save({
     ...(await aiSettingsRepository.load()),
@@ -226,39 +261,36 @@ export async function grantAiDjPromptConsent(options: { readonly shareLocalTime?
   const remoteCategories: AiDataCategory[] = [...categories, 'catalogue_query'];
   const grantedAt = Date.now();
   try {
-    await aiSettingsRepository.recordConsent({
-      policyVersion: POLICY_VERSION,
-      providerId: CUSTOM_PROVIDER_ID,
-      featureId: 'ai-dj',
-      categories,
-      grantedAt,
-    });
-    await aiSettingsRepository.recordConsent({
-      policyVersion: POLICY_VERSION,
-      providerId: CUSTOM_PROVIDER_ID,
-      featureId: AI_DJ_SEARCH_FEATURE_ID,
-      categories: ['prompt', 'catalogue_query'],
-      grantedAt,
-    });
+    // One receipt per feature: the runtime authorizes each feature separately, so a feature that
+    // has no receipt can never run — even when the person already consented to its sibling.
+    for (const featureId of AI_DJ_CONSENT_FEATURES) {
+      await aiSettingsRepository.recordConsent({
+        policyVersion: POLICY_VERSION,
+        providerId: CUSTOM_PROVIDER_ID,
+        featureId,
+        categories: consentCategoriesFor(featureId, categories),
+        grantedAt,
+      });
+    }
     const latest = await aiSettingsRepository.load();
     const retainedByOtherConsent = new Set(latest.consents
-      .filter((entry) => entry.providerId !== CUSTOM_PROVIDER_ID || !['ai-dj', AI_DJ_SEARCH_FEATURE_ID].includes(entry.featureId))
+      .filter((entry) => entry.providerId !== CUSTOM_PROVIDER_ID || !AI_DJ_CONSENT_FEATURES.includes(entry.featureId as AiDjConsentFeatureId))
       .flatMap((entry) => entry.categories));
     const remoteDataCategories = latest.remoteDataCategories
       .filter((category) => !(['local_preference', 'listening_history'] as AiDataCategory[]).includes(category) || categories.includes(category) || retainedByOtherConsent.has(category));
     return await aiSettingsRepository.save({ ...latest, remoteDataCategories: [...new Set([...remoteDataCategories, ...remoteCategories])] });
   } catch (error) {
-    await Promise.allSettled([
-      aiSettingsRepository.revokeConsent(CUSTOM_PROVIDER_ID, 'ai-dj'),
-      aiSettingsRepository.revokeConsent(CUSTOM_PROVIDER_ID, AI_DJ_SEARCH_FEATURE_ID),
-    ]);
+    await Promise.allSettled(
+      AI_DJ_CONSENT_FEATURES.map((featureId) => aiSettingsRepository.revokeConsent(CUSTOM_PROVIDER_ID, featureId))
+    );
     throw error;
   }
 }
 
 export async function revokeAiDjPromptConsent() {
-  await aiSettingsRepository.revokeConsent(CUSTOM_PROVIDER_ID, 'ai-dj');
-  await aiSettingsRepository.revokeConsent(CUSTOM_PROVIDER_ID, AI_DJ_SEARCH_FEATURE_ID);
+  await Promise.all(
+    AI_DJ_CONSENT_FEATURES.map((featureId) => aiSettingsRepository.revokeConsent(CUSTOM_PROVIDER_ID, featureId))
+  );
   const current = await aiSettingsRepository.load();
   const aiDjCategories = new Set<AiDataCategory>(['prompt', 'local_preference', 'listening_history', 'catalogue_query']);
   const retainedByOtherConsent = new Set(current.consents.flatMap((entry) => entry.categories));
@@ -284,14 +316,22 @@ export async function runAiDjAgentTurn(
   callbacks: AiDjRunCallbacks = {}
 ): Promise<{ requestId: string; value: AiDjAgentOutputV1 }> {
   const preferences = await loadAiDjPreferences();
+  // The proposal is built by the app, and the app is the only thing that can attach the resolved
+  // tracks to the reply. It is captured here for this turn — never taken from the model.
+  let proposal: AiDjAgentProposal | undefined;
   const { registry } = createAiDjAgentToolRegistry({
     search: host.search,
     nowPlaying: host.nowPlaying,
-    propose: host.propose,
+    resolve: host.resolve,
+    offer: async (tracks, note) => {
+      const built = await host.offer(tracks, note);
+      if (built) proposal = built;
+      return built;
+    },
   });
   activeAgentTools = registry;
   try {
-    return await aiOrchestrator.run({
+    const outcome = await aiOrchestrator.run({
       featureId: AI_DJ_AGENT_FEATURE_ID,
       input,
       signal,
@@ -299,6 +339,7 @@ export async function runAiDjAgentTurn(
       deadlineMs: Math.min(AI_DJ_AGENT_DEADLINE_MS, Math.max(30_000, preferences.timeoutSeconds * 4_000)),
       ...callbacks,
     });
+    return { ...outcome, value: withAiDjAgentProposal(outcome.value as AiDjAgentOutputV1, proposal) };
   } finally {
     activeAgentTools = undefined;
   }

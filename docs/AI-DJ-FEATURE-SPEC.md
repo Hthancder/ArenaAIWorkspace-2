@@ -117,9 +117,15 @@ The response schema has strict enums, string/count/length limits and no unknown 
 
 An output with missing/unclear hard constraints is not silently executed: the UI asks the user to confirm or edit the intent summary. Unsupported asks (“same BPM”, “lyrics about…”, “perfectly sad but uplifting”, exact language not in metadata) are called out as unverified; they can remain soft search terms only if the user wants to proceed.
 
-### No autonomous model tool loop in v1
+### No autonomous model tool loop in the composer path
 
-The model makes one structured intent call. The orchestrator then invokes the registered `catalogSearch` tool in app code with validated terms and an app-derived source allowlist. The model does not select or execute arbitrary tools and does not receive candidate results for a second reasoning turn. This bounds latency/cost and avoids a retrieved song description becoming an instruction. All ranking and final selection is deterministic HolySic code.
+**Scope note (2026-12-08):** this rule applies to the composer feature `ai-dj`. A separate feature,
+`ai-dj-agent` (see `AI-DJ-AGENT-SPEC.md`), deliberately runs a bounded tool loop because the person
+is having a conversation with it. The safety line did not move, it was *re-specified*: the agent
+never plays anything, and may only name track IDs the app itself returned during that turn. Anything
+that widens that needs a decision in the agent spec first.
+
+In the composer, the model makes one structured intent call. The orchestrator then invokes the registered `catalogSearch` tool in app code with validated terms and an app-derived source allowlist. The model does not select or execute arbitrary tools and does not receive candidate results for a second reasoning turn. This bounds latency/cost and avoids a retrieved song description becoming an instruction. All ranking and final selection is deterministic HolySic code.
 
 ## 6. Candidate pipeline
 

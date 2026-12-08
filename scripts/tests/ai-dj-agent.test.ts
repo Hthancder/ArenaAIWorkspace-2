@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import {
   AI_DJ_AGENT_FEATURE_ID,
+  withAiDjAgentProposal,
   AI_DJ_AGENT_TOOLS,
   aiDjAgentActivity,
   aiDjAgentFeature,
@@ -43,18 +44,21 @@ function scriptedRuntime(
   host: {
     search?: (queries: readonly string[]) => Promise<readonly Track[]>;
     nowPlaying?: () => Promise<{ title: string; artist: string } | undefined>;
-    propose?: (ids: readonly string[], note?: string) => Promise<{ proposalId: string; tracks: readonly Track[]; note?: string } | undefined>;
+    offer?: (tracks: readonly Track[], note?: string) => Promise<{ proposalId: string; tracks: readonly Track[]; note?: string } | undefined>;
   } = {}
 ) {
   const seen = new Set<string>();
+  // What a search actually handed to the model, so `resolve` can behave like the real app.
+  const catalog = new Map<string, Track>();
   const { registry } = createAiDjAgentToolRegistry({
     search: async (queries) => {
       const tracks = await (host.search?.(queries) ?? Promise.resolve([]));
-      tracks.forEach((t) => seen.add(t.id));
+      tracks.forEach((t) => { seen.add(t.id); catalog.set(t.id, t); });
       return tracks;
     },
     nowPlaying: async () => host.nowPlaying?.(),
-    propose: async (ids, note) => host.propose?.(ids.filter((id) => seen.has(id)), note),
+    resolve: (ids) => ids.filter((id) => seen.has(id)).map((id) => catalog.get(id)).filter((t): t is Track => !!t),
+    offer: async (tracks, note) => host.offer?.(tracks, note),
   });
   let i = 0;
   const calls: { toolId: string; args: unknown }[] = [];
@@ -66,33 +70,19 @@ function scriptedRuntime(
     async generate() {
       const step = script[i++];
       if (!step) throw new Error('script exhausted');
-      if (step.status === 'tool_calls') {
-        for (const call of step.calls) {
-          // mirror the runtime: execute through the closed registry
-          calls.push({ toolId: call.toolId, args: call.args });
-          const tool = registry.get(call.toolId);
-          assert.ok(tool, `tool ${call.toolId} must be registered`);
-          const parsed = tool!.argsSchema.parse(call.args);
-          assert.ok(parsed.ok, 'args must validate');
-          await tool!.execute(parsed.value!, {
-            requestId, featureId: AI_DJ_AGENT_FEATURE_ID,
-            signal: new AbortController().signal, deadlineAt: Date.now() + 10_000,
-          });
-        }
-      }
+      if (step.status === 'tool_calls') calls.push(...step.calls.map((c) => ({ toolId: c.toolId, args: c.args })));
       return step as any;
     },
-    async executeTool() {
-      throw new Error('unused');
-    },
-    async searchCatalogue(queries: readonly string[]) {
-      const tracks = await (host.search?.(queries) ?? Promise.resolve([]));
-      tracks.forEach((t) => seen.add(t.id));
-      return tracks;
-    },
-    async readNowPlaying() { return host.nowPlaying?.(); },
-    async proposeTracks(ids: readonly string[], note?: string) {
-      return host.propose?.(ids.filter((id) => seen.has(id)), note);
+    // The feature reaches the app only through this, exactly like the real runtime.
+    async executeTool(toolId: string, args: unknown) {
+      const tool = registry.get(toolId);
+      if (!tool) throw new Error(`tool ${toolId} is not registered for this feature`);
+      const parsed = tool.argsSchema.parse(args);
+      if (!parsed.ok) throw new Error(`invalid args for ${toolId}`);
+      return tool.execute(parsed.value!, {
+        requestId, featureId: AI_DJ_AGENT_FEATURE_ID,
+        signal: new AbortController().signal, deadlineAt: Date.now() + 10_000,
+      });
     },
   };
   return { runtime: runtime as any, calls, seen };
@@ -160,6 +150,7 @@ test('the agent can look up what is playing before answering', async () => {
 
 test('the agent proposes only after a search, and the proposal reaches the output', async () => {
   const tracks = [track('t1', 'Chuyến xe'), track('t2', 'Đưa em về')];
+  let offeredBuild: { proposalId: string; tracks: readonly Track[]; note?: string } | undefined;
   const { runtime } = scriptedRuntime(
     [
       { status: 'tool_calls', calls: [{ callId: 'c1', toolId: AI_DJ_AGENT_TOOLS.search, args: { queries: ['ngọt'] } }] },
@@ -171,10 +162,14 @@ test('the agent proposes only after a search, and the proposal reaches the outpu
     ],
     {
       search: async () => tracks,
-      propose: async (ids, note) => ({ proposalId: 'p1', tracks: tracks.filter((t) => ids.includes(t.id)), ...(note ? { note } : {}) }),
+      offer: async (given, note) => {
+        offeredBuild = { proposalId: 'p1', tracks: [...given], ...(note ? { note } : {}) };
+        return offeredBuild;
+      },
     }
   );
-  const out = await aiDjAgentFeature.run(baseInput(), runtime);
+  // The app, not the model, owns the resolved tracks — the same merge `runAiDjAgentTurn` does.
+  const out = withAiDjAgentProposal(await aiDjAgentFeature.run(baseInput(), runtime), offeredBuild);
   assert.ok(out.proposal, 'the proposal must reach the UI');
   assert.equal(out.proposal!.tracks.length, 2);
   assert.equal(out.proposal!.note, 'Hai bài này hợp');
@@ -192,8 +187,8 @@ test('THE GUARD: a track ID the app never returned cannot be proposed', async ()
       { status: 'completed', output: { reply: 'Mình không tìm được bài nào phù hợp.', searched: false, toolCallCount: 1 } },
     ],
     {
-      propose: async (ids) => {
-        proposedWith = ids;
+      offer: async (given) => {
+        proposedWith = given.map((t) => t.id);
         return { proposalId: 'p1', tracks: [] };
       },
     }
@@ -218,9 +213,9 @@ test('a mixed proposal keeps only the IDs that came from a real search', async (
     ],
     {
       search: async () => tracks,
-      propose: async (ids) => {
-        proposedWith = ids;
-        return { proposalId: 'p2', tracks: tracks.filter((t) => ids.includes(t.id)) };
+      offer: async (given) => {
+        proposedWith = given.map((t) => t.id);
+        return { proposalId: 'p2', tracks: [...given] };
       },
     }
   );
@@ -285,12 +280,38 @@ test('the feature declares every tool it uses and nothing else', () => {
 test('nothing the agent can call starts playback', () => {
   // the only side-effecting permission used is propose_write; no confirmed_write tool exists
   const { registry } = createAiDjAgentToolRegistry({
-    search: async () => [], nowPlaying: async () => undefined, propose: async () => undefined,
+    search: async () => [], nowPlaying: async () => undefined,
+    resolve: () => [], offer: async () => undefined,
   });
   for (const id of registry.listIds()) {
     const tool = registry.get(id)!;
     assert.notEqual(tool.permission, 'confirmed_write', `${id} must never write without confirmation`);
   }
+});
+
+test('the app never trusts the model about what it offered: no offer, no proposal', async () => {
+  // the model *says* it offered two songs but never called the propose tool
+  const { runtime } = scriptedRuntime(
+    [{ status: 'completed', output: { reply: 'Mình đã thêm hai bài vào hàng chờ nhé.', searched: false, toolCallCount: 0 } }],
+    {}
+  );
+  const out = withAiDjAgentProposal(await aiDjAgentFeature.run(baseInput(), runtime), undefined);
+  assert.equal(out.proposal, undefined, 'a reply that claims to have queued music must carry no proposal');
+});
+
+test('every app capability goes through executeTool, so a tool outside the allowlist cannot run', async () => {
+  const { runtime } = scriptedRuntime(
+    [
+      { status: 'tool_calls', calls: [{ callId: 'c1', toolId: 'dj-play-now', args: {} }] },
+      { status: 'completed', output: { reply: 'ok', searched: false, toolCallCount: 1 } },
+    ],
+    {}
+  );
+  await assert.rejects(
+    () => aiDjAgentFeature.run(baseInput(), runtime),
+    /not registered for this feature/,
+    'an undeclared tool must be refused by the dispatch path'
+  );
 });
 
 // ── run ──────────────────────────────────────────────────────────────────

@@ -9,6 +9,7 @@
 // accept. It cannot start playback.
 
 import type { AiToolDefinition, RuntimeSchema, ValidationResult } from '../ai/contracts/types';
+import type { AiDjAgentProposal } from './agent';
 import { AiToolRegistry } from '../ai/registry/toolRegistry';
 import type { Track } from '../../types/music';
 import {
@@ -23,10 +24,12 @@ export interface AiDjAgentToolHost {
   search(queries: readonly string[]): Promise<readonly Track[]>;
   nowPlaying(): Promise<{ title: string; artist: string } | undefined>;
   /**
-   * Remember the tracks the agent may reference, and turn a subset into a proposal.
-   * Returns undefined when none of the IDs were seen in a search this turn.
+   * The track objects behind IDs this run already saw. The app is the only source of truth here:
+   * the model names IDs, never titles, and the queue is built from what this returns.
    */
-  propose(trackIds: readonly string[], note?: string): Promise<{ proposalId: string; tracks: readonly Track[]; note?: string } | undefined>;
+  resolve(trackIds: readonly string[]): readonly Track[];
+  /** Hand a resolved set to the app as a proposal. Never starts playback. */
+  offer(tracks: readonly Track[], note?: string): Promise<AiDjAgentProposal | undefined>;
 }
 
 const describe = (track: Track) => ({
@@ -158,12 +161,16 @@ export function createAiDjAgentToolRegistry(host: AiDjAgentToolHost): {
     timeoutMs: 5_000,
     maxCallsPerRequest: 2,
     async execute(args) {
+      // Gate one: the ID was returned by a search in this run.
       const known = args.trackIds.filter((id) => seenTrackIds.has(id));
       if (!known.length) {
         return { accepted: false, reason: 'those track IDs were not in any search result — search first, then propose' };
       }
-      const built = await host.propose(known, args.note);
-      if (!built) return { accepted: false, reason: 'none of those tracks could be resolved' };
+      // Gate two: the app can still resolve them to real tracks.
+      const tracks = host.resolve(known);
+      if (!tracks.length) return { accepted: false, reason: 'none of those tracks could be resolved' };
+      const built = await host.offer(tracks, args.note);
+      if (!built) return { accepted: false, reason: 'none of those tracks were eligible to offer' };
       return { accepted: true, proposalId: built.proposalId, trackCount: built.tracks.length };
     },
   };
@@ -180,7 +187,8 @@ export function aiDjAgentToolIds(): readonly string[] {
   const { registry } = createAiDjAgentToolRegistry({
     search: async () => [],
     nowPlaying: async () => undefined,
-    propose: async () => undefined,
+    resolve: () => [],
+    offer: async () => undefined,
   });
   return registry.listIds();
 }
