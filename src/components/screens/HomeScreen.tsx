@@ -43,6 +43,7 @@ import { Tap } from '../ui/Tap';
 import { perfCount } from '../../services/perfProbe';
 import { AiDjComposerModal } from './AiDjComposerModal';
 import { AiDjChatModal } from './AiDjChatModal';
+import { openSettingsPage } from './SettingsScreen';
 import {
   DEFAULT_HOME,
   DoorId,
@@ -1172,15 +1173,17 @@ export const HomeScreen: React.FC = () => {
               <Text numberOfLines={1} style={styles.date}>
                 {dateLine(vi)}
               </Text>
+              {/* The conversation is the primary door; the form is one tap inside it. Two
+                  half-width buttons in the masthead made neither findable. */}
               <Tap
-                onPress={() => setAiDjVisible(true)}
+                onPress={() => setAiDjChatVisible(true)}
                 style={styles.aiDjEntry}
-                hitSlop={6}
+                hitSlop={8}
                 accessibilityRole="button"
-                accessibilityLabel={vi ? 'Mở AI DJ và nhập yêu cầu nghe nhạc' : 'Open AI DJ and describe what to hear'}
+                accessibilityLabel={vi ? 'Nói với AI DJ' : 'Talk to AI DJ'}
               >
-                <Ionicons name="sparkles" size={14} color={UI.gold} />
-                <Text style={styles.aiDjEntryText}>AI DJ</Text>
+                <Ionicons name="sparkles" size={13} color={UI.gold} />
+                <Text style={styles.aiDjEntryText}>{vi ? 'Hỏi DJ' : 'Ask DJ'}</Text>
               </Tap>
               <Tap
                 onPress={HomeEditorStore.open}
@@ -1329,7 +1332,13 @@ export const HomeScreen: React.FC = () => {
           onClose={() => setAiDjChatVisible(false)}
           onOpenSettings={() => {
             setAiDjChatVisible(false);
+            // land on the AI page itself, not whichever settings page was last open
+            openSettingsPage('ai');
             setActiveTab('settings');
+          }}
+          onOpenComposer={() => {
+            setAiDjChatVisible(false);
+            setAiDjVisible(true);
           }}
         />
         <AiDjComposerModal
@@ -1341,7 +1350,12 @@ export const HomeScreen: React.FC = () => {
           }}
           onOpenSettings={() => {
             setAiDjVisible(false);
+            openSettingsPage('ai');
             setActiveTab('settings');
+          }}
+          onOpenChat={() => {
+            setAiDjVisible(false);
+            setAiDjChatVisible(true);
           }}
         />
       </View>

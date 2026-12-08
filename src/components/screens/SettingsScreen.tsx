@@ -61,6 +61,17 @@ import { perfCount } from '../../services/perfProbe';
 
 let lastSettingsPage: SettingsPageId | null = null;
 
+/**
+ * Open Settings on a specific page.
+ *
+ * `setActiveTab('settings')` alone was not enough: Settings restores the page you were last on, so a
+ * person told "enable AI DJ in settings" landed somewhere unrelated and had to hunt for it. Deep
+ * links into one feature are the difference between an error message and a fix.
+ */
+export function openSettingsPage(id: SettingsPageId): void {
+  lastSettingsPage = id;
+}
+
 /** Settings shows (and changes) your saved settings — not what the automatic performance saver
  *  has turned down for the moment */
 export const SettingsScreen: React.FC = () => (

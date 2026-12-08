@@ -94,7 +94,9 @@ export const AiDjComposerModal: React.FC<{
   onClose: () => void;
   onUseStandardMix: () => void;
   onOpenSettings: () => void;
-}> = ({ visible, onClose, onUseStandardMix, onOpenSettings }) => {
+  /** The conversation is the other half of the same feature; don't make people leave and hunt. */
+  onOpenChat: () => void;
+}> = ({ visible, onClose, onUseStandardMix, onOpenSettings, onOpenChat }) => {
   const {
     prefs, history, likedTracks, queue, playTrack, queueTracks, savePlaylistFromTracks,
     setIsPlayerOpen, searchAiDjCatalog, isBlocked,
@@ -633,6 +635,11 @@ export const AiDjComposerModal: React.FC<{
               <Text style={styles.heroEyebrow}>AI DJ</Text>
               <Text style={styles.heroTitle}>{vi ? 'Bạn muốn nghe gì?' : 'What are you in the mood for?'}</Text>
               <Text style={styles.heroBody}>{vi ? 'Mô tả bằng lời của bạn. Bạn sẽ duyệt gợi ý và bài hát trước khi phát.' : 'Describe it naturally. You’ll review the search and tracks before anything plays.'}</Text>
+              <Tap onPress={onOpenChat} style={styles.heroSwitch} accessibilityRole="button">
+                <Ionicons name="chatbubbles-outline" size={13} color={UI.gold} />
+                <Text style={styles.heroSwitchText}>{vi ? 'Muốn hỏi trực tiếp? Nói với DJ' : 'Rather just ask? Talk to the DJ'}</Text>
+                <Ionicons name="chevron-forward" size={12} color={UI.text3} />
+              </Tap>
             </View>
           </LinearGradient>
 
@@ -887,6 +894,12 @@ const styles = themedSheet(() => ({
   heroEyebrow: { color: UI.gold, fontSize: 9, fontWeight: '900', letterSpacing: 1.2 },
   heroTitle: { color: UI.text, fontSize: 23, fontWeight: '900', letterSpacing: -0.4 },
   heroBody: { color: UI.text2, fontSize: 11.5, lineHeight: 16 },
+  heroSwitch: {
+    flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10,
+    paddingVertical: 8, paddingHorizontal: 10, borderRadius: 11,
+    borderWidth: 1, borderColor: UI.gold + '44', backgroundColor: UI.gold + '10',
+  },
+  heroSwitchText: { flex: 1, color: UI.text2, fontSize: 11.5 },
   setupStatus: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 13, backgroundColor: UI.fg(0.04), borderWidth: 1, borderColor: UI.fg(0.08) },
   setupStatusText: { color: UI.text2, flex: 1, fontSize: 11.5, lineHeight: 16 },
   setupStatusReady: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 13, backgroundColor: '#62C6970D', borderWidth: 1, borderColor: '#62C69733' },

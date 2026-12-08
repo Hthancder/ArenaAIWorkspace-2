@@ -350,7 +350,7 @@ export const AiPrivacySettings: React.FC = () => {
       <View style={styles.disclosure}>
         <Ionicons name="shield-checkmark-outline" size={20} color={UI.gold} />
         <Text style={styles.body}>
-          {vi ? 'Sau khi bật AI và đồng ý, AI DJ gửi yêu cầu của bạn (tối đa 500 ký tự) cùng system prompt đã cấu hình đến endpoint bạn chọn. Lịch sử nghe, kết quả catalogue và stream URL không gửi đến model.' : 'After AI is enabled and you consent, AI DJ sends your request (up to 500 characters) and configured system prompt to your chosen endpoint. Listening history, catalogue results, and stream URLs are not sent to the model.'}
+          {vi ? 'Sau khi bật AI và đồng ý, AI DJ gửi yêu cầu của bạn tới endpoint bạn chọn — ở chế độ mô tả mix: yêu cầu (tối đa 500 ký tự); ở chế độ trò chuyện: tin nhắn (tối đa 2000 ký tự) cùng tối đa 12 lượt gần nhất, và cụm từ tìm kiếm. Kết quả catalogue, track ID và stream URL ở lại trên thiết bị; model chỉ thấy tên bài khi nó tự tìm ra.' : 'After AI is enabled and you consent, AI DJ sends your request to your chosen endpoint — describing a mix sends the request (up to 500 characters); the conversation sends your message (up to 2000 characters) with up to 12 recent turns, plus search terms. Catalogue results, track IDs and stream URLs stay on this device; the model only sees a song title if it searched for it itself.'}
         </Text>
       </View>
 
@@ -485,6 +485,11 @@ export const AiPrivacySettings: React.FC = () => {
       <Text style={styles.cardTitle}>{vi ? 'Quyền riêng tư & bật AI' : 'Privacy & AI enablement'}</Text>
       <ToggleRow label={vi ? 'Cho phép tính năng AI' : 'Enable AI features'} value={settings.masterEnabled} onChange={(value) => void toggleMaster(value)} />
       <ToggleRow label={vi ? 'Bật AI DJ' : 'Enable AI DJ'} value={settings.featureEnabled} onChange={(value) => void toggleFeature(value)} disabled={!settings.masterEnabled && !settings.featureEnabled} />
+      <Text style={styles.helper}>
+        {vi
+          ? 'Một tính năng, hai cửa: mô tả một mix để duyệt từng bài, hoặc trò chuyện để DJ tự tìm. Cả hai dùng chung endpoint, đồng ý và giới hạn ở trên.'
+          : 'One feature, two doors: describe a mix and review every track, or just talk to the DJ and let it search. Both use the same endpoint, consent and limits above.'}
+      </Text>
       <View style={styles.consentBox}>
         <Text style={styles.rowTitle}>{vi ? 'Đồng ý gửi yêu cầu AI DJ và tham số gọi tool' : 'Consent to send AI DJ requests and tool-call parameters'}</Text>
         <Text selectable style={styles.helper}>{endpoint || (vi ? 'Chưa cấu hình endpoint' : 'No endpoint configured')}</Text>

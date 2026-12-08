@@ -116,3 +116,41 @@ any second place that builds AI prompts; any feature that skips `AI_DJ_CONSENT_F
 3. Every new tool gets a test asserting it cannot start playback.
 4. No new file under `src/services/ai/` may be written “for later” — the four in §4 are the cautionary
    example, not the pattern.
+
+---
+
+## 7. One feature, two doors (UI contract)
+
+Added after the first build: the conversation existed but was unfindable, and it silently failed
+while the composer worked. That was not a styling problem, it was a contract problem.
+
+**The contract**
+
+| Rule | Where |
+|---|---|
+| Every door computes readiness through `checkAiDjReadiness()` — never inline, never skipped | `src/services/ai-dj/readiness.ts` |
+| A blocked state is shown **before** typing, names the one blocker, and links to the page that fixes it | `AiDjChatModal.tsx` banner |
+| Settings links deep-link to the AI page (`openSettingsPage('ai')`), not to whatever page was last open | `SettingsScreen.tsx` |
+| Each door links to the other, in one tap | chat intro → composer; composer hero → chat |
+| The conversation is the primary home entry; the form lives one tap inside it | Home masthead |
+
+**Why one readiness function.** The composer computed it inline as `aiReady && endpointReady &&
+consentReady`, while the chat computed nothing. A person whose settings satisfied the composer got a
+chat box that accepted a message and then failed with a generic error. Two screens, two answers, one
+wrong — the same shape of bug as the consent list in §2. Requirements are declared once
+(`aiDjComposerRequirements`, `aiDjConversationRequirements`) and the conversation deliberately
+requires exactly what the composer does, so the two doors cannot disagree about the same feature.
+
+**Copy rules.** Never "check your settings" — say what is missing and offer the one action that fixes
+it. If the message would be identical for two different problems, it is not specific enough.
+
+**Open UI work, in priority order**
+1. The chat loses its conversation when closed (component state). Persisting it per session is the
+   next real improvement, not another tool.
+2. A proposal in the chat has Play / Add-to-queue; the composer also has *replace queue* with a
+   confirmation naming the track. The chat needs the same affordance or the two doors stay unequal.
+3. No entry point shows *why* AI DJ is unavailable until you are inside it. A dot on the masthead
+   pill when ready would let the person know it is usable without opening it.
+
+**Not allowed:** a third entry point, a second readiness calculation, or a new AI surface that does
+not appear in this table.

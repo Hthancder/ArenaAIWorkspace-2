@@ -25,7 +25,16 @@ import {
   type AiDjAgentTurn,
 } from '../../services/ai-dj/agent';
 import { aiDjTrackIdentity, filterAiDjReviewedTracks } from '../../services/ai-dj/curate';
-import { runAiDjAgentTurn } from '../../services/ai/appRuntime';
+import { AI_DJ_POLICY_VERSION, loadAiPlatformSettings, runAiDjAgentTurn } from '../../services/ai/appRuntime';
+import { customProviderConfigRepository } from '../../services/ai/providers/customProviderConfig';
+import { AI_DJ_AGENT_FEATURE_ID } from '../../services/ai-dj/agent';
+import { AI_DJ_SEARCH_FEATURE_ID } from '../../services/ai-dj/searchTool';
+import {
+  aiDjBlockMessage,
+  aiDjConversationRequirements,
+  checkAiDjReadiness,
+  type AiDjReadiness,
+} from '../../services/ai-dj/readiness';
 import type { Track } from '../../types/music';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { SheetModal } from '../ui/SheetModal';
@@ -44,8 +53,11 @@ const nextId = () => `chat-${++seq}`;
 export const AiDjChatModal: React.FC<{
   visible: boolean;
   onClose: () => void;
+  /** Opens AI & Privacy, on the page that can actually fix the problem. */
   onOpenSettings: () => void;
-}> = ({ visible, onClose, onOpenSettings }) => {
+  /** Opens the composer — the other half of the same feature, one tap away. */
+  onOpenComposer: () => void;
+}> = ({ visible, onClose, onOpenSettings, onOpenComposer }) => {
   const {
     prefs, currentTrack, queue, playTrack, queueTracks, setIsPlayerOpen,
     searchAiDjCatalog, isBlocked,
@@ -58,6 +70,7 @@ export const AiDjChatModal: React.FC<{
   const [activity, setActivity] = useState<AiDjAgentActivity | null>(null);
   const [streamedText, setStreamedText] = useState('');
   const [error, setError] = useState('');
+  const [readiness, setReadiness] = useState<AiDjReadiness | null>(null);
   /** tracks the DJ found in this conversation, by ID — the only ones a proposal may contain */
   const seen = useRef(new Map<string, Track>());
   const controller = useRef<AbortController | null>(null);
@@ -66,6 +79,29 @@ export const AiDjChatModal: React.FC<{
   const scrollToEnd = useCallback(() => {
     requestAnimationFrame(() => scroll.current?.scrollToEnd({ animated: true }));
   }, []);
+
+  /**
+   * Ask the same question the composer asks, through the same function. The chat used to skip this
+   * entirely and discovered the problem only after a failed round trip.
+   */
+  useEffect(() => {
+    if (!visible) return;
+    let live = true;
+    void (async () => {
+      try {
+        const [settings, config] = await Promise.all([
+          loadAiPlatformSettings(),
+          customProviderConfigRepository.load(),
+        ]);
+        if (!live) return;
+        const requirements = aiDjConversationRequirements(AI_DJ_AGENT_FEATURE_ID, AI_DJ_SEARCH_FEATURE_ID);
+        setReadiness(checkAiDjReadiness({ settings, config, policyVersion: AI_DJ_POLICY_VERSION, ...requirements }));
+      } catch {
+        if (live) setReadiness({ ready: false, blockedBy: 'master_off', action: 'open_settings' });
+      }
+    })();
+    return () => { live = false; };
+  }, [visible]);
 
   useEffect(() => {
     if (!visible) {
@@ -84,6 +120,12 @@ export const AiDjChatModal: React.FC<{
   const send = useCallback(async (raw?: string) => {
     const message = (raw ?? draft).trim();
     if (!message || busy) return;
+    // Nothing leaves the device unless every gate is satisfied — and say which gate, not "the DJ
+    // could not answer", which is what the person used to see after a wasted round trip.
+    if (readiness && !readiness.ready) {
+      setError(aiDjBlockMessage(readiness.blockedBy ?? 'master_off', vi));
+      return;
+    }
     setDraft('');
     setError('');
     setStreamedText('');
@@ -230,6 +272,23 @@ export const AiDjChatModal: React.FC<{
     >
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <ScrollView ref={scroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+          {readiness && !readiness.ready ? (
+            <View style={styles.blockCard}>
+              <View style={styles.blockTop}>
+                <Ionicons name="alert-circle-outline" size={16} color={UI.gold} />
+                <Text style={styles.blockTitle}>{vi ? 'Chưa chat được' : 'Not ready yet'}</Text>
+              </View>
+              <Text style={styles.blockBody}>{aiDjBlockMessage(readiness.blockedBy ?? 'master_off', vi)}</Text>
+              <Tap onPress={onOpenSettings} style={styles.blockButton} accessibilityRole="button">
+                <Text style={styles.blockButtonText}>
+                  {readiness.action === 'grant_consent'
+                    ? vi ? 'Mở AI & Quyền riêng tư để đồng ý' : 'Open AI & Privacy to allow'
+                    : vi ? 'Mở cài đặt AI' : 'Open AI settings'}
+                </Text>
+              </Tap>
+            </View>
+          ) : null}
+
           {entries.length === 0 ? (
             <View style={styles.intro}>
               <View style={styles.introIcon}><Ionicons name="sparkles" size={22} color={UI.gold} /></View>
@@ -239,9 +298,16 @@ export const AiDjChatModal: React.FC<{
                   ? 'DJ tự tìm trong catalogue, tự xem đang phát gì, rồi gợi ý bài. Bạn quyết định phát hay không.'
                   : 'The DJ searches the catalogue and checks what is playing on its own, then offers tracks. You decide whether to play them.'}
               </Text>
+              <Tap onPress={onOpenComposer} style={styles.otherDoor} accessibilityRole="button">
+                <Ionicons name="list-outline" size={14} color={UI.gold} />
+                <Text style={styles.otherDoorText}>
+                  {vi ? 'Hoặc mô tả một mix để xem trước từng bài' : 'Or describe a mix and preview every track'}
+                </Text>
+                <Ionicons name="chevron-forward" size={13} color={UI.text3} />
+              </Tap>
               <View style={styles.suggestionWrap}>
                 {suggestions.map((suggestion) => (
-                  <Tap key={suggestion} onPress={() => void send(suggestion)} style={styles.suggestion} accessibilityRole="button">
+                  <Tap key={suggestion} onPress={() => { if (readiness?.ready) void send(suggestion); }} style={styles.suggestion} accessibilityRole="button">
                     <Text style={styles.suggestionText}>{suggestion}</Text>
                   </Tap>
                 ))}
@@ -306,18 +372,22 @@ export const AiDjChatModal: React.FC<{
           <TextInput
             value={draft}
             onChangeText={setDraft}
-            placeholder={vi ? 'Nói gì đó với DJ…' : 'Say something to the DJ…'}
+            placeholder={
+              readiness && !readiness.ready
+                ? vi ? 'Cần bật AI DJ trong cài đặt trước' : 'Enable AI DJ in settings first'
+                : vi ? 'Nói gì đó với DJ…' : 'Say something to the DJ…'
+            }
             placeholderTextColor={UI.text3}
             multiline
             maxLength={2000}
             style={styles.input}
             accessibilityLabel={vi ? 'Tin nhắn cho DJ' : 'Message to the DJ'}
-            editable={!busy}
+            editable={!busy && !!readiness?.ready}
           />
           <Tap
             onPress={() => void send()}
-            disabled={busy || !draft.trim()}
-            style={[styles.sendButton, (busy || !draft.trim()) && { opacity: 0.4 }]}
+            disabled={busy || !draft.trim() || !readiness?.ready}
+            style={[styles.sendButton, (busy || !draft.trim() || !readiness?.ready) && { opacity: 0.4 }]}
             accessibilityRole="button"
             accessibilityLabel={vi ? 'Gửi' : 'Send'}
           >
@@ -395,6 +465,28 @@ const styles = themedSheet(() => ({
 
   error: { color: '#E68181', fontSize: 12, lineHeight: 17 },
   settingsLink: { alignSelf: 'center', paddingVertical: 4 },
+
+  // ── "not ready" banner: names the one thing blocking the person ──
+  blockCard: {
+    marginHorizontal: 4, marginBottom: 14, padding: 14, borderRadius: 16,
+    borderWidth: 1, borderColor: UI.gold + '55', backgroundColor: UI.gold + '12', gap: 8,
+  },
+  blockTop: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  blockTitle: { color: UI.text, fontSize: 13, fontWeight: '600', letterSpacing: 0.2 },
+  blockBody: { color: UI.text2, fontSize: 12.5, lineHeight: 18 },
+  blockButton: {
+    alignSelf: 'flex-start', marginTop: 2, paddingHorizontal: 13, paddingVertical: 8,
+    borderRadius: 11, backgroundColor: UI.gold,
+  },
+  blockButtonText: { color: UI.bg, fontSize: 12.5, fontWeight: '600' },
+
+  // ── the other door, inside the intro ──
+  otherDoor: {
+    flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 16, paddingVertical: 11,
+    paddingHorizontal: 13, borderRadius: 13, borderWidth: 1, borderColor: UI.fg(0.1),
+    backgroundColor: UI.fg(0.035),
+  },
+  otherDoorText: { flex: 1, color: UI.text2, fontSize: 12.5 },
   settingsLinkText: { color: UI.text3, fontSize: 11, textDecorationLine: 'underline' },
 
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 9, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 22, borderTopWidth: 1, borderTopColor: UI.fg(0.08) },
