@@ -320,6 +320,19 @@ These are the proposed product defaults for a complete v1 design. Changes should
 5. **Provider adapter:** only after platform/auth/consent gates; measure and tune budgets with real service.
 6. **Rollout:** opt-in/feature flag, local diagnostics, validate playback success and privacy boundaries, then wider release.
 
+### Implementation status (2026-12-08)
+
+**Preview now explains itself and can start from any song.** Each preview row carries one reason
+built only from facts the app observed — a stored like, a recorded play, two catalogues agreeing
+on the same song, an artist the user named, or the catalogue rank (`aiDjReasonFor`). A play button
+on every row starts from that track and keeps the rest of the reviewed order behind it
+(`queueStartingAt`); replacing an existing queue still asks first, and the confirm box names the
+track and how many follow it. The header reports distinct artists, how much of the candidate pool
+survived the filters, and whether local taste shaped the order (`aiDjMixSummary`), instead of
+repeating the track count. These are pure functions in `src/services/ai-dj/insight.ts`, covered by
+`scripts/tests/ai-dj-insight.test.ts` (15 checks). No mood, energy or BPM is claimed: the app has
+no such data.
+
 ### Implementation status (2026-11-25)
 
 - **Delivered:** per-source bounded catalogue search with partial results/cancellation; provider-neutral intent schema and one-call/no-tools runtime; custom OpenAI-compatible base URL with Chat Completions or Responses format, up to 10 secure custom headers, model discovery/manual model ID, credential storage policy and consent gates; AI & Privacy settings; Home composer; local blacklist/explicit/exclusion/recent/taste filters; reviewed preview with artwork/runtime/provenance, track replacement/removal, alternate mix selection, and final hard-filter checks before queue/playlist actions.
