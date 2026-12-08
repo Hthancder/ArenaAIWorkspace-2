@@ -16,6 +16,13 @@ on:
     tags:
       - 'v*'
 
+# One macOS build at a time per branch. Without this, every push queued another ~10-minute macos-26
+# job and the newest commit waited behind all of them; run 48119958061 was cancelled after 18
+# minutes for capacity, not because of the code.
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-ios-ipa:
     name: Build HolySic iOS (.ipa)
