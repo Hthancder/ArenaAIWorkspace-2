@@ -77,6 +77,11 @@ Anything that would change 1–4 needs a new decision in this file first, not a 
 | 18 | With `apiFormat: 'responses'`, the assistant's `toolCalls` were dropped when building `input`: the result became a `function_call_output` with no preceding `function_call`, which OpenAI-compatible gateways reject with 400 mid-round. Only the *first* request of a conversation was covered by a test, so nothing caught the second | **high** | **fixed**, §5 |
 | 17 | `validateProviderResponse` parsed **tool arguments** with the tool's own schema and threw `policy_rejected`, so one malformed argument from the model killed the whole turn — the literal "the AI hangs" report. Arguments are now shape-checked there and refused inside `executeTool`, which the agent turns into a tool error the model reads and corrects | **high** | **fixed**, §3 |
 | 10 | Spec drift: agent missing from `AI-DJ-FEATURE-SPEC.md`; its §5 rule now false | doc | this file |
+| 27 | A turn that finished after the person deleted / switched / closed its conversation still appended its answer, and "Retry" could push a failed question into a different conversation | **high** | **fixed**, §9 |
+| 28 | The pre-sessions transcript (`conversation.ts`, its own storage key) had no reader: the text stayed on the device, visible to no screen and deletable by none | high | **fixed**, §9 |
+| 29 | Nothing enumerated the AI-owned stores, so "delete all AI data" did not exist and a future key could have survived it | medium | **fixed**, §4 |
+| 30 | The "Open settings" button on a chat error appeared for every refusal and never for anything else; the composer sent people to settings for a rate limit | medium | **fixed**, §3 |
+| 31 | Settings search indexed only ai/privacy/provider/model, so "ghi nhớ", "cuộc trò chuyện", "đồng ý", "xoá dữ liệu" found nothing (spec §6 lists them) | low | **fixed** |
 
 ---
 
