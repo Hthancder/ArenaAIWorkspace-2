@@ -1,0 +1,1663 @@
+// The lyrics editor's sync tab: time your lyrics while the song plays, by line or word by word.
+//
+//  top    transport (±3 s, play, slow-down 1× / 0.75× / 0.5×, undo / redo, tools) + a seek bar
+//         marked with every timed line
+//  Lines  every line with its time; the selected one opens its tools (nudge, hear, clear, voice,
+//         edit, insert, merge, delete, split repeats, → words); a big button stamps the selected
+//         line as it starts and moves on
+//  Words  word-by-word timing of one line (LyricsWordPane)
+//  tools  move every time at once, word timing for every line in one go, clean up, copy as LRC,
+//         finger lag — tucked behind ⋯ so the screen stays calm
+
+import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
+import React, {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import { TapFlush } from '../../services/lyrics/tapBatch';
+import { LayoutChangeEvent, PanResponder, Platform, ScrollView, Text, TextInput, View } from 'react-native';
+import { useHolySic } from '../../context/HolySicContext';
+import { audioEngine } from '../../services/audio/audioEngine';
+import { PlaybackClock, usePositionSec } from '../../services/audio/playbackClock';
+import {
+  deleteLine,
+  distributeWords,
+  editWords,
+  fmtLrcTime,
+  insertLine,
+  lineEndOf,
+  LrcRow,
+  LrcVoice,
+  lrcIssues,
+  lrcRowAt,
+  lrcRows,
+  mergeWithNext,
+  nextUntimedRow,
+  parseLrcLine,
+  setLineVoice,
+  setLineWords,
+  setLrcTime,
+  shiftAllTimes,
+  shiftLrcTimes,
+  splitRepeats,
+} from '../../services/lyrics/lrcEdit';
+import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
+import { Tap } from '../ui/Tap';
+import { LyricsDraftPreview } from './LyricsDraftPreview';
+import { LyricsWordPane } from './LyricsWordPane';
+import { TapPad } from './TapPad';
+import { setLineText } from '../../services/lyrics/lyricsTextView';
+import { useLitWords, useLyricNow } from './useLyricNow';
+import { ScrollLock } from '../../services/ui/scrollLock';
+import { TouchGuardOverlay } from '../ui/TouchGuard';
+
+const mmss = (s: number) => {
+  const c = Math.max(0, Math.floor(s));
+  return `${Math.floor(c / 60)}:${String(c % 60).padStart(2, '0')}`;
+};
+
+type Level = 'lines' | 'words';
+/** lyrics time now; `tap` takes off the finger lag (and `ageSec`, how late the touch arrived) */
+export type NowLyr = (tap?: boolean, ageSec?: number) => number;
+// remembered while the app runs
+let lastLevel: Level = 'lines';
+let lastPreview = true;
+// the selected line's less-used tools shown (remembered while the app runs)
+let lastMoreTools = false;
+const SPEEDS = [1, 0.75, 0.5] as const;
+const LEADS = [0, 0.03, 0.05, 0.08, 0.12, 0.16] as const;
+
+export const LyricsTimingPane: React.FC<{
+  text: string;
+  /** a change the user made (the editor keeps the undo history) */
+  onChange: (next: string) => void;
+  canUndo: boolean;
+  onUndo: () => void;
+  canRedo: boolean;
+  onRedo: () => void;
+  durationSec: number;
+}> = ({ text, onChange, canUndo, onUndo, canRedo, onRedo, durationSec }) => {
+  const c = useUi();
+  const s = useThemedStyles(makeStyles);
+  const {
+    palette,
+    prefs,
+    updatePrefs,
+    haptic,
+    isPlaying,
+    togglePlay,
+    seekTo,
+    lyricsOffsetSec,
+    showToast,
+  } = useHolySic();
+  const vi = prefs.language === 'vi';
+  // Nothing here follows the clock: the parts that move with the music (seek bar, clock, the
+  // singing line, chips, playhead) each redraw on their own, so this pane — and the lines list or
+  // the word editor in it — renders only when something really changes.
+  const rows = useMemo(() => lrcRows(text), [text]);
+  // the "out of order" check can wait until the tapping settles
+  const settledText = useDeferredValue(text);
+  const issues = useMemo(() => lrcIssues(settledText), [settledText]);
+  const untimed = rows.filter((r) => r.time === null).length;
+  const wordTimed = rows.filter((r) => r.wordTimed).length;
+  const lead = typeof prefs.lyricsTapLead === 'number' ? prefs.lyricsTapLead : 0.05;
+
+  const [level, setLevelRaw] = useState<Level>(lastLevel);
+  const setLevel = useCallback((l: Level) => {
+    lastLevel = l;
+    setLevelRaw(l);
+  }, []);
+  const toWords = useCallback(() => setLevel('words'), [setLevel]);
+  const [tools, setTools] = useState(false);
+  const [preview, setPreviewRaw] = useState(lastPreview);
+  const setPreview = useCallback((v: boolean) => {
+    lastPreview = v;
+    setPreviewRaw(v);
+  }, []);
+  const hidePreview = useCallback(() => setPreview(false), [setPreview]);
+
+  // ── playback speed (only while the editor is open) ──
+  const [speed, setSpeed] = useState(1);
+  useEffect(() => () => audioEngine.setTempRate(null), []);
+  const cycleSpeed = () => {
+    const next = SPEEDS[(SPEEDS.indexOf(speed as (typeof SPEEDS)[number]) + 1) % SPEEDS.length];
+    haptic('selection');
+    setSpeed(next);
+    audioEngine.setTempRate(next === 1 ? null : next);
+  };
+
+  // ── time ──
+  const playingRef = useRef(isPlaying);
+  playingRef.current = isPlaying;
+  const offRef = useRef(lyricsOffsetSec);
+  offRef.current = lyricsOffsetSec;
+  const leadRef = useRef(lead);
+  leadRef.current = lead;
+  /** lyrics time now; for a tap the finger's lag (in song time at this speed) comes off */
+  //  `ageSec`: how long ago the finger really landed (the app may have been busy a moment) —
+  //  the song kept playing meanwhile, so that much song time comes off too
+  const nowLyr = useCallback<NowLyr>((tap?: boolean, ageSec = 0) => {
+    const p = audioEngine.positionNow() ?? PlaybackClock.now(playingRef.current);
+    const lag =
+      tap && playingRef.current
+        ? (leadRef.current + Math.max(0, ageSec)) * PlaybackClock.rate()
+        : 0;
+    return p - offRef.current - lag;
+  }, []);
+  const dur = durationSec > 0 ? durationSec : 0;
+  const seek = useCallback(
+    (sec: number, play = false) => {
+      seekTo(Math.max(0, dur ? Math.min(dur - 0.3, sec) : sec));
+      if (play && !playingRef.current) togglePlay();
+    },
+    [dur, seekTo, togglePlay]
+  );
+  const seekLyr = useCallback((t: number, play = false) => seek(t + offRef.current, play), [seek]);
+
+  // hear just a piece (a word, a line) and stop by itself at its end
+  const stopAt = useRef<{ from: number; to: number; at: number } | null>(null);
+  const playRange = useCallback(
+    (from: number, to: number) => {
+      const f = Math.max(0, from);
+      stopAt.current = { from: f, to, at: Date.now() };
+      seekLyr(f, true);
+    },
+    [seekLyr]
+  );
+  useEffect(() => {
+    if (!isPlaying) {
+      stopAt.current = null;
+      return;
+    }
+    const id = setInterval(() => {
+      const r = stopAt.current;
+      if (!r || Date.now() - r.at < 250) return;
+      const now = nowLyr();
+      if (now < r.from - 0.5) return; // the seek hasn't landed yet
+      if (now >= r.to) {
+        stopAt.current = null;
+        togglePlay();
+      }
+    }, 40);
+    return () => clearInterval(id);
+  }, [isPlaying, nowLyr, togglePlay]);
+
+  // while timing, the song never runs on into the next one: it stops just before the end
+  useEffect(() => {
+    if (!isPlaying || !dur) return;
+    const id = setInterval(() => {
+      const p = audioEngine.positionNow() ?? PlaybackClock.now(true);
+      if (p < dur - 0.45) return;
+      clearInterval(id);
+      togglePlay();
+      seekTo(Math.max(0, dur - 3));
+      showToast(
+        vi ? 'Đã dừng ở cuối bài để bạn soạn tiếp' : 'Stopped at the end so you can keep editing'
+      );
+    }, 150);
+    return () => clearInterval(id);
+  }, [isPlaying, dur, togglePlay, seekTo, showToast, vi]);
+
+  // the line being worked on: the first one without a time, to start with
+  const [cursor, setCursor] = useState(() => {
+    const active = lrcRowAt(rows, PlaybackClock.now(isPlaying) - lyricsOffsetSec);
+    const next = nextUntimedRow(rows, active);
+    return next >= 0 ? next : Math.max(0, active);
+  });
+  const at = Math.min(cursor, Math.max(0, rows.length - 1));
+
+  // timed lines as ticks on the seek bar
+  // (the same marks keep the same array: a word tap that doesn't move a line redraws no tick)
+  const tickKey = dur
+    ? rows
+        .filter((r) => r.time !== null)
+        .map((r) => `${Math.min(1, (r.time as number) / dur).toFixed(4)}${r.wordTimed ? 'w' : ''}`)
+        .join(',')
+    : '';
+  const ticks = useMemo(
+    () =>
+      tickKey ? tickKey.split(',').map((x) => ({ f: parseFloat(x), w: x.endsWith('w') })) : [],
+    [tickKey]
+  );
+
+  // the live preview card (made once per change, so the panes under it can skip re-rendering)
+  const compactPreview = level !== 'words';
+  const previewCard = useMemo(
+    () =>
+      preview ? (
+        <LyricsDraftPreview
+          compact={compactPreview}
+          text={text}
+          rows={rows}
+          cursor={at}
+          durationSec={dur}
+          offset={lyricsOffsetSec}
+          isPlaying={isPlaying}
+          onSeek={seekLyr}
+          onHide={hidePreview}
+        />
+      ) : null,
+    [preview, compactPreview, text, rows, at, dur, lyricsOffsetSec, isPlaying, seekLyr, hidePreview]
+  );
+
+  // ── tools ──
+  const shiftAll = (d: number) => {
+    haptic('selection');
+    onChange(shiftAllTimes(text, d));
+  };
+  const wordsForAll = () => {
+    let t = text;
+    let made = 0;
+    const rs = lrcRows(t);
+    rs.forEach((r, i) => {
+      if (r.time === null || r.wordTimed || r.wordCount < 2) return;
+      const p = parseLrcLine(t.split('\n')[r.line]);
+      t = setLineWords(
+        t,
+        r.line,
+        distributeWords(editWords(p), r.time, lineEndOf(rs, i, dur), 'length'),
+        lineEndOf(rs, i, dur)
+      );
+      made++;
+    });
+    haptic('light');
+    if (made) onChange(t);
+    showToast(
+      made
+        ? vi
+          ? `Đã ước lượng giờ chữ cho ${made} dòng — chỉnh lại ở “Theo chữ”`
+          : `Estimated word timing on ${made} lines — refine in “Words”`
+        : vi
+          ? 'Không còn dòng nào cần ước lượng'
+          : 'No lines left to estimate'
+    );
+  };
+  const clearAllWords = () => {
+    let t = text;
+    const rs = lrcRows(t);
+    rs.forEach((r, i) => {
+      if (r.wordTimed) t = setLineWords(t, r.line, null, lineEndOf(rs, i, dur));
+    });
+    haptic('light');
+    onChange(t);
+  };
+  const splitAllRepeats = () => {
+    let t = text;
+    for (;;) {
+      const r = lrcRows(t).find((x) => x.stamps > 1);
+      if (!r) break;
+      t = splitRepeats(t, r.line);
+    }
+    haptic('light');
+    onChange(t);
+  };
+
+  if (!rows.length) {
+    return (
+      <View style={s.empty}>
+        <Ionicons name="create-outline" size={24} color={c.text3} />
+        <Text style={s.emptyText}>
+          {vi
+            ? 'Chưa có lời. Gõ hoặc dán lời ở tab “Soạn lời” trước, mỗi câu một dòng.'
+            : 'No lyrics yet. Type or paste them in “Write” first, one line each.'}
+        </Text>
+      </View>
+    );
+  }
+
+  return (
+    <View style={{ flex: 1 }}>
+      {/* transport */}
+      <View style={s.transport}>
+        <Tap
+          feedback="opacity"
+          onPress={() => seek(PlaybackClock.now(isPlaying) - 3)}
+          style={s.tBtn}
+          accessibilityLabel={vi ? 'Lùi 3 giây' : 'Back 3 seconds'}
+        >
+          <Ionicons name="play-back" size={15} color={c.text} />
+        </Tap>
+        <Tap
+          onPress={() => {
+            haptic('selection');
+            togglePlay();
+          }}
+          style={[s.playBtn, { backgroundColor: palette.accent }]}
+          accessibilityLabel={isPlaying ? (vi ? 'Tạm dừng' : 'Pause') : vi ? 'Phát' : 'Play'}
+        >
+          <Ionicons name={isPlaying ? 'pause' : 'play'} size={20} color={palette.onAccent} />
+        </Tap>
+        <Tap
+          feedback="opacity"
+          onPress={() => seek(PlaybackClock.now(isPlaying) + 3)}
+          style={s.tBtn}
+          accessibilityLabel={vi ? 'Tới 3 giây' : 'Forward 3 seconds'}
+        >
+          <Ionicons name="play-forward" size={15} color={c.text} />
+        </Tap>
+        <Tap
+          feedback="opacity"
+          onPress={cycleSpeed}
+          style={[s.tBtn, speed !== 1 && { backgroundColor: palette.accent + '26' }]}
+          accessibilityLabel={vi ? `Tốc độ ${speed}×` : `Speed ${speed}×`}
+          accessibilityHint={
+            vi ? 'Phát chậm để gắn chữ nhanh dễ hơn' : 'Slow down to time fast words'
+          }
+        >
+          <Ionicons
+            name="speedometer-outline"
+            size={14}
+            color={speed !== 1 ? palette.accent : c.text}
+          />
+          <Text style={[s.tBtnText, speed !== 1 && { color: palette.accent }]}>{speed}×</Text>
+        </Tap>
+        {/* the playing time, in lyrics time (where a tap would land) */}
+        <View style={{ flex: 1, alignItems: 'center' }} pointerEvents="none">
+          <LiveClock offset={lyricsOffsetSec} isPlaying={isPlaying} />
+        </View>
+        <UndoBtn canUndo={canUndo} onUndo={onUndo} vi={vi} />
+        <Tap
+          feedback="opacity"
+          onPress={() => {
+            haptic('selection');
+            onRedo();
+          }}
+          disabled={!canRedo}
+          style={[s.iBtn, !canRedo && { opacity: 0.3 }]}
+          accessibilityLabel={vi ? 'Làm lại' : 'Redo'}
+        >
+          <Ionicons name="arrow-redo" size={16} color={c.text} />
+        </Tap>
+        <Tap
+          feedback="opacity"
+          onPress={() => {
+            haptic('selection');
+            setTools((v) => !v);
+          }}
+          style={[s.iBtn, tools && { backgroundColor: palette.accent + '26' }]}
+          accessibilityLabel={vi ? 'Công cụ' : 'Tools'}
+          accessibilityState={{ expanded: tools }}
+        >
+          <Ionicons name="ellipsis-horizontal" size={17} color={tools ? palette.accent : c.text} />
+        </Tap>
+      </View>
+
+      {/* seek bar: tap anywhere to jump; ticks = timed lines (taller = word-timed) */}
+      <View style={s.barRow}>
+        <View style={{ flex: 1 }}>
+          <SeekBar dur={dur} ticks={ticks} seek={seek} />
+        </View>
+        <Text style={s.clockDim}>{dur ? mmss(dur) : ''}</Text>
+      </View>
+
+      {/* level + progress */}
+      <View style={s.levelRow}>
+        <View style={s.levelSeg} accessibilityRole="tablist">
+          {(
+            [
+              ['lines', 'list', vi ? 'Theo dòng' : 'Lines'],
+              ['words', 'text', vi ? 'Theo chữ' : 'Words'],
+            ] as const
+          ).map(([id, icon, label]) => {
+            const on = level === id;
+            return (
+              <Tap
+                key={id}
+                feedback="opacity"
+                onPress={() => {
+                  haptic('selection');
+                  setLevel(id);
+                }}
+                style={[s.levelBtn, on && { backgroundColor: c.sheet }]}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: on }}
+              >
+                <Ionicons name={icon} size={13} color={on ? palette.accent : c.text2} />
+                <Text style={[s.levelText, { color: on ? c.text : c.text2 }]}>{label}</Text>
+              </Tap>
+            );
+          })}
+        </View>
+        {!preview && (
+          <Tap
+            feedback="opacity"
+            onPress={() => {
+              haptic('selection');
+              setPreview(true);
+            }}
+            style={s.iBtn}
+            accessibilityLabel={vi ? 'Hiện xem thật' : 'Show the live preview'}
+          >
+            <Ionicons name="eye-outline" size={17} color={palette.accent} />
+          </Tap>
+        )}
+        <View style={{ flex: 1 }}>
+          <Text style={s.count} numberOfLines={1}>
+            {vi
+              ? `${rows.length - untimed}/${rows.length} có giờ`
+              : `${rows.length - untimed}/${rows.length} lines timed`}
+          </Text>
+          <Text style={s.countDim} numberOfLines={1}>
+            {vi ? `${wordTimed} nhảy chữ` : `${wordTimed} word-synced`}
+            {issues.some((x) => x.kind !== 'untimed')
+              ? vi
+                ? ` · ${issues.filter((x) => x.kind !== 'untimed').length} lỗi`
+                : ` · ${issues.filter((x) => x.kind !== 'untimed').length} out of order`
+              : ''}
+          </Text>
+        </View>
+      </View>
+
+      {tools ? (
+        <ScrollView style={s.tools} contentContainerStyle={{ padding: 12, gap: 14 }}>
+          <ToolGroup title={vi ? 'Dời toàn bộ lời' : 'Move all lyrics'}>
+            <Text style={s.toolNote}>
+              {vi
+                ? 'Lời cả bài sớm / trễ đều nhau? Dời mọi dòng và mọi chữ cùng lúc.'
+                : 'Whole song early / late? Moves every line and word at once.'}
+            </Text>
+            <View style={s.toolBtns}>
+              {(
+                [
+                  [-0.5, '−0.5s'],
+                  [-0.1, '−0.1s'],
+                  [0.1, '+0.1s'],
+                  [0.5, '+0.5s'],
+                ] as const
+              ).map(([d, l]) => (
+                <Tap key={l} feedback="opacity" onPress={() => shiftAll(d)} style={s.toolBtn}>
+                  <Text style={s.toolBtnText}>{l}</Text>
+                </Tap>
+              ))}
+            </View>
+          </ToolGroup>
+          <ToolGroup title={vi ? 'Nhảy chữ' : 'Word timing'}>
+            <ToolRow
+              icon="sparkles-outline"
+              label={vi ? 'Ước lượng giờ chữ cho mọi dòng' : 'Estimate words on every line'}
+              note={
+                vi
+                  ? 'Rải theo độ dài chữ — làm nền rồi chỉnh tay'
+                  : 'Spread by word length — a base to refine'
+              }
+              onPress={wordsForAll}
+            />
+            <ToolRow
+              icon="copy-outline"
+              label={vi ? 'Tách các dòng hát lặp lại' : 'Split repeated lines'}
+              note={
+                vi
+                  ? 'Một dòng nhiều giờ → mỗi lần một dòng'
+                  : 'One line, many times → one line each'
+              }
+              onPress={splitAllRepeats}
+            />
+            <ToolRow
+              icon="close-circle-outline"
+              label={vi ? 'Bỏ giờ chữ ở mọi dòng' : 'Clear word timing everywhere'}
+              onPress={clearAllWords}
+            />
+          </ToolGroup>
+          <ToolGroup title={vi ? 'Độ trễ ngón tay' : 'Finger lag'}>
+            <Text style={s.toolNote}>
+              {vi
+                ? 'Ngón tay luôn chạm chậm hơn tiếng một chút. Mỗi lần chạm sẽ lùi lại đúng chừng này.'
+                : 'Fingers land a little after the sound. Every tap is moved back by this much.'}
+            </Text>
+            <View style={s.toolBtns}>
+              {LEADS.map((l) => {
+                const on = Math.abs(lead - l) < 0.001;
+                return (
+                  <Tap
+                    key={l}
+                    feedback="opacity"
+                    onPress={() => {
+                      haptic('selection');
+                      updatePrefs({ lyricsTapLead: l });
+                    }}
+                    style={[s.toolBtn, on && { backgroundColor: palette.accent }]}
+                    accessibilityState={{ selected: on }}
+                  >
+                    <Text style={[s.toolBtnText, on && { color: palette.onAccent }]}>
+                      {l === 0 ? (vi ? 'Tắt' : 'Off') : `${Math.round(l * 1000)}ms`}
+                    </Text>
+                  </Tap>
+                );
+              })}
+            </View>
+          </ToolGroup>
+          <ToolGroup title={vi ? 'Khác' : 'More'}>
+            <ToolRow
+              icon="clipboard-outline"
+              label={vi ? 'Sao chép dạng LRC' : 'Copy as LRC'}
+              onPress={async () => {
+                await Clipboard.setStringAsync(text).catch(() => {});
+                haptic('light');
+                showToast(vi ? 'Đã sao chép lời (LRC)' : 'Lyrics copied (LRC)');
+              }}
+            />
+          </ToolGroup>
+          <Tap
+            feedback="opacity"
+            onPress={() => setTools(false)}
+            style={[s.toolDone, { backgroundColor: palette.accent }]}
+          >
+            <Text style={[s.toolBtnText, { color: palette.onAccent }]}>{vi ? 'Xong' : 'Done'}</Text>
+          </Tap>
+        </ScrollView>
+      ) : level === 'words' ? (
+        <LyricsWordPane
+          text={text}
+          onChange={onChange}
+          rows={rows}
+          cursor={at}
+          setCursor={setCursor}
+          durationSec={dur}
+          nowLyr={nowLyr}
+          seekLyr={seekLyr}
+          playRange={playRange}
+          isPlaying={isPlaying}
+          offset={lyricsOffsetSec}
+          preview={previewCard}
+        />
+      ) : (
+        <LinesList
+          text={text}
+          onChange={onChange}
+          rows={rows}
+          at={at}
+          setCursor={setCursor}
+          issues={issues}
+          dur={dur}
+          nowLyr={nowLyr}
+          seekLyr={seekLyr}
+          playRange={playRange}
+          isPlaying={isPlaying}
+          offset={lyricsOffsetSec}
+          toWords={toWords}
+          preview={previewCard}
+        />
+      )}
+    </View>
+  );
+};
+
+/** undo — also lit while word taps wait to be written (only this button follows them) */
+const UndoBtn: React.FC<{ canUndo: boolean; onUndo: () => void; vi: boolean }> = ({
+  canUndo,
+  onUndo,
+  vi,
+}) => {
+  const c = useUi();
+  const s = useThemedStyles(makeStyles);
+  const { haptic } = useHolySic();
+  const pending = useSyncExternalStore(TapFlush.subscribe, TapFlush.hasPending);
+  const on = canUndo || pending;
+  return (
+    <Tap
+      feedback="opacity"
+      onPress={() => {
+        haptic('selection');
+        onUndo();
+      }}
+      disabled={!on}
+      style={[s.iBtn, !on && { opacity: 0.3 }]}
+      accessibilityLabel={vi ? 'Hoàn tác' : 'Undo'}
+    >
+      <Ionicons name="arrow-undo" size={16} color={c.text} />
+    </Tap>
+  );
+};
+
+// ───────────────────────────── lines ─────────────────────────────
+
+const VOICES: { id: LrcVoice; vi: string; en: string }[] = [
+  { id: 'main', vi: 'Giọng chính', en: 'Main voice' },
+  { id: 'v2', vi: 'Giọng 2', en: 'Voice 2' },
+  { id: 'bg', vi: 'Bè / nền', en: 'Backing' },
+];
+
+const LinesList = React.memo<{
+  text: string;
+  onChange: (next: string, kind?: string) => void;
+  rows: ReturnType<typeof lrcRows>;
+  at: number;
+  setCursor: (i: number) => void;
+  issues: ReturnType<typeof lrcIssues>;
+  dur: number;
+  nowLyr: NowLyr;
+  seekLyr: (t: number, play?: boolean) => void;
+  playRange: (from: number, to: number) => void;
+  isPlaying: boolean;
+  offset: number;
+  toWords: () => void;
+  preview: React.ReactNode;
+}>(function LinesList({
+  text,
+  onChange,
+  rows,
+  at,
+  setCursor,
+  issues,
+  dur,
+  nowLyr,
+  seekLyr,
+  playRange,
+  isPlaying,
+  offset,
+  toWords,
+  preview,
+}) {
+  const c = useUi();
+  const s = useThemedStyles(makeStyles);
+  const { palette, prefs, haptic, showToast } = useHolySic();
+  const vi = prefs.language === 'vi';
+  const row = rows[at];
+  const playingRow = usePlayingRow(rows, offset, isPlaying);
+  const lines = useMemo(() => text.split('\n'), [text]);
+  const [ripple, setRipple] = useState(false);
+  const [editing, setEditing] = useState<{ line: number; value: string } | null>(null);
+  const [moreTools, setMoreToolsRaw] = useState(lastMoreTools);
+  const setMoreTools = (v: boolean) => {
+    lastMoreTools = v;
+    setMoreToolsRaw(v);
+  };
+  // "Cancel" is pressed while the field still has focus: its blur must not save
+  const cancelEdit = useRef(false);
+  const bad = useMemo(
+    () => new Set(issues.filter((x) => x.kind !== 'untimed').map((x) => x.row)),
+    [issues]
+  );
+
+  // keep the selected line in view
+  const scroll = useRef<ScrollView>(null);
+  const ys = useRef<number[]>([]);
+  const viewH = useRef(0);
+  useEffect(() => {
+    const y = ys.current[at];
+    if (y === undefined) return;
+    scroll.current?.scrollTo({ y: Math.max(0, y - viewH.current * 0.35), animated: true });
+  }, [at]);
+
+  // Stamping is read from refs, not from this render: two fast taps (a quick line after a short
+  // one) each stamp their own line even if the screen hasn't caught up in between.
+  const live = useRef({ text, at, rows });
+  const seen = useRef({ text, at, rows });
+  if (seen.current.text !== text || seen.current.at !== at || seen.current.rows !== rows) {
+    seen.current = { text, at, rows };
+    live.current = { text, at, rows };
+  }
+  const stampNow = (ageSec = 0) => {
+    const L = live.current;
+    const r = L.rows[Math.min(L.at, L.rows.length - 1)];
+    if (!r) return;
+    const t = Math.max(0, Math.round(nowLyr(true, ageSec) * 100) / 100);
+    const next = setLrcTime(L.text, r.line, t);
+    const nextAt = Math.min(L.at + 1, L.rows.length - 1);
+    live.current = { text: next, at: nextAt, rows: L.rows };
+    haptic('light');
+    onChange(next, 'stamp');
+    setEditing(null);
+    setCursor(nextAt);
+  };
+  const nudge = (d: number) => {
+    if (!row || row.time === null) return;
+    haptic('selection');
+    onChange(shiftLrcTimes(text, row.line, d, ripple));
+  };
+  const replay = (i: number) => {
+    const r = rows[i];
+    if (!r || r.time === null) return;
+    haptic('selection');
+    seekLyr(r.time - 1, true);
+  };
+  /** hear just this line, then stop */
+  const hearLine = (i: number) => {
+    const r = rows[i];
+    if (!r || r.time === null) return;
+    haptic('selection');
+    playRange(r.time - 0.5, lineEndOf(rows, i, dur) + 0.25);
+  };
+  const saved = useRef<object | null>(null);
+  const saveEdit = () => {
+    // (the field's blur and the Done button can both arrive for one edit: once is enough)
+    if (!editing || saved.current === editing) return;
+    saved.current = editing;
+    if (cancelEdit.current) {
+      cancelEdit.current = false;
+      setEditing(null);
+      return;
+    }
+    const v = editing.value.trim();
+    if (!v) onChange(deleteLine(text, editing.line));
+    else {
+      // the line keeps its time; word timing follows the words (a new word gets an estimate)
+      const r = setLineText(text, editing.line, v);
+      if (r.text !== text) onChange(r.text);
+      if (r.guessed)
+        showToast(
+          vi
+            ? `${r.guessed} chữ mới có giờ ước tính — chỉnh ở “Theo chữ”`
+            : `${r.guessed} new word(s) got an estimated time — fine-tune in “Words”`
+        );
+    }
+    setEditing(null);
+  };
+  // the rows' actions, the same functions every render (rows are memoised: a change redraws only
+  // the rows it touches — the stamped one, the newly selected one, the singing one)
+  const actNow = useRef({
+    select: (_i: number) => {},
+    replay,
+    setValue: (_v: string) => {},
+    saveEdit,
+  });
+  actNow.current = {
+    select: (i: number) => {
+      haptic('selection');
+      if (i !== at) {
+        // another line picked while typing: what was typed is kept
+        if (editing) saveEdit();
+        setEditing(null);
+      }
+      setCursor(i);
+    },
+    replay,
+    setValue: (v: string) => setEditing((e) => (e ? { ...e, value: v } : e)),
+    saveEdit,
+  };
+  const rowAct = useMemo<RowActions>(
+    () => ({
+      select: (i) => actNow.current.select(i),
+      replay: (i) => actNow.current.replay(i),
+      setValue: (v) => actNow.current.setValue(v),
+      saveEdit: () => actNow.current.saveEdit(),
+      // leaving the field saves too — a moment later, so a "Cancel" pressed right then wins
+      blurSave: () => setTimeout(() => actNow.current.saveEdit(), 160),
+    }),
+    []
+  );
+
+  return (
+    <View style={{ flex: 1 }}>
+      {/* a fixed height: the list below gets the rest (the card never gets squeezed) */}
+      {preview ? (
+        <View style={{ height: 92, flexShrink: 0, marginBottom: 8 }}>{preview}</View>
+      ) : null}
+      <ScrollView
+        ref={scroll}
+        style={s.list}
+        contentContainerStyle={{ paddingBottom: 10 }}
+        keyboardShouldPersistTaps="handled"
+        onLayout={(e) => (viewH.current = e.nativeEvent.layout.height)}
+      >
+        {rows.map((r, i) => {
+          const sel = i === at;
+          const singing = i === playingRow;
+          const isEditing = editing?.line === r.line;
+          return (
+            <View key={`${r.line}`} onLayout={(e) => (ys.current[i] = e.nativeEvent.layout.y)}>
+              <LineRow
+                r={r}
+                i={i}
+                sel={sel}
+                singing={singing}
+                outOfOrder={bad.has(i)}
+                editValue={isEditing ? editing.value : null}
+                liveRaw={singing && r.wordTimed ? (lines[r.line] ?? '') : null}
+                offset={offset}
+                isPlaying={isPlaying}
+                act={rowAct}
+              />
+              {isEditing && (
+                <View style={s.editBar}>
+                  <Text style={s.editHint} numberOfLines={2}>
+                    {vi ? 'Đổi chữ, giữ nguyên giờ của dòng' : 'The line keeps its time'}
+                  </Text>
+                  <Tap
+                    feedback="opacity"
+                    onPressIn={() => (cancelEdit.current = true)}
+                    onPress={() => {
+                      cancelEdit.current = false;
+                      setEditing(null);
+                    }}
+                    style={s.editCancel}
+                    accessibilityLabel={vi ? 'Huỷ sửa dòng' : 'Cancel editing'}
+                  >
+                    <Text style={s.editCancelText}>{vi ? 'Huỷ' : 'Cancel'}</Text>
+                  </Tap>
+                  <Tap
+                    feedback="opacity"
+                    onPress={saveEdit}
+                    style={[s.editDone, { backgroundColor: palette.accent }]}
+                    accessibilityLabel={vi ? 'Xong sửa dòng' : 'Done editing'}
+                  >
+                    <Ionicons name="checkmark" size={15} color={palette.onAccent} />
+                    <Text style={[s.editDoneText, { color: palette.onAccent }]}>
+                      {vi ? 'Xong' : 'Done'}
+                    </Text>
+                  </Tap>
+                </View>
+              )}
+              {sel && !isEditing && (
+                <View style={s.rowTools}>
+                  {r.time !== null && (
+                    <View style={s.nudges}>
+                      {(
+                        [
+                          [-0.5, '−0.5'],
+                          [-0.1, '−0.1'],
+                          [0.1, '+0.1'],
+                          [0.5, '+0.5'],
+                        ] as const
+                      ).map(([d, label]) => (
+                        <Tap
+                          key={label}
+                          feedback="opacity"
+                          onPress={() => nudge(d)}
+                          style={s.mini}
+                          accessibilityLabel={
+                            vi
+                              ? `${d < 0 ? 'Sớm' : 'Trễ'} ${Math.abs(d)} giây`
+                              : `${Math.abs(d)} s ${d < 0 ? 'earlier' : 'later'}`
+                          }
+                        >
+                          <Text style={s.miniText}>{label}</Text>
+                        </Tap>
+                      ))}
+                      <Tap
+                        feedback="opacity"
+                        onPress={() => {
+                          haptic('selection');
+                          setRipple((v) => !v);
+                        }}
+                        style={[s.mini, ripple && { backgroundColor: palette.accent + '26' }]}
+                        accessibilityRole="switch"
+                        accessibilityState={{ checked: ripple }}
+                        accessibilityLabel={vi ? 'Dời cả các dòng sau' : 'Move the lines after too'}
+                      >
+                        <Ionicons
+                          name="git-commit-outline"
+                          size={13}
+                          color={ripple ? palette.accent : c.text}
+                        />
+                        <Text
+                          style={[
+                            s.miniText,
+                            { fontSize: 11 },
+                            ripple && { color: palette.accent },
+                          ]}
+                        >
+                          {vi ? 'kéo theo' : 'ripple'}
+                        </Text>
+                      </Tap>
+                    </View>
+                  )}
+                  {/* the everyday tools; the rest one tap away (nothing scrolls out of sight) */}
+                  <View style={s.toolWrap}>
+                    <MiniTool
+                      icon="text"
+                      label={vi ? 'Theo chữ' : 'Words'}
+                      accent
+                      onPress={toWords}
+                    />
+                    {r.time !== null && (
+                      <MiniTool
+                        icon="play"
+                        label={vi ? 'Nghe dòng' : 'Hear line'}
+                        onPress={() => hearLine(i)}
+                      />
+                    )}
+                    <MiniTool
+                      icon="pencil"
+                      label={vi ? 'Sửa chữ' : 'Edit text'}
+                      onPress={() => {
+                        cancelEdit.current = false;
+                        setEditing({ line: r.line, value: r.body });
+                      }}
+                    />
+                    <MiniTool
+                      icon={moreTools ? 'chevron-up' : 'ellipsis-horizontal'}
+                      label={moreTools ? (vi ? 'Ẩn bớt' : 'Less') : vi ? 'Thêm' : 'More'}
+                      onPress={() => {
+                        haptic('selection');
+                        setMoreTools(!moreTools);
+                      }}
+                    />
+                  </View>
+                  {moreTools && (
+                    <View style={[s.toolWrap, s.toolMore]}>
+                      <MiniTool
+                        icon={
+                          r.voice === 'main'
+                            ? 'person-outline'
+                            : r.voice === 'v2'
+                              ? 'people-outline'
+                              : 'musical-note-outline'
+                        }
+                        label={
+                          vi
+                            ? VOICES.find((v) => v.id === r.voice)!.vi
+                            : VOICES.find((v) => v.id === r.voice)!.en
+                        }
+                        onPress={() => {
+                          haptic('selection');
+                          const k = VOICES.findIndex((v) => v.id === r.voice);
+                          onChange(setLineVoice(text, r.line, VOICES[(k + 1) % VOICES.length].id));
+                        }}
+                      />
+                      <MiniTool
+                        icon="add"
+                        label={vi ? 'Thêm dòng dưới' : 'Line below'}
+                        onPress={() => {
+                          haptic('selection');
+                          const res = insertLine(text, r.line, '');
+                          // an empty line isn't a row yet: give it a placeholder note to edit
+                          const withNote = res.text.split('\n');
+                          withNote[res.line] = '♪';
+                          onChange(withNote.join('\n'));
+                          setCursor(i + 1);
+                          cancelEdit.current = false;
+                          setEditing({ line: res.line, value: '' });
+                        }}
+                      />
+                      {i < rows.length - 1 && (
+                        <MiniTool
+                          icon="git-merge-outline"
+                          label={vi ? 'Gộp dòng dưới' : 'Merge below'}
+                          onPress={() => {
+                            haptic('selection');
+                            onChange(mergeWithNext(text, r.line));
+                          }}
+                        />
+                      )}
+                      {r.stamps > 1 && (
+                        <MiniTool
+                          icon="copy-outline"
+                          label={vi ? 'Tách lần lặp' : 'Split repeats'}
+                          onPress={() => {
+                            haptic('selection');
+                            onChange(splitRepeats(text, r.line));
+                          }}
+                        />
+                      )}
+                      {r.time !== null && (
+                        <MiniTool
+                          icon="close"
+                          label={vi ? 'Bỏ giờ' : 'Clear time'}
+                          onPress={() => {
+                            haptic('selection');
+                            onChange(setLrcTime(text, r.line, null));
+                          }}
+                        />
+                      )}
+                      <MiniTool
+                        icon="trash-outline"
+                        label={vi ? 'Xoá dòng' : 'Delete'}
+                        danger
+                        onPress={() => {
+                          haptic('selection');
+                          onChange(deleteLine(text, r.line));
+                        }}
+                      />
+                    </View>
+                  )}
+                </View>
+              )}
+            </View>
+          );
+        })}
+      </ScrollView>
+
+      {/* the big button: press as the selected line starts (press-in, no waiting for the lift) */}
+      <TapPad
+        onDown={(t) => stampNow(t.ageSec)}
+        style={[s.stamp, { backgroundColor: palette.accent }]}
+        accessibilityLabel={vi ? 'Gắn giờ cho dòng đang chọn' : 'Time the selected line'}
+        accessibilityHint={
+          vi ? 'Dùng thời điểm đang phát rồi chuyển sang dòng kế' : 'Uses the playing time'
+        }
+      >
+        <Ionicons name="timer" size={20} color={palette.onAccent} />
+        <View style={{ flex: 1 }}>
+          <Text style={[s.stampTitle, { color: palette.onAccent }]}>
+            {vi ? 'CHẠM khi câu bắt đầu' : 'TAP as the line starts'}
+          </Text>
+          <Text style={[s.stampLine, { color: palette.onAccent }]} numberOfLines={1}>
+            {row?.body || '♪'}
+          </Text>
+        </View>
+        <Text style={[s.stampCount, { color: palette.onAccent }]}>
+          {at + 1}/{rows.length}
+        </Text>
+      </TapPad>
+    </View>
+  );
+});
+
+interface RowActions {
+  select: (i: number) => void;
+  replay: (i: number) => void;
+  setValue: (v: string) => void;
+  saveEdit: () => void;
+  blurSave: () => void;
+}
+
+/** the playing line (re-renders only when it changes, not with every clock tick) */
+function usePlayingRow(rows: LrcRow[], offset: number, isPlaying: boolean): number {
+  const read = useCallback(
+    () => lrcRowAt(rows, PlaybackClock.now(isPlaying) - offset + 0.15),
+    [rows, offset, isPlaying]
+  );
+  const [row, setRow] = useState(read);
+  useEffect(() => {
+    const update = () => setRow(read()); // same row: React skips the render
+    update();
+    const unsub = PlaybackClock.subscribe(update);
+    if (!isPlaying) return unsub;
+    const id = setInterval(update, 100);
+    return () => {
+      clearInterval(id);
+      unsub();
+    };
+  }, [read, isPlaying]);
+  return row;
+}
+
+/** one line of the list */
+const LineRow = React.memo<{
+  r: LrcRow;
+  i: number;
+  sel: boolean;
+  singing: boolean;
+  outOfOrder: boolean;
+  /** the text being typed into it (null = not editing) */
+  editValue: string | null;
+  /** the raw line while it's sung with word timing (its words light up) */
+  liveRaw: string | null;
+  offset: number;
+  isPlaying: boolean;
+  act: RowActions;
+}>(function LineRow({
+  r,
+  i,
+  sel,
+  singing,
+  outOfOrder,
+  editValue,
+  liveRaw,
+  offset,
+  isPlaying,
+  act,
+}) {
+  const c = useUi();
+  const s = useThemedStyles(makeStyles);
+  const { palette, prefs } = useHolySic();
+  const vi = prefs.language === 'vi';
+  const isEditing = editValue !== null;
+  return (
+    <Tap
+      feedback="opacity"
+      onPress={() => act.select(i)}
+      style={[
+        s.row,
+        singing && { backgroundColor: palette.accent + '1F' },
+        sel && { borderColor: palette.accent },
+      ]}
+      accessibilityLabel={`${r.body}${r.time === null ? (vi ? ', chưa có giờ' : ', not timed') : `, ${fmtLrcTime(r.time)}`}`}
+      accessibilityState={{ selected: sel }}
+    >
+      <Tap
+        feedback="opacity"
+        disabled={r.time === null}
+        onPress={() => act.replay(i)}
+        style={[
+          s.time,
+          r.time === null && { borderColor: c.border, borderStyle: 'dashed' },
+          outOfOrder && { borderColor: '#F87171' },
+        ]}
+        accessibilityLabel={vi ? 'Nghe lại từ dòng này' : 'Play from this line'}
+      >
+        <Text
+          style={[
+            s.timeText,
+            r.time === null && { color: c.text3 },
+            outOfOrder && { color: '#F87171' },
+          ]}
+        >
+          {r.time === null ? '–:––.––' : fmtLrcTime(r.time)}
+        </Text>
+      </Tap>
+      <View style={{ flex: 1 }}>
+        {isEditing ? (
+          <TextInput
+            value={editValue}
+            onChangeText={act.setValue}
+            autoFocus
+            autoCorrect={false}
+            onSubmitEditing={act.saveEdit}
+            onBlur={act.blurSave}
+            returnKeyType="done"
+            style={s.lineInput}
+            placeholder={vi ? 'Lời của dòng…' : 'Line text…'}
+            placeholderTextColor={c.text3}
+            accessibilityLabel={vi ? 'Sửa dòng' : 'Edit line'}
+          />
+        ) : liveRaw !== null ? (
+          <LiveLine raw={liveRaw} offset={offset} isPlaying={isPlaying} />
+        ) : (
+          <Text
+            style={[
+              s.body,
+              singing && { color: c.text, fontWeight: '800' },
+              r.voice === 'v2' && { textAlign: 'right' },
+              r.voice === 'bg' && { fontStyle: 'italic', opacity: 0.8 },
+            ]}
+            numberOfLines={2}
+          >
+            {r.body || '♪'}
+          </Text>
+        )}
+      </View>
+      {(r.wordTimed || r.voice !== 'main' || r.stamps > 1) && !isEditing && (
+        <View style={s.badges}>
+          {r.wordTimed && (
+            <View style={[s.badge, { backgroundColor: palette.accent + '26' }]}>
+              <Text style={[s.badgeText, { color: palette.accent }]}>{vi ? 'chữ' : 'word'}</Text>
+            </View>
+          )}
+          {r.voice !== 'main' && (
+            <View style={s.badge}>
+              <Text style={s.badgeText}>{r.voice === 'bg' ? (vi ? 'bè' : 'bg') : 'v2'}</Text>
+            </View>
+          )}
+          {r.stamps > 1 && (
+            <View style={s.badge}>
+              <Text style={s.badgeText}>×{r.stamps}</Text>
+            </View>
+          )}
+        </View>
+      )}
+    </Tap>
+  );
+});
+
+/** the singing line's words lighting up, right in the list */
+const LiveLine: React.FC<{ raw: string; offset: number; isPlaying: boolean }> = ({
+  raw,
+  offset,
+  isPlaying,
+}) => {
+  const c = useUi();
+  const s = useThemedStyles(makeStyles);
+  const { palette } = useHolySic();
+  const words = useMemo(() => editWords(parseLrcLine(raw)), [raw]);
+  const lit = useLitWords(words, offset, isPlaying);
+  return (
+    <Text style={[s.body, { fontWeight: '800' }]} numberOfLines={2}>
+      {words.map((w, i) => (
+        <Text key={i} style={{ color: i < lit ? palette.accent : c.text }}>
+          {w.text}
+          {i < words.length - 1 && !w.joined ? ' ' : ''}
+        </Text>
+      ))}
+    </Text>
+  );
+};
+
+/** the seek bar (it alone redraws with the clock, a few times a second) */
+const SeekBar = React.memo<{
+  dur: number;
+  ticks: { f: number; w: boolean }[];
+  seek: (sec: number) => void;
+}>(function SeekBar({ dur, ticks, seek }) {
+  const s = useThemedStyles(makeStyles);
+  const { palette, prefs, haptic } = useHolySic();
+  const vi = prefs.language === 'vi';
+  const pos = usePositionSec();
+  const [barW, setBarW] = useState(0);
+  const [dragRatio, setDragRatio] = useState<number | null>(null);
+  const live = useRef({ dur, seek, haptic, pos, barW });
+  live.current = { dur, seek, haptic, pos, barW };
+  const ratio = useRef(0);
+  const startX = useRef(0);
+  const active = useRef(false);
+  const ratioAt = (x: number) => {
+    const width = live.current.barW;
+    return width > 0 ? Math.max(0, Math.min(1, x / width)) : 0;
+  };
+  const setAt = (x: number) => {
+    ratio.current = ratioAt(x);
+    setDragRatio(ratio.current);
+  };
+  const finish = () => {
+    if (!active.current) return;
+    active.current = false;
+    const { dur: length, seek: commit, haptic: buzz } = live.current;
+    if (length > 0) {
+      buzz('selection');
+      commit(ratio.current * length);
+    }
+    setDragRatio(null);
+    ScrollLock.release();
+  };
+  const responder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => live.current.dur > 0,
+      onMoveShouldSetPanResponder: () => live.current.dur > 0,
+      onPanResponderTerminationRequest: () => false,
+      onShouldBlockNativeResponder: () => true,
+      onPanResponderGrant: (e) => {
+        if (live.current.dur <= 0 || live.current.barW <= 0) return;
+        active.current = true;
+        startX.current = e.nativeEvent.locationX;
+        ScrollLock.hold();
+        setAt(startX.current);
+      },
+      onPanResponderMove: (_e, gesture) => setAt(startX.current + gesture.dx),
+      onPanResponderRelease: finish,
+      onPanResponderTerminate: finish,
+    })
+  ).current;
+  useEffect(
+    () => () => {
+      if (active.current) {
+        active.current = false;
+        ScrollLock.release();
+      }
+    },
+    []
+  );
+  const shown = dragRatio ?? (dur > 0 ? Math.max(0, Math.min(1, pos / dur)) : 0);
+  const commitA11y = (sec: number) => {
+    if (!dur) return;
+    haptic('selection');
+    seek(Math.max(0, Math.min(dur, sec)));
+  };
+  return (
+    <View
+      {...responder.panHandlers}
+      collapsable={false}
+      onLayout={(e: LayoutChangeEvent) => setBarW(e.nativeEvent.layout.width)}
+      style={[
+        s.bar,
+        Platform.OS === 'web' ? ({ touchAction: 'none', userSelect: 'none' } as any) : null,
+      ]}
+      accessible
+      accessibilityRole="adjustable"
+      accessibilityLabel={vi ? 'Thanh tua' : 'Seek bar'}
+      accessibilityValue={{
+        min: 0,
+        max: Math.round(dur),
+        now: Math.round(dragRatio === null ? pos : shown * dur),
+      }}
+      accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+      onAccessibilityAction={(e) =>
+        commitA11y(pos + (e.nativeEvent.actionName === 'increment' ? 10 : -10))
+      }
+    >
+      <View style={s.barTrack} pointerEvents="none">
+        <BarTicks ticks={ticks} />
+        <View
+          style={[
+            s.barFill,
+            {
+              width: `${shown * 100}%`,
+              backgroundColor: palette.accent,
+            },
+          ]}
+        />
+      </View>
+      <TouchGuardOverlay enabled={dur > 0} />
+    </View>
+  );
+});
+const BarTicks = React.memo<{ ticks: { f: number; w: boolean }[] }>(function BarTicks({ ticks }) {
+  const s = useThemedStyles(makeStyles);
+  const { palette } = useHolySic();
+  return (
+    <>
+      {ticks.map((t, i) => (
+        <View
+          key={i}
+          style={[
+            s.tick,
+            { left: `${t.f * 100}%` },
+            t.w && { backgroundColor: palette.accent, opacity: 0.9 },
+          ]}
+        />
+      ))}
+    </>
+  );
+});
+
+const LiveClock: React.FC<{ offset: number; isPlaying: boolean }> = ({ offset, isPlaying }) => {
+  const s = useThemedStyles(makeStyles);
+  const now = useLyricNow(offset, isPlaying, 10);
+  return (
+    <Text style={s.clock} numberOfLines={1}>
+      {fmtLrcTime(Math.max(0, now))}
+    </Text>
+  );
+};
+
+const MiniTool: React.FC<{
+  icon: React.ComponentProps<typeof Ionicons>['name'];
+  label: string;
+  onPress: () => void;
+  accent?: boolean;
+  danger?: boolean;
+}> = ({ icon, label, onPress, accent, danger }) => {
+  const c = useUi();
+  const s = useThemedStyles(makeStyles);
+  const { palette } = useHolySic();
+  const col = danger ? '#F87171' : accent ? palette.accent : c.text;
+  return (
+    <Tap
+      feedback="opacity"
+      onPress={onPress}
+      style={[s.mTool, accent && { backgroundColor: palette.accent + '22' }]}
+      accessibilityLabel={label}
+    >
+      <Ionicons name={icon} size={13} color={col} />
+      <Text style={[s.mToolText, { color: col }]}>{label}</Text>
+    </Tap>
+  );
+};
+
+const ToolGroup: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => {
+  const s = useThemedStyles(makeStyles);
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={s.toolTitle}>{title}</Text>
+      {children}
+    </View>
+  );
+};
+
+const ToolRow: React.FC<{
+  icon: React.ComponentProps<typeof Ionicons>['name'];
+  label: string;
+  note?: string;
+  onPress: () => void;
+}> = ({ icon, label, note, onPress }) => {
+  const c = useUi();
+  const s = useThemedStyles(makeStyles);
+  return (
+    <Tap feedback="opacity" onPress={onPress} style={s.toolRowBtn} accessibilityLabel={label}>
+      <Ionicons name={icon} size={16} color={c.icon} />
+      <View style={{ flex: 1 }}>
+        <Text style={s.toolRowText}>{label}</Text>
+        {note ? <Text style={s.toolNote}>{note}</Text> : null}
+      </View>
+      <Ionicons name="chevron-forward" size={14} color={c.text3} />
+    </Tap>
+  );
+};
+
+const makeStyles = (c: UiColors) => ({
+  empty: { alignItems: 'center' as const, gap: 10, paddingVertical: 30, paddingHorizontal: 16 },
+  emptyText: { color: c.text2, fontSize: 13, textAlign: 'center' as const, lineHeight: 18 },
+  transport: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 5 },
+  barRow: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
+    marginBottom: 4,
+  },
+  tBtn: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    gap: 3,
+    minWidth: 34,
+    paddingHorizontal: 7,
+    height: 34,
+    borderRadius: 11,
+    backgroundColor: c.field,
+  },
+  tBtnText: {
+    color: c.text,
+    fontSize: 12,
+    fontWeight: '800' as const,
+    fontVariant: ['tabular-nums' as const],
+  },
+  iBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 11,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
+  playBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
+  clock: {
+    color: c.text,
+    fontSize: 13,
+    fontWeight: '800' as const,
+    fontVariant: ['tabular-nums' as const],
+  },
+  clockDim: {
+    color: c.text3,
+    fontWeight: '600' as const,
+    fontSize: 12,
+    fontVariant: ['tabular-nums' as const],
+  },
+  bar: { height: 44, justifyContent: 'center' as const },
+  barTrack: { height: 8, borderRadius: 4, backgroundColor: c.field, overflow: 'hidden' as const },
+  barFill: { position: 'absolute' as const, left: 0, top: 0, bottom: 0, opacity: 0.5 },
+  tick: {
+    position: 'absolute' as const,
+    top: 1,
+    bottom: 1,
+    width: 2,
+    marginLeft: -1,
+    backgroundColor: c.text3,
+    opacity: 0.7,
+  },
+  levelRow: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
+    marginBottom: 8,
+  },
+  levelSeg: {
+    flexDirection: 'row' as const,
+    padding: 3,
+    gap: 3,
+    borderRadius: 12,
+    backgroundColor: c.field,
+  },
+  levelBtn: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 5,
+    paddingHorizontal: 10,
+    height: 28,
+    borderRadius: 9,
+  },
+  levelText: { fontSize: 12.5, fontWeight: '800' as const },
+  count: {
+    color: c.text2,
+    fontSize: 11.5,
+    fontWeight: '700' as const,
+    textAlign: 'right' as const,
+  },
+  countDim: {
+    color: c.text3,
+    fontSize: 11,
+    fontWeight: '600' as const,
+    textAlign: 'right' as const,
+  },
+  list: { flex: 1, borderRadius: 14, backgroundColor: c.field },
+  row: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: 1.5,
+    borderColor: 'transparent',
+    borderRadius: 12,
+    marginHorizontal: 4,
+    marginTop: 4,
+  },
+  time: {
+    minWidth: 74,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: c.border,
+    alignItems: 'center' as const,
+  },
+  timeText: {
+    color: c.text,
+    fontSize: 12,
+    fontWeight: '700' as const,
+    fontVariant: ['tabular-nums' as const],
+  },
+  body: { color: c.text2, fontSize: 14, lineHeight: 19, fontWeight: '600' as const },
+  lineInput: {
+    color: c.text,
+    fontSize: 14,
+    fontWeight: '600' as const,
+    backgroundColor: c.sheet,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  badges: { gap: 3, alignItems: 'flex-end' as const },
+  badge: { paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5, backgroundColor: c.sheet },
+  badgeText: { color: c.text2, fontSize: 9.5, fontWeight: '800' as const },
+  rowTools: { gap: 6, paddingTop: 6, paddingBottom: 4 },
+  nudges: { flexDirection: 'row' as const, gap: 6, paddingHorizontal: 8 },
+  toolWrap: {
+    flexDirection: 'row' as const,
+    flexWrap: 'wrap' as const,
+    gap: 6,
+    paddingHorizontal: 8,
+  },
+  toolMore: {
+    marginHorizontal: 8,
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    borderRadius: 12,
+    backgroundColor: c.field,
+  },
+  editBar: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
+    paddingHorizontal: 8,
+    paddingTop: 6,
+    paddingBottom: 4,
+  },
+  editHint: { flex: 1, color: c.text3, fontSize: 11.5, lineHeight: 15 },
+  editCancel: { paddingHorizontal: 12, height: 32, justifyContent: 'center' as const },
+  editCancelText: { color: c.text2, fontSize: 13, fontWeight: '700' as const },
+  editDone: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 4,
+    paddingHorizontal: 14,
+    height: 32,
+    borderRadius: 16,
+  },
+  editDoneText: { fontSize: 13, fontWeight: '800' as const },
+  mini: {
+    flexDirection: 'row' as const,
+    gap: 3,
+    minWidth: 44,
+    height: 30,
+    paddingHorizontal: 8,
+    borderRadius: 9,
+    backgroundColor: c.sheet,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
+  miniText: {
+    color: c.text,
+    fontSize: 12,
+    fontWeight: '800' as const,
+    fontVariant: ['tabular-nums' as const],
+  },
+  mTool: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 4,
+    paddingHorizontal: 10,
+    height: 30,
+    borderRadius: 99,
+    backgroundColor: c.sheet,
+  },
+  mToolText: { fontSize: 12, fontWeight: '700' as const },
+  stamp: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 10,
+    borderRadius: 18,
+    paddingHorizontal: 16,
+    minHeight: 62,
+    marginTop: 10,
+  },
+  stampTitle: { fontSize: 13, fontWeight: '900' as const, letterSpacing: 0.3 },
+  stampLine: { fontSize: 13, fontWeight: '600' as const, opacity: 0.85, marginTop: 1 },
+  stampCount: {
+    fontSize: 13,
+    fontWeight: '800' as const,
+    opacity: 0.85,
+    fontVariant: ['tabular-nums' as const],
+  },
+  tools: { flex: 1, borderRadius: 14, backgroundColor: c.field },
+  toolTitle: {
+    color: c.text2,
+    fontSize: 11.5,
+    fontWeight: '800' as const,
+    letterSpacing: 0.5,
+    textTransform: 'uppercase' as const,
+  },
+  toolNote: { color: c.text3, fontSize: 11.5, lineHeight: 16 },
+  toolBtns: { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 6 },
+  toolBtn: {
+    minWidth: 58,
+    height: 34,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: c.sheet,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
+  toolBtnText: {
+    color: c.text,
+    fontSize: 12.5,
+    fontWeight: '800' as const,
+    fontVariant: ['tabular-nums' as const],
+  },
+  toolRowBtn: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: c.sheet,
+  },
+  toolRowText: { color: c.text, fontSize: 13.5, fontWeight: '700' as const },
+  toolDone: {
+    height: 40,
+    borderRadius: 12,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
+});

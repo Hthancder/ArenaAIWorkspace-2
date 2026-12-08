@@ -1,0 +1,2779 @@
+// Synchronized Word-by-Word & Line-Synced Glowing Lyrics View — ported from LyricsScreen.kt & LyricsGlowLine.kt
+
+import { PipButton } from './PipButton';
+import { Ionicons } from '@expo/vector-icons';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AccessibilityInfo,
+  ActivityIndicator,
+  Animated,
+  Easing,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextStyle,
+  View,
+} from 'react-native';
+import { t } from '../../constants/i18n';
+import {
+  liveLyricsEffect,
+  LyricsEffect,
+  LyricsPosition,
+  LyricsSize,
+} from '../../constants/preferences';
+import { LyricLine, LyricWord } from '../../types/music';
+import { HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
+import { useHolySic } from '../../context/HolySicContext';
+import { storedLyricsInfo, useStoredLyrics } from '../../services/lyrics/lyricsStore';
+import { openLyricsEditor, providerLabel } from './LyricsEditor';
+import { joinWords, wordSep } from '../../services/lyrics/lyricWords';
+import { PlaybackClock } from '../../services/audio/playbackClock';
+import { AppActivity, useOnScreen } from '../../services/appActivity';
+import { luminance, spectrumColor } from '../../theme/colorMath';
+import { Tap } from '../ui/Tap';
+import { fmtOffset, LyricsOffsetPanel } from './LyricsOffsetPanel';
+import { perfCount } from '../../services/perfProbe';
+import { useActiveLyricIndex } from '../../services/lyrics/lyricClock';
+import { Tilt } from '../../services/motion/tilt';
+import { useTilt } from '../motion/TiltLayers';
+import { cleanHides, minimalHas } from '../../constants/preferences';
+
+// a fresh key per lyrics object (re-fetched lyrics re-mount the list, so every line re-measures)
+const lyricsKeys = new WeakMap<object, string>();
+let lyricsSeq = 0;
+function lyricsKey(l: object | null | undefined): string {
+  if (!l) return 'none';
+  let k = lyricsKeys.get(l);
+  if (!k) {
+    k = `lyr-${++lyricsSeq}`;
+    lyricsKeys.set(l, k);
+  }
+  return k;
+}
+
+export const LyricsView: React.FC = () => {
+  perfCount('render:LyricsView');
+  const {
+    lyrics,
+    isLoadingLyrics,
+    reloadLyrics,
+    currentTrack,
+    seekTo,
+    darkPalette: palette,
+    prefs,
+    updatePrefs,
+    haptic,
+    lyricsOffsetSec,
+    nudgeLyricsOffset,
+    isPlaying,
+    showToast,
+    isOnline,
+    isPlayerOpen,
+  } = useHolySic();
+  const clockIndex = useActiveLyricIndex();
+  const vi = prefs.language === 'vi';
+  const effect = effectOf(prefs.lyricsEffect);
+  // depth on the lyrics page: the sung line floats in front (Settings › Motion effects)
+  const lyricsTilt = useTilt(prefs.motionLyrics !== false && !!lyrics?.synced && isPlayerOpen);
+  useStoredLyrics();
+  const stored = storedLyricsInfo(currentTrack);
+  const openEditor = (tab?: 'search' | 'write') => {
+    if (!currentTrack) return;
+    haptic('selection');
+    openLyricsEditor(currentTrack, tab);
+  };
+  const size = SIZES[prefs.lyricsSize || 'M'] ?? SIZES.M;
+
+  const scrollRef = useRef<React.ElementRef<typeof ScrollView> | null>(null);
+  const fontFamily = resolveFontFamily(prefs.fontStyle);
+
+  // Follow the singer: the active line glides to ~⅓ from the top, measured from the real line
+  // positions (wrapped lines included). Scrolling by hand pauses the follow for a few seconds,
+  // like Music, so you can read ahead without being yanked back.
+  //
+  // Positions are kept per line id and only ever filled by the lines' own layout events — never
+  // guessed. (A guess of "index × row height" is what threw the view into the margins: wrapped
+  // lines are taller, and re-fetched lyrics with identical rows don't report their layout again.)
+  // The list is re-mounted for every new lyrics object, so each one measures itself afresh.
+  const lineYs = useRef(new Map<string, number>());
+  const lineHs = useRef(new Map<string, number>());
+  const fitK = useRef(new Map<string, number>());
+  const [, setFitVer] = useState(0);
+  // a new text size: measured afresh
+  const sizeKey = prefs.lyricsSize || 'M';
+  const fitFor = useRef(sizeKey);
+  if (fitFor.current !== sizeKey) {
+    fitFor.current = sizeKey;
+    fitK.current = new Map();
+  }
+  const viewH = useRef(0);
+  const handUntil = useRef(0);
+  const pendingFollow = useRef(false);
+  // where our own scrollTo is heading — any other movement is the user (finger, wheel, trackpad)
+  const autoScroll = useRef({ from: 0, y: 0, until: 0 });
+  const lastY = useRef(0);
+  const [detached, setDetached] = useState(false);
+  const [padB, setPadB] = useState(90);
+  // a narrow toolbar (phones, the landscape column): the delay chip drops its ± buttons (the
+  // panel it opens has finer steps) so the lyrics source keeps its name
+  const [barW, setBarW] = useState(0);
+  const roomyBar = barW === 0 || barW >= 390;
+  // minimal player: the toolbar folds into one quiet button; open, it folds again after 6 s idle
+  const compactTools = !!prefs.playerMinimal && !minimalHas(prefs.minimalShow, 'lyricsTools');
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolsTouch, setToolsTouch] = useState(0);
+  // the delay panel (any value: steps, typed, or tap when a line starts)
+  const [offsetOpen, setOffsetOpen] = useState(false);
+  useEffect(() => setOffsetOpen(false), [currentTrack?.id]);
+  useEffect(() => {
+    if (!compactTools || !toolsOpen) return;
+    const t = setTimeout(() => setToolsOpen(false), 6000);
+    return () => clearTimeout(t);
+  }, [compactTools, toolsOpen, toolsTouch]);
+  const listKey = useMemo(() => lyricsKey(lyrics), [lyrics]);
+  // new lyrics: follow as soon as the active line has measured itself. Decided during render (not
+  // in an effect) so it can't run after — and wipe — the first layout events. Positions are stored
+  // under "<lyrics key>|<line id>", so nothing measured for other lyrics is ever used.
+  const seenKey = useRef('');
+  if (seenKey.current !== listKey) {
+    seenKey.current = listKey;
+    pendingFollow.current = true;
+    if (lineYs.current.size > 3000) {
+      lineYs.current = new Map();
+      lineHs.current = new Map();
+    }
+  }
+
+  // plain (untimed) lyrics have no "current line": no highlight, no follow — like Music
+  const timed = !!lyrics?.synced;
+  const activeLyricIndex = timed ? clockIndex : -1;
+  const activeRef = useRef(activeLyricIndex);
+  activeRef.current = activeLyricIndex;
+  const lyricsRef = useRef(lyrics);
+  lyricsRef.current = lyrics;
+  const keyRef = useRef(listKey);
+  keyRef.current = listKey;
+  const follow = (animated: boolean) => {
+    const ls = lyricsRef.current?.lines;
+    const idx = activeRef.current;
+    if (!ls || !scrollRef.current) return;
+    if (idx < 0) {
+      // before the first line: the top
+      autoScroll.current = { from: lastY.current, y: 0, until: Date.now() + 900 };
+      scrollRef.current.scrollTo({ y: 0, animated });
+      pendingFollow.current = false;
+      return;
+    }
+    const y = ls[idx] ? lineYs.current.get(`${keyRef.current}|${ls[idx].id}`) : undefined;
+    if (y === undefined || viewH.current <= 0) {
+      // not measured yet: wait for that line's layout instead of guessing
+      pendingFollow.current = true;
+      return;
+    }
+    pendingFollow.current = false;
+    // ~⅓ from the top — but a tall (long, wrapped) line rises higher so all of it fits below
+    const h = lineHs.current.get(`${keyRef.current}|${ls[idx].id}`) ?? 0;
+    const anchor = Math.min(viewH.current * 0.3, Math.max(8, viewH.current - h - 16));
+    const to = Math.max(0, y - anchor);
+    autoScroll.current = { from: lastY.current, y: to, until: Date.now() + 900 };
+    scrollRef.current.scrollTo({ y: to, animated });
+  };
+  // under the video full screen or an editor nobody sees the list: the sung line still lights
+  // up only when seen, and the follow catches up in one jump the moment it is uncovered
+  const seen = useOnScreen();
+  const seenRef = useRef(seen);
+  seenRef.current = seen;
+  useEffect(() => {
+    if (seen && pendingFollow.current && Date.now() >= handUntil.current) follow(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seen]);
+  useEffect(() => {
+    if (!timed && !pendingFollow.current) return;
+    if (Date.now() < handUntil.current) return;
+    if (!seenRef.current) {
+      pendingFollow.current = true;
+      return;
+    }
+    if (detached) setDetached(false);
+    follow(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeLyricIndex]);
+  // reading by hand: the "back to the singer" pill shows until the follow resumes
+  useEffect(() => {
+    if (!detached) return;
+    const t = setInterval(() => {
+      if (Date.now() >= handUntil.current) {
+        setDetached(false);
+        follow(true);
+      }
+    }, 500);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detached]);
+  const backToSinger = () => {
+    haptic('selection');
+    handUntil.current = 0;
+    setDetached(false);
+    follow(true);
+  };
+
+  // stable row callbacks (rows are memoized: a line change re-renders only the rows it touches)
+  const rowCtx = useRef({ listKey, seekTo, haptic, lyricsOffsetSec, follow });
+  rowCtx.current = { listKey, seekTo, haptic, lyricsOffsetSec, follow };
+  // a line taller than the whole lyrics view (a long verse in big type on a small pane) would be
+  // cut wherever it scrolls: it gets a smaller type, just enough to fit (once; never below 70%)
+  const fitTall = useCallback((key: string, h: number) => {
+    const room = viewH.current - 24;
+    if (room > 80 && h > room && !fitK.current.has(key)) {
+      fitK.current.set(key, Math.max(0.7, (room / h) * 0.98));
+      setFitVer((n) => n + 1);
+    }
+  }, []);
+  const onRowLayout = useCallback(
+    (id: string, idx: number, y: number, h: number) => {
+      const key = `${rowCtx.current.listKey}|${id}`;
+      const oldH = lineHs.current.get(key);
+      // a line taller than the whole lyrics view (a long verse in big type on a small pane) would be
+      // cut wherever it scrolls: it gets a smaller type, just enough to fit (once; never below 70%)
+      fitTall(key, h);
+      lineYs.current.set(key, y);
+      lineHs.current.set(key, h);
+      // the line we were waiting for has its place now
+      if (pendingFollow.current && idx === activeRef.current && Date.now() >= handUntil.current)
+        rowCtx.current.follow(false);
+      // the sung line grew (it wrapped, or a long line became the active one): keep it in view
+      else if (
+        idx === activeRef.current &&
+        oldH !== undefined &&
+        Math.abs(oldH - h) > 6 &&
+        Date.now() >= handUntil.current
+      )
+        rowCtx.current.follow(true);
+    },
+    [fitTall]
+  );
+  const onRowPress = useCallback((line: LyricLine) => {
+    const c = rowCtx.current;
+    c.haptic('selection');
+    c.seekTo(Math.max(0, line.startSec + c.lyricsOffsetSec));
+  }, []);
+
+  const cycleAlign = () => {
+    haptic('selection');
+    const order: LyricsPosition[] = ['LEFT', 'CENTER', 'RIGHT'];
+    const next = order[(order.indexOf(prefs.lyricsPosition) + 1) % order.length];
+    updatePrefs({ lyricsPosition: next });
+  };
+
+  const cycleEffect = () => {
+    haptic('selection');
+    const i = LYRICS_EFFECTS.findIndex((e) => e.id === effect);
+    const next = LYRICS_EFFECTS[(i + 1) % LYRICS_EFFECTS.length];
+    updatePrefs({ lyricsEffect: next.id });
+    showToast((vi ? 'Hiệu ứng lời: ' : 'Lyrics effect: ') + (vi ? next.vi : next.en));
+  };
+
+  if (isLoadingLyrics) {
+    return (
+      <View style={styles.centerBox}>
+        <ActivityIndicator size="large" color={palette.accent} />
+        <Text style={[styles.helperText, { fontFamily }]}>
+          {t(prefs.language, 'searchingLyrics')}
+        </Text>
+      </View>
+    );
+  }
+
+  if (!lyrics || lyrics.lines.length === 0) {
+    const live = !!currentTrack?.isLive;
+    return (
+      <View style={styles.centerBox}>
+        <Ionicons
+          name={live ? 'radio-outline' : 'musical-notes-outline'}
+          size={44}
+          color={HOLYSIC_COLORS.textMuted}
+        />
+        <Text style={[styles.helperText, { fontFamily }]}>
+          {live
+            ? vi
+              ? 'Radio trực tiếp không có lời bài hát'
+              : 'Live radio has no lyrics'
+            : stored?.kind === 'none'
+              ? vi
+                ? 'Bạn đã tắt lời cho bài này'
+                : 'You turned lyrics off for this song'
+              : !isOnline
+                ? vi
+                  ? 'Đang offline — bài này chưa có lời lưu trên máy. Lời sẽ tự tải khi có mạng.'
+                  : 'Offline — no saved lyrics for this song yet. They’ll load when you’re back online.'
+                : t(prefs.language, 'noLyrics')}
+        </Text>
+        {!live && currentTrack && (
+          <View style={styles.emptyActions}>
+            {stored?.kind !== 'none' && (
+              <Tap
+                onPress={() => {
+                  haptic('light');
+                  reloadLyrics();
+                }}
+                style={[styles.retryBtn, { borderColor: palette.accent + '55' }]}
+                accessibilityRole="button"
+              >
+                <Ionicons name="refresh" size={15} color={palette.accent} />
+                <Text style={[styles.retryText, { color: palette.accent }]}>
+                  {vi ? 'Tìm lại' : 'Search again'}
+                </Text>
+              </Tap>
+            )}
+            <Tap
+              onPress={() => openEditor()}
+              style={[
+                styles.retryBtn,
+                { borderColor: palette.accent, backgroundColor: palette.accent + '22' },
+              ]}
+              accessibilityRole="button"
+            >
+              <Ionicons name="create-outline" size={15} color={palette.accent} />
+              <Text style={[styles.retryText, { color: palette.accent }]}>
+                {stored?.kind === 'none'
+                  ? vi
+                    ? 'Chọn lời'
+                    : 'Choose lyrics'
+                  : vi
+                    ? 'Chọn / nhập lời'
+                    : 'Find or write lyrics'}
+              </Text>
+            </Tap>
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  const baseAlign =
+    prefs.lyricsPosition === 'CENTER'
+      ? 'center'
+      : prefs.lyricsPosition === 'RIGHT'
+        ? 'right'
+        : 'left';
+
+  const folded = compactTools && !toolsOpen;
+  return (
+    <View style={styles.container}>
+      <View
+        style={styles.toolbar}
+        onLayout={(e) => {
+          const w = Math.round(e.nativeEvent.layout.width);
+          if (Math.abs(w - barW) > 4) setBarW(w);
+        }}
+        // any touch on the open toolbar restarts its fold clock
+        onStartShouldSetResponderCapture={() => {
+          if (compactTools && toolsOpen) setToolsTouch((n) => n + 1);
+          return false;
+        }}
+      >
+        <Tap
+          onPress={() => openEditor()}
+          style={styles.providerBadge}
+          accessibilityRole="button"
+          accessibilityLabel={vi ? 'Đổi hoặc sửa lời bài hát' : 'Change or edit the lyrics'}
+        >
+          <Ionicons
+            name={
+              lyrics.origin === 'override'
+                ? 'person-circle-outline'
+                : stored?.kind === 'saved' || lyrics.origin === 'saved'
+                  ? 'cloud-done-outline'
+                  : 'sparkles'
+            }
+            size={12}
+            color={palette.accent}
+          />
+          <Text numberOfLines={1} style={[styles.providerText, { color: palette.accent }]}>
+            {providerLabel(lyrics, vi)}
+            {cleanHides(prefs.cleanHide, 'lyricsKind')
+              ? ''
+              : lyrics.wordSynced
+                ? vi
+                  ? ' · Từng chữ'
+                  : ' · Word'
+                : lyrics.synced
+                  ? ''
+                  : vi
+                    ? ' · Lời thường'
+                    : ' · Plain'}
+          </Text>
+          <Ionicons name="chevron-down" size={11} color={palette.accent} style={{ opacity: 0.8 }} />
+        </Tap>
+
+        {folded && (
+          <Tap
+            hitSlop={8}
+            onPress={() => {
+              haptic('selection');
+              setToolsOpen(true);
+            }}
+            style={[styles.alignBtn, { backgroundColor: 'transparent', opacity: 0.75 }]}
+            accessibilityRole="button"
+            accessibilityLabel={
+              vi
+                ? 'Công cụ lời: đồng bộ, hiệu ứng, căn lề'
+                : 'Lyrics tools: sync, effect, alignment'
+            }
+          >
+            <Ionicons name="options-outline" size={17} color="#FFF" />
+            {/* the lyrics are shifted: a dot says so even while folded */}
+            {lyrics.synced && lyricsOffsetSec !== 0 && (
+              <View style={[styles.toolsDot, { backgroundColor: palette.accent }]} />
+            )}
+          </Tap>
+        )}
+
+        {!folded && lyrics.synced && (
+          <View style={[styles.offsetGroup, !roomyBar && styles.offsetGroupTight]}>
+            {roomyBar && (
+              <Tap
+                feedback="opacity"
+                onPress={() => nudgeLyricsOffset(-500)}
+                hitSlop={6}
+                style={styles.offsetBtn}
+                accessibilityLabel={vi ? 'Lời sớm hơn 0,5 giây' : 'Lyrics 0.5s earlier'}
+              >
+                <Ionicons name="remove" size={14} color="#FFF" />
+              </Tap>
+            )}
+            <Tap
+              onPress={() => {
+                haptic('selection');
+                setOffsetOpen((v) => !v);
+              }}
+              onLongPress={() => nudgeLyricsOffset('reset')}
+              style={[styles.offsetLabelWrap, !roomyBar && styles.offsetLabelTight]}
+              accessibilityLabel={vi ? 'Chỉnh lệch lời' : 'Adjust the lyrics delay'}
+              accessibilityHint={vi ? 'Giữ để về 0' : 'Hold to reset'}
+            >
+              {!roomyBar && (
+                <Ionicons
+                  name="timer-outline"
+                  size={13}
+                  color={lyricsOffsetSec !== 0 ? palette.accent : '#FFF'}
+                />
+              )}
+              <Text
+                style={[
+                  styles.offsetLabel,
+                  !roomyBar && styles.offsetLabelNarrow,
+                  lyricsOffsetSec !== 0 && { color: palette.accent },
+                ]}
+              >
+                {lyricsOffsetSec === 0
+                  ? !roomyBar
+                    ? '0s'
+                    : vi
+                      ? 'Lệch 0s'
+                      : 'Sync 0s'
+                  : Math.abs(lyricsOffsetSec) >= 60
+                    ? fmtOffset(lyricsOffsetSec).replace(/\.\d+$/, '')
+                    : `${lyricsOffsetSec > 0 ? '+' : ''}${lyricsOffsetSec.toFixed(Math.round(Math.abs(lyricsOffsetSec) * 1000) % 100 ? 2 : 1)}s`}
+              </Text>
+            </Tap>
+            {roomyBar && (
+              <Tap
+                feedback="opacity"
+                onPress={() => nudgeLyricsOffset(500)}
+                hitSlop={6}
+                style={styles.offsetBtn}
+                accessibilityLabel={vi ? 'Lời trễ hơn 0,5 giây' : 'Lyrics 0.5s later'}
+              >
+                <Ionicons name="add" size={14} color="#FFF" />
+              </Tap>
+            )}
+          </View>
+        )}
+
+        {!folded && lyrics.synced && (
+          <PipButton size={16} color="#FFF" style={[styles.alignBtn, { marginRight: 6 }]} />
+        )}
+        {!folded && (
+          <Tap
+            onPress={cycleEffect}
+            style={[styles.alignBtn, { marginRight: 6 }]}
+            accessibilityLabel={vi ? 'Đổi hiệu ứng lời' : 'Change lyrics effect'}
+          >
+            <Ionicons name="color-wand-outline" size={15} color="#FFF" />
+          </Tap>
+        )}
+        {!folded && (
+          <Tap
+            onPress={cycleAlign}
+            style={[styles.alignBtn, compactTools && { marginRight: 6 }]}
+            accessibilityLabel={vi ? 'Căn lề lời' : 'Lyrics alignment'}
+          >
+            <Ionicons
+              name={
+                prefs.lyricsPosition === 'CENTER'
+                  ? 'Menu' in Ionicons.glyphMap
+                    ? 'reorder-three-outline'
+                    : 'text-outline'
+                  : 'reorder-two-outline'
+              }
+              size={16}
+              color="#FFF"
+            />
+          </Tap>
+        )}
+        {compactTools && toolsOpen && (
+          <Tap
+            hitSlop={8}
+            onPress={() => setToolsOpen(false)}
+            style={[styles.alignBtn, { backgroundColor: 'transparent' }]}
+            accessibilityLabel={vi ? 'Thu gọn công cụ lời' : 'Fold the lyrics tools'}
+          >
+            <Ionicons name="chevron-forward" size={15} color="rgba(255,255,255,0.7)" />
+          </Tap>
+        )}
+      </View>
+
+      <ScrollView
+        key={listKey}
+        ref={scrollRef}
+        showsVerticalScrollIndicator={false}
+        // room below the last line: a long last line can still rise to the reading spot
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: padB }]}
+        onLayout={(e) => {
+          const first = viewH.current <= 0;
+          const prevH = viewH.current;
+          viewH.current = e.nativeEvent.layout.height;
+          // another pane height (rotation, minimal ↔ full): long lines are fitted afresh
+          if (Math.abs(prevH - viewH.current) > 40) {
+            // shrunk lines go back to full size and report their height again; the others are
+            // checked against the new room right away
+            const was = fitK.current;
+            fitK.current = new Map();
+            const pre = `${listKey}|`;
+            lineHs.current.forEach((lh, k) => {
+              if (k.startsWith(pre) && !was.has(k)) fitTall(k, lh);
+            });
+            if (was.size) setFitVer((n) => n + 1);
+          }
+          const want = Math.max(90, Math.round(viewH.current * 0.5));
+          if (Math.abs(want - padB) > 8) setPadB(want);
+          if (first || pendingFollow.current) follow(false);
+        }}
+        onScrollBeginDrag={() => {
+          handUntil.current = Date.now() + 60_000;
+          if (!detached) setDetached(true);
+        }}
+        onScrollEndDrag={() => (handUntil.current = Date.now() + 4000)}
+        onMomentumScrollEnd={() => {
+          if (handUntil.current > Date.now() + 4000) handUntil.current = Date.now() + 4000;
+        }}
+        onScroll={(e) => {
+          const y = e.nativeEvent.contentOffset.y;
+          lastY.current = y;
+          const a = autoScroll.current;
+          // our own glide: somewhere between where it started and where it is heading
+          const onPath =
+            Date.now() < a.until &&
+            y >= Math.min(a.from, a.y) - 6 &&
+            y <= Math.max(a.from, a.y) + 6;
+          if (onPath || Math.abs(y - a.y) < 6) return;
+          // moved by hand (also wheel / trackpad, which send no drag events)
+          handUntil.current = Math.max(handUntil.current, Date.now() + 4000);
+          a.y = y;
+          a.until = 0;
+          if (!detached) setDetached(true);
+        }}
+        scrollEventThrottle={32}
+      >
+        {!timed && (
+          <Tap
+            onPress={() => openEditor('write')}
+            style={[styles.plainNote, { borderColor: palette.accent + '44' }]}
+            accessibilityRole="button"
+          >
+            <Ionicons name="timer-outline" size={16} color={palette.accent} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.plainNoteTitle}>
+                {vi ? 'Lời chưa có thời gian' : 'These lyrics aren’t timed'}
+              </Text>
+              <Text style={styles.plainNoteText}>
+                {vi
+                  ? 'Chạm để tìm bản đồng bộ hoặc tự gắn giờ khi nghe.'
+                  : 'Tap to find a synced version or time them as you listen.'}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={15} color="rgba(255,255,255,0.5)" />
+          </Tap>
+        )}
+        {lyrics.lines.map((line, idx) => {
+          const isActive = idx === activeLyricIndex;
+          const isPast = idx < activeLyricIndex;
+          const dist = activeLyricIndex < 0 ? 3 : Math.abs(idx - activeLyricIndex);
+          if (!timed) {
+            return (
+              <Text
+                key={line.id}
+                style={[
+                  styles.plainLine,
+                  { fontSize: size.font * 0.8, lineHeight: size.line * 0.8 },
+                  { textAlign: baseAlign, fontFamily },
+                ]}
+                selectable
+              >
+                {line.text}
+              </Text>
+            );
+          }
+          return (
+            <LyricRow
+              key={line.id}
+              line={line}
+              idx={idx}
+              isActive={isActive}
+              isPast={isPast}
+              dist={effect === 'depth' ? Math.min(dist, 6) : 0}
+              endSec={line.endSec ?? lyrics.lines[idx + 1]?.startSec}
+              effect={effect}
+              accent={palette.accent}
+              offset={lyricsOffsetSec}
+              playing={isActive ? isPlaying && seen : false}
+              baseAlign={baseAlign}
+              fontFamily={fontFamily}
+              font={size.font * (fitK.current.get(`${listKey}|${line.id}`) ?? 1)}
+              lineH={size.line * (fitK.current.get(`${listKey}|${line.id}`) ?? 1)}
+              onRowLayout={onRowLayout}
+              onRowPress={onRowPress}
+              tilt={lyricsTilt.on && dist <= 1}
+            />
+          );
+        })}
+
+        {!cleanHides(prefs.cleanHide, 'lyricsFooter') && (
+          <Text style={styles.footerText}>
+            {lyrics.provider === 'Local'
+              ? 'Lyrics from the song file (.lrc / embedded tags) · HolySic'
+              : lyrics.provider === 'User'
+                ? vi
+                  ? 'Lời do bạn nhập · lưu trên máy này'
+                  : 'Your own lyrics · saved on this device'
+                : `Lyrics powered by ${lyrics.provider} · HolySic Open Lyrics`}
+          </Text>
+        )}
+      </ScrollView>
+      {offsetOpen && lyrics.synced && <LyricsOffsetPanel onClose={() => setOffsetOpen(false)} />}
+      {detached && !offsetOpen && lyrics.synced && activeLyricIndex >= 0 && (
+        <Tap
+          onPress={backToSinger}
+          style={[styles.backPill, { borderColor: palette.accent + '66' }]}
+          accessibilityRole="button"
+          accessibilityLabel={vi ? 'Về dòng đang hát' : 'Back to the current line'}
+        >
+          <Ionicons name="locate" size={14} color={palette.accent} />
+          <Text style={[styles.backPillText, { color: palette.accent }]}>
+            {vi ? 'Dòng đang hát' : 'Current line'}
+          </Text>
+        </Tap>
+      )}
+    </View>
+  );
+};
+
+// ---------------------------------------------------------------- strip
+
+function stripMetrics(
+  lyricsSize: LyricsSize | undefined,
+  variant: 'card' | 'overlay',
+  scale = 1,
+  rows = 3
+) {
+  const size = SIZES[lyricsSize || 'M'] ?? SIZES.M;
+  const font = Math.round(size.font * (variant === 'overlay' ? 0.95 : 0.72) * scale);
+  const lineH = Math.round(font * 1.36);
+  // room for a wrapped current line + the next one
+  return { font, lineH, height: lineH * rows + 14 };
+}
+
+// ── fitting a long line: it shrinks a little, then takes the next line's room — never cut ──
+
+/** how wide a character draws, in ems (a bold sans; a slightly generous guess) */
+function charEm(ch: string): number {
+  const c = ch.charCodeAt(0);
+  if (
+    (c >= 0x2e80 && c <= 0x9fff) ||
+    (c >= 0xac00 && c <= 0xd7af) ||
+    (c >= 0x3040 && c <= 0x30ff) ||
+    (c >= 0xff00 && c <= 0xffef)
+  )
+    return 1.02;
+  if (c >= 0x1f300) return 1.15; // emoji
+  if (/[MWmw@%]/.test(ch)) return 0.88;
+  if (/[A-Z0-9]/.test(ch)) return 0.68;
+  if (/[iljtfIrỉịíìĩ.,:;'!|()\-]/.test(ch)) return 0.34;
+  return 0.6;
+}
+
+/** how many lines `text` wraps to at `font` px in `avail` px (greedy by word, as text engines do) */
+export function wrapLineCount(text: string, avail: number, font: number): number {
+  if (avail <= 0) return 1;
+  const space = 0.28 * font;
+  let lines = 1;
+  let x = 0;
+  for (const word of text.trim().split(/\s+/)) {
+    if (!word) continue;
+    let w = 0;
+    for (const ch of word) w += charEm(ch) * font;
+    if (x === 0) x = w;
+    else if (x + space + w <= avail) x += space + w;
+    else {
+      lines++;
+      x = w;
+    }
+    // a word longer than a whole line breaks inside it
+    while (x > avail) {
+      lines++;
+      x -= avail;
+    }
+  }
+  return lines;
+}
+
+const FIT_STEPS = [1, 0.92, 0.85, 0.78, 0.72];
+/**
+ * The size a sung line gets so all of it shows: full size while it fits in `maxLines`, then a
+ * little smaller (to 72 %), then it may take `extra` more lines (the next-line preview steps
+ * aside), and only a truly huge line goes smaller still. `k` scales the font; `lines` is how
+ * many lines it will take.
+ */
+export function fitLyricLine(
+  text: string,
+  avail: number,
+  font: number,
+  maxLines: number,
+  extra = 1
+): { k: number; lines: number; roomy: boolean } {
+  // (+8 %: the bold weight and the effects' gentle zoom on the sung line)
+  const at = (k: number) => wrapLineCount(text, avail, font * k * 1.08);
+  for (const k of FIT_STEPS) {
+    const n = at(k);
+    if (n <= maxLines) return { k, lines: n, roomy: false };
+  }
+  const most = maxLines + extra;
+  for (const k of FIT_STEPS) {
+    const n = at(k);
+    if (n <= most) return { k, lines: n, roomy: true };
+  }
+  const n = at(0.72);
+  return { k: Math.max(0.5, (0.72 * most) / n), lines: most, roomy: true };
+}
+
+/** the strip's fixed height (the player sizes the video above it with this) */
+export function lyricsStripHeight(lyricsSize: LyricsSize | undefined): number {
+  return stripMetrics(lyricsSize, 'card').height;
+}
+
+/**
+ * Two lines of the lyrics — the one being sung, drawn in the chosen lyrics effect, and the next
+ * one waiting under it. Lives under the music video in the player ('card') and over the
+ * full-screen video as subtitles ('overlay'). Same effects as the lyrics page (ActiveLine), so
+ * switching the effect in Settings changes both.
+ *
+ * The box keeps one height whatever happens (loading, no lyrics, a wrapped line), so the video
+ * above it never jumps.
+ */
+export const LyricsStrip: React.FC<{
+  width: number;
+  variant?: 'card' | 'overlay';
+  onPress?: () => void;
+  onLongPress?: () => void;
+  /** text size factor (the landscape full screen is short: smaller subtitles) */
+  scale?: number;
+  /** how many lines of room (3: a wrapped line + the next; the tall full screen gives more) */
+  rows?: number;
+  /** hidden for now (under the video full screen / an editor): the words hold still */
+  hold?: boolean;
+}> = ({ width, variant = 'card', onPress, onLongPress, scale = 1, rows = 3, hold = false }) => {
+  perfCount('render:LyricsStrip');
+  const {
+    lyrics,
+    isLoadingLyrics,
+    darkPalette: palette,
+    prefs,
+    lyricsOffsetSec,
+    isPlaying,
+    currentTrack,
+  } = useHolySic();
+  const clockIndex = useActiveLyricIndex();
+  const vi = prefs.language === 'vi';
+  const effect = effectOf(prefs.lyricsEffect);
+  const fontFamily = resolveFontFamily(prefs.fontStyle);
+  const overlay = variant === 'overlay';
+  const { font, lineH, height } = stripMetrics(prefs.lyricsSize, variant, scale, rows);
+
+  const lines = lyrics?.lines ?? [];
+  const timed = !!lyrics?.synced && lines.length > 0;
+  const idx = timed ? clockIndex : -1;
+  const cur = idx >= 0 ? lines[idx] : undefined;
+  const next = timed ? lines[idx + 1] : undefined; // before the first line: the first line waits
+
+  // each new line rises into place (a short glide, not a jump)
+  const rise = useAnim(0);
+  useEffect(() => {
+    if (!timed || idx < 0) return;
+    rise.setValue(1);
+    Animated.spring(rise, { toValue: 0, useNativeDriver: true, speed: 16, bounciness: 3 }).start();
+  }, [idx, timed, rise]);
+
+  const base: TextStyle = {
+    fontSize: font,
+    lineHeight: lineH,
+    fontWeight: effect === 'minimal' ? '700' : '800',
+    textAlign: 'center',
+    fontFamily,
+    ...(overlay
+      ? {
+          textShadowColor: 'rgba(0,0,0,0.55)',
+          textShadowRadius: 8,
+          textShadowOffset: { width: 0, height: 1 },
+        }
+      : null),
+  };
+
+  let note = '';
+  if (!timed) {
+    note = currentTrack?.isLive
+      ? vi
+        ? 'Radio trực tiếp không có lời'
+        : 'Live radio has no lyrics'
+      : isLoadingLyrics
+        ? vi
+          ? 'Đang tìm lời bài hát…'
+          : 'Finding the lyrics…'
+        : lines.length > 0
+          ? vi
+            ? 'Lời chưa có thời gian · chạm để xem'
+            : 'Lyrics aren’t timed · tap to read'
+          : vi
+            ? 'Chưa có lời cho bài này'
+            : 'No lyrics for this song yet';
+  }
+  const nextLook = lineLook(effect, palette.accent, false, false, 1);
+  // a long sung line shrinks a little, then takes the next line's room — never cut off
+  const avail = width - (overlay ? 32 : 12);
+  const curText = cur?.text ?? '';
+  const fit = useMemo(
+    () => fitLyricLine(curText, avail, font, Math.max(1, rows - 1), 1),
+    [curText, avail, font, rows]
+  );
+  const curStyle: TextStyle =
+    fit.k === 1
+      ? base
+      : { ...base, fontSize: Math.round(font * fit.k), lineHeight: Math.round(lineH * fit.k) };
+  const curLineH = Math.round(lineH * fit.k);
+
+  return (
+    <Tap
+      feedback="opacity"
+      disabled={!onPress && !onLongPress}
+      onPress={onPress}
+      onLongPress={onLongPress}
+      delayLongPress={450}
+      style={[stripStyles.box, { width, height }, overlay && stripStyles.overlay]}
+      accessibilityRole="button"
+      accessibilityLabel={
+        cur?.text
+          ? (vi ? 'Lời đang hát: ' : 'Now singing: ') + cur.text
+          : vi
+            ? 'Lời bài hát'
+            : 'Lyrics'
+      }
+      accessibilityHint={vi ? 'Chạm để mở trang lời' : 'Opens the lyrics page'}
+    >
+      {note ? (
+        <View style={stripStyles.noteBox}>
+          <Text numberOfLines={2} style={[stripStyles.note, overlay && stripStyles.noteOverlay]}>
+            {note}
+          </Text>
+        </View>
+      ) : (
+        <Animated.View
+          style={{
+            alignSelf: 'stretch',
+            opacity: rise.interpolate({ inputRange: [0, 1], outputRange: [1, 0.25] }),
+            transform: [
+              {
+                translateY: rise.interpolate({ inputRange: [0, 1], outputRange: [0, lineH * 0.7] }),
+              },
+            ],
+          }}
+        >
+          {cur &&
+            (cur.text.trim() ? (
+              <View
+                key={cur.id}
+                style={{ maxHeight: curLineH * fit.lines + 6, overflow: 'hidden' }}
+              >
+                <ActiveLine
+                  line={cur}
+                  endSec={cur.endSec ?? lines[idx + 1]?.startSec}
+                  effect={effect}
+                  accent={palette.accent}
+                  offset={lyricsOffsetSec}
+                  playing={isPlaying && !hold}
+                  textStyle={curStyle}
+                  align="center"
+                  gap={font * fit.k * 0.27}
+                />
+              </View>
+            ) : (
+              // an instrumental break (an empty timed line)
+              <Text key={cur.id} style={[base, { color: palette.accent }]}>
+                ♪
+              </Text>
+            ))}
+          {next && !fit.roomy && (
+            <LineScale
+              origin="center"
+              key={next.id}
+              scale={0.92}
+              opacity={overlay ? 0.75 : nextLook.opacity}
+            >
+              <Text
+                numberOfLines={1}
+                style={[base, nextLook.text, overlay && { color: 'rgba(255,255,255,0.7)' }]}
+              >
+                {next.text.trim() || '♪'}
+              </Text>
+            </LineScale>
+          )}
+        </Animated.View>
+      )}
+    </Tap>
+  );
+};
+
+const stripStyles = StyleSheet.create({
+  // the current line keeps the top, the next one sits under it (a wrapped line pushes it
+  // down, never up over the video)
+  box: {
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    overflow: 'hidden',
+    paddingHorizontal: 6,
+    paddingTop: 4,
+    borderRadius: 16,
+  },
+  overlay: { paddingHorizontal: 16 },
+  note: {
+    color: 'rgba(255,255,255,0.45)',
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  noteBox: { flex: 1, justifyContent: 'center' },
+  noteOverlay: { color: 'rgba(255,255,255,0.6)', fontSize: 14 },
+});
+
+// ---------------------------------------------------------------- effects
+
+export const LYRICS_EFFECTS: {
+  id: LyricsEffect;
+  vi: string;
+  en: string;
+  descVi: string;
+  descEn: string;
+}[] = [
+  {
+    id: 'glow',
+    vi: 'Toả sáng',
+    en: 'Glow',
+    descVi: 'Câu đang hát phóng to, sáng theo màu nhấn',
+    descEn: 'The sung line zooms in and glows in the accent colour',
+  },
+  {
+    id: 'wave',
+    vi: 'Nhảy chữ',
+    en: 'Bounce',
+    descVi: 'Chữ nảy nhẹ lên đúng lúc được hát',
+    descEn: 'Words hop gently as they are sung',
+  },
+  {
+    id: 'depth',
+    vi: 'Chiều sâu',
+    en: 'Depth',
+    descVi: 'Câu xa mờ dần, như Apple Music',
+    descEn: 'Lines fade with distance, Apple Music style',
+  },
+  {
+    id: 'minimal',
+    vi: 'Tối giản',
+    en: 'Minimal',
+    descVi: 'Không hiệu ứng, chỉ đậm nhạt — dễ đọc nhất',
+    descEn: 'No effects, just bright and dim — easiest to read',
+  },
+  {
+    id: 'focus',
+    vi: 'Lấy nét',
+    en: 'Focus',
+    descVi: 'Chữ mờ nhoè rồi nét dần đúng lúc được hát, như máy quay lấy nét',
+    descEn: 'Words sit out of focus and pull sharp as they are sung, like a camera',
+  },
+  {
+    id: 'typewriter',
+    vi: 'Gõ chữ',
+    en: 'Typewriter',
+    descVi: 'Từng ký tự hiện ra theo giọng hát, con trỏ chạy theo',
+    descEn: 'Letters type out with the voice, a cursor running ahead',
+  },
+  {
+    id: 'marker',
+    vi: 'Bút dạ quang',
+    en: 'Highlighter',
+    descVi: 'Một nét bút màu nhấn quét dưới chữ theo giọng hát',
+    descEn: 'An accent-colour marker sweeps under the words as they are sung',
+  },
+  {
+    id: 'glitch',
+    vi: 'Lệch màu',
+    en: 'Glitch',
+    descVi: 'Chữ chưa hát tách lớp đỏ–xanh, khớp lại khi được hát',
+    descEn: 'Unsung words split into red and cyan, snapping together when sung',
+  },
+  {
+    id: 'bloom',
+    vi: 'Bừng nở',
+    en: 'Bloom',
+    descVi: 'Chữ bật nở khi được hát, một vầng sáng màu nhấn lan toả ra',
+    descEn: 'Words pop open as they are sung, a ring of accent light spreading out',
+  },
+  {
+    id: 'spectrum',
+    vi: 'Sắc màu',
+    en: 'Spectrum',
+    descVi: 'Mỗi chữ một sắc cầu vồng bắt đầu từ màu nhấn, tô dần theo giọng hát',
+    descEn: 'Every word its own rainbow hue, starting from the accent, filling with the voice',
+  },
+  {
+    id: 'rain',
+    vi: 'Mưa chữ',
+    en: 'Rain',
+    descVi: 'Chữ rơi từ trên xuống và nảy nhẹ đúng lúc được hát',
+    descEn: 'Words fall into place and bounce as they are sung',
+  },
+  {
+    id: 'lift',
+    vi: 'Nâng chữ',
+    en: 'Lift',
+    descVi: 'Chữ sáng dần và nhích lên theo giọng hát, kiểu Apple Music',
+    descEn: 'Words brighten and rise slightly with the voice, Apple Music style',
+  },
+  {
+    id: 'scramble',
+    vi: 'Giải mã',
+    en: 'Decode',
+    descVi: 'Ký tự nhảy loạn như mật mã rồi khoá lại thành chữ đúng theo giọng hát',
+    descEn: 'Letters flicker through a cipher and lock into the right word with the voice',
+  },
+  {
+    id: 'ball',
+    vi: 'Bóng nảy',
+    en: 'Sing-along',
+    descVi: 'Quả bóng nhỏ nảy từ chữ này sang chữ kia, đáp đúng lúc chữ được hát — karaoke xưa',
+    descEn: 'A little ball hops from word to word, landing as each one is sung — classic karaoke',
+  },
+  {
+    id: 'pen',
+    vi: 'Viết tay',
+    en: 'Handwriting',
+    descVi: 'Ngòi bút sáng chạy theo giọng hát, viết ra từng chữ nghiêng',
+    descEn: 'A glowing pen nib follows the voice, writing the line out in slanted ink',
+  },
+  {
+    id: 'bubble',
+    vi: 'Tin nhắn',
+    en: 'Chat',
+    descVi: 'Mỗi câu là một bong bóng chat hai bên xen kẽ; câu đang hát bật lên như tin nhắn mới',
+    descEn:
+      'Each line is a chat bubble, sides alternating; the sung one pops in like a new message',
+  },
+];
+
+/** the saved effect, or its successor if it was retired (unknown → Glow) */
+export function effectOf(e: string | undefined): LyricsEffect {
+  const live = liveLyricsEffect(e);
+  return LYRICS_EFFECTS.some((x) => x.id === live) ? (live as LyricsEffect) : 'glow';
+}
+
+/** effects that run word by word (estimated timing when the lyrics have none) */
+// Reduce Motion: words still light up, but nothing hops, jolts or scales
+let calm = false;
+AccessibilityInfo.isReduceMotionEnabled?.()
+  .then((v) => (calm = v))
+  .catch(() => {});
+AccessibilityInfo.addEventListener?.('reduceMotionChanged', (v) => (calm = v));
+
+const FLOWING: LyricsEffect[] = [
+  'wave',
+  'focus',
+  'typewriter',
+  'marker',
+  'glitch',
+  'bloom',
+  'spectrum',
+  'rain',
+  'lift',
+  'scramble',
+  'ball',
+  'pen',
+  'bubble',
+];
+
+const SIZES: Record<LyricsSize, { font: number; line: number }> = {
+  S: { font: 21, line: 30 },
+  M: { font: 25, line: 35 },
+  L: { font: 30, line: 41 },
+};
+
+const DEPTH_OPACITY = [1, 0.5, 0.32, 0.2, 0.13];
+
+/** How a line looks for an effect: its colour/glow, scale and opacity (scale & opacity animate) */
+function lineLook(
+  effect: LyricsEffect,
+  accent: string,
+  active: boolean,
+  past: boolean,
+  dist: number
+): { text: TextStyle; scale: number; opacity: number } {
+  const dim = past ? 'rgba(255,255,255,0.30)' : 'rgba(255,255,255,0.52)';
+  switch (effect) {
+    case 'depth':
+      return {
+        text: active
+          ? { color: '#FFFFFF', textShadowColor: 'rgba(255,255,255,0.35)', textShadowRadius: 10 }
+          : { color: '#FFFFFF' },
+        scale: active ? 1 : Math.max(0.84, 0.93 - dist * 0.02),
+        opacity: DEPTH_OPACITY[Math.min(dist, DEPTH_OPACITY.length - 1)],
+      };
+    case 'minimal':
+      return {
+        text: {
+          color: active ? '#FFFFFF' : past ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.4)',
+        },
+        scale: 1,
+        opacity: 1,
+      };
+    case 'focus':
+      // the other lines stay soft (a halo of their own colour), the sung one is crisp
+      return {
+        text: active
+          ? { color: '#FFFFFF' }
+          : {
+              color: past ? 'rgba(255,255,255,0.26)' : 'rgba(255,255,255,0.36)',
+              textShadowColor: 'rgba(255,255,255,0.4)',
+              textShadowRadius: 7,
+            },
+        scale: active ? 1 : 0.92,
+        opacity: 1,
+      };
+    case 'typewriter':
+      // paper and ink: no zoom, typed lines stay, lines ahead are faint
+      return {
+        text: {
+          color: active ? '#FFFFFF' : past ? 'rgba(255,255,255,0.42)' : 'rgba(255,255,255,0.2)',
+        },
+        scale: 1,
+        opacity: 1,
+      };
+    case 'glitch':
+      return {
+        text: active ? { color: '#FFFFFF' } : { color: dim },
+        scale: active ? 1 : 0.9,
+        opacity: 1,
+      };
+    case 'scramble':
+      // decoded lines stay readable, lines ahead are still "encrypted" (faint)
+      return {
+        text: {
+          color: active ? '#FFFFFF' : past ? 'rgba(255,255,255,0.42)' : 'rgba(255,255,255,0.22)',
+        },
+        scale: 1,
+        opacity: 1,
+      };
+    case 'ball':
+      return {
+        text: active ? { color: '#FFFFFF' } : { color: dim },
+        scale: active ? 1 : 0.92,
+        opacity: 1,
+      };
+    case 'pen':
+      // ink on paper: written lines stay, the ones ahead are a faint pencil guide
+      return {
+        text: {
+          fontStyle: 'italic',
+          color: active ? '#FFFFFF' : past ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.2)',
+        },
+        scale: 1,
+        opacity: 1,
+      };
+    case 'bubble':
+      // messages already read stay clear, the ones still to come are faint
+      return {
+        text: { color: past ? 'rgba(255,255,255,0.82)' : 'rgba(255,255,255,0.5)' },
+        scale: active ? 1 : 0.94,
+        opacity: past ? 0.85 : 1,
+      };
+    case 'rain':
+      return {
+        text: {
+          color: active ? '#FFFFFF' : past ? 'rgba(255,255,255,0.36)' : 'rgba(255,255,255,0.26)',
+        },
+        scale: active ? 1 : 0.92,
+        opacity: 1,
+      };
+    case 'lift':
+      return {
+        text: active
+          ? { color: '#FFFFFF', textShadowColor: 'rgba(255,255,255,0.4)', textShadowRadius: 10 }
+          : { color: past ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.4)' },
+        scale: active ? 1 : 0.94,
+        opacity: 1,
+      };
+    default:
+      return {
+        text: active
+          ? { color: '#FFFFFF', textShadowColor: accent + '88', textShadowRadius: 14 }
+          : { color: dim },
+        scale: active ? 1 : 0.88,
+        opacity: 1,
+      };
+  }
+}
+
+/** A line without word timing gets estimated word starts (by syllable-ish length) so word fills and
+ *  bounce still flow through it; real word timing is always preferred. */
+function estimateWords(line: LyricLine, endSec?: number): LyricWord[] {
+  const parts = line.text.split(/\s+/).filter(Boolean);
+  if (!parts.length) return [];
+  const span = Math.min(12, Math.max(0.8, (endSec ?? line.startSec + 4) - line.startSec));
+  const dur = span * 0.82;
+  const total = parts.reduce((n, p) => n + p.length + 1, 0);
+  let acc = 0;
+  return parts.map((p) => {
+    const start = line.startSec + (dur * acc) / total;
+    acc += p.length + 1;
+    return { text: p, startSec: start, endSec: line.startSec + (dur * acc) / total };
+  });
+}
+
+/** How many words are lit — re-renders only when that number changes. The clock reports ~4×/s;
+ *  between reports one timer wakes at the next word's exact start. (It used to re-render the whole
+ *  line on every clock report and re-arm a timer per upcoming word.) */
+function useLitCount(words: LyricWord[], offset: number, playing: boolean): number {
+  const count = useCallback(() => {
+    const t = PlaybackClock.now(playing) - offset + 0.08;
+    let n = 0;
+    while (n < words.length && words[n].startSec <= t) n++;
+    return n;
+  }, [words, offset, playing]);
+  const [lit, setLit] = useState(count);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const update = () => {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      // off screen: nothing to draw (the catch-up runs when the app comes back)
+      if (!AppActivity.isActive()) return;
+      const n = count();
+      setLit(n); // same number: React skips the render
+      if (!playing || n >= words.length) return;
+      const ms = (words[n].startSec - (PlaybackClock.now(true) - offset + 0.08)) * 1000;
+      timer = setTimeout(update, Math.max(16, Math.min(1000, ms)));
+    };
+    update();
+    const a = PlaybackClock.subscribe(update);
+    const b = AppActivity.subscribe(update);
+    return () => {
+      if (timer) clearTimeout(timer);
+      a();
+      b();
+    };
+  }, [count, playing, offset, words]);
+  return lit;
+}
+
+/** Animated.Value made once (useRef(new …) builds — and throws away — one per render) */
+function useAnim(init: number): Animated.Value {
+  const r = useRef<Animated.Value | null>(null);
+  if (!r.current) r.current = new Animated.Value(init);
+  return r.current;
+}
+
+const ActiveLine: React.FC<{
+  line: LyricLine;
+  endSec?: number;
+  effect: LyricsEffect;
+  accent: string;
+  offset: number;
+  playing: boolean;
+  textStyle: any;
+  align: 'left' | 'center' | 'right';
+  gap: number;
+}> = (p) => {
+  const flowing = FLOWING.includes(p.effect);
+  const hasWords = !!p.line.words && p.line.words.length > 0;
+  if (!hasWords && !flowing) {
+    const look = lineLook(p.effect, p.accent, true, false, 0);
+    return <Text style={[p.textStyle, look.text]}>{p.line.text}</Text>;
+  }
+  return <ActiveWords {...p} />;
+};
+
+const ActiveWords: React.FC<React.ComponentProps<typeof ActiveLine>> = ({
+  line,
+  endSec,
+  effect,
+  accent,
+  offset,
+  playing,
+  textStyle,
+  align,
+  gap,
+}) => {
+  perfCount('render:ActiveWords');
+  const words = useMemo(
+    () => (line.words && line.words.length ? line.words : estimateWords(line, endSec)),
+    [line, endSec]
+  );
+  const lit = useLitCount(words, offset, playing);
+  // lyrics time when this line appeared: words finished well before it skip their entrance
+  const [shownAt] = useState(() => PlaybackClock.now(playing) - offset);
+
+  if (effect === 'typewriter') {
+    return (
+      <TypeLine
+        words={words}
+        offset={offset}
+        playing={playing}
+        textStyle={textStyle}
+        accent={accent}
+      />
+    );
+  }
+
+  if (effect === 'scramble') {
+    return (
+      <ScrambleLine
+        words={words}
+        offset={offset}
+        playing={playing}
+        textStyle={textStyle}
+        accent={accent}
+      />
+    );
+  }
+
+  if (effect === 'ball') {
+    return (
+      <BallLine
+        words={words}
+        lit={lit}
+        offset={offset}
+        playing={playing}
+        textStyle={textStyle}
+        accent={accent}
+        align={align}
+        gap={gap}
+      />
+    );
+  }
+
+  if (effect === 'bubble') {
+    const ink = luminance(accent) > 0.55 ? '#111116' : '#FFFFFF';
+    const inkDim = ink === '#FFFFFF' ? 'rgba(255,255,255,0.55)' : 'rgba(17,17,22,0.5)';
+    return (
+      <BubblePop align={align} color={accent}>
+        <Text style={[textStyle, { textAlign: 'left', color: ink, textShadowRadius: 0 }]}>
+          {words.map((w, i) => (
+            <Text key={i} style={{ color: i < lit ? ink : inkDim }}>
+              {w.text}
+              {wordSep(words, i)}
+            </Text>
+          ))}
+        </Text>
+      </BubblePop>
+    );
+  }
+
+  if (effect === 'pen') {
+    return (
+      <View
+        style={[
+          styles.wordRow,
+          {
+            justifyContent:
+              align === 'center' ? 'center' : align === 'right' ? 'flex-end' : 'flex-start',
+          },
+        ]}
+      >
+        {words.map((w, i) => (
+          <PenWord
+            key={i}
+            text={w.text}
+            lit={i < lit}
+            // the pen writes for as long as the word is sung (a long note: a slow stroke)
+            ms={Math.max(160, Math.min(1200, (w.endSec - w.startSec) * 920))}
+            accent={accent}
+            settled={w.endSec + 0.4 < shownAt}
+            textStyle={textStyle}
+            gap={w.joined ? 0 : gap}
+          />
+        ))}
+      </View>
+    );
+  }
+
+  if (isFlowFx(effect)) {
+    return (
+      <View
+        style={[
+          styles.wordRow,
+          {
+            justifyContent:
+              align === 'center' ? 'center' : align === 'right' ? 'flex-end' : 'flex-start',
+          },
+        ]}
+      >
+        {words.map((w, i) => (
+          <FlowWord
+            key={i}
+            text={w.text}
+            lit={i < lit}
+            // fills that follow the voice never lag a long note: ≤ 0.45 s
+            ms={Math.max(120, Math.min(450, (w.endSec - w.startSec) * 1000))}
+            effect={effect}
+            accent={accent}
+            tint={effect === 'spectrum' ? spectrumColor(accent, i) : accent}
+            settled={w.endSec + 0.4 < shownAt}
+            textStyle={textStyle}
+            gap={w.joined ? 0 : gap}
+          />
+        ))}
+      </View>
+    );
+  }
+
+  // glow / depth / minimal with real word timing: lit words light up in place
+  const on: TextStyle =
+    effect === 'minimal'
+      ? { color: '#FFFFFF' }
+      : { color: '#FFFFFF', textShadowColor: accent, textShadowRadius: 12 };
+  const off: TextStyle = {
+    color: 'rgba(255,255,255,0.38)',
+    textShadowColor: 'transparent',
+    textShadowRadius: 0,
+  };
+  return (
+    <Text style={textStyle}>
+      {words.map((w, i) => (
+        <Text key={i} style={i < lit ? on : off}>
+          {w.text}
+          {wordSep(words, i)}
+        </Text>
+      ))}
+    </Text>
+  );
+};
+
+/** Typewriter: the sung part of the line is typed out letter by letter, a block cursor sits on
+ *  the next letter. Unsung letters keep their place (ghosted), so the line never reflows. Only
+ *  the one active line re-renders, ~20×/s while playing. */
+const TypeLine: React.FC<{
+  words: LyricWord[];
+  offset: number;
+  playing: boolean;
+  textStyle: any;
+  accent: string;
+}> = ({ words, offset, playing, textStyle, accent }) => {
+  perfCount('render:TypeLine');
+  const full = useMemo(() => joinWords(words), [words]);
+  const typed = useCallback(() => {
+    const t = PlaybackClock.now(playing) - offset + 0.08;
+    let shown = 0;
+    let pos = 0;
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      const span = Math.max(0.12, w.endSec - w.startSec);
+      const f = Math.max(0, Math.min(1, (t - w.startSec) / span));
+      if (f <= 0) break;
+      shown = pos + Math.ceil(w.text.length * f);
+      pos += w.text.length + wordSep(words, i).length;
+      if (f < 1) break;
+      shown = Math.min(full.length, pos); // the space after a finished word
+    }
+    return shown;
+  }, [words, offset, playing, full]);
+  // checked 20×/s, but the line only re-renders when another letter is typed
+  const [shown, setShown] = useState(typed);
+  useEffect(() => {
+    const update = () => {
+      if (AppActivity.isActive()) setShown(typed());
+    };
+    update();
+    const unsub = PlaybackClock.subscribe(update);
+    if (!playing) return unsub;
+    const id = setInterval(update, 50);
+    return () => {
+      clearInterval(id);
+      unsub();
+    };
+  }, [typed, playing]);
+  const done = shown >= full.length;
+  const ink = luminance(accent) > 0.55 ? '#111116' : '#FFFFFF';
+  return (
+    <Text style={textStyle}>
+      <Text style={{ color: '#FFFFFF' }}>{full.slice(0, shown)}</Text>
+      {!done && <Text style={{ color: ink, backgroundColor: accent }}>{full.charAt(shown)}</Text>}
+      {!done && <Text style={{ color: 'rgba(255,255,255,0.16)' }}>{full.slice(shown + 1)}</Text>}
+    </Text>
+  );
+};
+
+type FlowFx = 'wave' | 'focus' | 'marker' | 'glitch' | 'bloom' | 'spectrum' | 'rain' | 'lift';
+const FLOW_FX = new Set<string>([
+  'wave',
+  'focus',
+  'marker',
+  'glitch',
+  'bloom',
+  'spectrum',
+  'rain',
+  'lift',
+]);
+const isFlowFx = (e: LyricsEffect): e is FlowFx => FLOW_FX.has(e);
+
+/** how long the lit copy takes to come in, per effect (fills use the word's length, ≤ 0.45 s) */
+function litMs(effect: FlowFx, ms: number): number {
+  switch (effect) {
+    case 'marker':
+    case 'spectrum':
+    case 'lift':
+      return ms;
+    case 'focus':
+      return 280;
+    case 'glitch':
+      return 220;
+    case 'rain':
+      return 200;
+    default:
+      return 160;
+  }
+}
+
+const IN = { inputRange: [0, 1], extrapolate: 'clamp' as const };
+
+/** One word of a word-by-word line. Native-driven opacity / transform only — every moving part is
+ *  an interpolation of one or two values, built once per word (not on each render):
+ *  wave      the word hops
+ *  focus     a soft, haloed copy pulls into a crisp one
+ *  marker    an accent band sweeps under the word over its duration
+ *  glitch    red / cyan copies split off the unsung word snap back with a short jolt
+ *  bloom     pops open while an accent copy of the word spreads out and fades, like a ripple
+ *  spectrum  fills with its own hue of a rainbow that starts at the accent
+ *  rain      drops in from above and lands with a little bounce
+ *  lift      brightens and rises a hair over its duration (Apple Music style) */
+const FlowWord: React.FC<{
+  text: string;
+  lit: boolean;
+  ms: number;
+  effect: FlowFx;
+  accent: string;
+  /** this word's colour (the spectrum hue; the accent otherwise) */
+  tint: string;
+  /** already sung (and over) when the line appeared: shown in its final state, no entrance */
+  settled: boolean;
+  textStyle: any;
+  gap: number;
+}> = React.memo(({ text, lit, ms, effect, accent, tint, settled, textStyle, gap }) => {
+  const done = settled && lit;
+  const v = useAnim(done ? 1 : 0);
+  const hop = useAnim(0);
+  // bloom: the ripple
+  const d = useAnim(0);
+  const fs: number = (StyleSheet.flatten(textStyle)?.fontSize as number) || 25;
+
+  // a word long sung when the line appears (opened mid-line, a seek) just sits in its final
+  // state — no burst of every earlier word replaying its entrance at once
+  const fresh = useRef(true);
+  const doneRef = useRef(done);
+  useEffect(() => {
+    const anims: Animated.CompositeAnimation[] = [];
+    const run = (a: Animated.CompositeAnimation) => {
+      anims.push(a);
+      a.start();
+    };
+    if (fresh.current) {
+      fresh.current = false;
+      if (doneRef.current) return;
+    }
+    if (!lit) {
+      d.stopAnimation();
+      d.setValue(0);
+      hop.setValue(0);
+      run(Animated.timing(v, { toValue: 0, duration: 140, useNativeDriver: true }));
+      return () => anims.forEach((a) => a.stop());
+    }
+    run(
+      Animated.timing(v, {
+        toValue: 1,
+        duration: litMs(effect, ms),
+        // the moving entrances decelerate into place (no wobble, done in a quarter second)
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      })
+    );
+    if (effect === 'bloom') {
+      d.setValue(0);
+      run(
+        Animated.timing(d, {
+          toValue: 1,
+          duration: 720,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        })
+      );
+    }
+    if (calm) return () => anims.forEach((a) => a.stop());
+    if (effect === 'wave' || effect === 'bloom' || effect === 'spectrum') {
+      hop.setValue(0);
+      run(
+        Animated.sequence([
+          Animated.timing(hop, {
+            toValue: 1,
+            duration: effect === 'wave' ? 130 : 110,
+            easing: Easing.out(Easing.quad),
+            useNativeDriver: true,
+          }),
+          Animated.spring(hop, {
+            toValue: 0,
+            useNativeDriver: true,
+            speed: 14,
+            bounciness: effect === 'bloom' ? 12 : 10,
+          }),
+        ])
+      );
+    } else if (effect === 'rain') {
+      // from above, landing with a bounce (the spring overshoots below the line and back)
+      hop.setValue(1);
+      run(Animated.spring(hop, { toValue: 0, useNativeDriver: true, speed: 16, bounciness: 9 }));
+    } else if (effect === 'glitch') {
+      // a few frames of jolt as the layers lock together
+      hop.setValue(0);
+      run(
+        Animated.sequence(
+          [1, -0.7, 0.45, -0.2, 0].map((x) =>
+            Animated.timing(hop, { toValue: x, duration: 36, useNativeDriver: true })
+          )
+        )
+      );
+    }
+    return () => anims.forEach((a) => a.stop());
+  }, [lit, ms, effect, v, hop, d]);
+
+  // interpolation nodes, built once per word / effect
+  const n = useMemo(() => {
+    const off = v.interpolate({ ...IN, outputRange: [1, 0] });
+    switch (effect) {
+      case 'glitch': {
+        const split = off;
+        return {
+          off,
+          splitOpacity: Animated.multiply(split, 0.6),
+          splitL: Animated.multiply(split, -2.5),
+          splitR: Animated.multiply(split, 2.5),
+          jolt: hop.interpolate({ inputRange: [-1, 1], outputRange: [-4, 4] }),
+        };
+      }
+      case 'bloom':
+        return {
+          off,
+          pop: hop.interpolate({ inputRange: [0, 1], outputRange: [1, 1.16] }),
+          ripple: d.interpolate({
+            inputRange: [0, 0.1, 1],
+            outputRange: [0, 0.5, 0],
+            extrapolate: 'clamp',
+          }),
+          rippleScale: d.interpolate({ ...IN, outputRange: [1, calm ? 1 : 1.45] }),
+        };
+      case 'rain':
+        return { off, drop: hop.interpolate({ inputRange: [0, 1], outputRange: [0, -fs * 0.8] }) };
+      case 'lift':
+        return { off, lift: v.interpolate({ ...IN, outputRange: [0, calm ? 0 : -fs * 0.1] }) };
+      case 'spectrum':
+        return {
+          off,
+          lift: hop.interpolate({ inputRange: [0, 1], outputRange: [0, -4] }),
+          pop: hop.interpolate({ inputRange: [0, 1], outputRange: [1, 1.05] }),
+        };
+      case 'focus':
+        return {
+          off,
+          scale: v.interpolate({ ...IN, outputRange: [calm ? 1 : 0.96, 1] }),
+        };
+      case 'wave':
+        return {
+          off,
+          hopY: hop.interpolate({ inputRange: [0, 1], outputRange: [0, -7] }),
+          hopS: hop.interpolate({ inputRange: [0, 1], outputRange: [1, 1.06] }),
+        };
+      default:
+        return { off };
+    }
+  }, [effect, v, hop, d, fs]) as Record<string, any>;
+
+  if (effect === 'focus') {
+    return (
+      <Animated.View style={{ marginRight: gap, transform: [{ scale: n.scale }] }}>
+        <Animated.Text
+          style={[
+            textStyle,
+            styles.wordText,
+            {
+              color: 'rgba(255,255,255,0.3)',
+              textShadowColor: 'rgba(255,255,255,0.75)',
+              textShadowRadius: 9,
+              opacity: n.off,
+            },
+            // the web can really blur
+            Platform.OS === 'web' && ({ filter: 'blur(2.5px)' } as any),
+          ]}
+        >
+          {text}
+        </Animated.Text>
+        <Animated.Text
+          style={[textStyle, styles.wordText, styles.wordLit, { color: '#FFFFFF', opacity: v }]}
+        >
+          {text}
+        </Animated.Text>
+      </Animated.View>
+    );
+  }
+
+  if (effect === 'marker') {
+    const ink = luminance(accent) > 0.55 ? '#111116' : '#FFFFFF';
+    return (
+      // the band runs on under the space, so a sung phrase reads as one stroke
+      <View style={{ paddingRight: gap }}>
+        <Animated.View
+          style={[
+            styles.markerBand,
+            { backgroundColor: accent, transformOrigin: 'left', transform: [{ scaleX: v }] },
+          ]}
+        />
+        <Text style={[textStyle, styles.wordText, { color: 'rgba(255,255,255,0.42)' }]}>
+          {text}
+        </Text>
+        <Animated.Text
+          style={[textStyle, styles.wordText, styles.wordLit, { color: ink, opacity: v }]}
+        >
+          {text}
+        </Animated.Text>
+      </View>
+    );
+  }
+
+  if (effect === 'glitch') {
+    return (
+      <Animated.View style={{ marginRight: gap, transform: [{ translateX: n.jolt }] }}>
+        <Animated.Text
+          style={[
+            textStyle,
+            styles.wordText,
+            styles.wordLit,
+            { color: '#FF2D55', opacity: n.splitOpacity, transform: [{ translateX: n.splitL }] },
+          ]}
+        >
+          {text}
+        </Animated.Text>
+        <Animated.Text
+          style={[
+            textStyle,
+            styles.wordText,
+            styles.wordLit,
+            { color: '#22E4FF', opacity: n.splitOpacity, transform: [{ translateX: n.splitR }] },
+          ]}
+        >
+          {text}
+        </Animated.Text>
+        <Text style={[textStyle, styles.wordText, { color: 'rgba(255,255,255,0.5)' }]}>{text}</Text>
+        <Animated.Text
+          style={[textStyle, styles.wordText, styles.wordLit, { color: '#FFFFFF', opacity: v }]}
+        >
+          {text}
+        </Animated.Text>
+      </Animated.View>
+    );
+  }
+
+  if (effect === 'bloom') {
+    return (
+      <Animated.View style={{ marginRight: gap, transform: [{ scale: n.pop }] }}>
+        <Animated.Text
+          style={[textStyle, styles.wordText, { color: 'rgba(255,255,255,0.42)', opacity: n.off }]}
+        >
+          {text}
+        </Animated.Text>
+        {/* the ripple: an accent copy of the word that spreads out and fades */}
+        <Animated.Text
+          style={[
+            textStyle,
+            styles.wordText,
+            styles.wordLit,
+            {
+              color: accent,
+              textShadowColor: accent,
+              textShadowRadius: 18,
+              opacity: n.ripple,
+              transform: [{ scale: n.rippleScale }],
+            },
+          ]}
+        >
+          {text}
+        </Animated.Text>
+        <Animated.Text
+          style={[
+            textStyle,
+            styles.wordText,
+            styles.wordLit,
+            { color: '#FFFFFF', textShadowColor: accent, textShadowRadius: 14, opacity: v },
+          ]}
+        >
+          {text}
+        </Animated.Text>
+      </Animated.View>
+    );
+  }
+
+  if (effect === 'rain') {
+    return (
+      <View style={{ marginRight: gap }}>
+        <Animated.Text
+          style={[textStyle, styles.wordText, { color: 'rgba(255,255,255,0.24)', opacity: n.off }]}
+        >
+          {text}
+        </Animated.Text>
+        <Animated.Text
+          style={[
+            textStyle,
+            styles.wordText,
+            styles.wordLit,
+            {
+              color: '#FFFFFF',
+              textShadowColor: accent + '99',
+              textShadowRadius: 10,
+              opacity: v,
+              transform: [{ translateY: n.drop }],
+            },
+          ]}
+        >
+          {text}
+        </Animated.Text>
+      </View>
+    );
+  }
+
+  const litColor = effect === 'spectrum' ? tint : '#FFFFFF';
+  const glow =
+    effect === 'spectrum'
+      ? tint + 'AA'
+      : effect === 'lift'
+        ? 'rgba(255,255,255,0.55)'
+        : accent + '88';
+  return (
+    <Animated.View
+      style={[
+        { marginRight: gap },
+        effect === 'wave' && { transform: [{ translateY: n.hopY }, { scale: n.hopS }] },
+        effect === 'spectrum' && { transform: [{ translateY: n.lift }, { scale: n.pop }] },
+        effect === 'lift' && { transform: [{ translateY: n.lift }] },
+      ]}
+    >
+      <Text
+        style={[
+          textStyle,
+          styles.wordText,
+          { color: effect === 'lift' ? 'rgba(255,255,255,0.38)' : 'rgba(255,255,255,0.4)' },
+        ]}
+      >
+        {text}
+      </Text>
+      <Animated.Text
+        style={[
+          textStyle,
+          styles.wordText,
+          styles.wordLit,
+          {
+            color: litColor,
+            opacity: v,
+            textShadowColor: glow,
+            textShadowRadius: effect === 'lift' ? 10 : 12,
+          },
+        ]}
+      >
+        {text}
+      </Animated.Text>
+    </Animated.View>
+  );
+});
+
+// ---------------------------------------------------------------- Phase 25 effects
+
+/** letters typed so far at lyrics time `t` (each word over the time it is sung) */
+function typedChars(words: LyricWord[], t: number, len: number): number {
+  let shown = 0;
+  let pos = 0;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const span = Math.max(0.12, w.endSec - w.startSec);
+    const f = Math.max(0, Math.min(1, (t - w.startSec) / span));
+    if (f <= 0) break;
+    shown = pos + Math.ceil(w.text.length * f);
+    pos += w.text.length + wordSep(words, i).length;
+    if (f < 1) break;
+    shown = Math.min(len, pos);
+  }
+  return shown;
+}
+
+// look-alike glyphs of about the same width as what they stand in for (the tail barely moves)
+const CIPHER_LOWER = 'aceimnorsuvxz';
+const CIPHER_UPPER = 'ABCDEGHKMNOPRSUVXZ';
+const CIPHER_DIGIT = '0123456789';
+
+/** a stand-in glyph for `c` — the same kind (upper / lower / digit); spaces & marks stay */
+export function cipherChar(c: string, seed: number): string {
+  const set = /[0-9]/.test(c)
+    ? CIPHER_DIGIT
+    : c !== c.toLowerCase()
+      ? CIPHER_UPPER
+      : c !== c.toUpperCase()
+        ? CIPHER_LOWER
+        : null;
+  if (!set) return c;
+  const h = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+  return set.charAt(Math.floor((h - Math.floor(h)) * set.length) % set.length);
+}
+
+/** Decode: the sung part of the line resolves letter by letter into white; the few letters just
+ *  ahead of the voice flicker through look-alike glyphs in the accent colour — a cipher being
+ *  cracked — and the rest waits faint. Only the active line re-renders (~14×/s while a word is
+ *  being sung, never once the line is decoded). */
+const ScrambleLine: React.FC<{
+  words: LyricWord[];
+  offset: number;
+  playing: boolean;
+  textStyle: any;
+  accent: string;
+}> = ({ words, offset, playing, textStyle, accent }) => {
+  perfCount('render:ScrambleLine');
+  const full = useMemo(() => joinWords(words), [words]);
+  const read = useCallback(() => {
+    const now = PlaybackClock.now(playing);
+    const shown = typedChars(words, now - offset + 0.08, full.length);
+    // the glyphs change ~14×/s; a decoded line (or a paused one) holds still
+    const tick = playing && shown < full.length && !calm ? Math.floor(now * 14) : 0;
+    return { shown, tick };
+  }, [words, offset, playing, full]);
+  const [st, setSt] = useState(read);
+  useEffect(() => {
+    const update = () => {
+      if (!AppActivity.isActive()) return;
+      const n = read();
+      setSt((p) => (p.shown === n.shown && p.tick === n.tick ? p : n));
+    };
+    update();
+    const unsub = PlaybackClock.subscribe(update);
+    if (!playing) return unsub;
+    const id = setInterval(update, 50);
+    return () => {
+      clearInterval(id);
+      unsub();
+    };
+  }, [read, playing]);
+  const { shown, tick } = st;
+  const done = shown >= full.length;
+  const win = done ? 0 : calm ? 0 : 4;
+  let cipher = '';
+  for (let i = shown; i < Math.min(full.length, shown + win); i++) {
+    cipher += cipherChar(full.charAt(i), tick * 31 + i * 7);
+  }
+  return (
+    <Text style={textStyle}>
+      <Text style={{ color: '#FFFFFF' }}>{full.slice(0, shown)}</Text>
+      {!!cipher && (
+        <Text style={{ color: accent, textShadowColor: accent, textShadowRadius: 8 }}>
+          {cipher}
+        </Text>
+      )}
+      {!done && (
+        <Text style={{ color: 'rgba(255,255,255,0.2)' }}>{full.slice(shown + cipher.length)}</Text>
+      )}
+    </Text>
+  );
+};
+
+/** Sing-along: the karaoke bouncing ball. The words sit in a row; the ball hops from the word
+ *  being sung to the next one and lands on it the moment it is sung (the hop — ≤ 0.45 s — is
+ *  timed to end on the next word's start), squashing a little on landing. Sung words light up.
+ *  Everything moving is native-driven: x, y, an arc and a squash per hop. */
+const BallLine: React.FC<{
+  words: LyricWord[];
+  lit: number;
+  offset: number;
+  playing: boolean;
+  textStyle: any;
+  accent: string;
+  align: 'left' | 'center' | 'right';
+  gap: number;
+}> = ({ words, lit, offset, playing, textStyle, accent, align, gap }) => {
+  const flat = StyleSheet.flatten(textStyle) || {};
+  const fs: number = (flat.fontSize as number) || 25;
+  const lh: number = (flat.lineHeight as number) || fs * 1.36;
+  const R = Math.max(7, Math.round(fs * 0.3));
+  const boxes = useRef<({ x: number; y: number; w: number } | undefined)[]>([]);
+  const [layoutSeq, setLayoutSeq] = useState(0);
+  const bx = useAnim(0);
+  const by = useAnim(0);
+  const arc = useAnim(0);
+  const squash = useAnim(0);
+  const shown = useAnim(0);
+  const heading = useRef(-1);
+  const hopAnim = useRef<Animated.CompositeAnimation | null>(null);
+  const placed = useRef(false);
+
+  const spot = useCallback(
+    (i: number) => {
+      const b = boxes.current[i];
+      if (!b) return null;
+      return { x: b.x + b.w / 2 - R / 2, y: b.y + Math.max(0, (lh - fs) * 0.5) - R + 1 };
+    },
+    [R, lh, fs]
+  );
+
+  const onWord = useCallback(
+    (i: number, x: number, y: number, w: number) => {
+      const o = boxes.current[i];
+      if (o && Math.abs(o.x - x) < 0.5 && Math.abs(o.y - y) < 0.5 && Math.abs(o.w - w) < 0.5)
+        return;
+      boxes.current[i] = { x, y, w };
+      if (boxes.current.filter(Boolean).length >= words.length) setLayoutSeq((n) => n + 1);
+    },
+    [words.length]
+  );
+
+  useEffect(() => {
+    if (!layoutSeq) return;
+    const cur = Math.max(0, lit - 1); // the word being sung (or the first one, waiting)
+    const here = spot(cur);
+    if (!here) return;
+    if (!placed.current) {
+      placed.current = true;
+      Animated.timing(shown, { toValue: 1, duration: 180, useNativeDriver: true }).start();
+    }
+    // a hop already on its way to this word lands by itself; anything else snaps there
+    if (heading.current !== cur || !playing) {
+      hopAnim.current?.stop();
+      bx.setValue(here.x);
+      by.setValue(here.y);
+      arc.setValue(0);
+    }
+    heading.current = -1;
+    if (lit > 0 && !calm) {
+      squash.setValue(1);
+      Animated.spring(squash, {
+        toValue: 0,
+        useNativeDriver: true,
+        speed: 22,
+        bounciness: 8,
+      }).start();
+    }
+    const nextI = lit;
+    if (!playing || calm || nextI >= words.length) return;
+    const to = spot(nextI);
+    if (!to) return;
+    const until = words[nextI].startSec - (PlaybackClock.now(true) - offset + 0.08);
+    const span = nextI > 0 ? words[nextI].startSec - words[nextI - 1].startSec : until;
+    const hop = Math.max(0.14, Math.min(0.45, span * 0.85, Math.max(0.14, until)));
+    const wait = Math.max(0, until - hop);
+    heading.current = nextI;
+    const ms = hop * 1000;
+    const a = Animated.sequence([
+      Animated.delay(wait * 1000),
+      Animated.timing(arc, { toValue: 0, duration: 0, useNativeDriver: true }),
+      Animated.parallel([
+        Animated.timing(bx, {
+          toValue: to.x,
+          duration: ms,
+          easing: Easing.linear,
+          useNativeDriver: true,
+        }),
+        Animated.timing(by, {
+          toValue: to.y,
+          duration: ms,
+          easing: Easing.linear,
+          useNativeDriver: true,
+        }),
+        Animated.timing(arc, {
+          toValue: 1,
+          duration: ms,
+          easing: Easing.linear,
+          useNativeDriver: true,
+        }),
+      ]),
+    ]);
+    hopAnim.current = a;
+    a.start();
+    // not stopped on the next word: a hop on its way lands by itself (see above)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lit, playing, layoutSeq, offset, words]);
+  useEffect(() => () => hopAnim.current?.stop(), []);
+
+  const H = Math.max(lh * 0.45, fs * 0.65);
+  const ballStyle = useMemo(
+    () => ({
+      opacity: shown,
+      transform: [
+        { translateX: bx },
+        {
+          translateY: Animated.add(
+            by,
+            // a parabola, sampled
+            arc.interpolate({
+              inputRange: [0, 0.25, 0.5, 0.75, 1],
+              outputRange: [0, -H * 0.75, -H, -H * 0.75, 0],
+            })
+          ),
+        },
+        { scaleX: squash.interpolate({ inputRange: [0, 1], outputRange: [1, 1.35] }) },
+        { scaleY: squash.interpolate({ inputRange: [0, 1], outputRange: [1, 0.68] }) },
+      ],
+    }),
+    [shown, bx, by, arc, squash, H]
+  );
+
+  return (
+    <View
+      style={[
+        styles.wordRow,
+        {
+          paddingTop: R + 4,
+          justifyContent:
+            align === 'center' ? 'center' : align === 'right' ? 'flex-end' : 'flex-start',
+        },
+      ]}
+    >
+      {words.map((w, i) => (
+        <View
+          key={i}
+          style={{ marginRight: w.joined ? 0 : gap }}
+          onLayout={(e) => {
+            const l = e.nativeEvent.layout;
+            onWord(i, l.x, l.y, l.width);
+          }}
+        >
+          <Text
+            style={[
+              textStyle,
+              styles.wordText,
+              i < lit
+                ? { color: '#FFFFFF', textShadowColor: accent + '99', textShadowRadius: 10 }
+                : { color: 'rgba(255,255,255,0.42)' },
+            ]}
+          >
+            {w.text}
+          </Text>
+        </View>
+      ))}
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.ball,
+          {
+            width: R,
+            height: R,
+            borderRadius: R / 2,
+            backgroundColor: accent,
+            shadowColor: accent,
+          },
+          ballStyle,
+        ]}
+      />
+    </View>
+  );
+};
+
+/** Handwriting: a pen writes the word — its ink is uncovered left to right over the time the word
+ *  is sung (a long note, a slow stroke) and a glowing nib rides the edge. Set in italics; what
+ *  is not written yet waits as a faint pencil guide. The wipe is two opposite translations
+ *  (native driver), the word measured once. */
+const PenWord: React.FC<{
+  text: string;
+  lit: boolean;
+  ms: number;
+  accent: string;
+  settled: boolean;
+  textStyle: any;
+  gap: number;
+}> = React.memo(({ text, lit, ms, accent, settled, textStyle, gap }) => {
+  const done = settled && lit;
+  const v = useAnim(done ? 1 : 0);
+  const [w, setW] = useState(0);
+  const flat = StyleSheet.flatten(textStyle) || {};
+  const fs: number = (flat.fontSize as number) || 25;
+  const lh: number = (flat.lineHeight as number) || fs * 1.36;
+  const fresh = useRef(true);
+  const doneRef = useRef(done);
+  useEffect(() => {
+    if (fresh.current) {
+      fresh.current = false;
+      if (doneRef.current) return;
+    }
+    const a = lit
+      ? Animated.timing(v, {
+          toValue: 1,
+          duration: ms,
+          easing: Easing.bezier(0.3, 0.1, 0.4, 1),
+          useNativeDriver: true,
+        })
+      : Animated.timing(v, { toValue: 0, duration: 140, useNativeDriver: true });
+    a.start();
+    return () => a.stop();
+  }, [lit, ms, v]);
+  // italics lean past the measured box: the ink layer gets a little room on the right
+  const pad = Math.round(fs * 0.3);
+  const W = w + pad;
+  const n = useMemo(
+    () => ({
+      outer: v.interpolate({ ...IN, outputRange: [-W, 0] }),
+      inner: v.interpolate({ ...IN, outputRange: [W, 0] }),
+      nibX: v.interpolate({ ...IN, outputRange: [0, Math.max(0, W - pad * 0.7)] }),
+      nibOp: v.interpolate({
+        inputRange: [0, 0.03, 0.96, 1],
+        outputRange: [0, 1, 1, 0],
+        extrapolate: 'clamp',
+      }),
+    }),
+    [v, W, pad]
+  );
+  const nib = Math.max(5, Math.round(fs * 0.2));
+  return (
+    <View style={{ marginRight: gap }}>
+      <Text
+        onLayout={(e) => {
+          const nw = e.nativeEvent.layout.width;
+          if (Math.abs(nw - w) > 0.5) setW(nw);
+        }}
+        style={[
+          textStyle,
+          styles.wordText,
+          { color: 'rgba(255,255,255,0.18)', fontStyle: 'italic' },
+        ]}
+      >
+        {text}
+      </Text>
+      {w > 0 && (
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.penClip, { width: W, transform: [{ translateX: n.outer }] }]}
+        >
+          <Animated.Text
+            numberOfLines={1}
+            style={[
+              textStyle,
+              styles.wordText,
+              {
+                width: W,
+                color: '#FFFFFF',
+                fontStyle: 'italic',
+                textShadowColor: accent + '88',
+                textShadowRadius: 8,
+                transform: [{ translateX: n.inner }],
+              },
+            ]}
+          >
+            {text}
+          </Animated.Text>
+        </Animated.View>
+      )}
+      {w > 0 && !calm && (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.nib,
+            {
+              width: nib,
+              height: nib,
+              borderRadius: nib / 2,
+              top: Math.max(0, (lh - fs) * 0.5) + fs * 0.86 - nib / 2,
+              backgroundColor: accent,
+              shadowColor: accent,
+              opacity: n.nibOp,
+              transform: [{ translateX: n.nibX }],
+            },
+          ]}
+        />
+      )}
+    </View>
+  );
+});
+
+/** Chat: the sung line arrives as a message bubble in the accent colour — a little spring from
+ *  its corner, like a new message — and its words fill as they are sung. */
+const BubblePop: React.FC<{
+  align: 'left' | 'center' | 'right';
+  color: string;
+  children: React.ReactNode;
+}> = ({ align, color, children }) => {
+  const a = useAnim(0);
+  useEffect(() => {
+    const anim = calm
+      ? Animated.timing(a, { toValue: 1, duration: 160, useNativeDriver: true })
+      : Animated.spring(a, { toValue: 1, useNativeDriver: true, speed: 16, bounciness: 9 });
+    anim.start();
+    return () => anim.stop();
+  }, [a]);
+  const n = useMemo(
+    () => ({
+      op: a.interpolate({ inputRange: [0, 0.35], outputRange: [0, 1], extrapolate: 'clamp' }),
+      scale: a.interpolate({ inputRange: [0, 1], outputRange: [calm ? 1 : 0.55, 1] }),
+      rise: a.interpolate({ inputRange: [0, 1], outputRange: [calm ? 0 : 12, 0] }),
+    }),
+    [a]
+  );
+  return (
+    <Animated.View
+      style={[
+        styles.bubble,
+        align === 'right' ? styles.bubbleR : align === 'center' ? styles.bubbleC : styles.bubbleL,
+        {
+          backgroundColor: color,
+          shadowColor: color,
+          opacity: n.op,
+          transformOrigin:
+            align === 'right'
+              ? 'right bottom'
+              : align === 'center'
+                ? 'center bottom'
+                : 'left bottom',
+          transform: [{ translateY: n.rise }, { scale: n.scale }],
+        },
+      ]}
+    >
+      {children}
+    </Animated.View>
+  );
+};
+
+/** Lines settle to their effect's scale / opacity (no font-size jump, so the page never
+ *  reflows), anchored on the side the text is aligned to. */
+/** One timed line. Memoized: only rows whose look changes re-render on a line switch. */
+const LyricRow: React.FC<{
+  line: LyricLine;
+  idx: number;
+  isActive: boolean;
+  isPast: boolean;
+  dist: number;
+  endSec?: number;
+  effect: LyricsEffect;
+  accent: string;
+  offset: number;
+  playing: boolean;
+  baseAlign: 'left' | 'center' | 'right';
+  fontFamily: string | undefined;
+  font: number;
+  lineH: number;
+  onRowLayout: (id: string, idx: number, y: number, h: number) => void;
+  onRowPress: (line: LyricLine) => void;
+  /** Settings › Motion › Lyrics depth: the sung line floats in front of the others. Only the
+   *  lines next to it are bound to the tilt (≤ 3 views per sensor sample — binding every row
+   *  made each sample update ~100 native views: the page lagged on the phone) */
+  tilt?: boolean;
+}> = React.memo(
+  ({
+    line,
+    idx,
+    isActive,
+    isPast,
+    dist,
+    endSec,
+    effect,
+    accent,
+    offset,
+    playing,
+    baseAlign,
+    fontFamily,
+    font,
+    lineH,
+    onRowLayout,
+    onRowPress,
+    tilt,
+  }) => {
+    const isDuetV2 = line.agent && line.agent.toLowerCase().includes('2');
+    // Chat: a conversation — duet voices keep their sides, otherwise the lines take turns
+    const bubble = effect === 'bubble';
+    const side: 'left' | 'center' | 'right' = line.isBackground
+      ? 'center'
+      : isDuetV2
+        ? 'right'
+        : line.agent
+          ? 'left'
+          : idx % 2
+            ? 'right'
+            : 'left';
+    const textAlign = bubble ? side : line.isBackground ? 'center' : isDuetV2 ? 'right' : baseAlign;
+    const look = lineLook(effect, accent, isActive, isPast, dist);
+    const textStyle: TextStyle = line.isBackground
+      ? styles.bgLineText
+      : {
+          fontSize: font,
+          lineHeight: lineH,
+          fontWeight: effect === 'minimal' ? '700' : '800',
+          // written without a time in the lyrics editor: its moment is a guess
+          ...(line.estimated && !isActive ? { fontStyle: 'italic' as const } : null),
+        };
+
+    return (
+      <Tap
+        feedback="opacity"
+        onLayout={(e) =>
+          onRowLayout(line.id, idx, e.nativeEvent.layout.y, e.nativeEvent.layout.height)
+        }
+        onPress={() => onRowPress(line)}
+        style={[
+          styles.lineWrap,
+          isActive &&
+            (effect === 'glow' || effect === 'wave') && {
+              backgroundColor: 'rgba(255,255,255,0.06)',
+              borderRadius: 16,
+            },
+        ]}
+      >
+        <LineScale
+          // a new origin (Chat sides ↔ the usual alignment) remounts it: iOS keeps the old
+          // transform origin on a natively animated view, so lines stayed pushed to the side
+          // they had in Chat after switching to another effect
+          key={`${textAlign}${bubble ? '-chat' : ''}`}
+          scale={look.scale}
+          opacity={look.opacity}
+          origin={textAlign === 'center' ? 'center' : textAlign === 'right' ? 'right' : 'left'}
+          depth={tilt ? -8 : 0}
+          lift={isActive}
+        >
+          {bubble && !(isActive && !line.isBackground) ? (
+            <View
+              style={[
+                styles.bubble,
+                side === 'right'
+                  ? styles.bubbleR
+                  : side === 'center'
+                    ? styles.bubbleC
+                    : styles.bubbleL,
+                {
+                  backgroundColor: isPast ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.07)',
+                  shadowOpacity: 0,
+                },
+              ]}
+            >
+              <Text style={[textStyle, look.text, { textAlign: 'left', fontFamily }]}>
+                {line.text}
+              </Text>
+            </View>
+          ) : isActive && !line.isBackground ? (
+            <ActiveLine
+              line={line}
+              endSec={endSec}
+              effect={effect}
+              accent={accent}
+              offset={offset}
+              playing={playing}
+              textStyle={[textStyle, { textAlign, fontFamily }]}
+              align={textAlign}
+              gap={font * 0.27}
+            />
+          ) : (
+            <Text style={[textStyle, look.text, { textAlign, fontFamily }]}>{line.text}</Text>
+          )}
+        </LineScale>
+      </Tap>
+    );
+  }
+);
+
+const LineScale: React.FC<{
+  scale: number;
+  opacity: number;
+  origin: 'left' | 'center' | 'right';
+  /** points this line slides with the tilt: < 0 in front of the page (against the eye), > 0
+   *  behind it (with the eye) — the sung line floats over the rest */
+  depth?: number;
+  /** how far forward it floats eases in / out (the line being sung is lifted), so the float
+   *  hands over from line to line without a jump */
+  lift?: boolean;
+  children: React.ReactNode;
+}> = ({ scale, opacity, origin, depth = 0, lift = false, children }) => {
+  const s = useAnim(scale);
+  const o = useAnim(opacity);
+  const k = useAnim(lift ? 1 : 0);
+  useEffect(() => {
+    if (!depth) {
+      // not bound: just remember where it rests, so it re-enters without a jump
+      k.setValue(lift ? 1 : 0);
+      return;
+    }
+    Animated.timing(k, {
+      toValue: lift ? 1 : 0,
+      duration: 380,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [lift, depth, k]);
+  const shift = useMemo(
+    () =>
+      depth
+        ? [
+            { translateX: Animated.multiply(Tilt.x, Animated.multiply(k, depth)) },
+            { translateY: Animated.multiply(Tilt.y, Animated.multiply(k, depth * 0.7)) },
+          ]
+        : [],
+    [depth, k]
+  );
+  useEffect(() => {
+    Animated.parallel([
+      Animated.spring(s, { toValue: scale, useNativeDriver: true, speed: 20, bounciness: 3 }),
+      Animated.timing(o, {
+        toValue: opacity,
+        duration: 240,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [scale, opacity, s, o]);
+  return (
+    <Animated.View
+      style={{ transformOrigin: origin, opacity: o, transform: [...shift, { scale: s }] }}
+    >
+      {children}
+    </Animated.View>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+  },
+  backPill: {
+    position: 'absolute',
+    bottom: 14,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 99,
+    borderWidth: 1,
+    backgroundColor: 'rgba(12,12,18,0.82)',
+  },
+  backPillText: { fontSize: 13, fontWeight: '700' },
+  centerBox: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 32,
+    gap: 14,
+  },
+  helperText: {
+    color: HOLYSIC_COLORS.textSecondary,
+    fontSize: 14.5,
+    textAlign: 'center',
+    lineHeight: 21,
+  },
+  retryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  retryText: { fontSize: 13.5, fontWeight: '700' },
+  plainLine: {
+    color: 'rgba(255,255,255,0.88)',
+    fontWeight: '700',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  plainNote: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginHorizontal: 8,
+    marginBottom: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+  },
+  plainNoteTitle: { color: '#FFF', fontSize: 13, fontWeight: '800' },
+  plainNoteText: { color: 'rgba(255,255,255,0.6)', fontSize: 11.5, marginTop: 1 },
+  emptyActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  toolbar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    marginBottom: 8,
+  },
+  providerBadge: {
+    flexShrink: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  providerText: {
+    flexShrink: 1,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  offsetGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 99,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    marginLeft: 8,
+    marginRight: 8,
+  },
+  offsetBtn: { width: 28, height: 26, alignItems: 'center', justifyContent: 'center' },
+  offsetLabelWrap: { paddingHorizontal: 2 },
+  offsetGroupTight: { marginLeft: 6, marginRight: 6 },
+  offsetLabelTight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    height: 26,
+  },
+  offsetLabelNarrow: { minWidth: 0 },
+  offsetLabel: {
+    color: '#FFF',
+    fontSize: 11.5,
+    fontWeight: '800',
+    minWidth: 46,
+    textAlign: 'center',
+  },
+  toolsDot: { position: 'absolute', top: 3, right: 3, width: 6, height: 6, borderRadius: 3 },
+  alignBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 5,
+    borderRadius: 99,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  scrollContent: {
+    paddingVertical: 20,
+    paddingHorizontal: 8,
+    paddingBottom: 90,
+  },
+  lineWrap: {
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    marginVertical: 2,
+  },
+  // one size for every line — the active one is scaled, not re-laid-out
+  lineText: {
+    fontSize: 25,
+    fontWeight: '800',
+    lineHeight: 35,
+  },
+  lineTextActive: {
+    fontSize: 25,
+    fontWeight: '800',
+    lineHeight: 35,
+  },
+  bgLineText: {
+    fontSize: 16.5,
+    fontStyle: 'italic',
+    fontWeight: '600',
+    lineHeight: 24,
+  },
+  wordRow: { flexDirection: 'row', flexWrap: 'wrap' },
+  // Sing-along: the ball (positioned by its transform)
+  ball: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    shadowOpacity: 0.9,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 0 },
+  },
+  // Handwriting: the wipe over the ink, and the pen nib riding its edge
+  penClip: { position: 'absolute', left: 0, top: 0, bottom: 0, overflow: 'hidden' },
+  nib: {
+    position: 'absolute',
+    left: 0,
+    shadowOpacity: 1,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 0 },
+  },
+  // Chat: a message bubble; the corner on its own side is tucked in, like a speech tail
+  bubble: {
+    maxWidth: '88%',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 22,
+    shadowOpacity: 0.45,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  bubbleL: { alignSelf: 'flex-start', borderBottomLeftRadius: 6 },
+  bubbleR: { alignSelf: 'flex-end', borderBottomRightRadius: 6 },
+  bubbleC: { alignSelf: 'center' },
+  // the word box sizes to the word; lines keep their height
+  wordText: { textAlign: 'left' },
+  wordLit: { position: 'absolute', left: 0, top: 0 },
+  // a highlighter stroke: the lower ⅔ of the line, slightly past the word's start
+  // a speck of a dissolving word (starts on the word's middle, flies up as it fades)
+  markerBand: {
+    position: 'absolute',
+    left: -3,
+    right: 0,
+    top: '24%',
+    bottom: '10%',
+    borderRadius: 5,
+    opacity: 0.92,
+  },
+  footerText: {
+    color: 'rgba(255,255,255,0.32)',
+    fontSize: 11.5,
+    textAlign: 'center',
+    marginTop: 28,
+  },
+});
+
+/** the lyrics screen's own line renderer + sizes, for the lyrics editor's live preview */
+export const LyricPreviewRow = LyricRow;
+export const LYRIC_SIZES = SIZES;

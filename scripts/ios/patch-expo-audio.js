@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+// Patches expo-audio's iOS MediaController (the Lock Screen / Control Center "Now Playing" card)
+// before the native build. Run after `npm ci` / `expo prebuild`, before `pod install`.
+//
+// 1. Artwork once per song. expo-audio rebuilds the Now Playing info on every status tick
+//    (4×/s while playing) and each time re-downloads and re-decodes the cover from its URL.
+//    Now it is loaded once per URL and reused. The stale-snapshot race is also gone: a late
+//    download used to write back an old copy of the info (old title, old position).
+// 2. The lyric line on the Lock Screen (src/services/nowPlaying/lockLine.ts) goes through
+//    expo-audio's own updateLockScreenMetadata; with (1) a new line no longer re-downloads the
+//    cover, and the late write-back can no longer put an old line (or old title) back.
+//
+// Idempotent: a file that is already patched is left alone. If expo-audio changes the code
+// this patch expects, the build fails loudly here instead of shipping without the patch.
+
+const fs = require('fs');
+const path = require('path');
+
+const file = path.join(process.cwd(), 'node_modules', 'expo-audio', 'ios', 'MediaController.swift');
+if (!fs.existsSync(file)) {
+  console.log('patch-expo-audio: expo-audio not installed, nothing to do');
+  process.exit(0);
+}
+let src = fs.readFileSync(file, 'utf8');
+const MARK = '// HOLYSIC-PATCH v2';
+if (src.includes(MARK)) {
+  console.log('patch-expo-audio: already patched');
+  process.exit(0);
+}
+
+const edits = [
+  {
+    name: 'init',
+    from: `  private var cachedArtwork: MPMediaItemArtwork?\n`,
+    to: `  private var cachedArtwork: MPMediaItemArtwork?
+
+  ${MARK}
+  private var artworkTriedAt = Date.distantPast
+`,
+  },
+  {
+    name: 'artwork once per URL',
+    from: `      if let artworkUrl = userMetadata.artworkUrl {
+        if currentArtworkUrl != artworkUrl {
+          currentArtworkUrl = artworkUrl
+        } else {
+          if let cachedArtwork {
+            nowPlayingInfo[MPMediaItemPropertyArtwork] = cachedArtwork
+            self.nowPlayingInfoCenter.nowPlayingInfo = nowPlayingInfo
+          }
+        }
+        loadArtworkFromURL(url: artworkUrl) { [weak self] artwork in
+          if let artwork {
+            self?.cachedArtwork = artwork
+            nowPlayingInfo[MPMediaItemPropertyArtwork] = artwork
+            self?.nowPlayingInfoCenter.nowPlayingInfo = nowPlayingInfo
+          }
+        }
+      }`,
+    to: `      if let artworkUrl = userMetadata.artworkUrl {
+        // HolySic: this runs on every status tick; load the cover once per URL (a failed
+        // download is retried after 15 s, not 4× a second)
+        let changed = currentArtworkUrl != artworkUrl
+        if changed || (cachedArtwork == nil && Date().timeIntervalSince(artworkTriedAt) > 15) {
+          if changed {
+            currentArtworkUrl = artworkUrl
+            cachedArtwork = nil
+            nowPlayingInfo.removeValue(forKey: MPMediaItemPropertyArtwork)
+          }
+          artworkTriedAt = Date()
+          loadArtworkFromURL(url: artworkUrl) { [weak self] artwork in
+            guard let self, let artwork, self.currentArtworkUrl == artworkUrl else {
+              return
+            }
+            self.cachedArtwork = artwork
+            // merge into the info as it is NOW (not a snapshot from before the download)
+            var latest = self.nowPlayingInfoCenter.nowPlayingInfo ?? [String: Any]()
+            latest[MPMediaItemPropertyArtwork] = artwork
+            self.nowPlayingInfoCenter.nowPlayingInfo = latest
+          }
+        } else if let cachedArtwork {
+          nowPlayingInfo[MPMediaItemPropertyArtwork] = cachedArtwork
+        }
+      }`,
+  },
+];
+
+for (const e of edits) {
+  const n = src.split(e.from).length - 1;
+  if (n !== 1) {
+    console.error(`patch-expo-audio: "${e.name}" matched ${n}× (expected 1) — expo-audio changed?`);
+    process.exit(1);
+  }
+  src = src.replace(e.from, e.to);
+}
+
+fs.writeFileSync(file, src);
+console.log('patch-expo-audio: MediaController patched (artwork once per song)');

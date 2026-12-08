@@ -1,0 +1,1455 @@
+// HolySic Home — preview 52, "Apple Music × Halo Noir". Opens on you: the date, a serif greeting,
+// one line about what you have actually been playing (only with enough history), mood tabs and up to
+// four shortcuts pinned from ⋯. Then the blocks you chose, in your order — each in its own form:
+// keep listening (glass card), top picks (tall cards that say why they're here), your library
+// (two-row grid), quick picks, typographic mixes, a memory banner, the charts with a big outlined
+// "1", featured albums, live radio and explore (genre tiles + a numbered list). Nothing personal is
+// shown without the data behind it (services/home/tasteSignals). Folded blocks keep their title;
+// hidden ones load nothing.
+
+import { Ionicons } from '@expo/vector-icons';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  LayoutAnimation,
+  RefreshControl,
+  ScrollView,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import { ScrollEdgeBar } from '../ui/ScrollEdgeBar';
+import { DISPLAY_SERIF } from '../../constants/theme';
+import { useHolySic } from '../../context/HolySicContext';
+import { MOOD_CATEGORIES } from '../../data/curatedCatalog';
+import { Track } from '../../types/music';
+import { CHART_COUNTRIES, CHART_GENRES } from '../../services/discovery/chartsService';
+import { TrackRow } from '../TrackRow';
+import { HALO_GOLD } from '../brand/HaloGlow';
+import { mix } from '../../theme/colorMath';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { HomeAura, Reveal, RevealProvider, useRevealHub } from '../home/HomeMotion';
+import { useCoverColors } from '../home/useCoverTint';
+import { useOpenDoor } from '../home/useOpenDoor';
+import { searchStations } from '../../services/discovery/radioBrowser';
+import { AUDIUS_GENRES, fetchAudiusTrending } from '../../services/providers/audiusProvider';
+import { LocalLibrary } from '../../services/local/localLibrary';
+import { useLocalLibrary } from '../local/LocalLibraryScreen';
+import { forgotten, mostPlayed, recentlyAdded } from '../../services/library/smartShelves';
+import { T as UI, themedSheet } from '../../theme/ui';
+import { useTabScrollToTop } from '../../services/ui/tabBus';
+import { Tap } from '../ui/Tap';
+import { perfCount } from '../../services/perfProbe';
+import { AiDjComposerModal } from './AiDjComposerModal';
+import {
+  DEFAULT_HOME,
+  DoorId,
+  HOME_BLOCKS,
+  HomeBlockId,
+  toggleIn,
+} from '../../services/home/homeLayout';
+import { daypartOf, dateLine, greetingParts } from '../../services/home/insight';
+import {
+  durationText,
+  forgottenLiked,
+  PEAK_WINDOW_DAYS,
+  peakHourOf,
+  repeatsOf,
+  resumeOf,
+  revisitOf,
+  tasteLine,
+  tasteOf,
+} from '../../services/home/tasteSignals';
+import { ChartMove } from '../../services/discovery/chartMoves';
+import { chartKey, chartMovesFor } from '../../services/discovery/chartMovesStore';
+import {
+  AlbumRow,
+  ChartBlock,
+  CoverStrip,
+  GenreTiles,
+  HeadLink,
+  homeStyles,
+  LibraryGrid,
+  MemoryBanner,
+  MixCard,
+  MixRow,
+  NumberedList,
+  PicksRow,
+  Pins,
+  QuickPages,
+  RadioRow,
+  ResumeCard,
+  SectionHead,
+  ShelfTab,
+  TopPick,
+} from '../home/HomeParts';
+import { HomeEditorStore } from '../home/homeEditorStore';
+import { memoryFor, memoryKicker, memoryLine } from '../../services/home/memories';
+import { appDurable } from '../../services/storage/store';
+
+// "Kỷ niệm" closed for today (× on the card) — the local day number; survives a relaunch
+const MEMORY_HIDDEN_KEY = '@holysic/memory_hidden_v1';
+let memoryHiddenDay = -1;
+appDurable
+  .read<number>(MEMORY_HIDDEN_KEY, { fallback: -1, validate: (v) => typeof v === 'number' })
+  .then((r) => {
+    memoryHiddenDay = r.value;
+  })
+  .catch(() => undefined);
+const localDay = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 60000) / 86400000);
+
+const ago = (ts: number, vi: boolean) => {
+  const m = Math.max(1, Math.round((Date.now() - ts) / 60000));
+  if (m < 60) return vi ? `${m} phút trước` : `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return vi ? `${h} giờ trước` : `${h} h ago`;
+  const d = Math.round(h / 24);
+  return d === 1 ? (vi ? 'Hôm qua' : 'Yesterday') : vi ? `${d} ngày trước` : `${d} days ago`;
+};
+const count = (n: number) => (n <= 0 ? undefined : n > 999 ? '999+' : String(n));
+
+/** the same mix all day, a new one tomorrow: songs you love + suggestions, shuffled by the date */
+function dailyMix(pool: Track[], day: number): Track[] {
+  const seen = new Set<string>();
+  const list = pool.filter((t) => !t.isLive && !seen.has(t.id) && !!seen.add(t.id));
+  let s = day * 9301 + 49297;
+  const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280;
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  return list.slice(0, 30);
+}
+
+/** the hour, re-read every minute while Home is mounted (greeting / date / mood of the hour) */
+function useHour(): number {
+  const [h, setH] = useState(() => new Date().getHours());
+  useEffect(() => {
+    const id = setInterval(() => {
+      const n = new Date().getHours();
+      setH((p) => (p === n ? p : n));
+    }, 60000);
+    return () => clearInterval(id);
+  }, []);
+  return h;
+}
+
+export const HomeScreen: React.FC = () => {
+  perfCount('render:Home');
+  const {
+    prefs,
+    updatePrefs,
+    palette,
+    artColors,
+    quickPicks,
+    vnTrending,
+    globalTrending,
+    featuredAlbums,
+    history,
+    isLoadingHome,
+    refreshHomeFeeds,
+    haptic,
+    playTrack,
+    togglePlay,
+    isPlaying,
+    durationSec,
+    startInstantMix,
+    openCollection,
+    setIsRecapOpen,
+    setIsPlayerOpen,
+    setActiveTab,
+    searchTracks,
+    fetchChart,
+    openCharts,
+    openRadio,
+    openImport,
+    toggleFavoriteStation,
+    currentTrack,
+    ambient,
+    likedTracks,
+    downloads,
+    playlists,
+    showToast,
+  } = useHolySic();
+  const openDoor = useOpenDoor();
+  const insets = useSafeAreaInsets();
+  const vi = prefs.language === 'vi';
+  const [aiDjVisible, setAiDjVisible] = useState(false);
+  const L = prefs.homeLayout || DEFAULT_HOME;
+  const shown = (id: HomeBlockId) => !L.hidden.includes(id);
+  const isFolded = (id: HomeBlockId) => L.folded.includes(id);
+  const fold = (id: HomeBlockId) => {
+    haptic('selection');
+    updatePrefs({ homeLayout: { ...L, folded: toggleIn(L.folded, id, !isFolded(id)) } });
+  };
+  const live = (id: HomeBlockId) => shown(id) && !isFolded(id);
+  const still = !L.motion || ambient.reduceMotion;
+  const hour = useHour();
+  const { width: winW } = useWindowDimensions();
+  const name = (prefs.profileName || '').trim();
+
+  // ── Kỷ niệm: on this day a year / month / week ago (stable for the day) ──
+  const [memHidden, setMemHidden] = useState(() => memoryHiddenDay === localDay());
+  const memDay = localDay();
+  // Anchor the memory window at local noon: same card all day, but refresh when history changes.
+  const memNow = (memDay + 0.5) * 86400000 + new Date().getTimezoneOffset() * 60000;
+  const memoriesVisible = !L.hidden.includes('memories');
+  const memory = useMemo(
+    () => (memoriesVisible && !memHidden ? memoryFor(history, memNow) : null),
+    [history, memNow, memHidden, memoriesVisible]
+  );
+
+  // ── what Home may say about you: only from real listening, only above its threshold ──
+  const sig = useMemo(() => {
+    const now = Date.now();
+    return {
+      taste: tasteOf(history, now),
+      repeats: repeatsOf(history, now),
+      peak: peakHourOf(history, now),
+      forgot: forgottenLiked(history, likedTracks, now),
+      resume: resumeOf(history),
+      revisit: revisitOf(history, now),
+    };
+    // hour: the windows move with the clock
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [history, likedTracks, hour]);
+  const { taste, peak } = sig;
+
+  // ── the aura: what's playing, else the covers of what you play most, else the house colours ──
+  // It follows the app-wide light settings: music colours only with "Ánh sáng tràn ra ngoài"
+  // (Settings › Effects; the accent otherwise, like the old glow), none over a full app backdrop
+  // (a photo / the cover / the visualizer is already the art), softer on pure black and when the
+  // Home tab scene already draws its aurora behind.
+  const backdropFree = prefs.appBackdrop === 'plain' || prefs.appBackdrop === 'color';
+  const musicAura = L.hero === 'aura' && ambient.spill;
+  const tasteC1 = useCoverColors(musicAura ? taste?.topTracks[0]?.artworkUrl : null);
+  const tasteC2 = useCoverColors(musicAura ? taste?.topTracks[1]?.artworkUrl : null);
+  const tasteC3 = useCoverColors(musicAura ? taste?.topTracks[2]?.artworkUrl : null);
+  const auraColors: [string, string, string] | null =
+    L.hero === 'calm' || !backdropFree
+      ? null
+      : !musicAura
+        ? [
+            palette.accent,
+            mix(palette.accent, HALO_GOLD, 0.45),
+            mix(palette.accent, '#2A1030', 0.5),
+          ]
+        : currentTrack && artColors
+          ? [artColors.primary, artColors.secondary, artColors.corners[3]]
+          : tasteC1 && tasteC2 && tasteC3
+            ? [tasteC1.primary, tasteC2.primary, tasteC3.primary]
+            : ['#3F6F6A', '#5B4F8F', '#7A3B5C'];
+
+  const sceneOn =
+    prefs.motionTabs !== false &&
+    prefs.motionTabScenes?.home !== false &&
+    !ambient.lowPower &&
+    !ambient.reduceMotion;
+  const auraStrength = (UI.dark ? 0.55 : 0.42) * (prefs.pureBlack ? 0.6 : 1) * (sceneOn ? 0.75 : 1);
+  // the drift stops with Motion off, Reduce Motion, Low Power, or the saver turning effects off
+  const auraStill = still || ambient.lowPower || prefs.motionFx === 'off';
+
+  // ── keep listening folds into the mini player when you press play, and comes back when you
+  // pause — after a beat, so the gap between two songs (paused for a moment) doesn't flicker it ──
+  const resumeAllowed = !(currentTrack && isPlaying);
+  const [resumeShown, setResumeShown] = useState(resumeAllowed);
+  useEffect(() => {
+    if (resumeAllowed === resumeShown) return;
+    const apply = () => {
+      if (!still)
+        LayoutAnimation.configureNext({
+          duration: 520,
+          update: { type: 'easeInEaseOut' },
+          create: { type: 'easeInEaseOut', property: 'opacity' },
+          delete: { type: 'easeInEaseOut', property: 'opacity' },
+        });
+      setResumeShown(resumeAllowed);
+    };
+    if (!resumeAllowed) {
+      apply();
+      return;
+    }
+    const t = setTimeout(apply, 1200);
+    return () => clearTimeout(t);
+  }, [resumeAllowed, resumeShown, still]);
+
+  // ── your library, on the device ──
+  const localState = useLocalLibrary();
+  // each song on one shelf only: Nghe nhiều claims first, then Mới thêm, then Lâu chưa nghe
+  const { shelfTop, shelfNew, shelfOld } = useMemo(() => {
+    const top = mostPlayed(history, vi);
+    const taken = new Set(top.map((x) => x.track.id));
+    const fresh = recentlyAdded(
+      {
+        local: localState.files.map((f) => ({ track: f.track, addedAt: f.meta.addedAt })),
+        downloads,
+        liked: likedTracks,
+      },
+      vi
+    ).filter((x) => !taken.has(x.track.id));
+    fresh.forEach((x) => taken.add(x.track.id));
+    const old = forgotten(history, likedTracks, vi).filter((x) => !taken.has(x.track.id));
+    return { shelfTop: top, shelfNew: fresh, shelfOld: old };
+  }, [history, likedTracks, localState.files, downloads, vi]);
+  // newest play of each song once
+  const recentUnique = useMemo(() => {
+    const seen = new Set<string>();
+    return history
+      .filter((ev) => !ev.track.isLive && !seen.has(ev.track.id) && !!seen.add(ev.track.id))
+      .slice(0, 12);
+  }, [history]);
+
+  // ── the line under the greeting ──
+  const [g1, g2] = greetingParts(vi, hour);
+  const line = L.insight ? tasteLine(taste, vi) : null;
+
+  // ── charts (only while the block is open) ──
+  const country = CHART_COUNTRIES.find((c) => c.code === prefs.chartCountry) || CHART_COUNTRIES[0];
+  const globalCode = country.code === 'us' ? 'gb' : 'us';
+  const [localChart, setLocalChart] = useState<Track[]>([]);
+  const [globalChart, setGlobalChart] = useState<Track[]>([]);
+  const chartsLive = live('charts');
+  const [chartsPending, setChartsPending] = useState(0);
+  useEffect(() => {
+    if (!chartsLive) return;
+    let cancelled = false;
+    const done = () => !cancelled && setChartsPending((n) => Math.max(0, n - 1));
+    setChartsPending(2);
+    fetchChart(country.code, null)
+      .then((l) => !cancelled && setLocalChart(l))
+      .catch(() => {})
+      .finally(done);
+    fetchChart(globalCode, null)
+      .then((l) => !cancelled && setGlobalChart(l))
+      .catch(() => {})
+      .finally(done);
+    return () => {
+      cancelled = true;
+    };
+  }, [country.code, globalCode, fetchChart, chartsLive]);
+  // up / down arrows (compared on the device with the order seen last time)
+  const [moves, setMoves] = useState<{
+    local: Map<string, ChartMove> | null;
+    global: Map<string, ChartMove> | null;
+  }>({ local: null, global: null });
+  useEffect(() => {
+    let cancelled = false;
+    const ids = (l: Track[]) => l.map((t) => t.id);
+    Promise.all([
+      localChart.length ? chartMovesFor(chartKey(country.code, null), ids(localChart)) : null,
+      globalChart.length ? chartMovesFor(chartKey(globalCode, null), ids(globalChart)) : null,
+    ])
+      .then(([local, global]) => !cancelled && setMoves({ local, global }))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [localChart, globalChart, country.code, globalCode]);
+  const chartLocal = localChart.length > 0 ? localChart : vnTrending;
+  const chartGlobal = globalChart.length > 0 ? globalChart : globalTrending;
+
+  // ── radio (loads when the block is first shown) ──
+  const radioLive = live('radio');
+  const [stations, setStations] = useState<Track[]>([]);
+  const [stationsTry, setStationsTry] = useState(0);
+  const [stationsLoading, setStationsLoading] = useState(false);
+  useEffect(() => {
+    if (!radioLive) return;
+    let cancelled = false;
+    setStationsLoading(true);
+    searchStations({ countrycode: country.code, limit: 14 })
+      .then((l) => !cancelled && setStations(l))
+      .catch(() => {})
+      .finally(() => !cancelled && setStationsLoading(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [country.code, radioLive, stationsTry]);
+  const radioShelf = [
+    ...(prefs.favoriteStations || []),
+    ...stations.filter((x) => !(prefs.favoriteStations || []).some((f) => f.id === x.id)),
+  ].slice(0, 16);
+
+  // ── explore: indie (Audius) opens in place; genres ──
+  const [indieOpen, setIndieOpen] = useState(false);
+  const [allGenres, setAllGenres] = useState(false);
+  const [audiusGenre, setAudiusGenre] = useState('');
+  const [audius, setAudius] = useState<Track[]>([]);
+  const [audiusLoading, setAudiusLoading] = useState(false);
+  const [audiusTry, setAudiusTry] = useState(0);
+  const indieLive = live('explore') && indieOpen;
+  useEffect(() => {
+    if (!indieLive) return;
+    let cancelled = false;
+    setAudiusLoading(true);
+    fetchAudiusTrending(audiusGenre, 'week', 20)
+      .then((l) => !cancelled && setAudius(l))
+      .catch(() => {})
+      .finally(() => !cancelled && setAudiusLoading(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [audiusGenre, indieLive, audiusTry]);
+
+  // ── mood tabs → a strip of songs right under them (hidden until you pick one) ──
+  const [mood, setMood] = useState<string | null>(null);
+  const [moodTracks, setMoodTracks] = useState<Track[]>([]);
+  const [loadingMood, setLoadingMood] = useState(false);
+  const moodReq = useRef(0);
+  const pickMood = async (id: string | null) => {
+    haptic('selection');
+    LayoutAnimation.configureNext(LayoutAnimation.create(260, 'easeInEaseOut', 'opacity'));
+    if (!id || id === mood) {
+      setMood(null);
+      return;
+    }
+    const m = MOOD_CATEGORIES.find((x) => x.id === id)!;
+    setMood(id);
+    setMoodTracks([]);
+    setLoadingMood(true);
+    const req = ++moodReq.current;
+    try {
+      const res = await searchTracks(m.query, 'all');
+      if (req === moodReq.current) setMoodTracks(res.tracks.filter((t) => !t.isLive).slice(0, 14));
+    } catch {
+      // the strip says "nothing found"
+    } finally {
+      if (req === moodReq.current) setLoadingMood(false);
+    }
+  };
+  const moodCat = MOOD_CATEGORIES.find((x) => x.id === mood);
+
+  const scrollRef = useTabScrollToTop('home');
+  const scrollY = useRef(new Animated.Value(0)).current;
+  const { height: winH } = useWindowDimensions();
+  const reveal = useRevealHub(!still, winH);
+  // the greeting drifts up and fades as the page scrolls (the bar's "Trang chủ" takes over)
+  const helloStyle = still
+    ? null
+    : {
+        opacity: scrollY.interpolate({
+          inputRange: [0, 170],
+          outputRange: [1, 0],
+          extrapolate: 'clamp',
+        }),
+        transform: [
+          {
+            translateY: scrollY.interpolate({
+              inputRange: [0, 200],
+              outputRange: [0, -30],
+              extrapolate: 'clamp',
+            }),
+          },
+        ],
+      };
+  const pageW = Math.min(380, Math.max(250, winW - 64));
+
+  const [pulling, setPulling] = useState(false);
+  const pullRefresh = () => {
+    if (pulling) return;
+    haptic('light');
+    setPulling(true);
+    refreshHomeFeeds()
+      .catch(() => {})
+      .finally(() => setPulling(false));
+  };
+
+  const play = (list: Track[], i = 0) => {
+    if (!list.length) return;
+    playTrack(list[i], list);
+  };
+  const shuffled = (list: Track[]) => {
+    const out = [...list];
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  };
+
+  // ── Dành riêng cho bạn: each card says why it is here; none claims what the data can't show ──
+  const day = localDay();
+  const mixPool = useMemo(
+    () =>
+      dailyMix(
+        [
+          ...(taste ? taste.topTracks.slice(0, 30) : []),
+          ...shelfTop.map((x) => x.track),
+          ...likedTracks.slice(0, 60),
+          ...recentUnique.map((e) => e.track),
+          ...quickPicks,
+        ],
+        day
+      ),
+    [taste, shelfTop, likedTracks, recentUnique, quickPicks, day]
+  );
+  const hourMood =
+    MOOD_CATEGORIES.find(
+      (m) =>
+        m.id ===
+        { night: 'chill', morning: 'indie-vn', noon: 'chill', afternoon: 'focus', evening: 'rnb' }[
+          daypartOf(hour)
+        ]
+    ) || MOOD_CATEGORIES[0];
+  const partName = vi
+    ? {
+        night: 'Đêm khuya',
+        morning: 'Buổi sáng',
+        noon: 'Buổi trưa',
+        afternoon: 'Buổi chiều',
+        evening: 'Buổi tối',
+      }[daypartOf(hour)]
+    : {
+        night: 'Late night',
+        morning: 'Morning',
+        noon: 'Midday',
+        afternoon: 'Afternoon',
+        evening: 'Evening',
+      }[daypartOf(hour)];
+  // the songs you really play in your peak hours (for "Bạn hay nghe lúc 22–24h")
+  const peakTracks = useMemo(() => {
+    if (!peak) return [];
+    const n = new Map<string, { t: Track; c: number }>();
+    const since = Date.now() - PEAK_WINDOW_DAYS * 86400000;
+    for (const e of history) {
+      if (e.playedAt < since) continue;
+      const h = new Date(e.playedAt).getHours();
+      if (e.track.isLive || (h !== peak.hour && h !== (peak.hour + 1) % 24)) continue;
+      const x = n.get(e.track.id);
+      if (x) x.c++;
+      else n.set(e.track.id, { t: e.track, c: 1 });
+    }
+    return [...n.values()].sort((a, b) => b.c - a.c).map((x) => x.t);
+  }, [history, peak]);
+
+  const picks: TopPick[] = [];
+  const personal = !!taste || likedTracks.length >= 5;
+  if (personal && mixPool.length >= 4) {
+    picks.push({
+      id: 'daily',
+      label: vi ? 'Mix hằng ngày' : 'Daily mix',
+      kicker: vi ? 'Mix 01 · đổi mỗi sáng' : 'Mix 01 · new each morning',
+      title: name ? (vi ? `Mix của ${name}` : `${name}’s mix`) : vi ? 'Mix của bạn' : 'Your mix',
+      sub: taste
+        ? vi
+          ? `${taste.artists
+              .slice(0, 3)
+              .map((a) => a.name)
+              .join(', ')} và những bài bạn hay nghe`
+          : `${taste.artists
+              .slice(0, 3)
+              .map((a) => a.name)
+              .join(', ')} and the songs you play most`
+        : vi
+          ? `${mixPool.length} bài từ những bài bạn đã thích`
+          : `${mixPool.length} songs from what you liked`,
+      // the faces of the mix are your own songs (the suggestions only fill the queue)
+      art: {
+        kind: 'mosaic',
+        tracks: (taste && taste.topTracks.length >= 4 ? taste.topTracks : mixPool).slice(0, 4),
+      },
+      tint: '#2A1E30',
+      onPress: () => play(mixPool),
+    });
+  }
+  if (taste) {
+    const a1 = taste.artists[0];
+    picks.push({
+      id: 'artist',
+      label: vi ? `Vì bạn nghe nhiều ${a1.name}` : `Because you play ${a1.name}`,
+      kicker: vi ? 'Nghệ sĩ của bạn' : 'Your artist',
+      title: a1.name,
+      sub: vi
+        ? `${durationText(a1.sec, true)} trong ${taste.windowDays} ngày qua · phát các bài bạn nghe nhiều nhất`
+        : `${durationText(a1.sec, false)} in ${taste.windowDays} days · your most played`,
+      art: { kind: 'cover', track: a1.tracks[0] },
+      tint: '#24161F',
+      onPress: () => (a1.tracks.length >= 2 ? play(a1.tracks) : startInstantMix(a1.name)),
+    });
+  }
+  if (sig.repeats.length) {
+    const r = sig.repeats[0];
+    picks.push({
+      id: 'repeat',
+      label: vi ? 'Bạn đang nghe đi nghe lại' : 'On repeat',
+      kicker: vi ? `${r.count} lần trong 30 ngày` : `${r.count} plays in 30 days`,
+      title: r.track.title,
+      sub: r.track.artist,
+      art: { kind: 'cover', track: r.track },
+      tint: '#1C1A2A',
+      onPress: () => play(sig.repeats.map((x) => x.track)),
+    });
+  }
+  if (sig.forgot.length) {
+    const f = sig.forgot.slice(0, 8).map((x) => x.track);
+    picks.push({
+      id: 'forgot',
+      label: vi ? 'Lâu rồi chưa nghe' : 'It’s been a while',
+      kicker: vi ? 'Đã thích · hơn 30 ngày chưa mở' : 'Liked · not played in 30+ days',
+      title: vi ? 'Gặp lại bài cũ' : 'Old favourites',
+      sub: f
+        .slice(0, 4)
+        .map((t) => t.title)
+        .join(', '),
+      art: { kind: 'mosaic', tracks: f.slice(0, 4) },
+      tint: '#1E2224',
+      onPress: () => play(f),
+    });
+  }
+  if (taste) {
+    const n = taste.artists.length;
+    picks.push({
+      id: 'recap',
+      label: vi ? 'Thẻ nghe nhạc của bạn' : 'Your listening card',
+      kicker: vi ? 'Thẻ ID' : 'ID card',
+      title: vi ? 'Gu nhạc của bạn' : 'Your taste',
+      sub: vi
+        ? 'Thống kê thật từ lịch sử nghe · chia sẻ được'
+        : 'Real stats from your history · shareable',
+      art: {
+        kind: 'idcard',
+        big: taste.artists[0].name,
+        caption: vi ? `${taste.windowDays} ngày qua` : `Last ${taste.windowDays} days`,
+        stats: [
+          [String(Math.round(taste.totalSec / 60)), vi ? 'phút' : 'min'],
+          [String(taste.songs), vi ? 'bài' : 'songs'],
+          [`${n}${n >= 8 ? '+' : ''}`, vi ? 'nghệ sĩ' : 'artists'],
+        ],
+        tint: taste.topTracks.slice(0, 3),
+      },
+      tint: '#2A2034',
+      onPress: () => setIsRecapOpen(true),
+    });
+  }
+  // Mix It is always there (it doesn't claim anything about you); the hour only with evidence
+  const peakEnd = peak ? (peak.hour + 2) % 24 || 24 : 0;
+  picks.push({
+    id: 'mixit',
+    label: peak
+      ? vi
+        ? `Bạn hay nghe lúc ${peak.hour}–${peakEnd}h`
+        : `You listen most at ${peak.hour}–${peakEnd}h`
+      : 'Mix It',
+    kicker: vi ? 'Mix It · DJ tự động' : 'Mix It · auto DJ',
+    title: peak
+      ? vi
+        ? 'Nhạc của giờ này'
+        : 'Music for these hours'
+      : vi
+        ? 'Nối bài liền mạch'
+        : 'Seamless, endless',
+    sub: peak
+      ? vi
+        ? `Những bài bạn thật sự nghe vào giờ này (${Math.round(peak.share * 100)}% lượt nghe)`
+        : `What you really play at this time (${Math.round(peak.share * 100)}% of plays)`
+      : vi
+        ? 'Chọn một bài, Mix It nối tiếp theo gu'
+        : 'Pick a song, Mix It carries on in kind',
+    art: { kind: 'icon', icon: 'sparkles', colors: ['#5A4118', '#140E07'] },
+    tint: '#2A1E0C',
+    onPress: () => (peakTracks.length >= 5 ? play(peakTracks) : startInstantMix()),
+    secondaryAction: {
+      label: vi ? 'Mô tả mix' : 'Describe a mix',
+      onPress: () => setAiDjVisible(true),
+    },
+  });
+  if (!taste && chartLocal.length >= 4) {
+    picks.push({
+      id: 'trending',
+      label: vi ? 'Đang thịnh hành' : 'Trending',
+      kicker: `Top 50 ${vi ? country.vi : country.en}`,
+      title: vi ? 'Nghe gì hôm nay' : 'What’s playing today',
+      sub: vi
+        ? 'Khi bạn nghe nhiều hơn, chỗ này sẽ thành mix của riêng bạn'
+        : 'Play more and this becomes your own mix',
+      art: { kind: 'mosaic', tracks: chartLocal.slice(0, 4) },
+      tint: '#2A0F1A',
+      onPress: () => play(chartLocal),
+    });
+  }
+
+  // ── Mix của bạn: typographic covers; each one only with the data behind it ──
+  const mixes: MixCard[] = [];
+  if (likedTracks.length >= 5)
+    mixes.push({
+      id: 'liked',
+      word: vi ? 'Yêu thích' : 'Loved',
+      title: vi ? 'Mix Yêu thích' : 'Loved mix',
+      sub: vi ? `${likedTracks.length} bài bạn đã thích` : `${likedTracks.length} songs you liked`,
+      colors: ['#D0587B', '#3A0D1F'],
+      onPress: () => play(shuffled(likedTracks)),
+    });
+  if (taste)
+    mixes.push({
+      id: 'discover',
+      word: vi ? 'Khám phá' : 'Discover',
+      title: vi ? 'Mix Khám phá' : 'Discovery mix',
+      sub: vi
+        ? `Mix It mở rộng từ ${taste.artists[0].name}`
+        : `Mix It, out from ${taste.artists[0].name}`,
+      colors: ['#3F9088', '#0B2A27'],
+      onPress: () => startInstantMix(taste.artists[0].name),
+    });
+  mixes.push({
+    id: 'hour',
+    word: partName,
+    title: vi ? hourMood.labelVi : hourMood.labelEn,
+    sub: vi ? 'Hợp với giờ này' : 'Right for the hour',
+    colors: hourMood.colors as [string, string],
+    onPress: () => startInstantMix(hourMood.query),
+  });
+  if (hourMood.id !== 'chill') {
+    const chill = MOOD_CATEGORIES.find((m) => m.id === 'chill')!;
+    mixes.push({
+      id: 'chill',
+      word: vi ? 'Thư giãn' : 'Chill',
+      title: vi ? 'Mix Thư giãn' : 'Chill mix',
+      sub: vi ? 'Nhẹ, chậm, ít lời' : 'Soft, slow, few words',
+      colors: ['#6F8C6A', '#16210F'],
+      onPress: () => startInstantMix(chill.query),
+    });
+  }
+  if (peak && (peak.hour >= 21 || peak.hour <= 2))
+    mixes.push({
+      id: 'night',
+      word: vi ? 'Đêm khuya' : 'Late night',
+      title: vi ? 'Mix Đêm khuya' : 'Late-night mix',
+      sub: vi
+        ? `Vì bạn hay nghe lúc ${peak.hour}–${peakEnd}h`
+        : `You listen at ${peak.hour}–${peakEnd}h`,
+      colors: ['#5B4FBF', '#120F2C'],
+      onPress: () =>
+        peakTracks.length >= 5 ? play(shuffled(peakTracks)) : startInstantMix('lofi chill night'),
+    });
+  if (sig.revisit.length >= 5)
+    mixes.push({
+      id: 'revisit',
+      word: vi ? 'Hồi tưởng' : 'Throwback',
+      title: vi ? 'Mix Hồi tưởng' : 'Throwback mix',
+      sub: vi ? 'Những bài từng nghe nhiều' : 'Songs you used to play a lot',
+      colors: ['#B1915A', '#2A1D08'],
+      onPress: () => play(sig.revisit),
+    });
+
+  const libTabs: ShelfTab[] = [
+    {
+      id: 'recent',
+      label: vi ? 'Gần đây' : 'Recent',
+      items: recentUnique.map((e) => ({ track: e.track, note: ago(e.playedAt, vi) })),
+    },
+    { id: 'top', label: vi ? 'Nghe nhiều' : 'Most played', items: shelfTop },
+    { id: 'new', label: vi ? 'Mới thêm' : 'New', items: shelfNew },
+    { id: 'old', label: vi ? 'Lâu chưa nghe' : 'Forgotten', items: shelfOld },
+  ].filter((t) => t.items.length >= (t.id === 'recent' ? 1 : t.id === 'top' ? 4 : 2));
+
+  const head = (
+    id: HomeBlockId,
+    title: [string, string],
+    sub?: string,
+    more?: { label: string; onPress: () => void },
+    right?: React.ReactNode
+  ) => (
+    <SectionHead
+      title={title}
+      sub={sub}
+      folded={isFolded(id)}
+      onToggle={() => fold(id)}
+      more={more}
+      right={right}
+      accent={palette.accent}
+      vi={vi}
+    />
+  );
+
+  const block = (id: HomeBlockId): React.ReactNode => {
+    switch (id) {
+      case 'resume': {
+        // playing: it lives in the mini player; paused or left part-way: pick it up here
+        if (!resumeShown) return null;
+        if (currentTrack) {
+          return (
+            <ResumeCard
+              track={currentTrack}
+              vi={vi}
+              label={vi ? 'Tiếp tục nghe' : 'Keep listening'}
+              live
+              playing={false}
+              dur={durationSec || currentTrack.durationSec || 0}
+              frac={0}
+              onPlay={togglePlay}
+              onOpen={() => setIsPlayerOpen(true)}
+            />
+          );
+        }
+        const ev = sig.resume;
+        if (!ev) return null;
+        const queue = recentUnique.map((e) => e.track);
+        // pick it up a breath before where you stopped
+        const from = Math.max(0, Math.floor(ev.listenedSec) - 3);
+        return (
+          <ResumeCard
+            track={ev.track}
+            vi={vi}
+            label={`${vi ? 'Tiếp tục nghe' : 'Keep listening'} · ${ago(ev.playedAt, vi)}`}
+            live={false}
+            playing={false}
+            dur={ev.track.durationSec}
+            frac={Math.min(1, ev.listenedSec / ev.track.durationSec)}
+            onPlay={() => playTrack(ev.track, queue, from)}
+            onOpen={() => playTrack(ev.track, queue, from)}
+          />
+        );
+      }
+      case 'picks':
+        return (
+          <>
+            {head(
+              id,
+              vi ? ['Dành riêng', 'cho bạn'] : ['Top picks', 'for you'],
+              vi ? 'Làm mới mỗi sáng' : 'Fresh every morning'
+            )}
+            {!isFolded(id) && <PicksRow picks={picks} />}
+          </>
+        );
+      case 'library':
+        if (!libTabs.length) return null;
+        return (
+          <>
+            {head(id, vi ? ['Thư viện', 'của bạn'] : ['Your', 'library'], undefined, {
+              label: vi ? 'Mở' : 'Open',
+              onPress: () => setActiveTab('library'),
+            })}
+            {!isFolded(id) && (
+              <LibraryGrid
+                tabs={libTabs}
+                accent={palette.accent}
+                playingId={currentTrack?.id}
+                onPlay={(tab, i) =>
+                  play(
+                    tab.items.map((x) => x.track),
+                    i
+                  )
+                }
+              />
+            )}
+          </>
+        );
+      case 'quick':
+        return (
+          <>
+            {head(
+              id,
+              vi ? ['Chọn', 'nhanh'] : ['Quick', 'picks'],
+              taste
+                ? vi
+                  ? 'Theo gu nghe gần đây'
+                  : 'From what you play lately'
+                : vi
+                  ? 'Đang được nghe nhiều'
+                  : 'Popular right now',
+              isLoadingHome
+                ? undefined
+                : { label: vi ? 'Làm mới' : 'Refresh', onPress: pullRefresh },
+              isLoadingHome ? <ActivityIndicator size="small" color={palette.accent} /> : undefined
+            )}
+            {!isFolded(id) &&
+              (quickPicks.length ? (
+                <QuickPages tracks={quickPicks} pageW={pageW} />
+              ) : (
+                <Text style={styles.empty}>
+                  {isLoadingHome
+                    ? vi
+                      ? 'Đang tìm gợi ý cho bạn…'
+                      : 'Finding picks for you…'
+                    : vi
+                      ? 'Chưa có gợi ý lúc này — vuốt xuống để làm mới'
+                      : 'No picks right now — pull to refresh'}
+                </Text>
+              ))}
+          </>
+        );
+      case 'mixes':
+        return (
+          <>
+            {head(
+              id,
+              vi ? ['Mix', 'của bạn'] : ['Your', 'mixes'],
+              vi ? 'Mix It trộn sẵn · chạm là phát' : 'Ready-made by Mix It · tap to play'
+            )}
+            {!isFolded(id) && <MixRow mixes={mixes} />}
+          </>
+        );
+      case 'memories': {
+        if (!memory) return null;
+        const d = new Date(memory.at);
+        const quote: [string, string, string] = memory.topArtist
+          ? vi
+            ? ['Bạn nghe ', memory.topArtist, ` suốt ${durationText(memory.minutes * 60, true)}.`]
+            : ['You played ', memory.topArtist, ` for ${durationText(memory.minutes * 60, false)}.`]
+          : ['', '', memoryLine(memory, vi)];
+        return (
+          <MemoryBanner
+            kicker={`${memoryKicker(memory, vi)} · ${d.getDate()}/${d.getMonth() + 1}`}
+            quote={quote}
+            detail={memoryLine(memory, vi)}
+            tracks={memory.tracks}
+            vi={vi}
+            onPlay={() => play(memory.tracks)}
+            onShuffle={() => play(shuffled(memory.tracks))}
+            onDismiss={() => {
+              haptic('selection');
+              LayoutAnimation.configureNext(
+                LayoutAnimation.create(240, 'easeInEaseOut', 'opacity')
+              );
+              memoryHiddenDay = localDay();
+              appDurable.write(MEMORY_HIDDEN_KEY, memoryHiddenDay).catch(() => undefined);
+              setMemHidden(true);
+              showToast(
+                vi
+                  ? 'Đã ẩn kỷ niệm hôm nay · tắt hẳn trong nút ⋯'
+                  : 'Hidden for today · turn off in ⋯'
+              );
+            }}
+          />
+        );
+      }
+      case 'charts':
+        return (
+          <>
+            {head(
+              id,
+              vi ? ['Bảng', 'xếp hạng'] : ['The', 'charts'],
+              vi ? 'Apple Music · hôm nay' : 'Apple Music · today',
+              { label: vi ? 'Tất cả' : 'See all', onPress: () => openCharts() }
+            )}
+            {!isFolded(id) && (
+              <ChartBlock
+                segs={[
+                  {
+                    id: 'local',
+                    label: vi ? country.vi : country.en,
+                    list: chartLocal,
+                    moves: localChart.length ? moves.local : null,
+                  },
+                  {
+                    id: 'global',
+                    label: vi ? 'Toàn cầu' : 'Global',
+                    list: chartGlobal,
+                    moves: globalChart.length ? moves.global : null,
+                  },
+                ]}
+                chips={CHART_GENRES.filter((g) => g.id === 18 || g.id === 51 || g.id === 20).map(
+                  (g) => ({ label: vi ? g.vi : g.en, onPress: () => openCharts(g.id) })
+                )}
+                accent={palette.accent}
+                playingId={currentTrack?.id}
+                onPlay={(t, list) => playTrack(t, list)}
+                onAll={(seg) => openCharts(null, seg === 'global' ? 'global' : undefined)}
+                loading={chartsPending > 0 || isLoadingHome}
+                vi={vi}
+              />
+            )}
+          </>
+        );
+      case 'albums':
+        if (!featuredAlbums.length) return null;
+        return (
+          <>
+            {head(
+              id,
+              vi ? ['Album', 'nổi bật'] : ['Featured', 'albums'],
+              vi ? 'Album mới đáng nghe' : 'New albums worth a listen'
+            )}
+            {!isFolded(id) && (
+              <AlbumRow
+                albums={featuredAlbums}
+                onOpen={(alb) => openCollection({ kind: 'album', id: alb.id, summary: alb })}
+              />
+            )}
+          </>
+        );
+      case 'radio':
+        return (
+          <>
+            {head(
+              id,
+              vi ? ['Radio', 'trực tiếp'] : ['Live', 'radio'],
+              vi ? 'Đài bạn lưu ở đầu · giữ lâu để lưu' : 'Saved stations first · hold to save',
+              { label: vi ? 'Tất cả đài' : 'All stations', onPress: openRadio }
+            )}
+            {!isFolded(id) &&
+              (radioShelf.length ? (
+                <RadioRow
+                  stations={radioShelf}
+                  playingId={currentTrack?.id}
+                  accent={palette.accent}
+                  still={still}
+                  onPlay={(st) => playTrack(st, radioShelf)}
+                  onLong={toggleFavoriteStation}
+                />
+              ) : stationsLoading ? (
+                <ActivityIndicator style={{ marginVertical: 24 }} color={palette.accent} />
+              ) : (
+                <Tap onPress={() => setStationsTry((n) => n + 1)} style={styles.retry}>
+                  <Text style={styles.emptyInline}>
+                    {vi ? 'Chưa tải được danh sách đài' : 'Couldn’t load stations'}
+                  </Text>
+                  <Text style={[styles.linkText, { color: palette.accent, marginTop: 4 }]}>
+                    {vi ? 'Thử lại' : 'Try again'}
+                  </Text>
+                </Tap>
+              ))}
+          </>
+        );
+      case 'explore': {
+        const genres = CHART_GENRES.filter((g) => g.id !== null).slice(0, allGenres ? 12 : 6);
+        return (
+          <>
+            {head(id, vi ? ['Khám phá', 'thêm'] : ['Explore', 'more'], undefined, {
+              label: allGenres ? (vi ? 'Thu gọn' : 'Less') : vi ? 'Thêm' : 'More',
+              onPress: () => {
+                LayoutAnimation.configureNext(
+                  LayoutAnimation.create(260, 'easeInEaseOut', 'opacity')
+                );
+                setAllGenres((v) => !v);
+              },
+            })}
+            {!isFolded(id) && (
+              <>
+                <GenreTiles
+                  genres={genres.map((g) => ({
+                    id: String(g.id),
+                    label: vi ? g.vi : g.en,
+                    icon: g.icon,
+                    tint: g.tint,
+                    onPress: () => openCharts(g.id),
+                  }))}
+                />
+                <NumberedList
+                  items={[
+                    {
+                      id: 'indie',
+                      title: 'Indie · Audius',
+                      sub: vi ? 'Nghệ sĩ độc lập đang lên' : 'Independent artists on the rise',
+                      open: indieOpen,
+                      onPress: () => setIndieOpen((v) => !v),
+                    },
+                    {
+                      id: 'local',
+                      title: vi ? 'Nhạc trên máy' : 'On this iPhone',
+                      sub: vi ? 'MP3, FLAC từ thư mục của bạn' : 'MP3, FLAC from your folders',
+                      onPress: () => LocalLibrary.open(),
+                    },
+                    {
+                      id: 'list',
+                      title: vi ? 'Tìm cả danh sách' : 'Find a whole list',
+                      sub: vi ? 'Dán nhiều tên bài một lúc' : 'Paste many song names at once',
+                      onPress: () => openImport('list'),
+                    },
+                  ]}
+                >
+                  <View style={styles.indie}>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.indieChips}
+                    >
+                      {AUDIUS_GENRES.map((g) => {
+                        const on = audiusGenre === g.id;
+                        return (
+                          <Tap
+                            key={g.id || 'all'}
+                            onPress={() => setAudiusGenre(g.id)}
+                            style={[
+                              homeStyles.chip,
+                              on && { backgroundColor: UI.text, borderColor: 'transparent' },
+                            ]}
+                            accessibilityState={{ selected: on }}
+                          >
+                            <Text style={[homeStyles.chipText, on && { color: UI.inv }]}>
+                              {vi ? g.vi : g.en}
+                            </Text>
+                          </Tap>
+                        );
+                      })}
+                    </ScrollView>
+                    {audiusLoading && audius.length === 0 ? (
+                      <ActivityIndicator style={{ marginVertical: 18 }} color={palette.accent} />
+                    ) : audius.length === 0 ? (
+                      <Tap onPress={() => setAudiusTry((n) => n + 1)} style={styles.retry}>
+                        <Text style={styles.emptyInline}>
+                          {vi ? 'Chưa tải được nhạc indie' : 'Couldn’t load indie tracks'}
+                        </Text>
+                        <Text style={[styles.linkText, { color: palette.accent, marginTop: 4 }]}>
+                          {vi ? 'Thử lại' : 'Try again'}
+                        </Text>
+                      </Tap>
+                    ) : (
+                      audius
+                        .slice(0, 5)
+                        .map((song, idx) => (
+                          <TrackRow
+                            key={song.id}
+                            track={song}
+                            queueContext={audius}
+                            indexBadge={idx + 1}
+                          />
+                        ))
+                    )}
+                    {audius.length > 0 && (
+                      <Tap onPress={() => play(audius)} style={styles.retry}>
+                        <Text style={[styles.linkText, { color: palette.accent }]}>
+                          {vi
+                            ? `Phát cả ${audius.length} bài · Audius`
+                            : `Play all ${audius.length} · Audius`}
+                        </Text>
+                      </Tap>
+                    )}
+                  </View>
+                </NumberedList>
+              </>
+            )}
+          </>
+        );
+      }
+    }
+  };
+
+  const visible = L.order.filter(shown);
+  const allHidden = visible.length === 0;
+  const badges: Partial<Record<DoorId, string>> = {
+    liked: count(likedTracks.length),
+    downloads: count(Object.keys(downloads).length),
+    playlists: count(playlists.length),
+    local: count(localState.files.length),
+  };
+
+  return (
+    <RevealProvider value={reveal}>
+      <View style={{ flex: 1 }}>
+        {auraColors && (
+          <HomeAura
+            colors={auraColors}
+            scrollY={scrollY}
+            still={auraStill}
+            strength={auraStrength}
+            top={insets.top}
+          />
+        )}
+        <Animated.ScrollView
+          ref={scrollRef as any}
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.content}
+          showsVerticalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+            useNativeDriver: true,
+            listener: reveal
+              ? (e: any) => reveal.onScroll(e.nativeEvent.contentOffset.y)
+              : undefined,
+          })}
+          refreshControl={
+            <RefreshControl
+              refreshing={pulling}
+              onRefresh={pullRefresh}
+              tintColor={palette.accent}
+              colors={[palette.accent]}
+              progressBackgroundColor="#1A1A24"
+            />
+          }
+        >
+          {/* ── masthead: date · greeting · what you've been playing ── */}
+          <Animated.View style={[styles.mast, helloStyle]}>
+            <View style={styles.mastTop}>
+              <Text numberOfLines={1} style={styles.date}>
+                {dateLine(vi)}
+              </Text>
+              <Tap
+                onPress={() => setAiDjVisible(true)}
+                style={styles.aiDjEntry}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel={vi ? 'Mở AI DJ và nhập yêu cầu nghe nhạc' : 'Open AI DJ and describe what to hear'}
+              >
+                <Ionicons name="sparkles" size={14} color={UI.gold} />
+                <Text style={styles.aiDjEntryText}>AI DJ</Text>
+              </Tap>
+              <Tap
+                onPress={HomeEditorStore.open}
+                style={styles.iconBtn}
+                hitSlop={6}
+                accessibilityLabel={
+                  vi ? 'Lối tắt và tuỳ chỉnh trang chủ' : 'Shortcuts and Home options'
+                }
+              >
+                <Ionicons name="ellipsis-horizontal" size={19} color={UI.text} />
+              </Tap>
+              <Tap
+                onPress={() => setIsRecapOpen(true)}
+                onLongPress={HomeEditorStore.open}
+                style={styles.avatar}
+                hitSlop={6}
+                accessibilityLabel={vi ? 'Thẻ nghe nhạc của bạn' : 'Your listening card'}
+              >
+                {name ? (
+                  <Text style={styles.avatarText}>{name[0].toUpperCase()}</Text>
+                ) : (
+                  <Ionicons name="person" size={15} color={UI.gold} />
+                )}
+              </Tap>
+            </View>
+            <Text
+              style={[styles.greet, winW < 360 && styles.greetNarrow]}
+              accessibilityRole="header"
+            >
+              {g1} <Text style={{ color: palette.accent }}>{g2}</Text>
+              {name ? `, ${name}` : ''}
+            </Text>
+            {line ? (
+              <Text numberOfLines={2} style={styles.insight}>
+                {line[0]}
+                {line[1] ? <Text style={styles.insightBold}>{line[1]}</Text> : null}
+                {line[2]}
+              </Text>
+            ) : null}
+          </Animated.View>
+
+          {L.moods && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.moodRow}
+            >
+              {[{ id: null as string | null, vi: 'Dành cho bạn', en: 'For you' }]
+                .concat(MOOD_CATEGORIES.map((m) => ({ id: m.id, vi: m.labelVi, en: m.labelEn })))
+                .map((m) => {
+                  const on = mood === m.id;
+                  return (
+                    <Tap
+                      key={m.id || 'you'}
+                      feedback="opacity"
+                      onPress={() => pickMood(m.id)}
+                      style={styles.mood}
+                      accessibilityRole="tab"
+                      accessibilityState={{ selected: on }}
+                    >
+                      <Text style={[styles.moodText, on && { color: UI.text }]}>
+                        {vi ? m.vi : m.en}
+                      </Text>
+                      <View
+                        style={[
+                          styles.moodDot,
+                          { backgroundColor: palette.accent },
+                          !on && { opacity: 0, transform: [{ scale: 0 }] },
+                        ]}
+                      />
+                    </Tap>
+                  );
+                })}
+            </ScrollView>
+          )}
+          {L.moods && moodCat && (
+            <View style={styles.moodStrip}>
+              <View style={styles.moodHead}>
+                <Text numberOfLines={1} style={styles.moodTitle}>
+                  {vi ? moodCat.labelVi : moodCat.labelEn}
+                </Text>
+                {moodTracks.length > 0 && (
+                  <HeadLink
+                    label={vi ? 'Phát tất cả' : 'Play all'}
+                    onPress={() => play(moodTracks)}
+                  />
+                )}
+                <Tap
+                  onPress={() => pickMood(null)}
+                  hitSlop={8}
+                  style={styles.iconBtnSm}
+                  accessibilityLabel={vi ? 'Đóng' : 'Close'}
+                >
+                  <Ionicons name="close" size={15} color={UI.text2} />
+                </Tap>
+              </View>
+              {loadingMood ? (
+                <ActivityIndicator style={{ marginVertical: 40 }} color={palette.accent} />
+              ) : moodTracks.length ? (
+                <CoverStrip tracks={moodTracks} onPlay={(i) => play(moodTracks, i)} />
+              ) : (
+                <Text style={styles.empty}>{vi ? 'Chưa tìm được bài nào' : 'Nothing found'}</Text>
+              )}
+            </View>
+          )}
+
+          <Pins doors={L.doors} badges={badges} onDoor={openDoor} vi={vi} />
+
+          {visible.map((id) => (
+            <Reveal key={id} id={id}>
+              {block(id)}
+            </Reveal>
+          ))}
+
+          {allHidden && (
+            <Tap onPress={HomeEditorStore.open} style={styles.emptyCard}>
+              <Ionicons name="eye-off-outline" size={20} color={UI.text3} />
+              <Text style={styles.empty}>
+                {vi
+                  ? 'Bạn đã ẩn mọi mục — chạm để chọn lại'
+                  : 'Every block is hidden — tap to choose'}
+              </Text>
+            </Tap>
+          )}
+
+          <Tap onPress={HomeEditorStore.open} style={styles.editFoot}>
+            <Ionicons name="color-wand-outline" size={14} color={UI.text2} />
+            <Text style={styles.editFootText}>
+              {vi ? 'Sửa trang chủ' : 'Edit Home'}
+              <Text style={{ color: UI.text3, fontWeight: '500' }}>
+                {'  ·  '}
+                {visible.length}/{HOME_BLOCKS.length} {vi ? 'mục' : 'blocks'}
+              </Text>
+            </Text>
+          </Tap>
+        </Animated.ScrollView>
+        <ScrollEdgeBar
+          scrollY={scrollY}
+          title={vi ? 'Trang chủ' : 'Home'}
+          from={80}
+          to={130}
+          fontFamily={DISPLAY_SERIF}
+        />
+        <AiDjComposerModal
+          visible={aiDjVisible}
+          onClose={() => setAiDjVisible(false)}
+          onUseStandardMix={() => {
+            setAiDjVisible(false);
+            void startInstantMix();
+          }}
+          onOpenSettings={() => {
+            setAiDjVisible(false);
+            setActiveTab('settings');
+          }}
+        />
+      </View>
+    </RevealProvider>
+  );
+};
+
+const styles = themedSheet(() => ({
+  content: { paddingBottom: 180 },
+  center: { textAlign: 'center', paddingVertical: 16 },
+  mast: { paddingHorizontal: 20, paddingTop: 8 },
+  mastTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  date: {
+    flex: 1,
+    color: UI.gold,
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 1.8,
+  },
+  aiDjEntry: {
+    height: 34,
+    paddingHorizontal: 11,
+    borderRadius: 17,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: UI.gold + '18',
+    borderWidth: 1,
+    borderColor: UI.gold + '55',
+  },
+  aiDjEntryText: { color: UI.gold, fontSize: 10, fontWeight: '900', letterSpacing: 0.9 },
+  iconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: UI.fg(0.08),
+    borderWidth: 1,
+    borderColor: UI.fg(0.1),
+  },
+  iconBtnSm: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: UI.fg(0.08),
+  },
+  avatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: UI.gold + 'B3',
+    backgroundColor: UI.fg(0.05),
+  },
+  avatarText: { color: UI.gold, fontSize: 17, fontWeight: '600', fontFamily: DISPLAY_SERIF },
+  greet: {
+    color: UI.text,
+    fontSize: 39,
+    lineHeight: 43,
+    fontStyle: 'italic',
+    fontWeight: '500',
+    letterSpacing: -0.5,
+    fontFamily: DISPLAY_SERIF,
+    marginTop: 12,
+  },
+  greetNarrow: { fontSize: 32, lineHeight: 36 },
+  insight: { color: UI.text2, fontSize: 14, lineHeight: 21, marginTop: 8 },
+  insightBold: { color: UI.text, fontWeight: '600' },
+  moodRow: { paddingHorizontal: 20, gap: 20, paddingTop: 18 },
+  mood: { alignItems: 'center', paddingBottom: 2 },
+  moodText: { color: UI.text3, fontSize: 13.5, fontWeight: '600' },
+  moodDot: { width: 4, height: 4, borderRadius: 2, marginTop: 6 },
+  moodStrip: { paddingTop: 12 },
+  moodHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 20,
+    marginBottom: 10,
+  },
+  moodTitle: {
+    flex: 1,
+    color: UI.text,
+    fontSize: 20,
+    fontStyle: 'italic',
+    fontFamily: DISPLAY_SERIF,
+  },
+  empty: { color: UI.text3, fontSize: 13.5, paddingHorizontal: 20, paddingVertical: 10 },
+  emptyCard: {
+    margin: 20,
+    marginTop: 30,
+    padding: 18,
+    borderRadius: 18,
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: UI.fg(0.16),
+  },
+  editFoot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'center',
+    gap: 8,
+    marginTop: 48,
+    height: 38,
+    paddingHorizontal: 16,
+    borderRadius: 19,
+    borderWidth: 1,
+    borderColor: UI.fg(0.1),
+    backgroundColor: UI.fg(0.05),
+  },
+  editFootText: { color: UI.text2, fontSize: 13, fontWeight: '600' },
+  retry: { alignItems: 'center', paddingVertical: 12 },
+  emptyInline: { color: UI.text3, fontSize: 13.5 },
+  linkText: { fontSize: 13, fontWeight: '700' },
+  indie: { paddingBottom: 6, borderBottomWidth: 1, borderBottomColor: UI.fg(0.1) },
+  indieChips: { gap: 7, paddingTop: 4, paddingBottom: 10 },
+}));

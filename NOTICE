@@ -1,0 +1,82 @@
+# NOTICE & CREDITS — Mochy Music (iOS Port)
+
+This project is an iOS / React Native (Expo) port built directly from **Mochy Music** by **realidkroo**:
+- Original Repository: https://github.com/realidkroo/Mochy-Music
+- License: GNU General Public License v3.0 (GPL-3.0) — free & open source forever, zero paywalls, zero ads, zero telemetry.
+
+## Upstream Projects & Open-Source Attributions
+
+Mochy Music stands on the shoulders of these open-source projects and services:
+
+- **Mochy Music** by [realidkroo](https://github.com/realidkroo) — https://github.com/realidkroo/Mochy-Music (Original Android app, design language, player presets, Audio Lab, Monochrome & JioSaavn modules, and Mochy mark)
+- **ViviMusic** by [vivizzz007Z](https://github.com/vivizzz007/vivi-music) — Base app from which Mochy Music was forked
+- **Metrolist** by [Mostafa Alagamy](https://github.com/mostafaalagamy/Metrolist) — Base framework
+- **SimpMusic** by [maxrave-dev](https://github.com/maxrave-dev/SimpMusic) — Lyrics API provider
+- **ArchiveTune** by [Rukamori](https://github.com/rukamori/ArchiveTune) — Design & architectural inspiration
+- **RiMusic / InnerTube** by [fast4x](https://github.com/fast4x/RiMusic) — YouTube Music InnerTube API service wrapper
+- **InnertubeX** by [nyxiereal](https://github.com/metrolistGroup/innertubex) — YouTube stream extraction library
+- **LRCLib** by [tranxuanthang](https://github.com/tranxuanthang/lrclib) (https://lrclib.net/) — Synchronized LRC lyrics provider
+- **Monochrome Music** by [monochrome-music](https://github.com/monochrome-music/monochrome) (https://monochrome.st) — Lossless FLAC stream ecosystem
+- **AutoEq** (https://autoeq.app) — Headphone equalizer preset database
+- **lrc.red** (https://lrc.red) — Word-timed lyrics
+- **LyricsPlus / YouLyPlus** by [Ibra Al Tabian](https://github.com/ibratabian17/LyricsPlus) — Word/syllable-timed lyrics API
+- **Better Lyrics API** by [Boidushya](https://github.com/better-lyrics/api) & **Unison Lyrics** (https://github.com/better-lyrics/unison) — TTML & syllable lyrics
+- **GeneralUser GS** v2.0.3 by S. Christian Collins (https://schristiancollins.com/generaluser.php) — GM/GS
+  SoundFont used for MIDI playback. Converted to HolySic's own sample-bank format by
+  `scripts/soundbank/build_bank.py` and split into per-instrument packs (`public/soundbank/gu1/`,
+  `scripts/soundbank/split_bank.py`) that the app downloads on demand.
+  Licensed under the GeneralUser GS License v2.0 (free use, modification and redistribution in
+  software, private or commercial); the full license is in
+  `public/soundbank/LICENSE-GeneralUser-GS.txt`.
+
+## Merged feature sources (ideas reimplemented in TypeScript — no source code copied)
+
+The iOS app also brings together the best ideas from four more open-source music players.
+Every feature below was written from scratch for this codebase. They are credited in the
+in-app About & Credits screen as well.
+
+- **Spotube** by [KRTirtho](https://github.com/KRTirtho/spotube). License: AGPL-3.0.
+  Ideas used: artist/song blacklist, scrobbling, first-run welcome, queue editing, per-song
+  lyrics delay, skipping non-music segments (SponsorBlock), named file export. No Spotube code is
+  included. Spotube's AGPL-3.0 license notice is kept here as a courtesy.
+- **OpenSpot Music** by [BlackHatDevX](https://github.com/BlackHatDevX/openspot-music-app). License: MIT.
+  Ideas used: Spotify public playlist import (here it reads the public embed page instead of a
+  third-party transfer service), trending charts by country, capsule mini player, quick actions,
+  offline banner.
+- **Musike** by [Ernani1234](https://github.com/Ernani1234/musike). License: MIT.
+  Ideas used: "Search a list" batch matching with swap, paste-a-YouTube-link, search
+  suggestions, multi-select, backup export/import with merge/replace preview, accent presets plus a
+  custom colour, hideable Home sections, autoplay radio, queue resume, next-track preload, and a
+  remote YouTube client list (`config/streaming.json`).
+- **Cog** by [Christopher Snowhill (kode54) and contributors](https://github.com/losnoco/Cog). License: GPL-2.0.
+  Ideas used: ReplayGain-style normalisation with clipping prevention, spectrum visualizer,
+  Last.fm and ListenBrainz scrobbling, playing files from the iOS Files app, hold next/previous to
+  seek.
+
+Copyright notices for the MIT-licensed projects:
+- OpenSpot Music: Copyright (c) BlackHatDevX. MIT License.
+- Musike: Copyright (c) Ernani1234. MIT License.
+
+Charts data comes from Apple's public iTunes RSS feeds. Non-music segment data comes from
+SponsorBlock (https://sponsor.ajay.app, CC BY-NC-SA 4.0 database), and can be turned off in Settings. Scrobbles go to Last.fm and
+ListenBrainz only when you connect your own account.
+
+Extra catalogues and data: indie tracks stream from Audius (https://audius.co, artist uploads via
+its open API). Live stations come from the community-run Radio Browser directory
+(https://www.radio-browser.info). Artist bios are short excerpts from Wikipedia
+(https://www.wikipedia.org), licensed CC BY-SA 4.0, and always link to the source article.
+
+Ambient light reads artwork colours with jpeg-js (https://github.com/jpeg-js/jpeg-js, BSD-3-Clause,
+Copyright (c) 2014 Eugene Ware, based on pdf.js by Mozilla, Apache-2.0).
+
+The iOS widget extension is added to the Xcode project at prebuild time by @bacons/apple-targets
+(https://github.com/EvanBacon/expo-apple-targets, MIT, Copyright (c) Evan Bacon). Song details and
+covers for "Edit song info" are looked up through Apple's iTunes Search API and the Deezer API.
+
+## Rename notice — HolySic
+
+In November 2026 this fork was renamed to **HolySic**, with a new name, logo, bundle identifier
+(`com.holysic.music`) and internal code names. HolySic is a modified version of Mochy Music:
+realidkroo's original app lives at https://github.com/realidkroo/Mochy-Music and remains under
+GPL-3.0. Every notice above is kept unchanged, and HolySic stays free with no ads or paywalls.
+Library backups exported from the older build can still be imported.

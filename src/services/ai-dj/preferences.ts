@@ -1,0 +1,48 @@
+import { appDurable } from '../storage/store';
+import { makeAiServiceError } from '../ai/runtime/errors';
+import { AI_DJ_DEFAULT_SYSTEM_PROMPT } from './intent';
+
+const STORAGE_KEY = '@holysic/ai/ai_dj_preferences_v1';
+export const AI_DJ_MIN_TIMEOUT_SECONDS = 1;
+export const AI_DJ_MAX_TIMEOUT_SECONDS = 3_600;
+
+export interface AiDjPreferences {
+  readonly systemPrompt: string;
+  readonly timeoutSeconds: number;
+  readonly temperature: number;
+}
+
+export const DEFAULT_AI_DJ_PREFERENCES: AiDjPreferences = Object.freeze({
+  systemPrompt: AI_DJ_DEFAULT_SYSTEM_PROMPT,
+  timeoutSeconds: 30,
+  temperature: 0.2,
+});
+
+function normalize(value: unknown): AiDjPreferences | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const timeoutSeconds = raw.timeoutSeconds;
+  const systemPrompt = raw.systemPrompt;
+  const temperature = raw.temperature ?? DEFAULT_AI_DJ_PREFERENCES.temperature;
+  if (typeof timeoutSeconds !== 'number' || !Number.isInteger(timeoutSeconds) ||
+      timeoutSeconds < AI_DJ_MIN_TIMEOUT_SECONDS || timeoutSeconds > AI_DJ_MAX_TIMEOUT_SECONDS ||
+      typeof systemPrompt !== 'string' || systemPrompt.length > 4_000 ||
+      typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 1) return undefined;
+  return Object.freeze({ systemPrompt, timeoutSeconds, temperature });
+}
+
+export async function loadAiDjPreferences(): Promise<AiDjPreferences> {
+  const result = await appDurable.read(STORAGE_KEY, {
+    fallback: DEFAULT_AI_DJ_PREFERENCES,
+    validate: (value) => !!normalize(value),
+    backup: true,
+  });
+  return normalize(result.value) || DEFAULT_AI_DJ_PREFERENCES;
+}
+
+export async function saveAiDjPreferences(value: AiDjPreferences): Promise<AiDjPreferences> {
+  const normalized = normalize(value);
+  if (!normalized) throw makeAiServiceError('storage_error');
+  if (!(await appDurable.writeChecked(STORAGE_KEY, normalized))) throw makeAiServiceError('storage_error');
+  return normalized;
+}

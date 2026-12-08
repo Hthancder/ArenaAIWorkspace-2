@@ -1,0 +1,528 @@
+/**
+ * HolySic — iOS music player (Expo / React Native + TypeScript)
+ * Started life as an iOS port of Mochy Music by realidkroo (https://github.com/realidkroo/Mochy-Music)
+ * Licensed under GNU General Public License v3.0 (GPL-3.0) — Free & Open Source Forever.
+ */
+
+import { StatusBar } from 'expo-status-bar';
+import React, { Suspense, use, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  Animated,
+  Appearance,
+  Easing,
+  Image,
+  Platform,
+  StyleSheet,
+  useColorScheme,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { OfflineBanner } from './src/components/OfflineBanner';
+import { AppBackdrop } from './src/components/ambient/AppBackdrop';
+import { TabDepthScene } from './src/components/motion/TabDepthScene';
+import { MiniPlayer } from './src/components/MiniPlayer';
+import { TabBar, TabDef } from './src/components/TabBar';
+import { FullPlayerModal } from './src/components/player/FullPlayerModal';
+import { MusicVideoHost } from './src/components/video/MusicVideoHost';
+import { AppVideoAmbient } from './src/components/video/VideoSurfaces';
+import { perfOn, perfOnRender } from './src/services/perfProbe';
+import { HomeScreen } from './src/components/screens/HomeScreen';
+import { LibraryScreen } from './src/components/screens/LibraryScreen';
+import { RecapModal } from './src/components/screens/RecapModal';
+import { SearchScreen } from './src/components/screens/SearchScreen';
+import { SettingsScreen } from './src/components/screens/SettingsScreen';
+import { ChartsModal } from './src/components/merge/ChartsModal';
+import { RadioModal } from './src/components/merge/RadioModal';
+import { ImportModal } from './src/components/merge/ImportModal';
+import { WelcomeModal } from './src/components/merge/WelcomeModal';
+import { SheetSlot } from './src/components/overlay/ModalLayers';
+import { DownloadIsland } from './src/components/download/DownloadIsland';
+import { LaunchIntro } from './src/components/brand/LaunchIntro';
+import { LibraryNav } from './src/services/ui/libraryNav';
+import { LocalLibraryScreen, LocalOverlayHost } from './src/components/local/LocalLibraryScreen';
+import { LocalLibrary } from './src/services/local/localLibrary';
+import { t } from './src/constants/i18n';
+import { MainTab } from './src/constants/preferences';
+import { resolveFontFamily, setDisplayFont } from './src/constants/theme';
+import { normalizeTabOrder } from './src/services/ui/appearance';
+import { HolySicProvider, useHolySic } from './src/context/HolySicContext';
+import { useWidgetBridge } from './src/services/widget/useWidgetBridge';
+
+/** iOS home-screen widget: publish now playing, handle its buttons. Its own component so the
+ *  position it follows never re-renders the app shell. */
+const WidgetBridge: React.FC = () => {
+  useWidgetBridge();
+  return null;
+};
+import { usePipBridge } from './src/services/pip/usePipBridge';
+import { ShakeToSkip } from './src/components/motion/ShakeToSkip';
+import { LockScreenLyrics } from './src/components/system/LockScreenLyrics';
+import { StandbyMode } from './src/components/system/StandbyMode';
+import { TrackBanner } from './src/components/system/TrackBanner';
+import { PerfHud } from './src/components/system/PerfHud';
+
+/** Picture in Picture (lyrics / now playing card): own component for the same reason */
+const PipBridge: React.FC = () => {
+  usePipBridge();
+  return null;
+};
+import { useQuickActions } from './src/services/shortcuts/useQuickActions';
+import { PlayerStack, usePlayerHidesApp } from './src/services/ui/playerStack';
+import { TabSeenContext } from './src/services/ui/tabSeen';
+import {
+  applyUiSchemeSilently,
+  applyStyleVariant,
+  notifyUiScheme,
+  resolveScheme,
+  T as UI,
+  themedSheet,
+} from './src/theme/ui';
+import { swipeTouchOutside } from './src/components/ui/SwipeRow';
+
+const HolySicShell: React.FC = () => {
+  const insets = useSafeAreaInsets();
+  const {
+    activeTab,
+    setActiveTab,
+    prefs,
+    isOnline,
+    importSheet,
+    closeImport,
+    chartsSheet,
+    closeCharts,
+    isPlayerOpen,
+    prefsReady,
+    isRecapOpen,
+    radioOpen,
+    palette,
+    ambient,
+  } = useHolySic();
+  // launch intro: the app's content settles in under it (styles only while it plays)
+  const reveal = useRef(new Animated.Value(0)).current;
+  const [introOn, setIntroOn] = useState(true);
+  const revealStyle = introOn
+    ? {
+        opacity: reveal,
+        transform: [{ scale: reveal.interpolate({ inputRange: [0, 1], outputRange: [1.05, 1] }) }],
+      }
+    : null;
+  const dockRevealStyle = introOn
+    ? {
+        opacity: reveal,
+        transform: [
+          { translateY: reveal.interpolate({ inputRange: [0, 1], outputRange: [36, 0] }) },
+        ],
+      }
+    : null;
+  const fontFamily = resolveFontFamily(prefs.fontStyle);
+  useQuickActions();
+
+  // Appearance (Dark / Light / Auto). On iOS the choice is also applied to the native window, so
+  // system sheets, keyboards and pickers match; Auto follows the system (and switches at sunset).
+  const mode = prefs.themeMode || 'dark';
+  useEffect(() => {
+    if (Platform.OS !== 'web') Appearance.setColorScheme?.(mode === 'auto' ? 'unspecified' : mode);
+  }, [mode]);
+  const system = useColorScheme();
+  const scheme = resolveScheme(mode, system);
+  applyUiSchemeSilently(scheme);
+  useEffect(() => notifyUiScheme(), [scheme]);
+  // Settings › Look › Titles: the serif or the text font for big titles (same re-mount as above)
+  const styleVariant = setDisplayFont(prefs.headingFont, fontFamily);
+  applyStyleVariant(styleVariant);
+
+  // Local Files page (Spotify-style): slides over the tabs, mini player + tab bar stay visible
+  const localOpen = useSyncExternalStore(
+    LocalLibrary.subscribe,
+    () => LocalLibrary.getState().openAt !== null,
+    () => false
+  );
+  useEffect(() => LocalLibrary.init(), []);
+
+  const bg = prefs.pureBlack ? UI.surface('#000000') : UI.surface('#0A0A0E');
+
+  // card stack: while the full player is up the app recedes behind it (scaled back, rounded),
+  // following the player's drag. The transform only exists while the player is open / closing.
+  const { height: winH } = useWindowDimensions();
+  const [stacked, setStacked] = useState(false);
+  useEffect(() => {
+    if (isPlayerOpen) {
+      setStacked(true);
+      return;
+    }
+    const t = setTimeout(() => setStacked(false), 380);
+    return () => clearTimeout(t);
+  }, [isPlayerOpen]);
+  // the open player hides the app completely: its tabs and dock aren't drawn (isPlayerOpen is read
+  // too, so they are back in the very render that starts the player's closing slide)
+  const hideUnder = usePlayerHidesApp() && isPlayerOpen;
+  const stackProgress = useRef(
+    Animated.multiply(
+      PlayerStack.open,
+      PlayerStack.drag.interpolate({
+        inputRange: [0, 900],
+        outputRange: [1, 0],
+        extrapolate: 'clamp',
+      })
+    )
+  ).current;
+
+  // tabs are mounted on first visit and then kept alive
+  const [visited, setVisited] = useState<MainTab[]>([activeTab]);
+  useEffect(() => {
+    setVisited((v) => (v.includes(activeTab) ? v : [...v, activeTab]));
+  }, [activeTab]);
+
+  const allTabs: TabDef<MainTab>[] = [
+    {
+      id: 'home',
+      label: t(prefs.language, 'home'),
+      icon: 'home-outline',
+      iconActive: 'home',
+    },
+    {
+      id: 'search',
+      label: t(prefs.language, 'search'),
+      icon: 'search-outline',
+      iconActive: 'search',
+    },
+    {
+      id: 'library',
+      label: t(prefs.language, 'library'),
+      icon: 'library-outline',
+      iconActive: 'library',
+    },
+    {
+      id: 'settings',
+      label: t(prefs.language, 'settings'),
+      icon: 'sparkles-outline',
+      iconActive: 'sparkles',
+      isBrandMark: true,
+    },
+  ];
+  // Settings › Tab bar: your order for Home / Search / Library; HolySic stays last
+  const tabOrder = normalizeTabOrder(prefs.tabOrder);
+  const tabs = [
+    ...tabOrder.map((id) => allTabs.find((tb) => tb.id === id)!),
+    allTabs[allTabs.length - 1],
+  ];
+
+  // until the saved settings are read, show the launch screen (same as the native splash) instead
+  // of a UI with default theme / language / accent that would re-mount a moment later
+  if (!prefsReady) return <LaunchScreen />;
+
+  return (
+    // keyed by scheme: the UI re-mounts with the new colours (playback & app state live above it)
+    <View
+      key={scheme + styleVariant}
+      style={[styles.outerFrame, { backgroundColor: stacked ? '#000000' : bg }]}
+      // like UITableView: touching anything but the open swipe row closes it
+      onTouchStart={swipeTouchOutside}
+    >
+      <StatusBar style={scheme === 'light' ? 'dark' : 'light'} />
+      {/* Centered responsive container on wide iPad/desktop web while full-bleed on iPhone */}
+      <Animated.View
+        style={[
+          styles.appViewport,
+          {
+            backgroundColor: bg,
+            paddingTop: Math.max(insets.top, Platform.OS === 'web' ? 10 : 0),
+          },
+          stacked && {
+            borderRadius: 14,
+            overflow: 'hidden',
+            transform: [
+              {
+                scale: stackProgress.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [1, winH > 700 ? 0.93 : 0.95],
+                }),
+              },
+            ],
+          },
+        ]}
+      >
+        {/* Settings › Background & effects: one layer under every tab */}
+        <Perf id="backdrop">
+          <AppBackdrop />
+        </Perf>
+        {prefs.musicVideo && prefs.videoAmbientApp && (
+          <AppVideoAmbient
+            hidden={isPlayerOpen}
+            level={prefs.videoAmbientLevel * (scheme === 'light' ? 0.45 : 0.6)}
+            light={scheme === 'light'}
+            whenHidden={prefs.videoAmbientWhenHidden !== false}
+          />
+        )}
+        {/* Settings › Motion effects › Tab scenes: the depth scene of the tab on screen only */}
+        <TabDepthScene hidden={localOpen} />
+        <Perf id="tabs">
+          <Animated.View style={[{ flex: 1 }, hideUnder && styles.unseen, revealStyle]}>
+            {/* tabs stay alive once visited (scroll position, search text, open filters survive a
+              tab switch, like a native UITabBarController); the shown one fades in */}
+            {TAB_IDS.map((id) =>
+              visited.includes(id) ? (
+                <TabPane key={id} active={activeTab === id}>
+                  {id === 'home' ? (
+                    <HomeScreen />
+                  ) : id === 'search' ? (
+                    <SearchScreen />
+                  ) : id === 'library' ? (
+                    <LibraryScreen />
+                  ) : (
+                    <SettingsScreen />
+                  )}
+                </TabPane>
+              ) : null
+            )}
+            {localOpen && <LocalLibraryScreen />}
+          </Animated.View>
+        </Perf>
+
+        {/* Floating Dock: MiniPlayer + iOS Translucent Bottom Tab Bar */}
+        <Animated.View
+          style={[
+            styles.bottomDock,
+            { paddingBottom: Math.max(insets.bottom, 10) },
+            hideUnder && styles.unseen,
+            dockRevealStyle,
+          ]}
+        >
+          <Perf id="mini">
+            <MiniPlayer />
+          </Perf>
+
+          <Perf id="tabbar">
+            <TabBar
+              tabs={tabs}
+              active={activeTab}
+              fontFamily={fontFamily}
+              onSelect={(id) => {
+                if (localOpen) LocalLibrary.close();
+                setActiveTab(id);
+              }}
+            />
+          </Perf>
+        </Animated.View>
+
+        {/* Connection pill (10 s when the network drops, 5 s on launch while offline) */}
+        <OfflineBanner
+          isOnline={isOnline}
+          vi={prefs.language === 'vi'}
+          enabled={prefs.offlinePill !== false}
+        />
+        {/* Non-intrusive Toast Pill */}
+        {/* Local Files sheets / prompts (above the dock) */}
+        <LocalOverlayHost />
+
+        {/* one muted music-video player for the whole app (follows the audio) */}
+        <MusicVideoHost />
+        {/* Modals & Sheets */}
+        <Perf id="player">
+          <FullPlayerModal />
+        </Perf>
+        <KeepWhileOpen open={isRecapOpen}>
+          <RecapModal />
+        </KeepWhileOpen>
+        <KeepWhileOpen open={!!importSheet}>
+          <ImportModal
+            visible={!!importSheet}
+            onClose={closeImport}
+            initialMode={importSheet?.mode}
+            initialText={importSheet?.text}
+          />
+        </KeepWhileOpen>
+        <KeepWhileOpen open={radioOpen}>
+          <RadioModal />
+        </KeepWhileOpen>
+        <KeepWhileOpen open={!!chartsSheet}>
+          <ChartsModal visible={!!chartsSheet} onClose={closeCharts} target={chartsSheet} />
+        </KeepWhileOpen>
+        <WelcomeModal />
+        {/* Shared sheets + toast for the root layer (see overlay/ModalLayers) */}
+        <SheetSlot layer="root" />
+        {/* download island: expands when a song starts saving, then a small pill until done */}
+        <DownloadIsland
+          accent={palette.accent}
+          vi={prefs.language === 'vi'}
+          mode={prefs.downloadIndicator || 'island'}
+          playerOpen={isPlayerOpen}
+          onOpen={() => {
+            if (localOpen) LocalLibrary.close();
+            LibraryNav.open('offline');
+            setActiveTab('library');
+          }}
+        />
+        <LaunchIntro
+          style={prefs.launchAnimation || 'full'}
+          reduceMotion={ambient.reduceMotion}
+          accent={palette.accent}
+          vi={prefs.language === 'vi'}
+          name={prefs.profileName}
+          reveal={reveal}
+          onRunning={setIntroOn}
+        />
+      </Animated.View>
+    </View>
+  );
+};
+
+/** Sheets that are rarely open are mounted only while shown (+ their closing slide), so their
+ *  hooks and memos (e.g. the Recap stats) don't run on every app update while hidden. */
+const KeepWhileOpen: React.FC<{ open: boolean; children: React.ReactNode }> = ({
+  open,
+  children,
+}) => {
+  const [mounted, setMounted] = useState(open);
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      return;
+    }
+    const t = setTimeout(() => setMounted(false), 800);
+    return () => clearTimeout(t);
+  }, [open]);
+  return mounted || open ? <>{children}</> : null;
+};
+
+/** Benchmark only (see services/perfProbe): React.Profiler around a part of the tree */
+const PERF = perfOn();
+const Perf: React.FC<{ id: string; children: React.ReactNode }> = ({ id, children }) =>
+  PERF ? (
+    <React.Profiler id={id} onRender={perfOnRender}>
+      {children}
+    </React.Profiler>
+  ) : (
+    <>{children}</>
+  );
+
+/** Same picture as the native splash, so launch is one seamless screen */
+const LaunchScreen: React.FC = () => (
+  <View style={styles.launch}>
+    <Image
+      source={require('./assets/splash-icon.png')}
+      style={styles.launchIcon}
+      resizeMode="contain"
+    />
+  </View>
+);
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <HolySicProvider>
+        <Perf id="all">
+          <HolySicShell />
+        </Perf>
+        <WidgetBridge />
+        <PipBridge />
+        <ShakeToSkip />
+        <LockScreenLyrics />
+        <StandbyMode />
+        <TrackBanner />
+        <PerfHud />
+      </HolySicProvider>
+    </SafeAreaProvider>
+  );
+}
+
+const styles = themedSheet(() => ({
+  launch: { flex: 1, backgroundColor: '#0A0708', alignItems: 'center', justifyContent: 'center' },
+  launchIcon: { width: 200, height: 200 },
+  outerFrame: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  appViewport: {
+    flex: 1,
+    width: '100%',
+    maxWidth: Platform.OS === 'web' ? 520 : undefined,
+    position: 'relative',
+  },
+  unseen: { opacity: 0 },
+  bottomDock: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+}));
+
+const TAB_IDS: MainTab[] = ['home', 'search', 'library', 'settings'];
+
+/** One tab's screen: kept mounted, hidden when inactive, fades + rises in when shown. The
+ *  animated layer is dropped once settled, so the idle screen is a plain view (no lingering
+ *  compositing layer over the blurred glass). */
+const TabPane: React.FC<{ active: boolean; children: React.ReactNode }> = ({
+  active,
+  children,
+}) => {
+  const v = useRef(new Animated.Value(1)).current;
+  const [moving, setMoving] = useState(false);
+  const first = useRef(true);
+  // frozen a moment after it hides (its live bits get "not seen" first and settle), thawed in the
+  // very render that shows it again
+  const [frozen, setFrozen] = useState(false);
+  useEffect(() => {
+    if (active) {
+      setFrozen(false);
+      return;
+    }
+    const t = setTimeout(() => setFrozen(true), 400);
+    return () => clearTimeout(t);
+  }, [active]);
+  useEffect(() => {
+    if (first.current) {
+      // the first tab simply appears
+      first.current = false;
+      return;
+    }
+    if (!active) return;
+    v.setValue(0);
+    setMoving(true);
+    Animated.timing(v, {
+      toValue: 1,
+      duration: 210,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start(() => setMoving(false));
+  }, [active, v]);
+  return (
+    <Animated.View
+      style={[
+        StyleSheet.absoluteFill,
+        { display: active ? 'flex' : 'none' },
+        moving && {
+          opacity: v,
+          transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }) }],
+        },
+      ]}
+    >
+      <TabSeenContext.Provider value={active}>
+        <Freeze frozen={frozen && !active}>{children}</Freeze>
+      </TabSeenContext.Provider>
+    </Animated.View>
+  );
+};
+
+// ── a hidden tab holds still ──
+// Every app-wide change (play / pause, a new song, a like, a setting) used to re-render all the
+// tabs ever visited, hidden ones included — Library, Search and Settings rebuilt for nothing.
+// A tab that has been hidden for a moment is now "frozen": it suspends on a promise that never
+// settles, so React skips it entirely until it is shown again, then catches it up in one render.
+// Its state, scroll position and native views are kept; its timers keep their own pace (their
+// visuals already rest through useTabSeen, which reaches the tab before it freezes).
+const NEVER = new Promise<never>(() => undefined);
+const Suspender: React.FC<{ frozen: boolean; children: React.ReactNode }> = ({
+  frozen,
+  children,
+}) => {
+  if (frozen) use(NEVER);
+  return <>{children}</>;
+};
+const Freeze: React.FC<{ frozen: boolean; children: React.ReactNode }> = ({ frozen, children }) => (
+  <Suspense fallback={null}>
+    <Suspender frozen={frozen}>{children}</Suspender>
+  </Suspense>
+);

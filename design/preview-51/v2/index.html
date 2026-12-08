@@ -1,0 +1,926 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>HolySic · Halo Noir · Bản xem thử 2</title>
+<link rel="stylesheet" href="../fonts/fonts.css" />
+<style>
+  :root {
+    --ink: #0d0b09;
+    --ink2: #15120f;
+    --ivory: #f4eee5;
+    --ivory2: rgba(244, 238, 229, 0.68);
+    --ivory3: rgba(244, 238, 229, 0.42);
+    --hair: rgba(244, 238, 229, 0.11);
+    --glass: rgba(28, 24, 20, 0.72);
+    --accent: #d9bf8f;
+    --onAccent: #1d150a;
+    --up: #8fd6b0;
+    --down: #e79a8f;
+    --serif: 'Cormorant Garamond', 'New York', 'Iowan Old Style', Georgia, serif;
+    --sans: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #060504; color: var(--ivory); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  svg { display: block; }
+  .serif { font-family: var(--serif); }
+  .caps { text-transform: uppercase; letter-spacing: .16em; font-size: 10.5px; font-weight: 600; }
+
+  /* ── the preview's own controls (outside the phone) ── */
+  .stage { min-height: 100%; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18px 12px 30px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; max-width: 820px; }
+  .bar h1 { font: 600 22px/1 var(--serif); margin: 0 6px 0 0; font-style: italic; }
+  .bar h1 small { font: 600 11px var(--sans); color: var(--ivory3); font-style: normal; letter-spacing: .14em; text-transform: uppercase; margin-left: 6px; }
+  .seg { display: flex; background: rgba(244,238,229,.06); border-radius: 12px; padding: 3px; gap: 2px; }
+  .seg button { padding: 7px 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600; color: var(--ivory2); }
+  .seg button.on { background: var(--ivory); color: var(--ink); }
+  .dots { display: flex; gap: 6px; align-items: center; }
+  .dots button { width: 20px; height: 20px; border-radius: 50%; border: 2px solid transparent; }
+  .dots button.on { border-color: var(--ivory); }
+  .bar a { color: var(--ivory3); font-size: 12px; font-weight: 600; text-decoration: none; border-bottom: 1px solid var(--hair); }
+  .note { color: var(--ivory3); font-size: 12px; text-align: center; max-width: 580px; line-height: 1.55; }
+
+  .phone { position: relative; width: 390px; height: 844px; border-radius: 48px; overflow: hidden; background: var(--ink);
+    box-shadow: 0 0 0 10px #17140f, 0 0 0 11px #2c271f, 0 40px 90px rgba(0,0,0,.7); }
+  .phone.small { width: 320px; height: 640px; border-radius: 30px; }
+  @media (max-width: 520px) {
+    .stage { padding: 0; gap: 0; }
+    .bar, .note { display: none; }
+    .phone, .phone.small { width: 100vw; height: 100dvh; border-radius: 0; box-shadow: none; }
+    .fab { display: flex !important; }
+  }
+  .fab { display: none; position: fixed; z-index: 99; left: 50%; top: 6px; transform: translateX(-50%); gap: 4px; }
+  .fab button, .fab a { white-space: nowrap; background: rgba(20,17,14,.86); border: 1px solid var(--hair); border-radius: 10px; padding: 5px 9px; font-size: 11px; font-weight: 700; color: var(--ivory2); text-decoration: none; backdrop-filter: blur(10px); }
+  .fab button.on { color: var(--accent); }
+
+  /* film grain over everything, very faint: the "printed" feel */
+  .grain { position: absolute; inset: 0; z-index: 35; pointer-events: none; opacity: .07; mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
+
+  .status { position: absolute; z-index: 30; top: 0; left: 0; right: 0; height: 46px; display: flex; align-items: center; justify-content: space-between; padding: 0 28px; font-size: 14px; font-weight: 600; pointer-events: none;
+    background: linear-gradient(to bottom, rgba(13,11,9,.92) 50%, rgba(13,11,9,0)); }
+  .phone.small .status { height: 24px; font-size: 11px; padding: 0 14px; }
+  .screen { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; padding-bottom: 190px; scrollbar-width: none; }
+  .screen::-webkit-scrollbar { display: none; }
+  .screen.hidden { display: none; }
+  .safe { height: 54px; }
+  .phone.small .safe { height: 30px; }
+  .glow { position: absolute; left: -30%; right: -30%; top: -120px; height: 520px; pointer-events: none; overflow: hidden; }
+  .glow img { width: 100%; height: 100%; object-fit: cover; filter: blur(70px) saturate(1.5); opacity: .42; transform: scale(1.2); }
+  .glow::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to bottom, rgba(13,11,9,0) 30%, var(--ink) 92%); }
+
+  /* masthead */
+  .mast { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 4px 20px 0; }
+  .mast .date { color: var(--accent); }
+  .mast h1 { margin: 8px 0 0; font: italic 500 42px/1 var(--serif); letter-spacing: -.5px; }
+  .phone.small .mast h1 { font-size: 28px; }
+  @media (max-width: 350px) { .mast h1 { font-size: 28px; } }
+  .mast p { margin: 8px 0 0; color: var(--ivory2); font-size: 13.5px; }
+  .halo-btn { position: relative; width: 42px; height: 42px; border-radius: 50%; flex-shrink: 0; margin-top: 2px; }
+  .halo-btn img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+  .halo-btn::before { content: ''; position: absolute; inset: -5px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); }
+  .ring-btn { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--hair); color: var(--ivory2); flex-shrink: 0; margin-top: 2px; backdrop-filter: blur(10px); }
+
+  /* text tabs (moods, genres) */
+  .tabsx { display: flex; gap: 22px; overflow-x: auto; padding: 22px 20px 4px; scrollbar-width: none; flex-shrink: 0; position: relative; }
+  .tabsx::-webkit-scrollbar { display: none; }
+  .tabsx button { flex-shrink: 0; position: relative; padding-bottom: 10px; color: var(--ivory3); white-space: nowrap; font-size: 13px; font-weight: 500; transition: color .2s; }
+  .tabsx button.on { color: var(--ivory); }
+  .tabsx button.on::after { content: ''; position: absolute; left: 50%; bottom: 0; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+
+  /* resume hero */
+  .resume { position: relative; display: flex; gap: 16px; align-items: stretch; margin: 18px 20px 0; padding: 14px; border-radius: 26px; overflow: hidden; text-align: left; width: calc(100% - 40px); border: 1px solid var(--hair); }
+  .resume .bgimg { position: absolute; inset: 0; z-index: 0; overflow: hidden; }
+  .resume .bgimg > * { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; font-size: 0; filter: blur(30px) saturate(1.4) brightness(.55); transform: scale(1.4); }
+  .resume > *:not(.bgimg) { position: relative; z-index: 1; }
+  .arch { border-radius: 999px 999px 16px 16px; overflow: hidden; flex-shrink: 0; background: #222; }
+  .arch img, .arch .ph { width: 100%; height: 100%; object-fit: cover; display: grid; }
+  .resume .arch { width: 104px; height: 132px; box-shadow: 0 12px 30px rgba(0,0,0,.45); }
+  .phone.small .resume .arch { width: 84px; height: 108px; }
+  .resume .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .resume .t .caps { color: var(--accent); }
+  .resume .t b { display: block; margin-top: 8px; font: 600 26px/1.05 var(--serif); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .phone.small .resume .t b { font-size: 22px; }
+  .resume .t small { display: block; margin-top: 4px; color: var(--ivory2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .resume .line { margin-top: auto; display: flex; align-items: center; gap: 12px; }
+  .resume .bar2 { flex: 1; height: 2px; border-radius: 1px; background: rgba(244,238,229,.18); overflow: hidden; }
+  .resume .bar2 i { display: block; height: 100%; width: 38%; background: var(--ivory); }
+  .playring { position: relative; width: 46px; height: 46px; border-radius: 50%; background: var(--ivory); color: var(--ink); display: grid; place-items: center; flex-shrink: 0; transition: transform .15s; }
+  .playring::before { content: ''; position: absolute; inset: -6px; border-radius: 50%; border: 1px solid rgba(244,238,229,.35); }
+  .playring:active { transform: scale(.94); }
+
+  /* concierge: four doors in a row */
+  .doors { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 24px 14px 0; }
+  .door { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .door .c { width: 58px; height: 58px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--hair); background: rgba(244,238,229,.03); color: var(--accent); position: relative; transition: transform .15s, background .15s; }
+  .phone.small .door .c { width: 50px; height: 50px; }
+  .door:active .c { transform: scale(.94); background: rgba(244,238,229,.07); }
+  .door span { font-size: 12px; font-weight: 500; color: var(--ivory2); text-align: center; line-height: 1.25; }
+  .door em { position: absolute; top: -2px; right: -4px; font-style: normal; font-size: 10px; font-weight: 700; background: var(--ink2); border: 1px solid var(--hair); color: var(--ivory2); border-radius: 9px; padding: 1px 6px; }
+
+  /* section heads */
+  .sec { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 38px 20px 14px; }
+  .sec h2 { margin: 0; font: 600 30px/1 var(--serif); letter-spacing: -.3px; }
+  .phone.small .sec h2 { font-size: 26px; }
+  .sec h2 i { font-weight: 500; }
+  .sec .sub { display: block; margin-top: 6px; color: var(--ivory3); font-size: 12.5px; }
+  .sec a { color: var(--ivory2); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; padding-bottom: 3px; border-bottom: 1px solid var(--hair); }
+
+  .row { display: flex; gap: 14px; overflow-x: auto; padding: 0 20px; scroll-snap-type: x mandatory; scroll-padding: 20px; scrollbar-width: none; }
+  .row::-webkit-scrollbar { display: none; }
+  .row > * { scroll-snap-align: start; flex-shrink: 0; }
+
+  /* curated arches */
+  .cur { width: 152px; text-align: left; }
+  .cur .arch { width: 152px; height: 206px; position: relative; box-shadow: 0 16px 34px rgba(0,0,0,.4); }
+  .cur .arch::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to bottom, rgba(0,0,0,0) 45%, rgba(10,8,6,.86)); }
+  .cur .cap { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 1; }
+  .cur .cap .caps { color: var(--accent); font-size: 9.5px; }
+  .cur .cap b { display: block; margin-top: 4px; font: 600 21px/1.05 var(--serif); color: #fff; }
+  .cur small { display: block; margin-top: 10px; color: var(--ivory3); font-size: 12px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .cur .collage { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+  .cur .collage img, .cur .collage .ph { width: 100%; height: 100%; object-fit: cover; }
+
+  /* lists */
+  .pages { display: flex; gap: 12px; overflow-x: auto; padding: 0 20px; scroll-snap-type: x mandatory; scroll-padding: 20px; scrollbar-width: none; }
+  .pages::-webkit-scrollbar { display: none; }
+  .page { flex: 0 0 86%; min-width: 0; scroll-snap-align: start; }
+  .tr { display: flex; align-items: center; gap: 13px; padding: 9px 0; width: 100%; text-align: left; border-bottom: 1px solid var(--hair); }
+  .tr:last-child { border-bottom: 0; }
+  .tr img, .tr .ph { width: 46px; height: 46px; border-radius: 10px; object-fit: cover; flex-shrink: 0; }
+  .tr .t { flex: 1; min-width: 0; }
+  .tr .t b { display: block; font-size: 14.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tr .t small { display: block; color: var(--ivory3); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px; }
+  .tr.playing .t b { color: var(--accent); }
+  .tr .dur { color: var(--ivory3); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .tr .more { width: 28px; height: 36px; display: grid; place-items: center; color: var(--ivory3); flex-shrink: 0; }
+  .num { width: 34px; flex-shrink: 0; text-align: center; }
+  .num b { display: block; font: 600 24px/1 var(--serif); color: var(--ivory2); font-variant-numeric: lining-nums; }
+  .num i { display: block; font-style: normal; font-size: 9.5px; font-weight: 700; margin-top: 3px; letter-spacing: .04em; }
+  .up { color: var(--up); } .down { color: var(--down); } .same { color: var(--ivory3); } .new { color: var(--accent); }
+
+  /* the charts block on Home: an editorial page */
+  .ed { margin: 0 20px; }
+  .lead { position: relative; display: flex; align-items: flex-end; gap: 16px; width: 100%; text-align: left; padding: 4px 0 16px; border-bottom: 1px solid var(--hair); }
+  .lead .big { position: absolute; left: -6px; top: -22px; font: italic 600 150px/1 var(--serif); color: transparent; -webkit-text-stroke: 1px color-mix(in srgb, var(--accent) 55%, transparent); pointer-events: none; }
+  .phone.small .lead .big { font-size: 120px; }
+  .lead .arch { width: 118px; height: 150px; margin-left: 58px; box-shadow: 0 16px 34px rgba(0,0,0,.45); position: relative; }
+  .phone.small .lead .arch { width: 92px; height: 118px; margin-left: 46px; }
+  .lead .t { flex: 1; min-width: 0; padding-bottom: 6px; }
+  .lead .t .caps { color: var(--accent); }
+  .lead .t b { display: block; margin-top: 6px; font: 600 26px/1.05 var(--serif); }
+  .phone.small .lead .t b { font-size: 22px; }
+  .lead .t small { display: block; margin-top: 4px; color: var(--ivory2); font-size: 12.5px; }
+  .lead .t .d { display: inline-block; margin-top: 8px; font-size: 11px; font-weight: 700; }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .pill { height: 34px; padding: 0 14px; border-radius: 17px; border: 1px solid var(--hair); font-size: 12.5px; font-weight: 600; color: var(--ivory2); display: inline-flex; align-items: center; gap: 6px; }
+  .pill.solid { background: var(--ivory); color: var(--ink); border-color: var(--ivory); }
+
+  /* recent: round covers with a halo */
+  .rd { width: 92px; text-align: center; }
+  .rd .o { position: relative; width: 84px; height: 84px; margin: 6px auto 0; }
+  .rd .o img, .rd .o .ph { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+  .rd .o::before { content: ''; position: absolute; inset: -5px; border-radius: 50%; border: 1px solid var(--hair); }
+  .rd b { display: block; margin-top: 10px; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rd small { display: block; color: var(--ivory3); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* index list (explore, genres) */
+  .idx { margin: 0 20px; border-top: 1px solid var(--hair); }
+  .ix { display: flex; align-items: center; gap: 14px; width: 100%; padding: 15px 0; border-bottom: 1px solid var(--hair); text-align: left; }
+  .ix .n { width: 22px; color: var(--accent); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .06em; }
+  .ix .t { flex: 1; min-width: 0; }
+  .ix .t b { display: block; font: 600 23px/1.05 var(--serif); }
+  .phone.small .ix .t b { font-size: 20px; }
+  .ix .t small { display: block; margin-top: 3px; color: var(--ivory3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ix .stack { display: flex; }
+  .ix .stack img, .ix .stack .ph { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; border: 2px solid var(--ink); margin-left: -10px; }
+  .ix .ar { color: var(--ivory3); }
+  .edit-home { display: flex; margin: 34px auto 0; align-items: center; gap: 8px; color: var(--ivory2); font-size: 13px; font-weight: 600; padding: 10px 18px; border-radius: 20px; border: 1px solid var(--hair); }
+
+  /* hub */
+  .topbar { position: sticky; top: 0; z-index: 12; display: flex; align-items: center; gap: 10px; padding: 50px 14px 10px; transition: background .25s; }
+  .phone.small .topbar { padding-top: 28px; }
+  .topbar.solid { background: rgba(16,13,10,.86); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-bottom: 1px solid var(--hair); }
+  .topbar .ttl { flex: 1; text-align: center; font: 600 20px/1 var(--serif); opacity: 0; transition: opacity .2s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar.solid .ttl { opacity: 1; }
+  .hubhead { padding: 4px 20px 0; position: relative; }
+  .hubhead .caps { color: var(--accent); }
+  .hubhead h1 { margin: 10px 0 0; font: 600 46px/.95 var(--serif); letter-spacing: -.6px; }
+  .hubhead h1 i { font-weight: 500; }
+  .phone.small .hubhead h1 { font-size: 38px; }
+  .hubhead p { margin: 10px 0 0; color: var(--ivory2); font-size: 13.5px; line-height: 1.5; max-width: 300px; }
+  .medals { position: relative; display: flex; gap: 16px; overflow-x: auto; padding: 22px 20px 4px; scrollbar-width: none; }
+  .medals::-webkit-scrollbar { display: none; }
+  .medal { flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 7px; width: 58px; }
+  .medal .m { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; font-size: 25px; background: rgba(244,238,229,.05); border: 1px solid var(--hair); position: relative; }
+  .medal.on .m::before { content: ''; position: absolute; inset: -5px; border-radius: 50%; border: 1px solid var(--accent); }
+  .medal span { font-size: 11px; color: var(--ivory2); font-weight: 500; white-space: nowrap; }
+  .medal.on span { color: var(--ivory); }
+  .twin { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 0 20px; }
+  .tall { position: relative; text-align: left; }
+  .tall .arch { width: 100%; aspect-ratio: 3 / 4; height: auto; position: relative; box-shadow: 0 18px 40px rgba(0,0,0,.45); }
+  .tall .arch .tint { position: absolute; inset: 0; }
+  .tall .arch .img { position: absolute; inset: 0; opacity: 0; transition: opacity .5s; }
+  .tall .arch .img.on { opacity: .9; }
+  .tall .arch .img img { width: 100%; height: 100%; object-fit: cover; }
+  .tall .arch::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to bottom, rgba(0,0,0,.05) 30%, rgba(10,8,6,.88)); }
+  .tall .cap { position: absolute; z-index: 1; left: 14px; right: 14px; bottom: 14px; }
+  .tall .cap .caps { color: var(--accent); }
+  .tall .cap b { display: block; margin-top: 4px; font: italic 600 30px/1 var(--serif); color: #fff; }
+  .phone.small .tall .cap b { font-size: 24px; }
+  .tall small { display: block; margin-top: 10px; color: var(--ivory3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mini-arch { width: 112px; text-align: left; }
+  .mini-arch .arch { width: 112px; height: 146px; position: relative; display: grid; place-items: center; }
+  .mini-arch .arch .fl { font-size: 38px; position: relative; z-index: 1; filter: drop-shadow(0 4px 10px rgba(0,0,0,.4)); }
+  .mini-arch b { display: block; margin-top: 9px; font: 600 18px/1.1 var(--serif); }
+  .mini-arch small { display: block; color: var(--ivory3); font-size: 11.5px; margin-top: 2px; }
+
+  /* one chart */
+  .atmo { position: absolute; left: 0; right: 0; top: 0; height: 520px; overflow: hidden; pointer-events: none; }
+  .atmo .tint { position: absolute; inset: 0; opacity: .55; }
+  .atmo img { position: absolute; inset: -20%; width: 140%; height: 140%; object-fit: cover; filter: blur(70px) saturate(1.5); opacity: 0; transition: opacity .6s; }
+  .atmo img.on { opacity: .55; }
+  .atmo::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to bottom, rgba(13,11,9,.1), var(--ink) 95%); }
+  .chead { position: relative; padding: 8px 20px 0; }
+  .chead .caps { color: var(--accent); }
+  .chead h1 { margin: 12px 0 0; font: 600 64px/.9 var(--serif); letter-spacing: -1px; }
+  .chead h1 i { display: block; font-weight: 500; font-size: 44px; margin-top: 4px; letter-spacing: -.5px; }
+  .phone.small .chead h1 { font-size: 52px; }
+  .phone.small .chead h1 i { font-size: 36px; }
+  .chead p { margin: 14px 0 0; color: var(--ivory2); font-size: 13px; line-height: 1.5; }
+  .cacts { position: relative; display: flex; align-items: center; gap: 10px; padding: 20px 20px 0; }
+  .cacts .playring { width: 58px; height: 58px; background: var(--accent); color: var(--onAccent); }
+  .cacts .playring::before { border-color: color-mix(in srgb, var(--accent) 45%, transparent); inset: -7px; }
+  .cacts .ib { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--hair); color: var(--ivory2); }
+  .cacts .ib.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+  .stick { position: sticky; z-index: 11; top: 0; transition: background .25s; }
+  .stick.solid { background: rgba(16,13,10,.86); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-bottom: 1px solid var(--hair); }
+  .stick .tabsx { padding-top: 16px; }
+  .podium { padding: 18px 20px 0; position: relative; }
+  .p1 { position: relative; display: flex; align-items: flex-end; gap: 16px; width: 100%; text-align: left; }
+  .p1 .big { position: absolute; left: -8px; top: -30px; font: italic 600 170px/1 var(--serif); color: transparent; -webkit-text-stroke: 1px color-mix(in srgb, var(--accent) 60%, transparent); pointer-events: none; }
+  .p1 .arch { width: 150px; height: 190px; margin-left: 44px; box-shadow: 0 18px 40px rgba(0,0,0,.5); position: relative; }
+  .phone.small .p1 .arch { width: 116px; height: 148px; }
+  .p1 .t { flex: 1; min-width: 0; padding-bottom: 8px; }
+  .p1 .t .caps { color: var(--accent); }
+  .p1 .t b { display: block; margin-top: 6px; font: 600 28px/1.02 var(--serif); overflow-wrap: anywhere; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+  .phone.small .p1 .t b { font-size: 23px; }
+  .p1 .t small { display: block; margin-top: 5px; color: var(--ivory2); font-size: 12.5px; }
+  .p23 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 22px; }
+  .pc { text-align: left; position: relative; min-width: 0; }
+  .pc .sq { position: relative; width: 100%; aspect-ratio: 1; border-radius: 18px; overflow: hidden; box-shadow: 0 14px 30px rgba(0,0,0,.4); }
+  .pc .sq img, .pc .sq .ph { width: 100%; height: 100%; object-fit: cover; }
+  .pc .badge { position: absolute; left: 8px; top: 8px; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: rgba(13,11,9,.6); backdrop-filter: blur(10px); font: italic 600 20px/1 var(--serif); border: 1px solid rgba(244,238,229,.2); }
+  .pc b { display: block; margin-top: 10px; font: 600 19px/1.08 var(--serif); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pc small { display: block; color: var(--ivory3); font-size: 12px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pc .d, .p1 .d { font-size: 11px; font-weight: 700; margin-top: 6px; display: inline-block; }
+  .clist { padding: 18px 20px 0; }
+  .clist .label { color: var(--ivory3); padding-bottom: 6px; border-bottom: 1px solid var(--hair); }
+  .foot { color: var(--ivory3); font-size: 11.5px; text-align: center; padding: 22px 28px 0; line-height: 1.55; }
+
+  .ph { display: grid; place-items: center; color: rgba(255,255,255,.85); font: italic 600 22px var(--serif); }
+
+  /* dock: the mini player + tabs, floating */
+  .dock { position: absolute; z-index: 20; left: 12px; right: 12px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; }
+  .phone.small .dock { bottom: 8px; left: 8px; right: 8px; }
+  .mini { display: flex; align-items: center; gap: 12px; height: 60px; padding: 0 8px 0 8px; border-radius: 30px; background: var(--glass); backdrop-filter: blur(24px) saturate(1.3); -webkit-backdrop-filter: blur(24px) saturate(1.3); border: 1px solid var(--hair); position: relative; overflow: hidden; }
+  .phone.small .mini { height: 52px; }
+  .mini .disc { position: relative; width: 44px; height: 44px; flex-shrink: 0; }
+  .phone.small .mini .disc { width: 38px; height: 38px; }
+  .mini .disc img, .mini .disc .ph { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; animation: spin 14s linear infinite; animation-play-state: paused; font-size: 15px; }
+  .mini.playing .disc img, .mini.playing .disc .ph { animation-play-state: running; }
+  .mini .disc::after { content: ''; position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px; border-radius: 50%; background: var(--ink); border: 1px solid rgba(244,238,229,.3); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .mini .t { flex: 1; min-width: 0; }
+  .mini .t b { display: block; font: 600 17px/1.1 var(--serif); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mini .t small { display: block; font-size: 11.5px; color: var(--ivory2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .mini .pp { width: 44px; height: 44px; border-radius: 50%; background: var(--ivory); color: var(--ink); display: grid; place-items: center; flex-shrink: 0; }
+  .phone.small .mini .pp { width: 38px; height: 38px; }
+  .mini .prog { position: absolute; left: 0; bottom: 0; height: 2px; width: 0; background: var(--accent); }
+  .tabs { align-self: center; display: flex; gap: 4px; padding: 6px; border-radius: 28px; background: var(--glass); backdrop-filter: blur(24px) saturate(1.3); -webkit-backdrop-filter: blur(24px) saturate(1.3); border: 1px solid var(--hair); }
+  .tabs button { height: 42px; min-width: 52px; padding: 0 14px; border-radius: 21px; display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--ivory3); font-size: 12.5px; font-weight: 600; transition: all .2s; white-space: nowrap; }
+  .phone.small .tabs button { height: 36px; min-width: 44px; padding: 0 10px; }
+  .tabs button span { display: none; }
+  .tabs button.on { background: rgba(244,238,229,.1); color: var(--ivory); }
+  .tabs button.on span { display: inline; }
+
+  /* sheets + toast */
+  .scrim { position: absolute; inset: 0; z-index: 40; background: rgba(5,4,3,.6); opacity: 0; pointer-events: none; transition: opacity .25s; }
+  .scrim.on { opacity: 1; pointer-events: auto; }
+  .sheet { position: absolute; z-index: 41; left: 0; right: 0; bottom: 0; max-height: 86%; display: flex; flex-direction: column; background: #16130f; border-radius: 28px 28px 0 0; border-top: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); transform: translateY(105%); transition: transform .32s cubic-bezier(.2,.8,.2,1); padding: 10px 0 28px; }
+  .sheet.on { transform: none; }
+  .sheet .handle { width: 36px; height: 4px; border-radius: 2px; background: rgba(244,238,229,.2); margin: 0 auto 14px; }
+  .shead { display: flex; align-items: center; gap: 14px; padding: 0 22px 14px; border-bottom: 1px solid var(--hair); }
+  .shead img, .shead .ph, .shead .arch { width: 50px; height: 50px; border-radius: 12px; flex-shrink: 0; object-fit: cover; }
+  .shead .arch { height: 62px; border-radius: 999px 999px 10px 10px; }
+  .shead b { display: block; font: 600 22px/1.1 var(--serif); }
+  .shead small { color: var(--ivory3); font-size: 12px; }
+  .sbody { overflow-y: auto; padding: 6px 10px 0; }
+  .mi { display: flex; align-items: center; gap: 16px; width: 100%; padding: 13px 12px; border-radius: 14px; text-align: left; font-size: 15px; font-weight: 500; }
+  .mi:active { background: rgba(244,238,229,.05); }
+  .mi .ic { width: 22px; color: var(--accent); display: grid; place-items: center; flex-shrink: 0; }
+  .mi small { display: block; color: var(--ivory3); font-size: 12px; margin-top: 2px; }
+  .sw { margin-left: auto; width: 46px; height: 28px; border-radius: 14px; background: rgba(244,238,229,.14); position: relative; flex-shrink: 0; transition: background .2s; }
+  .sw::after { content: ''; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: var(--ivory); transition: transform .2s; }
+  .sw.on { background: var(--accent); }
+  .sw.on::after { transform: translateX(18px); background: var(--onAccent); }
+  .search { display: flex; align-items: center; gap: 10px; margin: 6px 20px 6px; height: 42px; padding: 0 14px; border-radius: 21px; border: 1px solid var(--hair); }
+  .search input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--ivory); font: 15px var(--sans); }
+  .slabel { color: var(--ivory3); padding: 14px 12px 4px; }
+  .ctry { display: flex; align-items: center; gap: 14px; width: 100%; padding: 11px 12px; border-radius: 14px; font-size: 15px; text-align: left; }
+  .ctry:active { background: rgba(244,238,229,.05); }
+  .ctry .fl { font-size: 21px; width: 28px; text-align: center; }
+  .ctry .ck { margin-left: auto; color: var(--accent); }
+  .er { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--hair); }
+  .er .nm { flex: 1; min-width: 0; font: 600 20px/1.1 var(--serif); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .er [data-tg] { display: flex; flex-shrink: 0; width: 46px; padding: 0; }
+  .er .mv { flex-shrink: 0; }
+  .er.off .nm { color: var(--ivory3); }
+  .er .mv { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: var(--ivory2); border: 1px solid var(--hair); font-size: 10px; }
+  .er .mv:disabled { opacity: .25; }
+  .toast { position: absolute; z-index: 50; left: 50%; top: 56px; transform: translate(-50%, -16px); opacity: 0; transition: all .28s; background: rgba(30,26,21,.95); backdrop-filter: blur(16px); padding: 10px 18px; border-radius: 22px; font-size: 13px; font-weight: 600; white-space: nowrap; max-width: 90%; overflow: hidden; text-overflow: ellipsis; pointer-events: none; border: 1px solid var(--hair); }
+  .toast.on { opacity: 1; transform: translate(-50%, 0); }
+  .skel { background: linear-gradient(90deg, rgba(244,238,229,.04), rgba(244,238,229,.09), rgba(244,238,229,.04)); background-size: 200% 100%; animation: sk 1.3s infinite; border-radius: 10px; }
+  @keyframes sk { to { background-position: -200% 0; } }
+  .fade { animation: fd .45s cubic-bezier(.2,.8,.2,1) both; }
+  @keyframes fd { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  /* country monogram (flag emoji are not reliable on every desktop browser) */
+  .mono { font-family: 'Cormorant Garamond', serif !important; font-style: italic; font-weight: 600; letter-spacing: .04em; color: var(--accent); }
+  .medal .m.mono { font-size: 19px; color: var(--accent); font-weight: 600; }
+  .medal:not(.on) .m.mono { color: var(--ivory2); }
+  .ctry .fl.mono { font-size: 15px; width: 30px; text-align: center; display: inline-block; }
+  .mini-arch .fl.mono { font-size: 26px; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="bar">
+    <h1>Halo Noir <small>HolySic · bản xem thử 2</small></h1>
+    <div class="seg" id="segScreen">
+      <button data-go="home" class="on">Trang chủ</button>
+      <button data-go="hub">Bảng xếp hạng</button>
+      <button data-go="chart">Một bảng</button>
+    </div>
+    <div class="seg" id="segSize">
+      <button data-size="big" class="on">iPhone thường</button>
+      <button data-size="small">Màn nhỏ 320</button>
+    </div>
+    <div class="dots" id="dots" title="Màu nhấn"></div>
+    <a href="../v1/">Bản 1</a> <a href="../">Bản 3 (mới nhất) →</a>
+  </div>
+
+  <div class="phone" id="phone">
+    <div class="status"><span id="clock">23:06</span><span>5G ▮</span></div>
+
+    <!-- HOME -->
+    <div class="screen" id="home">
+      <div class="glow" id="homeGlow"></div>
+      <div class="safe"></div>
+      <div class="mast">
+        <div style="flex:1;min-width:0">
+          <div class="caps date" id="date">THỨ BẢY · 30 THÁNG 11</div>
+          <h1 id="greet">Chào buổi tối</h1>
+          <p>Hôm nay bạn muốn nghe gì?</p>
+        </div>
+        <button class="ring-btn" id="homeMore" aria-label="Thêm"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
+        <button class="halo-btn" data-toast="Thẻ ID & thống kê nghe nhạc" aria-label="Thống kê"><img src="../icon.jpg" alt="" /></button>
+      </div>
+      <div class="tabsx" id="moods"></div>
+      <div id="homeBody"></div>
+      <button class="edit-home" id="editHome"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>Sửa trang chủ</button>
+    </div>
+
+    <!-- HUB -->
+    <div class="screen hidden" id="hub">
+      <div class="glow" id="hubGlow"></div>
+      <div class="topbar" id="hubBar">
+        <button class="ring-btn" data-back aria-label="Quay lại" style="margin:0"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+        <div class="ttl">Bảng xếp hạng</div>
+        <button class="ring-btn" data-country aria-label="Đổi quốc gia" style="margin:0"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></button>
+      </div>
+      <div class="hubhead">
+        <div class="caps">Cập nhật mỗi ngày · Apple Music</div>
+        <h1>Bảng<br /><i>xếp hạng</i></h1>
+        <p>Những bài được nghe nhiều nhất, theo nơi bạn chọn và theo từng dòng nhạc.</p>
+      </div>
+      <div class="medals" id="medals"></div>
+      <div class="sec"><div><h2>Nổi bật</h2></div></div>
+      <div class="twin" id="twin"></div>
+      <div class="sec"><div><h2>Theo <i>dòng nhạc</i></h2><span class="sub" id="genreSub">Top 50 mỗi dòng · Việt Nam</span></div></div>
+      <div class="idx" id="gidx"></div>
+      <div class="sec"><div><h2>Quốc gia <i>khác</i></h2></div></div>
+      <div class="row" id="crow"></div>
+      <div class="foot">Nguồn: bảng xếp hạng Apple Music.</div>
+    </div>
+
+    <!-- ONE CHART -->
+    <div class="screen hidden" id="chart">
+      <div class="atmo"><div class="tint" id="atmoTint"></div><img id="atmoImg" alt="" /></div>
+      <div class="topbar" id="chartBar">
+        <button class="ring-btn" data-back aria-label="Quay lại" style="margin:0"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>
+        <div class="ttl" id="chartTtl">Top 50 · Việt Nam</div>
+        <button class="ring-btn" id="chartPlaySmall" aria-label="Phát" style="margin:0;opacity:0;transition:opacity .2s;background:var(--accent);color:var(--onAccent);border:0"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 3 21 12 7 21"/></svg></button>
+      </div>
+      <div class="chead">
+        <div class="caps" id="chartKicker">Bảng xếp hạng · Apple Music</div>
+        <h1 id="chartH1">Top 50<i>Việt Nam</i></h1>
+        <p id="chartInfo">Đang tải…</p>
+      </div>
+      <div class="cacts">
+        <button class="playring" id="playAll" aria-label="Phát tất cả"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 3 21 12 7 21"/></svg></button>
+        <div style="flex:1"></div>
+        <button class="ib" id="shuffleBtn" aria-label="Trộn bài"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg></button>
+        <button class="ib" id="saveBtn" aria-label="Lưu"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></button>
+        <button class="ib" data-toast="Đang tải cả bảng (50 bài)…" aria-label="Tải xuống"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><polyline points="8 12 12 16 16 12"/><line x1="12" y1="4" x2="12" y2="16"/><line x1="5" y1="20" x2="19" y2="20"/></svg></button>
+        <button class="ib" id="chartMore" aria-label="Thêm"><svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
+      </div>
+      <div class="stick" id="stick"><div class="tabsx" id="gtabs"></div></div>
+      <div class="podium" id="podium"></div>
+      <div class="clist" id="clist"></div>
+      <div class="foot" id="chartFoot"></div>
+    </div>
+
+    <div class="dock">
+      <div class="mini" id="mini" style="display:none">
+        <div class="disc" id="miniArt"></div>
+        <div class="t"><b id="miniT"></b><small id="miniA"></small></div>
+        <button class="ring-btn" style="border:0;margin:0;width:36px" data-toast="Đã thích ♥" aria-label="Thích"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></button>
+        <button class="pp" id="miniPlay" aria-label="Phát / tạm dừng"></button>
+        <i class="prog" id="miniProg"></i>
+      </div>
+      <div class="tabs" id="tabs">
+        <button class="on" data-tab="home"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M3 10l9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Trang chủ</span></button>
+        <button data-tab="search"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16" y2="16"/></svg><span>Tìm kiếm</span></button>
+        <button data-tab="lib"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="3" width="5" height="18" rx="1.5"/><rect x="10" y="3" width="5" height="18" rx="1.5"/><path d="M17.5 4.5l3.5 15"/></svg><span>Thư viện</span></button>
+        <button data-tab="me"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><ellipse cx="12" cy="5" rx="6" ry="2"/><path d="M10 20.5a3 3 0 1 1-3-3 3 3 0 0 1 3 3zM10 20.5V9l8-1.5v10"/><circle cx="15" cy="17.5" r="3"/></svg><span>HolySic</span></button>
+      </div>
+    </div>
+
+    <div class="grain"></div>
+    <div class="scrim" id="scrim"></div>
+    <div class="sheet" id="sheet"><div class="handle"></div><div id="sheetIn"></div></div>
+    <div class="toast" id="toast"></div>
+  </div>
+  <div class="note">Bản xem thử chạy riêng, chưa đụng vào app. Bảng xếp hạng lấy trực tiếp từ Apple Music khi mạng cho phép (không được thì dùng dữ liệu mẫu). Chạm bài để nghe thử 30 giây.</div>
+</div>
+<div class="fab">
+  <button data-go="home" class="on">Chủ</button>
+  <button data-go="hub">BXH</button>
+  <button data-go="chart">Bảng</button>
+  <a href="../v1/">Bản 1</a><a href="../">Bản 3</a>
+</div>
+<audio id="audio" preload="none"></audio>
+
+<script>
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const ic = (d, w = 20) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const I = {
+    heart: ic('<path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>'),
+    down: ic('<polyline points="8 12 12 16 16 12"/><line x1="12" y1="4" x2="12" y2="16"/><line x1="5" y1="20" x2="19" y2="20"/>'),
+    spark: ic('<path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>'),
+    radio: ic('<circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/>'),
+    plus: ic('<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>'),
+    sync: ic('<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>'),
+    queue: ic('<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="13" y2="18"/>'),
+    globe: ic('<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>'),
+    share: ic('<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/>'),
+    eq: ic('<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>'),
+    edit: ic('<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+    next: ic('<polyline points="9 18 15 12 9 6"/>', 18),
+    user: ic('<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'),
+  };
+
+  // ── data (same sources as the app) ──
+  const COUNTRIES = [
+    { code: 'vn', vi: 'Việt Nam', flag: '🇻🇳', tint: '#8f1d16' }, { code: 'us', vi: 'Mỹ', flag: '🇺🇸', tint: '#24366e' },
+    { code: 'kr', vi: 'Hàn Quốc', flag: '🇰🇷', tint: '#1d4a6b' }, { code: 'jp', vi: 'Nhật Bản', flag: '🇯🇵', tint: '#7a1830' },
+    { code: 'gb', vi: 'Anh', flag: '🇬🇧', tint: '#2f2f6b' }, { code: 'th', vi: 'Thái Lan', flag: '🇹🇭', tint: '#4b2a77' },
+    { code: 'id', vi: 'Indonesia', flag: '🇮🇩', tint: '#7d2222' }, { code: 'ph', vi: 'Philippines', flag: '🇵🇭', tint: '#203f7a' },
+    { code: 'tw', vi: 'Đài Loan', flag: '🇹🇼', tint: '#145463' }, { code: 'fr', vi: 'Pháp', flag: '🇫🇷', tint: '#1f3a80' },
+    { code: 'de', vi: 'Đức', flag: '🇩🇪', tint: '#6b5413' }, { code: 'br', vi: 'Brazil', flag: '🇧🇷', tint: '#1d5a33' },
+  ];
+  const GENRES = [
+    { id: null, vi: 'Tất cả', tint: '#6b4a2e' }, { id: 14, vi: 'Pop', tint: '#7a2d52' }, { id: 18, vi: 'Hip-Hop', tint: '#7a5214' },
+    { id: 15, vi: 'R&B / Soul', tint: '#4f2d75' }, { id: 51, vi: 'K-Pop', tint: '#1e5675' }, { id: 27, vi: 'J-Pop', tint: '#7a2a3a' },
+    { id: 20, vi: 'Indie', tint: '#2d5a33' }, { id: 21, vi: 'Rock', tint: '#6e1f1f' }, { id: 7, vi: 'Electronic', tint: '#145a63' },
+    { id: 17, vi: 'Dance', tint: '#45307a' }, { id: 11, vi: 'Jazz', tint: '#6b4513' }, { id: 5, vi: 'Cổ điển', tint: '#3d4553' },
+  ];
+  const SAMPLE = [
+    ['Lowkey', 'PLAVE & RIIZE', 209], ['Unspecial', 'TAEYEON', 196], ['FREAKER', 'UPRIZE', 181], ['Song JD Habibi', 'AFGAN-Z', 224],
+    ['GiiiRIP', 'BIGBANG', 203], ['Như Một Người Rưng', 'OSAD & Hà An Huy', 238], ['Sweet Dreams', 'TOMORROW X TOGETHER', 187],
+    ['Cứ Đi Rồi Sẽ Đến', 'Long Ho Huỳnh', 252], ['APT.', 'ROSÉ & Bruno Mars', 170], ['Mất Kết Nối', 'Dương Domic', 213],
+    ['Die With A Smile', 'Lady Gaga & Bruno Mars', 251], ['Tràn Bộ Nhớ', 'Dương Domic', 199], ['Golden', 'HUNTR/X', 194],
+    ["Ex's Hate Me", 'B Ray & AMEE', 263], ['Bắc Bling', 'Hòa Minzy', 245], ['Supernova', 'aespa', 179],
+    ['Nỗi Đau Giữa Hoà Bình', 'Hòa Minzy', 286], ['Birds of a Feather', 'Billie Eilish', 210], ['Hãy Trao Cho Anh', 'Sơn Tùng M-TP', 245], ['Whiplash', 'aespa', 183],
+  ];
+  const PH = ['#6b3a2a', '#5a2a4f', '#244a5e', '#6b5220', '#2a5a45', '#5e2424', '#3a3a6b', '#24585a'];
+  const sampleTracks = (seed = 0) => SAMPLE.map((_, i) => { const j = (i + seed * 7) % SAMPLE.length; const [title, artist, dur] = SAMPLE[j]; return { id: 's' + j, title, artist, dur, art: '', ph: PH[j % PH.length], preview: '', album: '' }; });
+
+  const cache = new Map();
+  const upscale = (u) => (u || '').replace(/\/\d+x\d+(bb)?(-\d+)?\.(jpg|png)$/, '/400x400bb.jpg');
+  function parseRss(json) {
+    const ent = json?.feed?.entry;
+    const list = Array.isArray(ent) ? ent : ent ? [ent] : [];
+    return list.map((e) => {
+      const links = Array.isArray(e.link) ? e.link : [e.link];
+      const prev = links.find((l) => l?.attributes?.['im:assetType'] === 'preview');
+      const imgs = e['im:image'] || [];
+      return { id: e.id?.attributes?.['im:id'], title: e['im:name']?.label, artist: e['im:artist']?.label, album: e['im:collection']?.['im:name']?.label || '',
+        art: upscale(imgs[imgs.length - 1]?.label || ''), preview: prev?.attributes?.href || '', dur: 0 };
+    }).filter((t) => t.id && t.title);
+  }
+  function jsonp(url, ms = 6000) {
+    return new Promise((res, rej) => {
+      const cb = '__p51_' + Math.random().toString(36).slice(2);
+      const s = document.createElement('script');
+      const t = setTimeout(() => { done(); rej(new Error('timeout')); }, ms);
+      const done = () => { clearTimeout(t); delete window[cb]; s.remove(); };
+      window[cb] = (d) => { done(); res(d); };
+      s.onerror = () => { done(); rej(new Error('jsonp')); };
+      s.src = url + (url.includes('?') ? '&' : '?') + 'callback=' + cb;
+      document.head.appendChild(s);
+    });
+  }
+  async function loadChart(cc, genre) {
+    const key = cc + '|' + (genre ?? 'all');
+    if (cache.has(key)) return cache.get(key);
+    const p = (async () => {
+      const url = `https://itunes.apple.com/${cc}/rss/topsongs/limit=50${genre ? '/genre=' + genre : ''}/json`;
+      let tracks = [];
+      try { const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 6000); const r = await fetch(url, { signal: ctl.signal }); clearTimeout(tm); if (r.ok) tracks = parseRss(await r.json()); } catch {}
+      if (!tracks.length) { try { tracks = parseRss(await jsonp(url, 4500)); } catch {} }
+      if (!tracks.length && !genre) {
+        try { const r = await fetch(`https://rss.applemarketingtools.com/api/v2/${cc}/music/most-played/50/songs.json`); const d = await r.json();
+          tracks = (d.feed?.results || []).map((x) => ({ id: x.id, title: x.name, artist: x.artistName, album: '', art: upscale(x.artworkUrl100), preview: '', dur: 0 })); } catch {}
+      }
+      if (!tracks.length) return { tracks: sampleTracks((cc.charCodeAt(0) + (genre || 0)) % 5), live: false };
+      fillDurations(tracks, cc);
+      return { tracks, live: true };
+    })();
+    cache.set(key, p);
+    return p;
+  }
+  async function fillDurations(tracks, cc) {
+    try {
+      const d = await jsonp(`https://itunes.apple.com/lookup?id=${tracks.map((t) => t.id).join(',')}&country=${cc}&entity=song`);
+      const byId = new Map((d.results || []).map((r) => [String(r.trackId), r]));
+      tracks.forEach((t) => { const r = byId.get(String(t.id)); if (r?.trackTimeMillis) t.dur = Math.round(r.trackTimeMillis / 1000); });
+      if (state.screen === 'chart') renderChartBody();
+    } catch {}
+  }
+
+  // ── state ──
+  const DEFAULT_ORDER = ['resume', 'doors', 'curated', 'quick', 'charts', 'recent', 'explore'];
+  const SECTIONS = { resume: 'Tiếp tục nghe', doors: 'Lối tắt', curated: 'Tuyển chọn cho bạn', quick: 'Chọn nhanh', charts: 'Bảng xếp hạng', recent: 'Nghe gần đây', explore: 'Khám phá thêm' };
+  const state = {
+    screen: 'home', from: 'home', cc: localStorage.getItem('p51b_cc') || 'vn', genre: null, chartCc: null, global: false,
+    current: null, playing: false, saved: new Set(), auto: new Set(), mood: 0,
+    recent: JSON.parse(localStorage.getItem('p51b_recent') || '["vn","kr","us"]'),
+    order: JSON.parse(localStorage.getItem('p51b_order') || 'null') || DEFAULT_ORDER.slice(),
+    hidden: new Set(JSON.parse(localStorage.getItem('p51b_hidden') || '[]')),
+  };
+  if (state.order.length !== DEFAULT_ORDER.length) state.order = DEFAULT_ORDER.slice();
+  const ctry = (cc) => COUNTRIES.find((c) => c.code === cc) || COUNTRIES[0];
+  const gmeta = (id) => GENRES.find((g) => g.id === id) || GENRES[0];
+  const clock = (s) => (s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '');
+  const art = (t) => (t?.art ? `<img src="${esc(t.art)}" alt="" loading="lazy" />` : `<div class="ph" style="background:linear-gradient(150deg, ${t?.ph || '#333'}, #120f0c)">${esc((t?.title || '?')[0])}</div>`);
+  const sub = (t) => esc(t.artist) + (t.album && t.album !== t.title && !/- (Single|EP)$/.test(t.album) ? ' · ' + esc(t.album) : '');
+  const deltaHtml = (d) => (d === 'new' ? '<i class="new">MỚI</i>' : d > 0 ? `<i class="up">▲ ${d}</i>` : d < 0 ? `<i class="down">▼ ${-d}</i>` : '<i class="same">—</i>');
+
+  // ── toast / sheet ──
+  let toastT;
+  function toast(m) { const el = $('#toast'); el.textContent = m; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 2200); }
+  function sheet(html) { $('#sheetIn').innerHTML = html; $('#sheet').classList.add('on'); $('#scrim').classList.add('on'); }
+  function closeSheet() { $('#sheet').classList.remove('on'); $('#scrim').classList.remove('on'); }
+  $('#scrim').onclick = closeSheet;
+
+  // ── navigation ──
+  function go(screen, opts = {}) {
+    if (opts.cc !== undefined) state.chartCc = opts.cc;
+    if (state.chartCc == null) state.chartCc = state.cc;
+    if (opts.genre !== undefined) state.genre = opts.genre;
+    if (opts.global !== undefined) state.global = opts.global;
+    if (screen !== state.screen) state.from = state.screen === 'chart' && screen === 'hub' ? 'home' : state.screen;
+    state.screen = screen;
+    $$('.screen').forEach((s) => s.classList.toggle('hidden', s.id !== screen));
+    $$('#segScreen [data-go], .fab [data-go]').forEach((b) => b.classList.toggle('on', b.dataset.go === screen));
+    const sc = $('#' + screen); sc.scrollTop = 0; sc.dispatchEvent(new Event('scroll'));
+    if (screen === 'home') renderHome();
+    if (screen === 'hub') renderHub();
+    if (screen === 'chart') renderChart();
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-go],[data-toast],[data-back],[data-country],[data-chart]');
+    if (!b) return;
+    if (b.dataset.chart) { const [cc, g, gl] = b.dataset.chart.split('|'); go('chart', { cc, genre: g ? +g : null, global: gl === 'g' }); }
+    else if (b.dataset.go) go(b.dataset.go, b.dataset.go === 'chart' ? { cc: state.cc, genre: null, global: false } : {});
+    else if (b.dataset.toast) toast(b.dataset.toast);
+    else if (b.hasAttribute('data-back')) go(state.screen === 'chart' && state.from === 'hub' ? 'hub' : 'home');
+    else if (b.hasAttribute('data-country')) countrySheet();
+  });
+  $$('#tabs [data-tab]').forEach((b) => (b.onclick = () => {
+    $$('#tabs button').forEach((x) => x.classList.toggle('on', x === b));
+    if (b.dataset.tab === 'home') go('home'); else toast('Tab này không thuộc bản xem thử');
+    setTimeout(() => $$('#tabs button').forEach((x) => x.classList.toggle('on', x.dataset.tab === 'home')), 900);
+  }));
+
+  // ── playback (30 s previews) ──
+  const audio = $('#audio');
+  function play(t, queue) {
+    state.current = t; state.queue = queue || [t];
+    $('#mini').style.display = 'flex';
+    $('#miniArt').innerHTML = art(t); $('#miniT').textContent = t.title; $('#miniA').textContent = t.artist;
+    if (t.preview) { audio.src = t.preview; audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false)); }
+    else { setPlaying(true); toast('Bài mẫu: không có bản nghe thử'); }
+    $$('.tr').forEach((r) => r.classList.toggle('playing', r.dataset.id === t.id));
+  }
+  function setPlaying(on) {
+    state.playing = on;
+    $('#mini').classList.toggle('playing', on);
+    $('#miniPlay').innerHTML = on
+      ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
+      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 3 21 12 7 21"/></svg>';
+  }
+  $('#miniPlay').onclick = () => { if (!state.current) return; if (state.playing) { audio.pause(); setPlaying(false); } else { if (audio.src) audio.play().catch(() => {}); setPlaying(true); } };
+  audio.ontimeupdate = () => { $('#miniProg').style.width = (audio.duration ? (audio.currentTime / audio.duration) * 100 : 0) + '%'; };
+  audio.onended = () => { const q = state.queue || []; const i = q.findIndex((x) => x.id === state.current?.id); if (q[i + 1]) play(q[i + 1], q); else setPlaying(false); };
+
+  function bindTracks(root, pool) {
+    $$('[data-play]', root).forEach((b) => (b.onclick = (e) => {
+      const t = pool.find((x) => x.id === b.dataset.play); if (!t) return;
+      if (e.target.closest('[data-more]')) return trackSheet(t);
+      play(t, pool);
+    }));
+  }
+  function trackRow(t, rank) {
+    return `<button class="tr ${state.current?.id === t.id ? 'playing' : ''}" data-id="${esc(t.id)}" data-play="${esc(t.id)}">
+      ${rank ? `<div class="num"><b>${rank.n}</b>${rank.d}</div>` : ''}${art(t)}
+      <div class="t"><b>${esc(t.title)}</b><small>${sub(t)}</small></div>
+      ${t.dur ? `<span class="dur">${clock(t.dur)}</span>` : ''}
+      <span class="more" data-more role="button" aria-label="Tuỳ chọn bài"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></span></button>`;
+  }
+  function trackSheet(t) {
+    const items = [['Phát tiếp theo', I.next, 'Đã thêm để phát tiếp'], ['Thêm vào cuối hàng chờ', I.queue, 'Đã thêm vào hàng chờ'], ['Thêm vào playlist…', I.plus, 'Chọn playlist'],
+      ['Tải xuống', I.down, 'Đang tải xuống…'], ['Xem nghệ sĩ', I.user, 'Mở trang nghệ sĩ'], ['Radio từ bài này', I.radio, 'Đang tạo radio…'], ['Chia sẻ', I.share, 'Đã chép liên kết']];
+    sheet(`<div class="shead">${art(t)}<div style="min-width:0"><b>${esc(t.title)}</b><small>${esc(t.artist)}</small></div></div>
+      <div class="sbody">${items.map(([n, i, m]) => `<button class="mi" data-m="${esc(m)}"><span class="ic">${i}</span>${n}</button>`).join('')}</div>`);
+    $$('#sheetIn [data-m]').forEach((b) => (b.onclick = () => { closeSheet(); toast(b.dataset.m); }));
+  }
+
+  // ── HOME ──
+  const MOODS = ['Dành cho bạn', 'V-Pop', 'Thư giãn', 'Tập trung', 'Buồn', 'Tiệc tùng', 'K-Pop', 'Lo-fi'];
+  const DAYS = ['CHỦ NHẬT', 'THỨ HAI', 'THỨ BA', 'THỨ TƯ', 'THỨ NĂM', 'THỨ SÁU', 'THỨ BẢY'];
+  async function renderHome() {
+    const now = new Date(), h = now.getHours();
+    $('#date').textContent = `${DAYS[now.getDay()]} · ${now.getDate()} THÁNG ${now.getMonth() + 1}`;
+    $('#greet').textContent = h < 11 ? 'Chào buổi sáng' : h < 13 ? 'Chào buổi trưa' : h < 18 ? 'Chào buổi chiều' : 'Chào buổi tối';
+    $('#moods').innerHTML = MOODS.map((m, i) => `<button class="${i === state.mood ? 'on' : ''}" data-mood="${i}">${esc(m)}</button>`).join('');
+    $$('#moods [data-mood]').forEach((b) => (b.onclick = () => { state.mood = +b.dataset.mood; $$('#moods button').forEach((x) => x.classList.toggle('on', x === b)); toast(`Gợi ý theo “${MOODS[state.mood]}”`); }));
+    const [vn, kp, gl] = await Promise.all([loadChart(state.cc, null), loadChart(state.cc, 51), loadChart('us', null)]);
+    const T = vn.tracks, K = kp.tracks, G = gl.tracks;
+    const lastT = state.current || T[6] || T[0];
+    $('#homeGlow').innerHTML = lastT?.art ? `<img src="${esc(lastT.art)}" alt="" />` : `<div style="position:absolute;inset:0;background:radial-gradient(closest-side, ${lastT?.ph || '#5a3a20'}, transparent)"></div>`;
+    const pool = [lastT, ...T, ...K, ...G];
+    const html = state.order.filter((id) => !state.hidden.has(id)).map((id) => {
+      if (id === 'resume') return `
+        <button class="resume fade" data-play="${esc(lastT.id)}">
+          <div class="bgimg">${art(lastT)}</div>
+          <div class="arch">${art(lastT)}</div>
+          <div class="t"><span class="caps">Tiếp tục nghe</span><b>${esc(lastT.title)}</b><small>${esc(lastT.artist)}</small>
+            <div class="line"><div class="bar2"><i></i></div><span class="playring"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 3 21 12 7 21"/></svg></span></div></div>
+        </button>`;
+      if (id === 'doors') return `<div class="doors fade">
+        <button class="door" data-toast="Mở “Đã thích” (128 bài)"><span class="c">${I.heart}<em>128</em></span><span>Đã thích</span></button>
+        <button class="door" data-toast="Mở “Đã tải xuống”"><span class="c">${I.down}<em>42</em></span><span>Tải xuống</span></button>
+        <button class="door" data-toast="Mix It: đang tạo danh sách liền mạch…"><span class="c">${I.spark}</span><span>Mix It</span></button>
+        <button class="door" data-toast="Mở Radio trực tuyến"><span class="c">${I.radio}</span><span>Radio</span></button></div>`;
+      if (id === 'curated') {
+        const cards = [
+          { k: 'MIX 01', n: 'Mix hằng ngày', d: `${T[0]?.artist}, ${T[4]?.artist} và hơn nữa`, src: [T[0], T[4], T[8], T[12]] },
+          { k: 'MIX IT', n: 'DJ tự động', d: 'Chuyển bài liền mạch theo tâm trạng', src: [T[9]] },
+          { k: 'K-POP', n: 'Của riêng bạn', d: `${K[0]?.artist}, ${K[1]?.artist}…`, src: [K[1]] },
+          { k: 'ĐÊM MUỘN', n: 'Nhẹ nhàng', d: 'Những bài chậm cho cuối ngày', src: [G[3] || T[13]] },
+          { k: 'THẺ ID', n: 'Tháng này', d: 'Bạn đã nghe gì, nghe bao lâu', src: [T[2], T[6], T[10], T[14]] },
+        ];
+        return `<div class="sec"><div><h2>Tuyển chọn <i>cho bạn</i></h2><span class="sub">Làm mới mỗi sáng</span></div></div>
+          <div class="row fade">${cards.map((c) => `<button class="cur" data-toast="Mở “${esc(c.n)}”"><div class="arch">${c.src.length > 1 ? `<div class="collage">${c.src.map(art).join('')}</div>` : art(c.src[0])}
+          <div class="cap"><span class="caps">${c.k}</span><b>${esc(c.n)}</b></div></div><small>${esc(c.d)}</small></button>`).join('')}</div>`;
+      }
+      if (id === 'quick') {
+        const picks = T.slice(10, 26); const pages = [];
+        for (let i = 0; i < picks.length; i += 4) pages.push(picks.slice(i, i + 4));
+        return `<div class="sec"><div><h2>Chọn <i>nhanh</i></h2><span class="sub">Theo gu nghe gần đây</span></div><a data-toast="Đã làm mới gợi ý">Làm mới</a></div>
+          <div class="pages fade">${pages.map((pg) => `<div class="page">${pg.map((t) => trackRow(t)).join('')}</div>`).join('')}</div>`;
+      }
+      if (id === 'charts') {
+        const c = ctry(state.cc);
+        return `<div class="sec"><div><h2>Bảng <i>xếp hạng</i></h2><span class="sub">${c.vi} · hôm nay</span></div><a data-go="hub">Tất cả</a></div>
+          <div class="ed fade">
+            <button class="lead" data-chart="${state.cc}||"><span class="big">01</span><div class="arch">${art(T[0])}</div>
+              <div class="t"><span class="caps">Số một hôm nay</span><b>${esc(T[0]?.title)}</b><small>${esc(T[0]?.artist)}</small></div></button>
+            ${T.slice(1, 5).map((t, i) => trackRow(t, { n: i + 2, d: deltaHtml([1, 0, -1, 'new'][i]) })).join('')}
+            <div class="pills"><button class="pill solid" data-chart="${state.cc}||">Xem đủ 50 bài</button>
+              <button class="pill" data-chart="us||g">Toàn cầu</button><button class="pill" data-chart="${state.cc}|51|">K-Pop</button>
+              <button class="pill" data-chart="${state.cc}|18|">Hip-Hop</button><button class="pill" data-chart="kr||">🇰🇷 Hàn Quốc</button></div>
+          </div>`;
+      }
+      if (id === 'recent') {
+        const rec = [T[2], K[0], T[7], G[0], K[3], T[11]].filter(Boolean);
+        return `<div class="sec"><div><h2>Nghe <i>gần đây</i></h2></div><a data-toast="Mở lịch sử nghe">Lịch sử</a></div>
+          <div class="row fade">${rec.map((t) => `<button class="rd" data-play="${esc(t.id)}"><div class="o">${art(t)}</div><b>${esc(t.title)}</b><small>${esc(t.artist)}</small></button>`).join('')}</div>`;
+      }
+      if (id === 'explore') {
+        const m = [['Radio trực tuyến', 'Hơn 100 đài phát trực tiếp'], ['Indie · Audius', 'Nghệ sĩ độc lập đang lên'], ['Dòng nhạc', 'Pop, Hip-Hop, Jazz, Cổ điển…'],
+          ['Nhạc trên máy', 'MP3, FLAC từ thư mục của bạn'], ['Dán link nhạc', 'YouTube, Spotify, SoundCloud…'], ['Tìm cả danh sách', 'Dán nhiều tên bài một lúc']];
+        return `<div class="sec"><div><h2>Khám phá <i>thêm</i></h2></div></div>
+          <div class="idx fade">${m.map(([n, d], i) => `<button class="ix" data-toast="Mở “${n}”"><span class="n">${String(i + 1).padStart(2, '0')}</span><div class="t"><b>${n}</b><small>${d}</small></div><span class="ar">${I.next}</span></button>`).join('')}</div>`;
+      }
+      return '';
+    }).join('');
+    $('#homeBody').innerHTML = html;
+    bindTracks($('#homeBody'), pool);
+  }
+
+  // ── HUB ──
+  async function renderHub() {
+    const c = ctry(state.cc);
+    $('#genreSub').textContent = `Top 50 mỗi dòng · ${c.vi}`;
+    const meds = [state.cc, ...state.recent.filter((x) => x !== state.cc), ...COUNTRIES.map((x) => x.code).filter((x) => x !== state.cc && !state.recent.includes(x))].slice(0, 6);
+    $('#medals').innerHTML = meds.map((cc) => `<button class="medal ${cc === state.cc ? 'on' : ''}" data-cc="${cc}"><span class="m mono">${cc.toUpperCase()}</span><span>${esc(ctry(cc).vi)}</span></button>`).join('')
+      + `<button class="medal" data-country><span class="m" style="font-size:15px;color:var(--ivory2)">${I.globe}</span><span>Tất cả</span></button>`;
+    $$('#medals [data-cc]').forEach((b) => (b.onclick = () => setCountry(b.dataset.cc)));
+    const feats = [{ cc: state.cc, k: 'Top 50', n: c.vi, tint: c.tint, gl: '' }, { cc: 'us', k: 'Top 50', n: 'Toàn cầu', tint: '#24366e', gl: 'g' }];
+    $('#twin').innerHTML = feats.map((f, i) => `<button class="tall" data-chart="${f.cc}||${f.gl}" id="tw${i}"><div class="arch"><div class="tint" style="background:linear-gradient(160deg, ${f.tint}, #120f0c)"></div><div class="img"></div>
+      <div class="cap"><span class="caps">${f.k}</span><b>${esc(f.n)}</b></div></div><small id="tws${i}">&nbsp;</small></button>`).join('');
+    $('#gidx').innerHTML = GENRES.slice(1).map((g, i) => `<button class="ix" data-chart="${state.cc}|${g.id}|" id="gi${g.id}"><span class="n">${String(i + 1).padStart(2, '0')}</span>
+      <div class="t"><b>${esc(g.vi)}</b><small>&nbsp;</small></div><span class="stack"></span><span class="ar">${I.next}</span></button>`).join('');
+    $('#crow').innerHTML = COUNTRIES.filter((x) => x.code !== state.cc).map((x) => `<button class="mini-arch" data-chart="${x.code}||"><div class="arch" style="background:linear-gradient(160deg, ${x.tint}, #120f0c)"><span class="fl mono">${x.code.toUpperCase()}</span></div><b>${esc(x.vi)}</b><small>Top 50</small></button>`).join('');
+    const first = await loadChart(state.cc, null);
+    $('#hubGlow').innerHTML = first.tracks[0]?.art ? `<img src="${esc(first.tracks[0].art)}" alt="" />` : '';
+    feats.forEach(async (f, i) => {
+      const d = await loadChart(f.cc, null); const t = d.tracks[0];
+      const img = $(`#tw${i} .img`); if (img && t?.art) { img.innerHTML = `<img src="${esc(t.art)}" alt="" />`; requestAnimationFrame(() => img.classList.add('on')); }
+      const s = $(`#tws${i}`); if (s && t) s.textContent = `Số 1 · ${t.title}`;
+    });
+    GENRES.slice(1).forEach(async (g) => {
+      const d = await loadChart(state.cc, g.id); const row = $(`#gi${g.id}`); if (!row) return;
+      row.querySelector('small').textContent = d.tracks[0] ? `Số 1 · ${d.tracks[0].title} — ${d.tracks[0].artist}` : '';
+      row.querySelector('.stack').innerHTML = d.tracks.slice(0, 3).map(art).join('');
+    });
+  }
+  $('#hub').addEventListener('scroll', (e) => $('#hubBar').classList.toggle('solid', e.target.scrollTop > 60));
+  function setCountry(cc) {
+    state.cc = cc; localStorage.setItem('p51b_cc', cc);
+    state.recent = [cc, ...state.recent.filter((x) => x !== cc)].slice(0, 3); localStorage.setItem('p51b_recent', JSON.stringify(state.recent));
+    toast(`Bảng xếp hạng: ${ctry(cc).vi}`);
+    if (state.screen === 'chart') { state.chartCc = cc; state.global = false; renderChart(); } else go(state.screen);
+  }
+  function countrySheet() {
+    const draw = (q = '') => {
+      const qq = q.trim().toLowerCase();
+      const rec = qq ? [] : state.recent.map(ctry);
+      const all = COUNTRIES.filter((c) => !qq || c.vi.toLowerCase().includes(qq) || c.code.includes(qq));
+      const row = (c) => `<button class="ctry" data-cc="${c.code}"><span class="fl mono">${c.code.toUpperCase()}</span>${esc(c.vi)}${c.code === state.cc ? `<span class="ck">✓</span>` : ''}</button>`;
+      $('#ctryList').innerHTML = (rec.length ? `<div class="slabel caps">Gần đây</div>${rec.map(row).join('')}` : '') + `<div class="slabel caps">${qq ? 'Kết quả' : 'Tất cả quốc gia'}</div>${all.map(row).join('') || '<div class="foot">Không có quốc gia này</div>'}`;
+      $$('#ctryList [data-cc]').forEach((b) => (b.onclick = () => { closeSheet(); setCountry(b.dataset.cc); }));
+    };
+    sheet(`<div class="shead" style="border:0;padding-bottom:6px"><div><b>Chọn quốc gia</b><small>Bảng xếp hạng theo nơi bạn chọn</small></div></div>
+      <div class="search"><span style="color:var(--ivory3)">${ic('<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16" y2="16"/>', 16)}</span><input id="ctryQ" placeholder="Tìm quốc gia" /></div>
+      <div class="sbody" id="ctryList"></div>`);
+    draw(); $('#ctryQ').oninput = (e) => draw(e.target.value);
+  }
+
+  // ── ONE CHART ──
+  let chartData = null, deltas = new Map(), deltasDemo = false;
+  const key = () => `${state.chartCc ?? state.cc}|${state.genre ?? 'all'}`;
+  const chartWhere = () => (state.global && !state.genre ? 'Toàn cầu' : ctry(state.chartCc ?? state.cc).vi);
+  const chartTitle = () => (state.genre ? `${gmeta(state.genre).vi} · ${chartWhere()}` : `Top 50 · ${chartWhere()}`);
+  const chartTint = () => (state.genre ? gmeta(state.genre).tint : state.global ? '#24366e' : ctry(state.chartCc ?? state.cc).tint);
+  async function renderChart() {
+    const cc = state.chartCc ?? state.cc, g = gmeta(state.genre);
+    $('#chartTtl').textContent = chartTitle();
+    $('#chartKicker').textContent = state.genre ? `Top 50 · ${chartWhere()}` : 'Bảng xếp hạng · Apple Music';
+    $('#chartH1').innerHTML = state.genre ? `${esc(g.vi)}<i>${esc(chartWhere())}</i>` : `Top 50<i>${esc(chartWhere())}</i>`;
+    $('#atmoTint').style.background = `radial-gradient(120% 80% at 30% 0%, ${chartTint()}, transparent 70%)`;
+    $('#atmoImg').classList.remove('on');
+    $('#gtabs').innerHTML = GENRES.map((x) => `<button class="${x.id === state.genre ? 'on' : ''}" data-g="${x.id ?? ''}">${esc(x.vi)}</button>`).join('');
+    $$('#gtabs [data-g]').forEach((b) => (b.onclick = () => { state.genre = b.dataset.g ? +b.dataset.g : null; renderChart(); }));
+    { const on = $('#gtabs .on'), box = $('#gtabs'); if (on && box) box.scrollLeft = Math.max(0, on.offsetLeft - (box.clientWidth - on.offsetWidth) / 2); }
+    $('#saveBtn').classList.toggle('on', state.saved.has(key()));
+    $('#chartInfo').textContent = 'Đang tải…';
+    $('#podium').innerHTML = `<div style="display:flex;gap:16px;align-items:flex-end"><div class="skel" style="width:150px;height:190px;border-radius:999px 999px 16px 16px;margin-left:44px"></div><div style="flex:1"><div class="skel" style="height:22px;width:80%"></div><div class="skel" style="height:12px;width:50%;margin-top:10px"></div></div></div>`;
+    $('#clist').innerHTML = '';
+    const k = key();
+    const d = await loadChart(cc, state.genre);
+    if (k !== key()) return;
+    chartData = d;
+    computeDeltas(k, d.tracks);
+    const img = d.tracks[0]?.art;
+    if (img) { $('#atmoImg').src = img; $('#atmoImg').onload = () => $('#atmoImg').classList.add('on'); }
+    renderChartBody();
+  }
+  function computeDeltas(k, tracks) {
+    const prev = JSON.parse(localStorage.getItem('p51b_prev_' + k) || 'null');
+    deltas = new Map(); deltasDemo = false;
+    if (prev?.ids?.length && prev.ids.join() !== tracks.map((t) => t.id).join()) tracks.forEach((t, i) => { const j = prev.ids.indexOf(t.id); deltas.set(t.id, j < 0 ? 'new' : j - i); });
+    else {
+      deltasDemo = true; let s = 0; for (const ch of k) s = (s * 31 + ch.charCodeAt(0)) >>> 0;
+      const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 4294967296;
+      tracks.forEach((t, i) => { const r = rnd(); deltas.set(t.id, i > 2 && r < 0.12 ? 'new' : r < 0.45 ? 0 : Math.round((rnd() - 0.45) * 8) || 0); });
+    }
+    if (!prev || Date.now() - prev.at > 20 * 3600e3) localStorage.setItem('p51b_prev_' + k, JSON.stringify({ at: Date.now(), ids: tracks.map((t) => t.id) }));
+  }
+  function renderChartBody() {
+    if (!chartData) return;
+    const T = chartData.tracks;
+    const total = T.reduce((a, t) => a + (t.dur || 0), 0), known = T.filter((t) => t.dur).length;
+    const hrs = Math.floor(total / 3600), mins = Math.round((total % 3600) / 60);
+    $('#chartInfo').textContent = `${chartData.live ? 'Cập nhật hôm nay' : 'Dữ liệu mẫu — không tải được bảng thật'} · ${T.length} bài${known > T.length * 0.6 ? ` · ${hrs ? hrs + ' giờ ' : ''}${mins} phút` : ''}`;
+    const [a, b, c] = T;
+    $('#podium').innerHTML = `
+      <button class="p1 fade" data-id="${esc(a.id)}" data-play="${esc(a.id)}"><span class="big">1</span><div class="arch">${art(a)}</div>
+        <div class="t"><span class="caps">Số một</span><b>${esc(a.title)}</b><small>${esc(a.artist)}</small><span class="d">${deltaHtml(deltas.get(a.id))}</span></div></button>
+      <div class="p23">${[b, c].filter(Boolean).map((t, i) => `<button class="pc fade" data-id="${esc(t.id)}" data-play="${esc(t.id)}"><div class="sq">${art(t)}<span class="badge">${i + 2}</span></div>
+        <b>${esc(t.title)}</b><small>${esc(t.artist)}</small><span class="d">${deltaHtml(deltas.get(t.id))}</span></button>`).join('')}</div>`;
+    $('#clist').innerHTML = `<div class="label caps">Hạng 4 – ${T.length}</div>` + T.slice(3).map((t, i) => trackRow(t, { n: i + 4, d: deltaHtml(deltas.get(t.id)) })).join('');
+    $('#chartFoot').textContent = deltasDemo ? 'Lần mở đầu tiên, các mũi tên lên/xuống chỉ là minh hoạ. Bản thật so với bảng lần trước bạn mở (app tự lưu trên máy).' : 'Lên/xuống hạng so với lần trước bạn mở bảng này.';
+    bindTracks($('#podium'), T); bindTracks($('#clist'), T);
+  }
+  $('#playAll').onclick = () => chartData && play(chartData.tracks[0], chartData.tracks);
+  $('#chartPlaySmall').onclick = () => $('#playAll').click();
+  $('#shuffleBtn').onclick = () => { if (!chartData) return; const s = [...chartData.tracks].sort(() => Math.random() - 0.5); play(s[0], s); toast('Phát trộn bài'); };
+  $('#saveBtn').onclick = () => { const k = key(); const on = !state.saved.has(k); on ? state.saved.add(k) : state.saved.delete(k); $('#saveBtn').classList.toggle('on', on); toast(on ? `Đã lưu “${chartTitle()}” vào Thư viện` : 'Đã bỏ lưu'); };
+  $('#chartMore').onclick = () => {
+    const k = key(), auto = state.auto.has(k);
+    sheet(`<div class="shead"><div class="arch" style="background:linear-gradient(160deg, ${chartTint()}, #120f0c);width:50px">${chartData?.tracks[0] ? art(chartData.tracks[0]) : ''}</div>
+      <div style="min-width:0"><b>${esc(chartTitle())}</b><small>${chartData?.tracks.length || 50} bài · Apple Music</small></div></div>
+      <div class="sbody">
+        <button class="mi" data-m="Đã lưu thành playlist “${esc(chartTitle())} · ${new Date().toLocaleDateString('vi-VN')}”"><span class="ic">${I.plus}</span><div>Lưu thành playlist<small>Một bản cố định của bảng hôm nay</small></div></button>
+        <button class="mi" id="autoRow"><span class="ic">${I.sync}</span><div>Playlist tự cập nhật<small>Luôn khớp với bảng mới nhất</small></div><span class="sw ${auto ? 'on' : ''}"></span></button>
+        <button class="mi" data-m="Đã thêm cả bảng vào hàng chờ"><span class="ic">${I.queue}</span><div>Thêm cả bảng vào hàng chờ</div></button>
+        <button class="mi" data-m="Đang tải cả bảng…"><span class="ic">${I.down}</span><div>Tải cả bảng<small>Nghe khi không có mạng</small></div></button>
+        <button class="mi" id="ctryRow"><span class="ic">${I.globe}</span><div>Đổi quốc gia<small>${esc(ctry(state.chartCc ?? state.cc).vi)}</small></div></button>
+        <button class="mi" data-m="Đã chép liên kết bảng xếp hạng"><span class="ic">${I.share}</span><div>Chia sẻ</div></button>
+      </div>`);
+    $$('#sheetIn [data-m]').forEach((b) => (b.onclick = () => { closeSheet(); toast(b.dataset.m); }));
+    $('#autoRow').onclick = () => { const on = !state.auto.has(k); on ? state.auto.add(k) : state.auto.delete(k); $('#autoRow .sw').classList.toggle('on', on); toast(on ? 'Playlist sẽ tự làm mới theo bảng mới' : 'Đã tắt tự cập nhật'); };
+    $('#ctryRow').onclick = () => { closeSheet(); setTimeout(countrySheet, 260); };
+  };
+  $('#chart').addEventListener('scroll', (e) => {
+    const y = e.target.scrollTop;
+    const h1 = $('#chartH1'); const k = Math.min(1, y / 200);
+    h1.style.opacity = String(1 - k); h1.style.transform = `translateY(${y * 0.25}px)`;
+    const solid = y > 190;
+    $('#chartBar').classList.toggle('solid', solid);
+    $('#chartPlaySmall').style.opacity = solid ? '1' : '0';
+    const st = $('#stick'); const bh = $('#chartBar').offsetHeight; st.style.top = bh + 'px';
+    st.classList.toggle('solid', st.getBoundingClientRect().top - $('#phone').getBoundingClientRect().top <= bh + 1);
+  });
+
+  // ── home menus ──
+  $('#homeMore').onclick = () => {
+    sheet(`<div class="sbody">
+      <button class="mi" data-m="Mở Audio Lab"><span class="ic">${I.eq}</span><div>Âm thanh · Audio Lab<small>EQ, không gian, chất lượng</small></div></button>
+      <button class="mi" data-m="Đã làm mới trang chủ"><span class="ic">${I.sync}</span><div>Làm mới<small>Hoặc kéo trang xuống</small></div></button>
+      <button class="mi" id="toEdit"><span class="ic">${I.edit}</span><div>Sửa trang chủ<small>Ẩn, hiện, sắp xếp các mục</small></div></button></div>`);
+    $$('#sheetIn [data-m]').forEach((b) => (b.onclick = () => { closeSheet(); toast(b.dataset.m); }));
+    $('#toEdit').onclick = () => { closeSheet(); setTimeout(editSheet, 260); };
+  };
+  function editSheet() {
+    const draw = () => {
+      $('#editList').innerHTML = state.order.map((id, i) => `<div class="er ${state.hidden.has(id) ? 'off' : ''}"><span class="nm">${SECTIONS[id]}</span>
+        <button class="mv" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Lên">▲</button><button class="mv" data-down="${i}" ${i === state.order.length - 1 ? 'disabled' : ''} aria-label="Xuống">▼</button>
+        <button data-tg="${id}" aria-label="Bật/tắt" style="margin-left:6px"><span class="sw ${state.hidden.has(id) ? '' : 'on'}"></span></button></div>`).join('');
+      const save = () => { localStorage.setItem('p51b_order', JSON.stringify(state.order)); localStorage.setItem('p51b_hidden', JSON.stringify([...state.hidden])); draw(); renderHome(); };
+      $$('#editList [data-up]').forEach((b) => (b.onclick = () => { const i = +b.dataset.up; [state.order[i - 1], state.order[i]] = [state.order[i], state.order[i - 1]]; save(); }));
+      $$('#editList [data-down]').forEach((b) => (b.onclick = () => { const i = +b.dataset.down; [state.order[i + 1], state.order[i]] = [state.order[i], state.order[i + 1]]; save(); }));
+      $$('#editList [data-tg]').forEach((b) => (b.onclick = () => { const id = b.dataset.tg; state.hidden.has(id) ? state.hidden.delete(id) : state.hidden.add(id); save(); }));
+    };
+    sheet(`<div class="shead" style="border:0"><div><b>Sửa trang chủ</b><small>Bật/tắt, đổi thứ tự — thấy ngay phía sau</small></div></div><div class="sbody" id="editList"></div>
+      <div style="padding:14px 20px 0;text-align:center"><button class="pill" id="resetHome">Khôi phục mặc định</button></div>`);
+    draw();
+    $('#resetHome').onclick = () => { state.order = DEFAULT_ORDER.slice(); state.hidden.clear(); localStorage.removeItem('p51b_order'); localStorage.removeItem('p51b_hidden'); draw(); renderHome(); toast('Đã khôi phục'); };
+  }
+  $('#editHome').onclick = editSheet;
+
+  // ── preview controls ──
+  $$('#segScreen [data-go], .fab [data-go]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const s = b.dataset.go; go(s, s === 'chart' ? { cc: state.cc, genre: state.genre, global: false } : {}); }));
+  // full-screen on a narrow phone (iPhone SE / 320 px): use the compact layout automatically
+  if (matchMedia('(max-width: 350px)').matches) $('#phone').classList.add('small');
+  $$('#segSize [data-size]').forEach((b) => (b.onclick = () => { $('#phone').classList.toggle('small', b.dataset.size === 'small'); $$('#segSize button').forEach((x) => x.classList.toggle('on', x === b)); }));
+  const ACCENTS = [['#d9bf8f', '#1d150a', 'Champagne'], ['#f2a7c0', '#2a0f1a', 'Hồng'], ['#a7e8c9', '#06281a', 'Bạc hà'], ['#b9a6ff', '#160b33', 'Oải hương']];
+  $('#dots').innerHTML = ACCENTS.map(([c, , n], i) => `<button data-acc="${i}" style="background:${c}" class="${i ? '' : 'on'}" title="${n}" aria-label="${n}"></button>`).join('');
+  $$('#dots [data-acc]').forEach((b) => (b.onclick = () => { const [c, o] = ACCENTS[+b.dataset.acc]; document.documentElement.style.setProperty('--accent', c); document.documentElement.style.setProperty('--onAccent', o); $$('#dots button').forEach((x) => x.classList.toggle('on', x === b)); }));
+  const tick = () => { const d = new Date(); $('#clock').textContent = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  tick(); setInterval(tick, 30000);
+  setPlaying(false);
+  go('home');
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,73 @@
+{
+  "name": "holysic",
+  "version": "1.0.0-beta.1",
+  "description": "HolySic — open-source iOS music player built on Mochy Music (https://github.com/realidkroo/Mochy-Music) with the best of Spotube, OpenSpot, Musike and Cog. Zero tracking, zero paywalls.",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Hthancder/ArenaAIWorkspace-2"
+  },
+  "main": "index.ts",
+  "dependencies": {
+    "@bacons/apple-targets": "5.0.0",
+    "@expo/metro-runtime": "~55.0.12",
+    "@expo/vector-icons": "~15.0.3",
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "@react-native-community/netinfo": "^11.5.2",
+    "expo": "~55.0.32",
+    "expo-asset": "~55.0.20",
+    "expo-audio": "~55.0.18",
+    "expo-battery": "~55.0.17",
+    "expo-blur": "~55.0.18",
+    "expo-build-properties": "~55.0.18",
+    "expo-clipboard": "~55.0.17",
+    "expo-constants": "~55.0.17",
+    "expo-document-picker": "~55.0.17",
+    "expo-file-system": "~55.0.26",
+    "expo-font": "~55.0.8",
+    "expo-haptics": "~55.0.18",
+    "expo-image-manipulator": "~55.0.21",
+    "expo-image-picker": "~55.0.24",
+    "expo-keep-awake": "~55.0.8",
+    "expo-linear-gradient": "~55.0.18",
+    "expo-screen-orientation": "~55.0.20",
+    "expo-secure-store": "~55.0.18",
+    "expo-sensors": "~55.0.19",
+    "expo-sharing": "~55.0.25",
+    "expo-status-bar": "~55.0.6",
+    "expo-video": "^55.0.21",
+    "jpeg-js": "^0.4.4",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "react-native": "0.83.10",
+    "react-native-safe-area-context": "~5.6.2",
+    "react-native-svg": "15.15.3",
+    "react-native-web": "~0.21.0"
+  },
+  "devDependencies": {
+    "@types/react": "~19.2.0",
+    "typescript": "~5.9.2"
+  },
+  "scripts": {
+    "start": "expo start",
+    "ios": "expo run:ios",
+    "ios:go": "expo start --ios",
+    "web": "expo start --web",
+    "build:web": "expo export --platform web",
+    "prebuild:ios": "expo prebuild --platform ios --clean",
+    "typecheck": "tsc --noEmit"
+  },
+  "private": true,
+  "overrides": {
+    "expo-asset": "~55.0.20",
+    "expo-font": "~55.0.8",
+    "expo-constants": "~55.0.17"
+  },
+  "expo": {
+    "autolinking": {
+      "exclude": [
+        "@bacons/apple-targets"
+      ]
+    }
+  }
+}

@@ -1,0 +1,104 @@
+{
+  "expo": {
+    "name": "HolySic",
+    "slug": "holysic",
+    "version": "1.0.0-beta.1",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "scheme": "holysic",
+    "newArchEnabled": true,
+    "backgroundColor": "#000000",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0A0708"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.holysic.music",
+      "buildNumber": "1",
+      "userInterfaceStyle": "automatic",
+      "infoPlist": {
+        "UIBackgroundModes": [
+          "audio",
+          "fetch"
+        ],
+        "UIViewControllerBasedStatusBarAppearance": true,
+        "ITSAppUsesNonExemptEncryption": false,
+        "UIFileSharingEnabled": true,
+        "LSSupportsOpeningDocumentsInPlace": true,
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        },
+        "NSUserActivityTypes": [
+          "com.holysic.music.listen"
+        ],
+        "NSMicrophoneUsageDescription": "HolySic only requests audio access when optional visualizer sampling is enabled."
+      },
+      "entitlements": {
+        "com.apple.security.application-groups": [
+          "group.com.holysic.music"
+        ]
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#170A10"
+      },
+      "package": "com.holysic.music"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro",
+      "output": "single",
+      "name": "HolySic",
+      "shortName": "HolySic",
+      "backgroundColor": "#000000",
+      "themeColor": "#000000",
+      "display": "standalone",
+      "orientation": "portrait"
+    },
+    "plugins": [
+      [
+        "expo-audio",
+        {
+          "enableBackgroundPlayback": true,
+          "microphonePermission": "Allow HolySic to analyze audio for optional visualizers."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "HolySic uses your photos only when you pick a cover image for a music folder.",
+          "cameraPermission": false,
+          "microphonePermission": "Allow HolySic to analyze audio for optional visualizers."
+        }
+      ],
+      [
+        "expo-sensors",
+        {
+          "motionPermission": "HolySic reads device tilt only for its optional motion effects. Nothing is recorded or leaves your device."
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "deploymentTarget": "15.1"
+          }
+        }
+      ],
+      "@bacons/apple-targets",
+      "./plugins/withAppIconSkins",
+      "./plugins/withMutedVideoSession",
+      [
+        "expo-screen-orientation",
+        {
+          "initialOrientation": "PORTRAIT_UP"
+        }
+      ]
+    ]
+  }
+}
