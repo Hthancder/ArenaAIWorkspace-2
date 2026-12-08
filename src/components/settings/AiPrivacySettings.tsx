@@ -20,6 +20,8 @@ import {
   setAiMasterEnabled,
 } from '../../services/ai/appRuntime';
 import { AI_DATA_PART_LABELS, type AiDataPartId } from '../../services/ai/dataParts';
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import { aiApiKeyStore } from '../../services/ai/providers/secureApiKeyStore';
 import { isSafeCustomHeaderName, type CustomProviderSecretHeader } from '../../services/ai/providers/apiKeyStoreCore';
 import { CONTEXT_WINDOW_CHOICES } from '../../services/ai-dj/contextPlan';
@@ -406,6 +408,7 @@ export const AiPrivacySettings: React.FC = () => {
    * person who wants the DJ's data gone should not have to hunt through four panels for it.
    */
   const [resetState, setResetState] = useState<{ status: 'idle' } | { status: 'confirm' } | { status: 'busy' } | { status: 'done'; failed: readonly AiDataPartId[] }>({ status: 'idle' });
+  const [exportState, setExportState] = useState<{ status: 'idle' | 'busy' | 'done' | 'failed' }>({ status: 'idle' });
 
   const refreshStored = useCallback(async () => {
     try {
@@ -445,6 +448,46 @@ export const AiPrivacySettings: React.FC = () => {
     setClearState('idle');
     await refreshStored();
     setResetState({ status: 'done', failed: result.failed });
+  };
+
+  /**
+   * "Export AI data" (AI-SETTINGS-SPEC §4G): memory + AI settings in a readable local file.
+   *
+   * Deliberately not included, and the file says so: credentials (the API key and header values
+   * live in the Keychain and are never serialised), conversations and prompts, and listening
+   * history. What is here is what a person would want to read to understand what the DJ knows.
+   * The app never sends it anywhere; the share sheet is the only exit, and it is the person's.
+   */
+  const exportAiData = async () => {
+    setExportState({ status: 'busy' });
+    try {
+      const [storedSettings, preferences, notes, conversations] = await Promise.all([
+        loadAiPlatformSettings(),
+        loadAiDjPreferences(),
+        loadAiDjMemoryNotes(),
+        loadAiDjSessions(),
+      ]);
+      const payload = {
+        format: 'holysic-ai-data-v1',
+        exportedAt: new Date().toISOString(),
+        note: vi
+          ? 'Bản xuất này chỉ chứa dữ liệu AI trên thiết bị: ghi chú, cài đặt, đồng ý và hướng dẫn AI DJ. Không có API key, header bí mật, nội dung hội thoại hay lịch sử nghe. Được xem là dữ liệu nhạy cảm.'
+          : 'This export contains only on-device AI data: notes, settings, consent receipts and the DJ instructions. No API key, no secret header values, no conversation transcripts and no listening history. Treat it as sensitive.',
+        counts: { conversations: conversations.length, notes: notes.length, consents: storedSettings.consents.length },
+        notes: notes.map((note) => ({ text: note.text, createdAt: new Date(note.createdAt).toISOString(), usedCount: note.usedCount })),
+        preferences: { systemPrompt: preferences.systemPrompt, timeoutSeconds: preferences.timeoutSeconds, temperature: preferences.temperature },
+        settings: storedSettings,
+      };
+      const file = new File(Paths.cache, 'holysic-ai-data.json');
+      if (file.exists) file.delete();
+      file.create();
+      file.write(JSON.stringify(payload, null, 2));
+      const uri = file.uri;
+      await Sharing.shareAsync(uri, { mimeType: 'application/json', dialogTitle: vi ? 'Dữ liệu AI của bạn' : 'Your AI data' });
+      setExportState({ status: 'done' });
+    } catch {
+      setExportState({ status: 'failed' });
+    }
   };
 
   const removeMemoryNote = async (id: string) => {
@@ -889,9 +932,20 @@ export const AiPrivacySettings: React.FC = () => {
           <ActivityIndicator style={{ margin: 8 }} color={UI.gold} />
         ) : (
           <View style={styles.buttonRow}>
+            <ActionButton
+              disabled={exportState.status === 'busy'}
+              label={vi ? 'Xuất dữ liệu AI' : 'Export AI data'}
+              onPress={() => void exportAiData()}
+            />
             <ActionButton label={vi ? 'Xoá toàn bộ dữ liệu AI' : 'Delete all AI data'} onPress={() => setResetState({ status: 'confirm' })} />
           </View>
         )}
+        {exportState.status === 'done' ? (
+          <Text style={styles.helper}>{vi ? 'Đã xuất — bạn chọn nơi lưu. Tệp này là dữ liệu nhạy cảm.' : 'Exported — you chose where it went. The file is sensitive.'}</Text>
+        ) : null}
+        {exportState.status === 'failed' ? (
+          <Text style={styles.warning}>{vi ? 'Không xuất được tệp. Không có dữ liệu nào rời khỏi thiết bị.' : 'The file could not be created. Nothing left this device.'}</Text>
+        ) : null}
         {resetState.status === 'done' ? (
           resetState.failed.length === 0 ? (
             <Text style={styles.success}>{vi ? 'Đã xoá toàn bộ dữ liệu AI khỏi thiết bị này.' : 'All AI data was removed from this device.'}</Text>
