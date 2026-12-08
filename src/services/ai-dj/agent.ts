@@ -161,6 +161,24 @@ export const aiDjAgentInputSchema: RuntimeSchema<AiDjAgentInputV1> = Object.free
 export const aiDjAgentOutputSchema: RuntimeSchema<AiDjAgentOutputV1> = Object.freeze({
   id: 'ai-dj-agent-output',
   version: 1,
+  /**
+   * Required: the feature registry refuses to register a generation schema without one, and it does
+   * so while the module is being imported — a missing spec here is a launch crash, not a bad reply.
+   *
+   * The model returns prose only. The proposal is attached by the app after the run
+   * (`withAiDjAgentProposal`), so it must NOT be part of the provider schema: the model is never
+   * asked for track data, and a strict provider cannot be made to invent a `proposal` field.
+   */
+  jsonSchema: Object.freeze({
+    type: 'object',
+    additionalProperties: false,
+    required: ['reply', 'searched', 'toolCallCount'],
+    properties: {
+      reply: { type: 'string', minLength: 1, maxLength: 4_000 },
+      searched: { type: 'boolean' },
+      toolCallCount: { type: 'integer', minimum: 0, maximum: 64 },
+    },
+  }),
   parse(input: unknown): ValidationResult<AiDjAgentOutputV1> {
     if (!isPlainRecord(input)) return fail('output', 'Expected a plain object');
     const reply = text(input.reply, 4_000);
