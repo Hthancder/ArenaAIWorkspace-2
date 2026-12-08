@@ -220,6 +220,7 @@ function assertValidRequest(
   if (!Array.isArray(request.messages) || request.messages.length === 0 || request.messages.length > 64) {
     throw makeAiServiceError('policy_rejected');
   }
+  const OPAQUE_ID = /^[A-Za-z0-9_.:-]{1,200}$/;
   for (const message of request.messages) {
     if (
       !message ||
@@ -227,6 +228,29 @@ function assertValidRequest(
       typeof message.content !== 'string'
     ) {
       throw makeAiServiceError('policy_rejected');
+    }
+    // Tool correlation: a `tool` message must say which call it answers, or the provider cannot
+    // attach it and the model loses the thread of its own conversation.
+    if (message.toolCallId !== undefined && (typeof message.toolCallId !== 'string' || !OPAQUE_ID.test(message.toolCallId))) {
+      throw makeAiServiceError('policy_rejected');
+    }
+    if (message.name !== undefined && (typeof message.name !== 'string' || !OPAQUE_ID.test(message.name))) {
+      throw makeAiServiceError('policy_rejected');
+    }
+    if (message.role === 'tool' && message.toolCallId === undefined) {
+      throw makeAiServiceError('policy_rejected');
+    }
+    if (message.toolCalls !== undefined) {
+      if (!Array.isArray(message.toolCalls) || message.toolCalls.length > 32) throw makeAiServiceError('policy_rejected');
+      for (const call of message.toolCalls) {
+        if (!call || typeof call.callId !== 'string' || !OPAQUE_ID.test(call.callId) ||
+            typeof call.toolId !== 'string' || !OPAQUE_ID.test(call.toolId) ||
+            typeof call.arguments !== 'string' || call.arguments.length > 8_000) {
+          throw makeAiServiceError('policy_rejected');
+        }
+        // The model may only claim to have called a tool this feature is allowed to use.
+        if (!feature.allowedToolIds.includes(call.toolId)) throw makeAiServiceError('policy_rejected');
+      }
     }
   }
   if (!Array.isArray(request.dataCategories)) throw makeAiServiceError('policy_rejected');
@@ -390,7 +414,13 @@ class AiRunScope {
     const boundedRequest: NormalizedGenerationRequest = {
       schemaId: request.schemaId,
       schemaVersion: request.schemaVersion,
-      messages: request.messages.map((message) => ({ role: message.role, content: message.content })),
+      messages: request.messages.map((message) => ({
+        role: message.role,
+        content: message.content,
+        ...(message.toolCallId ? { toolCallId: message.toolCallId } : {}),
+        ...(message.name ? { name: message.name } : {}),
+        ...(message.toolCalls ? { toolCalls: message.toolCalls.map((call) => ({ ...call })) } : {}),
+      })),
       ...(request.toolChoice ? { toolChoice: request.toolChoice } : {}),
       ...(request.tools?.length ? {
         tools: request.tools.map((toolId) => {
@@ -574,8 +604,11 @@ class AiRunScope {
         seenCallIds.add(call.callId);
         const tool = this.tools.get(call.toolId);
         if (!tool) throw makeAiServiceError('policy_rejected', this.run.requestId);
-        const parsed = parseSchemaValue(tool.argsSchema, call.args, 'policy_rejected', this.run.requestId);
-        const safeArgs = validateJsonValue(parsed, {
+        // Arguments that do not fit the tool's schema are the *model's* mistake about the call, not a
+        // violation of the run's policy. They are left intact here and refused inside `executeTool`,
+        // which the feature turns into a tool error the model can read and correct. Validating them
+        // here made one malformed argument kill the whole turn — the exact "the AI hangs" report.
+        const safeArgs = validateJsonValue(call.args, {
           maxDepth: 16,
           maxNodes: 5_000,
           maxStringBytes: this.feature.budget.maxToolResultBytes,
@@ -758,10 +791,11 @@ class AiRunScope {
       });
       if (!safeResult.ok) throw makeAiServiceError('tool_error', this.run.requestId);
       const resultBytes = serializedByteLength(safeResult.value);
-      if (
-        resultBytes > this.feature.budget.maxToolResultBytes ||
-        this.run.toolResultBytes + resultBytes > this.feature.budget.maxToolResultBytes
-      ) {
+      // Per-result and whole-run ceilings are different questions. Using one number for both is how
+      // a single large search result used to kill every subsequent tool call in the run.
+      const totalBytes = this.feature.budget.maxToolResultTotalBytes
+        ?? this.feature.budget.maxToolResultBytes * 8;
+      if (resultBytes > this.feature.budget.maxToolResultBytes || this.run.toolResultBytes + resultBytes > totalBytes) {
         throw makeAiServiceError('tool_error', this.run.requestId);
       }
       this.run.toolResultBytes += resultBytes;

@@ -100,7 +100,17 @@ export interface AiRequestBudget {
   maxToolConcurrency: number;
   maxInputBytes: number;
   maxOutputBytes: number;
+  /** Ceiling for a single tool result. */
   maxToolResultBytes: number;
+  /**
+   * Ceiling for all tool results in one run, added together.
+   *
+   * Separate from `maxToolResultBytes` because an agent has more than one call: reusing the
+   * per-result ceiling as a whole-run budget meant a single maximum-size search result exhausted the
+   * run's allowance, and every later tool call failed with `tool_error`. Optional for features that
+   * make at most one tool call; defaults to 8× the per-result ceiling when absent.
+   */
+  maxToolResultTotalBytes?: number;
 }
 
 export type AiPermission = 'read_local' | 'network_read' | 'propose_write' | 'confirmed_write';
@@ -215,6 +225,20 @@ export interface ProviderMessage {
   /** `assistant` carries the agent's own earlier turns back to the model (multi-turn tools). */
   role: 'system' | 'developer' | 'user' | 'assistant' | 'tool';
   content: string;
+  /**
+   * Which tool call this message answers. Required by OpenAI-compatible endpoints (and by the
+   * Responses API) for `tool` messages: without it the provider either rejects the request or
+   * cannot connect the result to the call. Kept on the message rather than inferred, because only
+   * the feature knows which call it is replying to.
+   */
+  toolCallId?: string;
+  /** Tool name for `tool` messages: providers echo it back and some require it. */
+  name?: string;
+  /**
+   * Tool calls the assistant asked for, so the next request can replay them in order before their
+   * results. Without this the conversation has tool results but no record of what was asked.
+   */
+  toolCalls?: readonly { readonly callId: string; readonly toolId: string; readonly arguments: string }[];
 }
 
 export interface ProviderToolDeclaration {

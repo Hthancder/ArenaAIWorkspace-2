@@ -35,6 +35,14 @@ export interface AiDjInputV1 {
   readonly sources: readonly AiDjCatalogSource[];
   /** User-editable local instruction, sent only as part of the consented prompt. */
   readonly systemPrompt?: string;
+  /**
+   * Notes the person chose to keep, for this request only.
+   *
+   * The composer has the same memory as the conversation: a note that shapes a chat but not a mix
+   * is a note the person cannot trust. Bounded here, injected as a labelled block, and consented
+   * under the `memory` category like everything else.
+   */
+  readonly memoryNotes?: readonly string[];
   readonly temperature?: number;
 }
 
@@ -202,12 +210,26 @@ export const aiDjInputSchema: RuntimeSchema<AiDjInputV1> = Object.freeze({
   parse(input: unknown): ValidationResult<AiDjInputV1> {
     const raw = inspectObject(input, 20_000);
     if (!raw) return fail('input', 'type', 'Expected bounded plain JSON input');
-    const allowed = new Set(['prompt', 'personalContext', 'target', 'useListeningTaste', 'avoidRecentlyPlayed', 'explicitMode', 'sources', 'systemPrompt', 'temperature']);
+    const allowed = new Set(['prompt', 'personalContext', 'target', 'useListeningTaste', 'avoidRecentlyPlayed', 'explicitMode', 'sources', 'systemPrompt', 'temperature', 'memoryNotes']);
     if (Object.keys(raw).some((key) => !allowed.has(key))) return fail('input', 'invalid_value', 'Input contains an unknown field');
     if (raw.systemPrompt !== undefined && (typeof raw.systemPrompt !== 'string' || raw.systemPrompt.length > 4_000)) return fail('systemPrompt', 'invalid_value', 'System prompt must be at most 4000 characters');
     if (raw.temperature !== undefined && (typeof raw.temperature !== 'number' || !Number.isFinite(raw.temperature) || raw.temperature < 0 || raw.temperature > 1)) return fail('temperature', 'invalid_value', 'Temperature must be between 0 and 1');
     const personalContext = raw.personalContext === undefined ? undefined : parsePersonalContext(raw.personalContext);
     if (raw.personalContext !== undefined && !personalContext) return fail('personalContext', 'invalid_value', 'Personal context does not match the bounded, consented profile schema');
+    let memoryNotes: string[] | undefined;
+    if (raw.memoryNotes !== undefined) {
+      if (!Array.isArray(raw.memoryNotes) || raw.memoryNotes.length > 20) return fail('memoryNotes', 'invalid_value', 'At most 20 notes');
+      // Any bad entry rejects the whole list: silently dropping what the person wrote would change what is sent without saying so.
+      const notes: string[] = [];
+      for (const entry of raw.memoryNotes) {
+        if (typeof entry !== 'string') return fail('memoryNotes', 'invalid_value', 'Notes must be strings');
+        const trimmed = entry.trim();
+        if (!trimmed.length || trimmed.length > 160) return fail('memoryNotes', 'invalid_value', 'Notes must be 1–160 characters');
+        notes.push(trimmed);
+      }
+      if (!notes.length) return fail('memoryNotes', 'invalid_value', 'Notes must be non-empty');
+      memoryNotes = notes;
+    }
     if (!isText(raw.prompt, 500)) return fail('prompt', 'invalid_value', 'Request must contain 1–500 characters');
     if (!(raw.target === 'auto' || (typeof raw.target === 'number' && Number.isSafeInteger(raw.target) && raw.target >= 15 && raw.target <= 180))) return fail('target', 'invalid_value', 'Target must be Auto or an integer duration from 15 to 180 minutes');
     if (typeof raw.useListeningTaste !== 'boolean' || typeof raw.avoidRecentlyPlayed !== 'boolean') return fail('controls', 'type', 'Personalization controls must be boolean');
@@ -227,6 +249,7 @@ export const aiDjInputSchema: RuntimeSchema<AiDjInputV1> = Object.freeze({
         sources: Object.freeze([...(raw.sources as AiDjCatalogSource[])]),
         ...(typeof raw.systemPrompt === 'string' ? { systemPrompt: raw.systemPrompt } : {}),
         ...(typeof raw.temperature === 'number' ? { temperature: raw.temperature } : {}),
+        ...(memoryNotes ? { memoryNotes: Object.freeze(memoryNotes) } : {}),
       }),
     };
   },
@@ -267,6 +290,7 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
     const dataCategories: AiDataCategory[] = ['prompt'];
     if (input.personalContext?.localTime) dataCategories.push('local_preference');
     if (input.personalContext?.tasteProfile) dataCategories.push('listening_history');
+    if (input.memoryNotes?.length) dataCategories.push('memory');
     const response = await runtime.generate({
       schemaId: aiDjIntentSchema.id,
       schemaVersion: aiDjIntentSchema.version,
@@ -279,6 +303,19 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
           role: 'system',
           content: AI_DJ_SYSTEM_OUTPUT_CONTRACT,
         },
+        // The person's own notes, labelled as theirs so the model can tell them from the request.
+        ...(input.memoryNotes?.length
+          ? [{
+              role: 'system' as const,
+              content: [
+                input.personalContext?.appLanguage === 'vi'
+                  ? 'Điều người dùng đã tự ghi nhớ (do họ đặt, không phải suy đoán):'
+                  : 'Notes the person chose to keep (their words, not guesses):',
+                // Trim again here: a caller that skips the schema must not leak raw spacing to the provider.
+                ...input.memoryNotes.map((note) => `- ${note.trim().slice(0, 160)}`),
+              ].join('\n'),
+            }]
+          : []),
         {
           role: 'user',
           content: JSON.stringify({

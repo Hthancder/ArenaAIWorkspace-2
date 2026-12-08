@@ -2,6 +2,7 @@ import { AiConsentReceipt, AiDataCategory } from '../contracts/types';
 import { isPlainRecord, validateJsonValue } from '../contracts/validation';
 import { makeAiServiceError } from '../runtime/errors';
 import { AiDurableStore } from '../contracts/storage';
+import { normalizeContextBudget } from '../../ai-dj/contextPlan';
 
 export interface AiSettingsV1 {
   readonly version: 1;
@@ -23,6 +24,18 @@ export interface AiSettingsV1 {
     readonly profile: 'faster' | 'balanced' | 'thorough';
   };
   readonly diagnostics: { readonly local: boolean; readonly verboseUntil?: number };
+  /**
+   * How much conversation fits in the chosen model's context window.
+   *
+   * Lives in settings rather than per feature because it describes the *endpoint*, not the DJ: swap
+   * the model and the window changes. See `ai-dj/contextPlan.ts` for the rules.
+   */
+  readonly context: {
+    readonly contextWindowTokens: number;
+    readonly reserveForOutputTokens: number;
+    readonly charsPerToken: number;
+    readonly maxHistoryTurns: number;
+  };
   readonly consents: readonly AiConsentReceipt[];
 }
 
@@ -46,6 +59,9 @@ const DEFAULTS: AiSettingsV1 = Object.freeze({
   memory: Object.freeze({ useLocally: false, shareWithProvider: false, inferredPreferences: 'off' }),
   network: 'wifi_only',
   response: Object.freeze({ language: 'app', detail: 'balanced', profile: 'balanced' }),
+  // Conservative by default: 8k window, 1k reserved for the answer, 3 chars/token (Vietnamese and
+  // code tokenise worse than English prose). Underestimating is recoverable; over is a rejected call.
+  context: Object.freeze({ contextWindowTokens: 8_192, reserveForOutputTokens: 1_024, charsPerToken: 3, maxHistoryTurns: 12 }),
   diagnostics: Object.freeze({ local: false }),
   consents: Object.freeze([]),
 });
@@ -167,6 +183,7 @@ export class AiSettingsRepository {
         profile: response.profile === 'faster' || response.profile === 'thorough' ? response.profile : 'balanced',
       }),
       diagnostics: Object.freeze({ local: diagnostics.local === true, ...(verboseUntil ? { verboseUntil } : {}) }),
+      context: normalizeContextBudget(raw.context),
       consents: Object.freeze(consents),
     });
   }

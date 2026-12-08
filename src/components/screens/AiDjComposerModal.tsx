@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, Easing, Image, Platform, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
 import { enabledAiDjCatalogSources, type AiDjCatalogCandidate, type AiDjCatalogSearchProgress, type AiDjCatalogSource, type AiDjCatalogSearchResult } from '../../services/ai-dj/catalogSearch';
@@ -12,6 +12,20 @@ import type { AiDjExplicitMode, AiDjIntentV1, AiDjTarget } from '../../services/
 import { loadAiDjPreferences } from '../../services/ai-dj/preferences';
 import { buildAiDjTasteSnapshot } from '../../services/ai-dj/personalization';
 import { AI_DJ_SEARCH_FEATURE_ID, createAiDjCatalogSearchSessionId, registerAiDjCatalogSearchSession } from '../../services/ai-dj/searchTool';
+import { loadAiDjMemoryNotes } from '../../services/ai-dj/memoryStore';
+import {
+  AI_DJ_MEMORY_BLOCK_MAX_CHARS,
+  selectMemoryNotes,
+  type AiDjMemoryNote,
+} from '../../services/ai-dj/memoryNotes';
+import {
+  aiDjBlockMessage,
+  aiDjComposerRequirements,
+  checkAiDjReadiness,
+  isAiDjRequestAuthorized,
+  type AiDjReadiness,
+  type AiDjReadinessInput,
+} from '../../services/ai-dj/readiness';
 import { tasteOf } from '../../services/home/tasteSignals';
 import { AI_DJ_POLICY_VERSION, interpretAiDjRequest, loadAiPlatformSettings, runAiDjCatalogSearchWithAi, type AiDjRunCallbacks } from '../../services/ai/appRuntime';
 import { customProviderConfigRepository } from '../../services/ai/providers/customProviderConfig';
@@ -20,6 +34,8 @@ import type { Track } from '../../types/music';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { SheetModal } from '../ui/SheetModal';
 import { Tap } from '../ui/Tap';
+import { isSettingsFixableFailure } from '../../services/ai/runtime/errors';
+import type { AiErrorCode } from '../../services/ai/contracts/types';
 
 const SOURCE_LABELS: Record<AiDjCatalogSource, { vi: string; en: string }> = {
   itunes: { vi: 'iTunes', en: 'iTunes' },
@@ -131,12 +147,24 @@ export const AiDjComposerModal: React.FC<{
   const [requestId, setRequestId] = useState('');
   const [alternate, setAlternate] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [aiReady, setAiReady] = useState(false);
-  const [endpointReady, setEndpointReady] = useState(false);
-  const [consentReady, setConsentReady] = useState(false);
+  const [readiness, setReadiness] = useState<AiDjReadiness | null>(null);
+  const [notes, setNotes] = useState<readonly AiDjMemoryNote[]>([]);
+  const [memorySharing, setMemorySharing] = useState(false);
   const [timeoutSeconds, setTimeoutSeconds] = useState(30);
   const [reduceMotion, setReduceMotion] = useState(true);
   const [error, setError] = useState('');
+  /**
+   * Which failures the AI & Privacy screen can actually fix.
+   *
+   * Every message in this screen used to end with "check AI & Privacy", including a rate limit and a
+   * cancelled search. `settingsFixCode` is set only by the failures a settings change addresses, and
+   * the error line grows one button that goes to the exact page.
+   */
+  const [settingsFixCode, setSettingsFixCode] = useState<AiErrorCode | null>(null);
+  const setFailure = useCallback((message: string, code?: string) => {
+    setError(message);
+    setSettingsFixCode(code && isSettingsFixableFailure(code as AiErrorCode) ? (code as AiErrorCode) : null);
+  }, []);
   const stageOpacity = useRef(new Animated.Value(1)).current;
   const stageOffset = useRef(new Animated.Value(0)).current;
   const [queueConfirm, setQueueConfirm] = useState<'play' | 'add' | null>(null);
@@ -238,30 +266,38 @@ export const AiDjComposerModal: React.FC<{
       return;
     }
     setSources([...availableSources]);
-    setAiReady(false); setEndpointReady(false); setConsentReady(false);
+    // Reset to "not checked yet" rather than "not ready": the effect below fills it in.
+    setReadiness(null);
     setPrompt(''); setMustAvoid(''); setTarget('auto'); setCustomTarget('');
     setShareLocalTime(false); setShareTaste(false); setAvoidRecent(false); setExplicitMode('default');
     setView('compose'); setIntent(null); setIntentSignature(''); setTerms([]); setConfirmedSuggestions([]);
     setCatalogResult(null); setCandidatePool([]); setCuration(null); setPreviewTracks([]); setReserveTracks([]);
     setCurrentTask(null); setProgressLabel(''); setAdvancedOpen(false);
-    setError(''); setActionMessage(''); setQueueConfirm(null); setAlternate(0);
+    setFailure(''); setActionMessage(''); setQueueConfirm(null); setAlternate(0);
     setPlaylistName(vi ? `AI Mix · ${new Date().toLocaleDateString('vi-VN')}` : `AI Mix · ${new Date().toLocaleDateString('en-US')}`);
     let current = true;
     (async () => {
       await customProviderConfigRepository.load();
-      const [settings, config, behavior] = await Promise.all([
-        loadAiPlatformSettings(), customProviderConfigRepository.load(), loadAiDjPreferences(),
+      const [settings, config, behavior, savedNotes] = await Promise.all([
+        loadAiPlatformSettings(), customProviderConfigRepository.load(), loadAiDjPreferences(), loadAiDjMemoryNotes(),
       ]);
+      setNotes(savedNotes);
       if (!current) return;
       setTimeoutSeconds(behavior.timeoutSeconds);
+      // Same function the conversation uses. This screen used to compute its own answer with three
+      // booleans in a different order, which is how the two doors ended up disagreeing.
       const consentReceipt = settings.consents.find((entry) => entry.providerId === 'custom-openai-compatible' && entry.featureId === 'ai-dj' && entry.policyVersion === AI_DJ_POLICY_VERSION);
       const consent = !!consentReceipt?.categories.includes('prompt');
-      const catalogueConsent = settings.consents.some((entry) => entry.providerId === 'custom-openai-compatible' && entry.featureId === AI_DJ_SEARCH_FEATURE_ID && entry.policyVersion === AI_DJ_POLICY_VERSION && entry.categories.includes('catalogue_query'));
       setShareLocalTime(consent && settings.remoteDataCategories.includes('local_preference') && !!consentReceipt?.categories.includes('local_preference'));
       setShareTaste(consent && settings.remoteDataCategories.includes('listening_history') && !!consentReceipt?.categories.includes('listening_history'));
-      setAiReady(settings.masterEnabled && settings.enabledFeatureIds.includes('ai-dj') && settings.enabledFeatureIds.includes(AI_DJ_SEARCH_FEATURE_ID) && settings.providerProfileId === 'custom-openai-compatible' && !!settings.modelId);
-      setEndpointReady(!!config?.baseUrl && !!config.modelId);
-      setConsentReady(consent && catalogueConsent && settings.remoteDataCategories.includes('prompt') && settings.remoteDataCategories.includes('catalogue_query'));
+      const readiness = checkAiDjReadiness({
+        settings,
+        config,
+        policyVersion: AI_DJ_POLICY_VERSION,
+        ...aiDjComposerRequirements(AI_DJ_SEARCH_FEATURE_ID),
+      });
+      setReadiness(readiness);
+      setMemorySharing(settings.memory.useLocally && settings.memory.shareWithProvider);
     })().catch(() => { if (current) setError(vi ? 'Không đọc được cấu hình AI. Không gửi yêu cầu.' : 'Could not read AI settings. No request was sent.'); });
     return () => { current = false; controller.current?.abort(); };
   }, [availableSources, vi, visible]);
@@ -276,27 +312,55 @@ export const AiDjComposerModal: React.FC<{
       : availableSources.includes(source) ? [...current, source] : current);
   };
   const useTarget = (value: AiDjTarget) => { setTarget(value); setCustomTarget(''); };
-  const allGuardsReady = aiReady && endpointReady && consentReady;
+  // One source of truth: the readiness snapshot, which is what the banner above the button shows.
+  // Three local booleans used to shadow it — two of them were never written after a refactor, so the
+  // button stayed dead with no way to see why. There is nothing to reconcile if there is one value.
+  const allGuardsReady = readiness?.ready === true;
 
   const onDismiss = () => {
     controller.current?.abort(); controller.current = null;
     onClose();
   };
 
+  /**
+   * The single authorization question for this screen, used before sending and again after the
+   * answer comes back. `extraCategories` is what this particular request will actually carry
+   * (local time, taste), so consent is checked against the real payload, not the maximum.
+   */
+  const isAuthorized = (
+    current: AiDjReadinessInput['settings'],
+    config: AiDjReadinessInput['config'],
+    extraCategories: readonly string[] = []
+  ) => isAiDjRequestAuthorized({
+    settings: current,
+    config,
+    policyVersion: AI_DJ_POLICY_VERSION,
+    ...aiDjComposerRequirements(AI_DJ_SEARCH_FEATURE_ID),
+  }, extraCategories);
+
   const interpret = async () => {
-    setError(''); setActionMessage('');
+    setFailure(''); setActionMessage('');
     if (!prompt.trim() || overLimit || !sources.length || (customTarget.length > 0 && !validCustom)) return;
     if (!allGuardsReady) {
-      setError(!endpointReady
-        ? (vi ? 'Cấu hình endpoint và model trong Cài đặt → AI & Quyền riêng tư.' : 'Configure an endpoint and model in Settings → AI & Privacy.')
-        : !consentReady
-          ? (vi ? 'Chưa đồng ý gửi prompt đến endpoint đã cấu hình.' : 'Prompt consent is not enabled for the configured endpoint.')
-          : (vi ? 'Hãy bật AI và AI DJ trong Cài đặt → AI & Quyền riêng tư.' : 'Enable AI and AI DJ in Settings → AI & Privacy.'));
+      // Same wording as the conversation, from the same function: one blocker, named.
+      setFailure(readiness?.blockedBy
+        ? aiDjBlockMessage(readiness.blockedBy, vi)
+        : (vi ? 'Hãy bật AI và AI DJ trong Cài đặt → AI & Quyền riêng tư.' : 'Enable AI and AI DJ in Settings → AI & Privacy.'), 'consent_required');
       return;
     }
     const signatureAtStart = formSignatureRef.current;
     const contextAtStart = personalContext();
-    const requiredCategories: AiDataCategory[] = ['prompt', ...(contextAtStart.localTime ? ['local_preference' as const] : []), ...(contextAtStart.tasteProfile ? ['listening_history' as const] : [])];
+    // The same notes the conversation uses, under the same switch. A note that shapes a chat but
+    // not a mix is a note the person cannot trust.
+    const memoryNotes = memorySharing
+      ? selectMemoryNotes(notes, AI_DJ_MEMORY_BLOCK_MAX_CHARS, vi ? 'vi' : 'en').map((note) => note.text)
+      : [];
+    const requiredCategories: AiDataCategory[] = [
+      'prompt',
+      ...(contextAtStart.localTime ? ['local_preference' as const] : []),
+      ...(contextAtStart.tasteProfile ? ['listening_history' as const] : []),
+      ...(memoryNotes.length ? ['memory' as const] : []),
+    ];
     const aborter = new AbortController(); controller.current = aborter;
     setCurrentTask('intent');
     setProgressLabel(vi ? 'Đang chuẩn bị yêu cầu…' : 'Preparing your request…');
@@ -307,34 +371,25 @@ export const AiDjComposerModal: React.FC<{
         customProviderConfigRepository.load(),
         loadAiPlatformSettings(),
       ]);
-      const catalogueConsentAtStart = settingsAtStart.consents.some((entry) => entry.providerId === 'custom-openai-compatible' && entry.featureId === AI_DJ_SEARCH_FEATURE_ID && entry.policyVersion === AI_DJ_POLICY_VERSION && entry.categories.includes('prompt') && entry.categories.includes('catalogue_query'));
-      const authorizedAtStart = !!configAtStart?.baseUrl && !!configAtStart.modelId &&
-        settingsAtStart.masterEnabled && settingsAtStart.enabledFeatureIds.includes('ai-dj') &&
-        settingsAtStart.providerProfileId === 'custom-openai-compatible' &&
-        settingsAtStart.modelId === configAtStart.modelId &&
-        requiredCategories.every((category) => settingsAtStart.remoteDataCategories.includes(category)) &&
-        settingsAtStart.remoteDataCategories.includes('catalogue_query') && catalogueConsentAtStart &&
-        settingsAtStart.consents.some((entry) => entry.providerId === 'custom-openai-compatible' && entry.featureId === 'ai-dj' && entry.policyVersion === AI_DJ_POLICY_VERSION && requiredCategories.every((category) => entry.categories.includes(category)));
-      if (!authorizedAtStart) { setError(vi ? 'Cấu hình AI hoặc đồng ý đã thay đổi. Hãy kiểm tra Cài đặt.' : 'AI settings or consent changed. Recheck Settings.'); return; }
+      const authorizedAtStart = isAuthorized(settingsAtStart, configAtStart, requiredCategories);
+      if (!authorizedAtStart) { setFailure(vi ? 'Cấu hình AI hoặc đồng ý đã thay đổi. Hãy kiểm tra Cài đặt.' : 'AI settings or consent changed. Recheck Settings.', 'consent_required'); return; }
       const result = await interpretAiDjRequest({
         prompt: prompt.trim(), personalContext: contextAtStart,
         target: selectedTarget, useListeningTaste: !!contextAtStart.tasteProfile,
         avoidRecentlyPlayed: avoidRecent, explicitMode, sources,
+        ...(memoryNotes.length ? { memoryNotes } : {}),
       }, aborter.signal, runCallbacks);
       if (aborter.signal.aborted) return;
       const [configNow, settingsNow] = await Promise.all([
         customProviderConfigRepository.load(),
         loadAiPlatformSettings(),
       ]);
-      const catalogueConsentNow = settingsNow.consents.some((entry) => entry.providerId === 'custom-openai-compatible' && entry.featureId === AI_DJ_SEARCH_FEATURE_ID && entry.policyVersion === AI_DJ_POLICY_VERSION && entry.categories.includes('prompt') && entry.categories.includes('catalogue_query'));
-      const stillAuthorized = !!configNow && configNow.baseUrl === configAtStart.baseUrl && configNow.modelId === configAtStart.modelId &&
-        settingsNow.masterEnabled && settingsNow.enabledFeatureIds.includes('ai-dj') &&
-        settingsNow.providerProfileId === 'custom-openai-compatible' && settingsNow.modelId === configNow.modelId &&
-        requiredCategories.every((category) => settingsNow.remoteDataCategories.includes(category)) &&
-        settingsNow.remoteDataCategories.includes('catalogue_query') && catalogueConsentNow &&
-        settingsNow.consents.some((entry) => entry.providerId === 'custom-openai-compatible' && entry.featureId === 'ai-dj' && entry.policyVersion === AI_DJ_POLICY_VERSION && requiredCategories.every((category) => entry.categories.includes(category)));
+      // Consent can be revoked while the request is in flight; the endpoint can change too. Ask the
+      // same question again, and compare the recipient explicitly (a new endpoint is a new recipient).
+      const stillAuthorized = isAuthorized(settingsNow, configNow, requiredCategories) &&
+        !!configNow && configNow.baseUrl === configAtStart?.baseUrl && configNow.modelId === configAtStart?.modelId;
       if (!stillAuthorized || signatureAtStart !== formSignatureRef.current) {
-        setError(vi ? 'Yêu cầu hoặc cấu hình đã thay đổi; bỏ intent cũ. Hãy thử lại.' : 'The request or AI configuration changed; discarded the stale intent. Try again.');
+        setFailure(vi ? 'Yêu cầu hoặc cấu hình đã thay đổi; bỏ intent cũ. Hãy thử lại.' : 'The request or AI configuration changed; discarded the stale intent. Try again.');
         return;
       }
       setRequestId(result.requestId);
@@ -345,7 +400,7 @@ export const AiDjComposerModal: React.FC<{
       setView('review');
       if (!result.value.needsClarification) autoSearch = { plan: result.value, runId: result.requestId, signature: signatureAtStart };
     } catch (caught: any) {
-      if (!aborter.signal.aborted) setError(errorCopy(caught?.code, vi, caught?.providerStatus, caught?.validationPath, timeoutSeconds));
+      if (!aborter.signal.aborted) setFailure(errorCopy(caught?.code, vi, caught?.providerStatus, caught?.validationPath, timeoutSeconds), caught?.code);
     } finally {
       if (controller.current === aborter) controller.current = null;
       setLoading(false);
@@ -396,7 +451,7 @@ export const AiDjComposerModal: React.FC<{
     runId: string = requestId
   ) => {
     if (!plan || signature !== formSignatureRef.current || searchTerms.length < 1 || searchTerms.length > 4 || searchTerms.some((term) => !term.trim() || term.trim().length > 180) || !sources.length) return;
-    setError(''); setActionMessage('');
+    setFailure(''); setActionMessage('');
     const aborter = new AbortController(); controller.current = aborter;
     const confirmedQueries = searchTerms.map((term) => term.trim());
     setCurrentTask('tool');
@@ -428,25 +483,25 @@ export const AiDjComposerModal: React.FC<{
       if (aborter.signal.aborted) {
         setView('review');
       } else if (caught?.code === 'invalid_output' || caught?.code === 'policy_rejected' || caught?.code === 'invalid_response') {
-        setError(vi
+        setFailure(vi
           ? 'Model không gọi đúng tool tìm catalogue (cần đúng 1 lần gọi với cụm từ và nguồn bạn đã xác nhận). Chưa tìm catalogue nào; hãy thử lại hoặc dùng model hỗ trợ function calling.'
-          : 'The model did not make exactly one valid catalogue-tool call with your confirmed terms and sources. No catalogue search ran; retry or use a model that supports function calling.');
+          : 'The model did not make exactly one valid catalogue-tool call with your confirmed terms and sources. No catalogue search ran; retry or use a model that supports function calling.', 'invalid_output');
         setView('review');
       } else if (caught?.code === 'provider_request_rejected') {
-        setError(vi
+        setFailure(vi
           ? `Provider từ chối yêu cầu tool${caught?.providerStatus ? ` (HTTP ${caught.providerStatus})` : ''}. Kiểm tra model có hỗ trợ function calling/JSON Schema và API format đã chọn; chưa tìm catalogue nào.`
-          : `The provider rejected the tool request${caught?.providerStatus ? ` (HTTP ${caught.providerStatus})` : ''}. Check function-calling/JSON Schema support and the selected API format; no catalogue search ran.`);
+          : `The provider rejected the tool request${caught?.providerStatus ? ` (HTTP ${caught.providerStatus})` : ''}. Check function-calling/JSON Schema support and the selected API format; no catalogue search ran.`, 'provider_request_rejected');
         setView('review');
       } else if (caught?.code === 'timeout') {
-        setError(vi
+        setFailure(vi
           ? `Tool AI hoặc tìm catalogue vượt quá thời hạn ${timeoutSeconds} giây. Giảm số nguồn đã chọn hoặc tăng thời hạn trong AI & Quyền riêng tư; hàng chờ không đổi.`
-          : `The AI tool call or catalogue search exceeded the ${timeoutSeconds}-second deadline. Reduce selected sources or raise the timeout in AI & Privacy; your queue is unchanged.`);
+          : `The AI tool call or catalogue search exceeded the ${timeoutSeconds}-second deadline. Reduce selected sources or raise the timeout in AI & Privacy; your queue is unchanged.`, 'timeout');
         setView('review');
       } else if (['offline', 'unauthorized', 'rate_limited', 'provider_error', 'incomplete_response', 'provider_refused'].includes(caught?.code)) {
-        setError(errorCopy(caught?.code, vi, caught?.providerStatus, caught?.validationPath, timeoutSeconds));
+        setFailure(errorCopy(caught?.code, vi, caught?.providerStatus, caught?.validationPath, timeoutSeconds), caught?.code);
         setView('review');
       } else {
-        setError(vi ? 'Không thể chạy tool tìm catalogue. Cụm từ và hàng chờ vẫn được giữ nguyên.' : 'The catalogue tool could not run. Your confirmed terms and queue were preserved.');
+        setFailure(vi ? 'Không thể chạy tool tìm catalogue. Cụm từ và hàng chờ vẫn được giữ nguyên.' : 'The catalogue tool could not run. Your confirmed terms and queue were preserved.');
         setView('review');
       }
     } finally {
@@ -494,13 +549,36 @@ export const AiDjComposerModal: React.FC<{
     setActionMessage('');
   };
 
+  /**
+   * Drop a reviewed track and return it to the replacement pool.
+   *
+   * Without this, removing tracks by hand shrank the only source "swap" draws from, so a person who
+   * removed the tracks they did not like then found "swap" had nothing left to offer.
+   */
+  const removeTrack = (index: number) => {
+    const track = previewTracks[index];
+    if (!track) return;
+    setPreviewTracks((current) => current.filter((_, i) => i !== index));
+    setReserveTracks((pool) => (pool.some((item) => aiDjTrackIdentity(item) === aiDjTrackIdentity(track))
+      ? pool
+      : [...pool, track]));
+    setActionMessage('');
+  };
+
   const finalTracks = () => filterAiDjReviewedTracks(previewTracks, {
     confirmedExclusions, explicitMode, isBlocked, avoidRecentlyPlayed: avoidRecent,
     recentlyPlayedIdentities: recentIdentities,
   });
 
-  /** Play one reviewed track and keep the rest of the mix behind it. */
-  const playOne = async (index: number) => {
+  /**
+   * Start a reviewed track with the rest of the mix behind it.
+   *
+   * Split in two on purpose. The confirmed path used to call back into `playOne`, which asked
+   * "this will replace the queue, continue?" again because the queue was still non-empty — the
+   * confirm button re-opened its own dialog and the mix could never start on a device that was
+   * already playing something.
+   */
+  const startAt = async (index: number) => {
     const safe = finalTracks();
     const track = previewTracks[index];
     if (!track || !safe.length) {
@@ -510,21 +588,27 @@ export const AiDjComposerModal: React.FC<{
     // the queue follows the reviewed order, starting from the song that was tapped
     const positionInSafe = safe.findIndex((item) => aiDjTrackIdentity(item) === aiDjTrackIdentity(track));
     const ordered = queueStartingAt(safe, positionInSafe < 0 ? 0 : positionInSafe);
-    // replacing a queue the user already has is never silent
+    setQueueConfirm(null);
+    setPendingPlayIndex(null);
+    const outcome = await playTrack(ordered[0], ordered);
+    // `playTrack` reports its own failures but does not throw, so an empty try/catch here used to
+    // close the sheet as if the mix had started. Only a real start closes it.
+    if (outcome !== 'started') {
+      setError(vi ? 'Không phát được bài này. Hàng chờ hiện tại được giữ nguyên.' : 'Could not play this track. Your current queue was preserved.');
+      return;
+    }
+    setIsPlayerOpen(true);
+    onDismiss();
+  };
+
+  /** Ask first only when there is a queue to replace. */
+  const playOne = async (index: number) => {
     if (queue.length) {
       setPendingPlayIndex(index);
       setQueueConfirm('play');
       return;
     }
-    setQueueConfirm(null);
-    setPendingPlayIndex(null);
-    try {
-      await playTrack(ordered[0], ordered);
-      setIsPlayerOpen(true);
-      onDismiss();
-    } catch {
-      setError(vi ? 'Không thể phát bài này. Hàng chờ hiện tại được giữ nguyên.' : 'Could not play this track. Your current queue was preserved.');
-    }
+    await startAt(index);
   };
 
   const doPlay = async () => {
@@ -532,13 +616,13 @@ export const AiDjComposerModal: React.FC<{
     setQueueConfirm(null);
     setPendingPlayIndex(null);
     if (!safe.length) { setError(vi ? 'Danh sách không còn bài hợp lệ; hãy tạo lại preview.' : 'No reviewed tracks remain. Regenerate the preview.'); return; }
-    try {
-      await playTrack(safe[0], safe);
-      setIsPlayerOpen(true);
-      onDismiss();
-    } catch {
-      setError(vi ? 'Không thể bắt đầu phát. Hàng chờ hiện tại được giữ nguyên.' : 'Could not start playback. Your current queue was preserved.');
+    const outcome = await playTrack(safe[0], safe);
+    if (outcome !== 'started') {
+      setError(vi ? 'Không bắt đầu phát được. Hàng chờ hiện tại được giữ nguyên.' : 'Could not start playback. Your current queue was preserved.');
+      return;
     }
+    setIsPlayerOpen(true);
+    onDismiss();
   };
 
   const addToQueue = () => {
@@ -571,24 +655,24 @@ export const AiDjComposerModal: React.FC<{
     }
   };
 
+  const reviewed = finalTracks();
   const mixSummary = aiDjMixSummary({
-    trackCount: previewTracks.length,
+    // What will actually play, not what is on screen: removed tracks, blocked artists and
+    // already-played tracks are filtered out later, and the header must not promise them.
+    trackCount: reviewed.length,
     durationSec: previewTracks.reduce((sum, track) => sum + (!track.durationEstimated && track.durationSec > 0 ? track.durationSec : 0), 0),
     unknownDurationCount: previewTracks.filter((track) => track.durationEstimated || !track.durationSec).length,
     consideredCount: curation?.consideredCount ?? previewTracks.length,
     artistCount: countAiDjArtists(previewTracks),
     personalizationUsed: !!curation?.personalizationUsed,
   });
-  const duration = previewTracks.reduce((sum, track) => sum + (!track.durationEstimated && track.durationSec > 0 ? track.durationSec : 0), 0);
-  const durationUnknown = previewTracks.filter((track) => track.durationEstimated || !track.durationSec).length;
-  const targetMetNow = selectedTarget === 'auto' ? previewTracks.length >= 12 : duration >= Number(selectedTarget) * 60;
-  const aiAvailability = !endpointReady
-    ? (vi ? 'Chưa cấu hình endpoint/model.' : 'Endpoint/model not configured.')
-    : !aiReady
-      ? (vi ? 'AI hoặc AI DJ đang tắt.' : 'AI or AI DJ is disabled.')
-      : !consentReady
-        ? (vi ? 'Chưa bật đồng ý gửi prompt.' : 'Prompt consent is off.')
-        : '';
+  // Same numbers as the header: the reviewed list, not the on-screen one.
+  const duration = reviewed.reduce((sum, track) => sum + (!track.durationEstimated && track.durationSec > 0 ? track.durationSec : 0), 0);
+  const durationUnknown = reviewed.filter((track) => track.durationEstimated || !track.durationSec).length;
+  const targetMetNow = selectedTarget === 'auto' ? reviewed.length >= 12 : duration >= Number(selectedTarget) * 60;
+  const aiAvailability = readiness && !readiness.ready
+    ? aiDjBlockMessage(readiness.blockedBy ?? 'master_off', vi)
+    : (vi ? 'Chưa cấu hình xong AI DJ.' : 'AI DJ is not set up yet.');
   return (
     <SheetModal
       visible={visible}
@@ -645,7 +729,11 @@ export const AiDjComposerModal: React.FC<{
 
           {!allGuardsReady ? <View style={styles.setupStatus}>
             <Ionicons name="information-circle-outline" size={17} color={UI.gold} />
-            <Text style={styles.setupStatusText}>{aiAvailability}</Text>
+            <Text style={styles.setupStatusText}>
+              {readiness?.blockedBy
+                ? aiDjBlockMessage(readiness.blockedBy, vi)
+                : aiAvailability}
+            </Text>
             <Tap onPress={onOpenSettings} accessibilityRole="button"><Text style={styles.link}>{vi ? 'Thiết lập' : 'Set up'}</Text></Tap>
           </View> : <Tap onPress={onOpenSettings} style={styles.setupStatusReady} accessibilityRole="button">
             <Ionicons name="shield-checkmark-outline" size={16} color="#62C697" />
@@ -654,7 +742,23 @@ export const AiDjComposerModal: React.FC<{
           </Tap>}
           <View style={styles.privacyNote} accessibilityRole="summary">
             <Ionicons name="lock-closed-outline" size={14} color={UI.text3} />
-            <Text style={styles.privacyText}>{vi ? `Yêu cầu được gửi tới endpoint bạn chọn${shareTaste ? ', kèm tóm tắt gu nghe' : ''}${shareLocalTime ? ', kèm giờ địa phương' : ''}. Kết quả tìm và stream URL vẫn ở trên thiết bị.` : `Your request goes to your chosen endpoint${shareTaste ? ', with a compact taste summary' : ''}${shareLocalTime ? ', with local time' : ''}. Search results and stream URLs stay on this device.`}</Text>
+            <Text style={styles.privacyText}>
+              {(() => {
+                // Say what this particular request carries, including memory — which is sent from
+                // here and used to be invisible from here.
+                const sentNotes = memorySharing ? selectMemoryNotes(notes, AI_DJ_MEMORY_BLOCK_MAX_CHARS, vi ? 'vi' : 'en') : [];
+                return vi
+                  // Only the *plan* goes to the model here; the catalogue results are ranked on
+                  // device and never sent back. Stream URLs never leave the device either.
+                  ? `Yêu cầu được gửi tới endpoint bạn chọn${shareTaste ? ', kèm tóm tắt gu nghe' : ''}${shareLocalTime ? ', kèm giờ địa phương' : ''}${sentNotes.length ? `, kèm ${sentNotes.length} ghi chú` : ''}. Kết quả catalogue được xếp hạng trên máy và không gửi lại; stream URL cũng không.`
+                  : `Your request goes to your chosen endpoint${shareTaste ? ', with a compact taste summary' : ''}${shareLocalTime ? ', with local time' : ''}${sentNotes.length ? `, with ${sentNotes.length} notes` : ''}. Catalogue results are ranked on device and not sent back; neither are stream URLs.`;
+              })()}
+            </Text>
+            {(memorySharing || shareTaste || shareLocalTime) ? (
+              <Tap onPress={onOpenChat} accessibilityRole="button" style={styles.privacyLink}>
+                <Text style={styles.privacyLinkText}>{vi ? 'Xem & sửa' : 'Review'}</Text>
+              </Tap>
+            ) : null}
           </View>
 
           <View style={styles.composeCard}>
@@ -710,7 +814,7 @@ export const AiDjComposerModal: React.FC<{
             <TextInput value={mustAvoid} onChangeText={setMustAvoid} placeholder={vi ? 'Mỗi dòng một nghệ sĩ hoặc bài hát' : 'One artist or track per line'} placeholderTextColor={UI.text3} multiline style={[styles.prompt, styles.avoidInput]} accessibilityLabel={vi ? 'Nghệ sĩ hoặc bài hát cần loại trừ' : 'Artists or tracks to exclude'} />
           </View> : null}
 
-          {error ? <Text style={styles.error}>{error}</Text> : null}
+          <FailureLine message={error} fixCode={settingsFixCode} vi={vi} onOpenSettings={onOpenSettings} />
           <ActionButton fullWidth disabled={loading || !allGuardsReady || !prompt.trim() || overLimit || !sources.length || (customTarget.length > 0 && !validCustom)} label={vi ? 'Tạo mix' : 'Build my mix'} onPress={() => void interpret()} primary />
           <Tap onPress={onUseStandardMix} style={styles.secondaryLink} accessibilityRole="button"><Text style={styles.link}>{vi ? 'Hoặc dùng Mix It nhanh' : 'Or use quick Mix It'}</Text></Tap>
         </> : null}
@@ -742,7 +846,7 @@ export const AiDjComposerModal: React.FC<{
             {confirmedExclusions.length ? <Text style={styles.helper}>{vi ? `${confirmedExclusions.length} mục loại trừ đang áp dụng.` : `${confirmedExclusions.length} exclusions will be applied.`}</Text> : null}
           </View>
           {actionMessage ? <Text style={styles.success}>{actionMessage}</Text> : null}
-          {error ? <Text style={styles.error}>{error}</Text> : null}
+          <FailureLine message={error} fixCode={settingsFixCode} vi={vi} onOpenSettings={onOpenSettings} />
           <ActionButton fullWidth disabled={loading || !intentIsCurrent || intent.needsClarification || !sources.length || terms.length < 1 || terms.some((term) => !term.trim() || term.length > 120)} label={vi ? 'Tìm bài phù hợp' : 'Find tracks'} onPress={() => void search()} primary />
           <Text style={styles.helperCenter}>{vi ? 'Chưa phát hoặc thay đổi hàng chờ. Bạn sẽ duyệt bài trước.' : 'This won’t play or change your queue. You’ll review tracks first.'}</Text>
         </> : null}
@@ -750,13 +854,17 @@ export const AiDjComposerModal: React.FC<{
         {(view === 'preview' || view === 'no_results') ? (
           <>
             <View style={styles.previewSummary}>
-              <Text style={styles.previewTitle}>{view === 'no_results' ? (vi ? 'Chưa tìm được bài phù hợp' : 'No matching tracks') : `${previewTracks.length} ${vi ? 'bài' : 'tracks'} · ${vi ? 'khoảng' : 'about'} ${mixSummary.minutes} ${vi ? 'phút' : 'min'}${durationUnknown ? ' ≈' : ''}`}</Text>
+              <Text style={styles.previewTitle}>{view === 'no_results' ? (vi ? 'Chưa tìm được bài phù hợp' : 'No matching tracks') : `${reviewed.length} ${vi ? 'bài' : 'tracks'} · ${vi ? 'khoảng' : 'about'} ${mixSummary.minutes} ${vi ? 'phút' : 'min'}${durationUnknown ? ' ≈' : ''}`}</Text>
               {view !== 'no_results' ? <View style={styles.statRow}>
                 <View style={styles.statPill}><Ionicons name="people-outline" size={12} color={UI.text2} /><Text style={styles.statText}>{mixSummary.artistsLine}</Text></View>
                 <View style={styles.statPill}><Ionicons name="funnel-outline" size={12} color={UI.text2} /><Text style={styles.statText}>{mixSummary.filteredLine}</Text></View>
                 {curation?.personalizationUsed ? <View style={[styles.statPill, styles.statPillGold]}><Ionicons name="sparkles" size={12} color={UI.gold} /><Text style={[styles.statText, { color: UI.gold }]}>{vi ? 'Theo gu của bạn' : 'Your taste'}</Text></View> : null}
               </View> : null}
-              <Text style={styles.helper}>{vi ? 'Đã tìm thấy trong catalogue, chưa kiểm tra khả năng phát. Kết quả và provenance chỉ ở trên thiết bị.' : 'Found in catalogues, not playback-verified. Results and source provenance stay on this device.'}</Text>
+              {view !== 'no_results' ? (
+                <Text style={styles.helper}>{vi ? 'Đã tìm thấy trong catalogue, chưa kiểm tra khả năng phát. Kết quả và provenance chỉ ở trên thiết bị.' : 'Found in catalogues, not playback-verified. Results and source provenance stay on this device.'}</Text>
+              ) : (
+                <Text style={styles.helper}>{vi ? 'Thử lại với cụm từ khác, hoặc bật thêm nguồn tìm nhạc.' : 'Try different terms, or enable another music source.'}</Text>
+              )}
               {!targetMetNow ? <Text style={styles.helper}>{vi ? 'Chưa đạt thời lượng/số bài mục tiêu; không tự nới bộ lọc.' : 'Target length/count not met; filters were not relaxed.'}</Text> : null}
               {curation?.unknownDurationCount ? <Text style={styles.helper}>{vi ? `${curation.unknownDurationCount} bài có thời lượng ước lượng/không rõ.` : `${curation.unknownDurationCount} tracks have estimated/unknown duration.`}</Text> : null}
             </View>
@@ -782,7 +890,7 @@ export const AiDjComposerModal: React.FC<{
                 </View>
                 <Tap onPress={() => void playOne(index)} accessibilityRole="button" accessibilityLabel={`${vi ? 'Phát bài này trước' : 'Play this first'}: ${track.title}`} style={styles.playOneButton}><Ionicons name="play" size={16} color={UI.bg} /></Tap>
                 <Tap onPress={() => replaceTrack(index)} accessibilityRole="button" accessibilityLabel={`${vi ? 'Thay bài' : 'Replace track'}: ${track.title}`} style={styles.removeButton}><Ionicons name="swap-horizontal" size={17} color={UI.gold} /></Tap>
-                <Tap onPress={() => setPreviewTracks((current) => current.filter((_, i) => i !== index))} accessibilityRole="button" accessibilityLabel={`${vi ? 'Bỏ khỏi preview' : 'Remove from preview'}: ${track.title}`} style={styles.removeButton}><Ionicons name="close" size={17} color={UI.text2} /></Tap>
+                <Tap onPress={() => removeTrack(index)} accessibilityRole="button" accessibilityLabel={`${vi ? 'Bỏ khỏi preview' : 'Remove from preview'}: ${track.title}`} style={styles.removeButton}><Ionicons name="close" size={17} color={UI.text2} /></Tap>
               </View>;
             })}
             {view === 'no_results' ? <View style={styles.buttonRow}><ActionButton label={vi ? 'Sửa intent' : 'Edit intent'} onPress={() => setView('review')} /><ActionButton label={vi ? 'Dùng Mix It 1 chạm' : 'Use one-tap Mix It'} onPress={onUseStandardMix} primary /></View> : null}
@@ -805,7 +913,7 @@ export const AiDjComposerModal: React.FC<{
                   ? (vi ? 'Mix này sẽ thay hàng chờ hiện tại. Tiếp tục?' : 'This mix will replace the current queue. Continue?')
                   : (vi ? 'Phát bài này trước và thay hàng chờ hiện tại. Tiếp tục?' : 'Play this track first and replace the current queue. Continue?')}</Text>
                 {pendingPlayIndex !== null && previewTracks[pendingPlayIndex] ? <Text style={styles.helper}>{previewTracks[pendingPlayIndex].title} · {previewTracks[pendingPlayIndex].artist}{'\n'}{vi ? `Sau đó là ${Math.max(0, previewTracks.length - 1)} bài còn lại trong mix.` : `Then the other ${Math.max(0, previewTracks.length - 1)} tracks of the mix.`}</Text> : null}
-                <View style={styles.buttonRow}><ActionButton label={vi ? 'Huỷ' : 'Cancel'} onPress={() => { setQueueConfirm(null); setPendingPlayIndex(null); }} /><ActionButton label={vi ? 'Thay hàng chờ' : 'Replace queue'} onPress={() => pendingPlayIndex === null ? void doPlay() : void playOne(pendingPlayIndex)} primary /></View>
+                <View style={styles.buttonRow}><ActionButton label={vi ? 'Huỷ' : 'Cancel'} onPress={() => { setQueueConfirm(null); setPendingPlayIndex(null); }} /><ActionButton label={vi ? 'Thay hàng chờ' : 'Replace queue'} onPress={() => pendingPlayIndex === null ? void doPlay() : void startAt(pendingPlayIndex)} primary /></View>
               </> : <>
                 <Text style={styles.warningTitle}>{vi ? 'Thêm các bài đã xem vào hàng chờ?' : 'Add these reviewed tracks to the queue?'}</Text>
                 <ToggleRow label={vi ? 'Cho phép bài trùng với hàng chờ' : 'Allow duplicates already in the queue'} value={allowDuplicates} onChange={setAllowDuplicates} />
@@ -813,7 +921,7 @@ export const AiDjComposerModal: React.FC<{
               </>}
             </View> : null}
             {actionMessage ? <Text style={styles.success}>{actionMessage}</Text> : null}
-            {error ? <Text style={styles.error}>{error}</Text> : null}
+            <FailureLine message={error} fixCode={settingsFixCode} vi={vi} onOpenSettings={onOpenSettings} />
           </>
         ) : null}
         </Animated.View>
@@ -852,8 +960,31 @@ const ActionButton: React.FC<{ disabled?: boolean; label: string; onPress: () =>
   <Tap onPress={onPress} disabled={disabled} style={[styles.actionButton, fullWidth && styles.fullWidthButton, primary && styles.primaryButton, disabled && { opacity: 0.45 }]} accessibilityRole="button" accessibilityState={{ disabled: !!disabled }}><Text style={[styles.actionText, primary && { color: UI.bg }]}>{label}</Text></Tap>
 );
 
+/**
+ * The error line plus, when it applies, the one button that fixes it.
+ *
+ * `settingsFixCode` is only ever set by a failure a settings change addresses (a key, a model, a
+ * consent switch), so this button never appears next to a rate limit or a dropped network.
+ */
+const FailureLine: React.FC<{ message: string; fixCode: AiErrorCode | null; vi: boolean; onOpenSettings: () => void }> = ({ message, fixCode, vi, onOpenSettings }) => {
+  if (!message) return null;
+  return (
+    <View style={styles.failureRow}>
+      <Text style={styles.error}>{message}</Text>
+      {fixCode ? (
+        <Tap onPress={onOpenSettings} style={styles.failureFix} accessibilityRole="button" accessibilityLabel={vi ? 'Mở AI & Quyền riêng tư' : 'Open AI & Privacy'}>
+          <Ionicons name="settings-outline" size={13} color={UI.gold} />
+          <Text style={styles.link}>{vi ? 'Mở cài đặt' : 'Open settings'}</Text>
+        </Tap>
+      ) : null}
+    </View>
+  );
+};
+
 const styles = themedSheet(() => ({
   content: { paddingHorizontal: 18, paddingTop: 8, paddingBottom: 42, gap: 12 },
+  failureRow: { gap: 6 },
+  failureFix: { flexDirection: 'row', alignItems: 'center', gap: 5, alignSelf: 'flex-start' },
   stageContent: { gap: 11 },
   intentReviewCard: { padding: 14, gap: 10, borderRadius: 18, borderWidth: 1, borderColor: UI.gold + '45', backgroundColor: UI.gold + '08' },
   reviewIcon: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: UI.gold + '18' },
@@ -867,6 +998,8 @@ const styles = themedSheet(() => ({
   privacyNote: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingHorizontal: 4, paddingVertical: 2 },
   preferenceNote: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, padding: 11, borderRadius: 12, borderWidth: 1, borderColor: UI.gold + '24', backgroundColor: UI.gold + '08' },
   privacyText: { color: UI.text3, flex: 1, fontSize: 10.5, lineHeight: 15 },
+  privacyLink: { paddingHorizontal: 4, paddingVertical: 2 },
+  privacyLinkText: { color: UI.gold, fontSize: 10.5, fontWeight: '600' },
   advancedToggle: { minHeight: 62, flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 13, paddingVertical: 10, borderRadius: 16, borderWidth: 1, borderColor: UI.fg(0.1), backgroundColor: UI.fg(0.025) },
   advancedIcon: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: UI.gold + '12' },
   advancedCopy: { flex: 1, gap: 3 },

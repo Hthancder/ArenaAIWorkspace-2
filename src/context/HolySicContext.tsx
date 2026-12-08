@@ -298,6 +298,9 @@ interface HolySicExtras {
   loudnessLabel: string | null;
 }
 
+/** What actually happened when a track was asked to play. */
+export type PlayTrackOutcome = 'started' | 'failed' | 'superseded' | 'blocked';
+
 interface HolySicContextValue extends HolySicExtras {
   // Navigation & UI overlays
   activeTab: MainTab;
@@ -374,7 +377,12 @@ interface HolySicContextValue extends HolySicExtras {
   queueIndex: number;
   shuffle: boolean;
   repeatMode: RepeatMode;
-  playTrack: (track: Track, newQueue?: Track[], startAtSec?: number) => Promise<void>;
+  /**
+   * Start a track. Never throws: the outcome is returned so a caller can tell the person the truth.
+   * `failed` means no source would play; `superseded` means a newer play replaced this one; `blocked`
+   * means it was not attempted (offline-only track, nothing playable in the list).
+   */
+  playTrack: (track: Track, newQueue?: Track[], startAtSec?: number) => Promise<PlayTrackOutcome>;
   togglePlay: () => void;
   playNext: () => void;
   playPrevious: () => void;
@@ -1660,7 +1668,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const playTrack = useCallback(
-    async (track: Track, newQueue?: Track[], startAtSec = 0) => {
+    async (track: Track, newQueue?: Track[], startAtSec = 0): Promise<PlayTrackOutcome> => {
       triggerHaptic('light');
       const asked = track;
       // offline in a mixed list: an online-only song can't start — take the next one that can
@@ -1679,7 +1687,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
               ? 'Đang ngoại tuyến — bài này cần mạng. Hãy tải về để nghe offline.'
               : 'You’re offline — this song needs the internet. Download it to play offline.'
           );
-          return;
+          return 'blocked';
         }
         showToast(
           vi ? 'Đang ngoại tuyến — phát bài có sẵn trên máy' : 'Offline — playing a saved song'
@@ -1703,7 +1711,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       if (prefsRef.current.openPlayerOnPlay) setIsPlayerOpen(true);
       // a start position (Home's "Tiếp tục nghe") only for the song asked for, never a stand-in
-      await internalStartTrack(track, track === asked && !track.isLive ? startAtSec : 0);
+      return await internalStartTrack(track, track === asked && !track.isLive ? startAtSec : 0);
     },
     [internalStartTrack, markPlaylistPlayed, playableNow, showToast]
   );

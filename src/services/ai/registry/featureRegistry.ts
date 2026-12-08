@@ -150,6 +150,12 @@ function validateDefinition<I, O>(definition: AiFeatureDefinition<I, O>): void {
   assertPositiveInteger(budget.maxInputBytes, `${definition.id} maxInputBytes`, 2_000_000);
   assertPositiveInteger(budget.maxOutputBytes, `${definition.id} maxOutputBytes`, 2_000_000);
   assertPositiveInteger(budget.maxToolResultBytes, `${definition.id} maxToolResultBytes`, 2_000_000);
+  if (budget.maxToolResultTotalBytes !== undefined) {
+    assertPositiveInteger(budget.maxToolResultTotalBytes, `${definition.id} maxToolResultTotalBytes`, 2_000_000);
+    if (budget.maxToolResultTotalBytes < budget.maxToolResultBytes) {
+      throw new TypeError(`${definition.id} maxToolResultTotalBytes cannot be smaller than one result`);
+    }
+  }
 }
 
 function freezeJson<T>(value: T): T {

@@ -4,7 +4,9 @@
 import assert from 'node:assert/strict';
 import { AiFeatureDefinition, RuntimeSchema } from '../../src/services/ai/contracts/types';
 import { AiFeatureRegistry } from '../../src/services/ai/registry/featureRegistry';
-import { AiServiceError, makeAiServiceError, toAiServiceError } from '../../src/services/ai/runtime/errors';
+import {
+  AiServiceError, describeAiDjFailure, isSettingsFixableFailure, makeAiServiceError, toAiServiceError,
+} from '../../src/services/ai/runtime/errors';
 import { makeRuntimeSchema, utf8ByteLength, validateJsonValue } from '../../src/services/ai/contracts/validation';
 
 const passSchema = makeRuntimeSchema('sample-input', 1, (input: unknown) =>
@@ -199,6 +201,27 @@ const tests: Test[] = [
       assert.equal(safe.message.includes('secret'), false);
     },
   ],
+  ['the settings button appears only for failures settings can fix', async () => {
+    const fixable = ['disabled', 'consent_required', 'unauthorized', 'unsupported', 'invalid_output', 'provider_request_rejected'] as const;
+    for (const code of fixable) assert.equal(isSettingsFixableFailure(code), true, `${code} should send the person to settings`);
+    // A rate limit, a timeout and a dropped network are not settings problems, and sending someone
+    // to the endpoint page to fix them is a dead end.
+    const notFixable = ['rate_limited', 'timeout', 'offline', 'tool_error', 'incomplete_response', 'cancelled', 'internal', undefined] as const;
+    for (const code of notFixable) assert.equal(isSettingsFixableFailure(code), false, `${String(code)} is not a settings problem`);
+    // Every code still has a sentence, and the two languages do not share text by accident.
+    const codes = [
+      'timeout', 'consent_required', 'disabled', 'cancelled', 'provider_refused', 'incomplete_response',
+      'invalid_response', 'invalid_output', 'unauthorized', 'rate_limited', 'offline', 'tool_error',
+      'policy_rejected', 'unsupported', 'provider_error', 'provider_request_rejected', 'storage_error', 'internal',
+    ] as const;
+    for (const code of codes) {
+      const en = describeAiDjFailure(code, false);
+      const vi = describeAiDjFailure(code, true);
+      assert.ok(en.length >= 8 && vi.length >= 8, `${code} needs a real sentence`);
+      assert.notEqual(en, vi, `${code} is not translated`);
+    }
+    assert.notEqual(describeAiDjFailure(undefined, false), describeAiDjFailure('timeout', false), 'the fallback is not the timeout sentence');
+  }],
 ];
 
 (async () => {

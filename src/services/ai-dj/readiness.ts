@@ -100,10 +100,23 @@ export function aiDjComposerRequirements(searchFeatureId: string) {
  * What the conversation needs. Deliberately the same list as the composer: a person who can
  * describe a mix must be able to talk to the DJ, or the two doors disagree about the same feature.
  */
-export function aiDjConversationRequirements(agentFeatureId: string, searchFeatureId: string) {
+export function aiDjConversationRequirements(
+  agentFeatureId: string,
+  searchFeatureId: string,
+  options: { readonly sharesMemory?: boolean; readonly sharesTaste?: boolean; readonly sharesLocalTime?: boolean } = {}
+) {
   return {
     requiredFeatureIds: [agentFeatureId, searchFeatureId],
-    requiredCategories: ['prompt', 'catalogue_query'],
+    // Whatever actually goes into the prompt has to be consented. Memory notes and the taste summary
+    // are sent only when their switches are on, so they are only required then — but when they are
+    // on, the gate must include them, or the app would send data it was never allowed to send.
+    requiredCategories: [
+      'prompt',
+      'catalogue_query',
+      ...(options.sharesMemory ? (['memory'] as const) : []),
+      ...(options.sharesTaste ? (['listening_history'] as const) : []),
+      ...(options.sharesLocalTime ? (['local_preference'] as const) : []),
+    ],
     consentFeatureIds: [agentFeatureId, searchFeatureId],
   } as const;
 }
@@ -124,4 +137,20 @@ export function aiDjBlockMessage(code: AiDjBlockCode, vi: boolean): string {
         ? 'Chưa cho phép gửi yêu cầu tới endpoint. Cần bạn đồng ý một lần.'
         : 'Sending requests to your endpoint is not allowed yet. One-time consent needed.';
   }
+}
+
+/**
+ * Is this exact request allowed right now, with these categories?
+ *
+ * The composer has to ask this twice — before sending, and again after the model answers, because a
+ * person can revoke consent in Settings while a request is in flight. Both calls used to be
+ * hand-written boolean chains over the settings object, which drifted from `checkAiDjReadiness` and
+ * from each other. One function, used three times.
+ */
+export function isAiDjRequestAuthorized(
+  input: AiDjReadinessInput,
+  extraCategories: readonly string[] = []
+): boolean {
+  const required = [...new Set([...input.requiredCategories, ...extraCategories])];
+  return checkAiDjReadiness({ ...input, requiredCategories: required }).ready;
 }

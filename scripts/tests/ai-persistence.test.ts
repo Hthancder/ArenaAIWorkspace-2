@@ -1,12 +1,12 @@
-// Local settings, memory and redacted diagnostics contracts; deterministic storage only.
+// Settings and consent persistence contracts; deterministic storage only.
+// The inferred-memory and local-diagnostics modules were removed (§4): nothing in the app used them,
+// and the notes the DJ actually remembers live in `ai-dj/memoryStore.ts`.
 //   npx tsx scripts/tests/ai-persistence.test.ts
 
 import assert from 'node:assert/strict';
 import { AiDurableStore } from '../../src/services/ai/contracts/storage';
 import { RuntimeSchema, ValidationResult } from '../../src/services/ai/contracts/types';
 import { issue, makeRuntimeSchema } from '../../src/services/ai/contracts/validation';
-import { AiLocalDiagnostics } from '../../src/services/ai/diagnostics/localDiagnostics';
-import { AiMemoryRepository } from '../../src/services/ai/memory/memoryRepository';
 import { AiSettingsRepository } from '../../src/services/ai/settings/settingsRepository';
 
 class FakeDurable implements AiDurableStore {
@@ -117,142 +117,28 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.equal(settings.masterEnabled, false);
     assert.deepEqual(settings.remoteDataCategories, []);
   }],
-  ['memory is namespaced, schema-checked, provenance-aware and opt-in for remote context', async () => {
-    const storage = new FakeDurable();
-    let time = 1_000;
-    let policy = { useLocally: true, shareWithProvider: false, remoteMemoryConsent: false };
-    const repo = new AiMemoryRepository(
-      storage, [{ id: 'music-taste', schema: objectSchema }], () => time, () => 'memory-fixed01', () => policy
-    );
-    const access = { featureId: 'ai-dj', allowedNamespaces: ['music-taste'] };
-    await assert.rejects(repo.save({ access, namespace: 'music-taste', value: { tag: 'rock' }, source: 'user_confirmed_inference' }));
-    const record = await repo.save({ access, namespace: 'music-taste', value: { tag: 'rock' }, source: 'user' });
-    assert.equal(record.source, 'user');
-    assert.equal((await repo.readForFeature(access, 'music-taste')).length, 1);
-    assert.deepEqual(await new AiMemoryRepository(storage, [{ id: 'music-taste', schema: objectSchema }]).readForFeature(access, 'music-taste'), []);
-    assert.deepEqual(await repo.getRemoteContext(access, 'music-taste'), []);
-    policy = { useLocally: true, shareWithProvider: true, remoteMemoryConsent: false };
-    assert.deepEqual(await repo.getRemoteContext(access, 'music-taste'), []);
-    policy = { useLocally: true, shareWithProvider: true, remoteMemoryConsent: true };
-    assert.equal((await repo.getRemoteContext(access, 'music-taste')).length, 1);
-    assert.equal((await repo.exportJson(access)).includes('holysic-ai-memory-v1'), true);
-    assert.equal(await repo.setEnabled(access, record.id, false), true);
-    assert.equal((await repo.listForManagement(access)).length, 0);
-    assert.equal((await repo.listForManagement(access, { includeDisabled: true })).length, 1);
-    await repo.setEnabled(access, record.id, true);
-    const updated = await repo.updateRecord({ access, id: record.id, value: { tag: 'jazz' } });
-    assert.equal((updated?.value as any).tag, 'jazz');
-    assert.equal(await repo.delete(access, record.id), true);
-    assert.equal((await repo.listForManagement(access)).length, 0);
-  }],
-  ['accepted inferred memory preserves provenance and requires confirmation to revise', async () => {
-    const storage = new FakeDurable();
-    const access = { featureId: 'ai-dj', allowedNamespaces: ['music-taste'] };
-    const repo = new AiMemoryRepository(storage, [{ id: 'music-taste', schema: objectSchema }], () => 2_000, () => 'memory-infer01');
-    const inference = await repo.save({
-      access, namespace: 'music-taste', value: { tag: 'ambient' }, source: 'user_confirmed_inference', confirmed: true,
-    });
-    assert.equal(inference.lastConfirmedAt, 2_000);
-    await assert.rejects(repo.updateRecord({ access, id: inference.id, value: { tag: 'jazz' } }));
-    const changed = await repo.updateRecord({ access, id: inference.id, value: { tag: 'jazz' }, confirmed: true });
-    assert.equal(changed?.source, 'user_confirmed_inference');
-    assert.equal(changed?.lastConfirmedAt, 2_000);
-  }],
-  ['expired memory is not returned; denied namespaces cannot mutate and clear removes backups', async () => {
-    const storage = new FakeDurable();
-    let time = 5_000;
-    const repo = new AiMemoryRepository(storage, [{ id: 'music-taste', schema: objectSchema }], () => time, () => 'memory-expired1');
-    const access = { featureId: 'ai-dj', allowedNamespaces: ['music-taste'] };
-    const record = await repo.save({ access, namespace: 'music-taste', value: { tag: 'ambient' }, source: 'user', expiresAt: 5_100 });
-    time = 5_100;
-    assert.equal(await repo.getForManagement(access, record.id), undefined);
-    assert.equal((await repo.listForManagement(access)).length, 0);
-    await assert.rejects(repo.save({ access: { featureId: 'ai-dj', allowedNamespaces: [] }, namespace: 'music-taste', value: { tag: 'rock' }, source: 'user' }));
-    storage.data.set('@holysic/ai/memory_v1::bak', { version: 1, records: [{ stale: true }] });
-    await repo.clearAll();
-    assert.equal(storage.data.has('@holysic/ai/memory_v1'), false);
-    assert.equal(storage.data.has('@holysic/ai/memory_v1::bak'), false);
-  }],
-  ['unknown or malformed memory records block destructive writes instead of being silently dropped', async () => {
-    const storage = new FakeDurable();
-    const memoryKey = '@holysic/ai/memory_v1';
-    const stored = { version: 1, records: [{ id: 'memory-oldrecord1', namespace: 'retired-namespace', schemaVersion: 1, value: { old: true }, source: 'user', createdAt: 1, updatedAt: 1, enabled: true }] };
-    storage.data.set(memoryKey, stored);
-    const repo = new AiMemoryRepository(storage, [{ id: 'music-taste', schema: objectSchema }]);
-    const access = { featureId: 'ai-dj', allowedNamespaces: ['music-taste'] };
-    await assert.rejects(repo.save({ access, namespace: 'music-taste', value: { tag: 'jazz' }, source: 'user' }), (error: any) => error.code === 'storage_error');
-    assert.deepEqual(storage.data.get(memoryKey), stored);
-  }],
-  ['unreadable settings and memory keys are never overwritten by fallback defaults', async () => {
+  ['unreadable settings are never overwritten by fallback defaults', async () => {
     const storage = new FakeDurable();
     const settingsKey = '@holysic/ai/settings_v1';
-    const memoryKey = '@holysic/ai/memory_v1';
     storage.data.set(settingsKey, { version: 1, masterEnabled: true });
-    storage.data.set(memoryKey, { version: 1, records: [{ preserved: true }] });
     storage.unreadableKeys.add(settingsKey);
-    storage.unreadableKeys.add(memoryKey);
     const settings = new AiSettingsRepository(storage, {
       featureIds: new Set(['ai-dj']), providerIds: new Set(['provider-a']), modelsForProvider: () => new Set(),
     });
     assert.equal((await settings.load()).masterEnabled, false);
     await assert.rejects(settings.save({ version: 1, masterEnabled: false }), (error: any) => error.code === 'storage_error');
-    const memory = new AiMemoryRepository(storage, [{ id: 'music-taste', schema: objectSchema }]);
-    const access = { featureId: 'ai-dj', allowedNamespaces: ['music-taste'] };
-    await assert.rejects(memory.save({ access, namespace: 'music-taste', value: { tag: 'rock' }, source: 'user' }), (error: any) => error.code === 'storage_error');
+    // The unreadable value is still there, byte for byte: a read failure must not become a wipe.
     assert.deepEqual(storage.data.get(settingsKey), { version: 1, masterEnabled: true });
-    assert.deepEqual(storage.data.get(memoryKey), { version: 1, records: [{ preserved: true }] });
   }],
-  ['failed durable writes and removals return recoverable storage errors', async () => {
+  ['failed durable writes return recoverable storage errors and change nothing', async () => {
     const storage = new FakeDurable();
     const settingsKey = '@holysic/ai/settings_v1';
-    const memoryKey = '@holysic/ai/memory_v1';
     storage.failedWrites.add(settingsKey);
     const settings = new AiSettingsRepository(storage, {
       featureIds: new Set(['ai-dj']), providerIds: new Set(['provider-a']), modelsForProvider: () => new Set(),
     });
     await assert.rejects(settings.save({ version: 1, masterEnabled: true }), (error: any) => error.code === 'storage_error');
-    storage.failedWrites.add(memoryKey);
-    const memory = new AiMemoryRepository(storage, [{ id: 'music-taste', schema: objectSchema }]);
-    const access = { featureId: 'ai-dj', allowedNamespaces: ['music-taste'] };
-    await assert.rejects(memory.save({ access, namespace: 'music-taste', value: { tag: 'jazz' }, source: 'user' }), (error: any) => error.code === 'storage_error');
-    storage.failedWrites.delete(memoryKey);
-    storage.failedRemoves.add(`${memoryKey}::bak`);
-    await assert.rejects(memory.clearAll(), (error: any) => error.code === 'storage_error');
-  }],
-  ['diagnostics are allowlisted, opt-in, seven-day retained, capped and clearable', async () => {
-    const storage = new FakeDurable();
-    let enabled = true;
-    let time = 10 * 24 * 60 * 60 * 1000;
-    const diagnostics = new AiLocalDiagnostics(storage, () => enabled, () => time);
-    await diagnostics.record({
-      requestId: 'request-safe_1', featureId: 'ai-dj', providerId: 'provider-a', status: 'failed', errorCode: 'timeout', at: time,
-      stageMs: { provider_call: 250, prompt: 9_000 }, counts: { providerCalls: 1, toolCalls: 0, outputBytes: 300 },
-      prompt: 'private prompt', apiKey: 'secret',
-    } as any);
-    const listed = await diagnostics.list();
-    assert.equal(listed.length, 1);
-    assert.equal((listed[0].stageMs as any).prompt, undefined);
-    const exported = await diagnostics.exportJson();
-    assert.equal(exported.includes('private prompt'), false);
-    assert.equal(exported.includes('secret'), false);
-    for (let index = 0; index < 205; index++) {
-      await diagnostics.record({ requestId: `request-${index}`, featureId: 'ai-dj', status: 'completed', at: time });
-    }
-    assert.equal((await diagnostics.list()).length, 200);
-    enabled = false;
-    assert.deepEqual(await diagnostics.list(), []);
-    enabled = true;
-    time += 8 * 24 * 60 * 60 * 1000;
-    assert.deepEqual(await diagnostics.list(), []);
-    await diagnostics.clear();
-    assert.equal(storage.data.has('@holysic/ai/diagnostics_v1'), false);
-  }],
-  ['diagnostics reject payload-like identifiers and arbitrary error text', async () => {
-    const storage = new FakeDurable();
-    const diagnostics = new AiLocalDiagnostics(storage, () => true, () => 1_000);
-    await diagnostics.record({ requestId: 'prompt with spaces', featureId: 'ai-dj', status: 'failed', at: 1_000, errorMessage: 'raw prompt' } as any);
-    assert.deepEqual(await diagnostics.list(), []);
-    assert.equal(JSON.stringify([...storage.data.values()]).includes('raw prompt'), false);
+    assert.equal(storage.data.has(settingsKey), false, 'a failed write leaves no partial value');
   }],
 ];
 

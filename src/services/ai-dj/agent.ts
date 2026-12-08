@@ -33,6 +33,7 @@ import type { Track } from '../../types/music';
 import { isPlainRecord, validateJsonValue } from '../ai/contracts/validation';
 import { makeAiServiceError } from '../ai/runtime/errors';
 import { AI_DJ_CATALOG_SOURCES, type AiDjCatalogSource } from './catalogSearch';
+import { DEFAULT_CONTEXT_BUDGET, planContext } from './contextPlan';
 
 export const AI_DJ_AGENT_FEATURE_ID = 'ai-dj-agent';
 
@@ -65,6 +66,13 @@ export interface AiDjAgentInputV1 {
   readonly message: string;
   readonly history: readonly AiDjAgentTurn[];
   readonly context: AiDjAgentContext;
+  /**
+   * Notes the person chose to keep. Injected as a labelled system block, never as their words, and
+   * only when memory sharing is on. Bounded by the schema.
+   */
+  readonly memory?: string;
+  /** Overrides the settings default for this turn (the UI passes the configured window). */
+  readonly contextBudget?: { readonly contextWindowTokens: number; readonly reserveForOutputTokens: number; readonly charsPerToken: number; readonly maxHistoryTurns: number };
 }
 
 /** What the user sees the agent doing, while it does it. */
@@ -88,6 +96,8 @@ export interface AiDjAgentOutputV1 {
   readonly proposal?: AiDjAgentProposal;
   readonly searched: boolean;
   readonly toolCallCount: number;
+  /** Set by the app, not the model: how many older turns were dropped to fit the context window. */
+  readonly droppedTurns?: number;
 }
 
 // ── schemas ───────────────────────────────────────────────────────────────
@@ -127,6 +137,23 @@ export const aiDjAgentInputSchema: RuntimeSchema<AiDjAgentInputV1> = Object.free
       if (!role || !content) return fail('history', 'Expected {role, content}');
       history.push({ role, content });
     }
+    // Memory block: bounded, and a caller that sends more than this is refused rather than trimmed
+    // silently, because an oversized memory block is a bug in the caller, not a long note.
+    const memory = text(raw.memory, 2_000, 0);
+    if (raw.memory !== undefined && !memory) return fail('memory', 'Expected 1–2000 characters');
+    let contextBudget: AiDjAgentInputV1['contextBudget'];
+    if (raw.contextBudget !== undefined) {
+      if (!isPlainRecord(raw.contextBudget)) return fail('contextBudget', 'Expected an object');
+      const window = Number(raw.contextBudget.contextWindowTokens);
+      const reserve = Number(raw.contextBudget.reserveForOutputTokens);
+      const ratio = Number(raw.contextBudget.charsPerToken);
+      const turns = Number(raw.contextBudget.maxHistoryTurns);
+      if (!Number.isSafeInteger(window) || window < 1_024 || window > 2_000_000) return fail('contextBudget.contextWindowTokens', 'Out of range');
+      if (!Number.isSafeInteger(reserve) || reserve < 0 || reserve > window / 2) return fail('contextBudget.reserveForOutputTokens', 'Out of range');
+      if (!Number.isFinite(ratio) || ratio < 1 || ratio > 8) return fail('contextBudget.charsPerToken', 'Out of range');
+      if (!Number.isSafeInteger(turns) || turns < 0 || turns > 40) return fail('contextBudget.maxHistoryTurns', 'Out of range');
+      contextBudget = { contextWindowTokens: window, reserveForOutputTokens: reserve, charsPerToken: ratio, maxHistoryTurns: turns };
+    }
     const ctx = raw.context;
     if (!isPlainRecord(ctx)) return fail('context', 'Expected a context object');
     const appLanguage = ctx.appLanguage === 'vi' ? 'vi' : ctx.appLanguage === 'en' ? 'en' : undefined;
@@ -153,6 +180,8 @@ export const aiDjAgentInputSchema: RuntimeSchema<AiDjAgentInputV1> = Object.free
         message,
         history: history.slice(-AI_DJ_AGENT_MAX_HISTORY),
         context: { appLanguage, sources, queueLength, ...(nowPlaying ? { nowPlaying } : {}) },
+        ...(memory ? { memory } : {}),
+        ...(contextBudget ? { contextBudget } : {}),
       },
     };
   },
@@ -204,6 +233,9 @@ export const aiDjAgentOutputSchema: RuntimeSchema<AiDjAgentOutputV1> = Object.fr
         ...(proposal ? { proposal } : {}),
         searched: input.searched === true,
         toolCallCount: Number.isSafeInteger(input.toolCallCount) ? (input.toolCallCount as number) : 0,
+        ...(Number.isSafeInteger(input.droppedTurns) && (input.droppedTurns as number) > 0
+          ? { droppedTurns: input.droppedTurns as number }
+          : {}),
       },
     };
   },
@@ -300,7 +332,7 @@ export function buildAiDjAgentSystemPrompt(language: 'vi' | 'en'): string {
   return base + localised;
 }
 
-function toProviderMessages(input: AiDjAgentInputV1): ProviderMessage[] {
+function toProviderMessages(input: AiDjAgentInputV1): { messages: ProviderMessage[]; plan: ReturnType<typeof planContext<ProviderMessage>> } {
   const context = input.context;
   const contextLine = [
     context.nowPlaying ? `now playing: ${context.nowPlaying.title} — ${context.nowPlaying.artist}` : 'nothing is playing',
@@ -308,12 +340,22 @@ function toProviderMessages(input: AiDjAgentInputV1): ProviderMessage[] {
     `enabled sources: ${context.sources.join(', ')}`,
     `app language: ${context.appLanguage}`,
   ].join(' · ');
-  return [
+  // The head is what every request must carry: who the DJ is, what is happening, and what the person
+  // asked it to remember. History is what gets trimmed when the window is small.
+  const head: ProviderMessage[] = [
     { role: 'system', content: buildAiDjAgentSystemPrompt(context.appLanguage) },
     { role: 'system', content: `Current state — ${contextLine}` },
-    ...input.history.map((turn): ProviderMessage => ({ role: turn.role, content: turn.content })),
-    { role: 'user', content: input.message },
   ];
+  if (input.memory) head.push({ role: 'system', content: input.memory });
+  const plan = planContext(
+    {
+      head,
+      history: input.history.map((turn): ProviderMessage => ({ role: turn.role, content: turn.content })),
+      tail: [{ role: 'user', content: input.message }],
+    },
+    input.contextBudget ?? DEFAULT_CONTEXT_BUDGET
+  );
+  return { messages: [...plan.messages], plan };
 }
 
 /**
@@ -321,6 +363,17 @@ function toProviderMessages(input: AiDjAgentInputV1): ProviderMessage[] {
  * after which the model must answer in words, and the runtime budget is enforced underneath.
  */
 const MAX_TOOL_ROUNDS = 4;
+
+/**
+ * What the model is told when a tool fails. Plain language, no internal codes: the point is that it
+ * can adapt (search differently, answer honestly) instead of the run collapsing.
+ */
+const TOOL_ERROR_MESSAGES: Record<string, string> = Object.freeze({
+  policy_rejected: 'that call was refused by the app — it is not allowed for this feature',
+  unsupported: 'that tool is not available',
+  tool_error: 'the tool failed to produce a result',
+  invalid_response: 'the tool returned something unusable',
+});
 
 /** Read track IDs out of a tool result without trusting its shape. */
 function collectTrackIds(result: unknown, into: Set<string>): void {
@@ -387,17 +440,23 @@ export const aiDjAgentFeature: AiFeatureDefinition<AiDjAgentInputV1, AiDjAgentOu
     maxToolConcurrency: 1,        // one thing at a time reads as a person working
     maxInputBytes: 48_000,        // the conversation grows with every round trip
     maxOutputBytes: 16_000,
-    maxToolResultBytes: 12_000,
+    maxToolResultBytes: 12_000,   // one search result, 24 tracks with IDs and titles
+    maxToolResultTotalBytes: 64_000, // the whole conversation's tool traffic, ~5 rounds
+
   }),
   async run(input: AiDjAgentInputV1, runtime: AiFeatureRuntime): Promise<AiDjAgentOutputV1> {
-    const messages: ProviderMessage[] = toProviderMessages(input);
+    const { messages, plan } = toProviderMessages(input);
     const seenIds = new Set<string>();
     let searched = false;
     let toolCallCount = 0;
     const dataCategories: AiDataCategory[] = ['prompt'];
 
-    for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-      const forceAnswer = round === MAX_TOOL_ROUNDS;
+    // The runtime refuses a generate() call past `maxProviderCalls`. Leaving that collision to the
+    // runtime means the turn ends in a generic policy error instead of an answer, so the agent
+    // stops one round earlier and asks for prose with the tools withdrawn.
+    const answerRound = Math.min(MAX_TOOL_ROUNDS, aiDjAgentFeature.budget.maxProviderCalls - 1);
+    for (let round = 0; round <= answerRound; round++) {
+      const forceAnswer = round === answerRound;
       const response = await runtime.generate({
         schemaId: aiDjAgentOutputSchema.id,
         schemaVersion: aiDjAgentOutputSchema.version,
@@ -411,23 +470,45 @@ export const aiDjAgentFeature: AiFeatureDefinition<AiDjAgentInputV1, AiDjAgentOu
       if (response.status === 'tool_calls') {
         if (forceAnswer) break; // out of rounds: answer in words on the next pass
         toolCallCount += response.calls.length;
+        // Replay the call the model made before replaying its results. Without this the next
+        // request contains tool output the model has no record of asking for — which is how a tool
+        // round stalls halfway through a conversation.
+        messages.push({
+          role: 'assistant',
+          content: '',
+          toolCalls: response.calls.map((call) => ({
+            callId: call.callId,
+            toolId: call.toolId,
+            arguments: JSON.stringify(call.args ?? {}),
+          })),
+        });
         for (const call of response.calls) {
-          // The provider returns raw args; the runtime already validated them against the tool's
-          // registered schema before handing them over.
           // Every app capability goes through `executeTool`: the runtime enforces the feature's
           // tool allowlist, the tool's permission and schema, its timeout, the result byte ceiling
           // and the redaction rules. `agentTools.ts` holds the three definitions; the app supplies
           // what they read and where the proposal goes.
-          const result = await runtime.executeTool(call.toolId, call.args);
-          // Everything the model may name has to come from the app; a tool's own output is the only
-          // place a track ID can enter this run. Recorded here, once, for all three tools.
-          collectTrackIds(result, seenIds);
-          if (call.toolId === AI_DJ_AGENT_TOOLS.search) searched = true;
+          let payload: { tool: string; result?: unknown; error?: string };
+          try {
+            const result = await runtime.executeTool(call.toolId, call.args);
+            // Everything the model may name has to come from the app; a tool's own output is the
+            // only place a track ID can enter this run.
+            collectTrackIds(result, seenIds);
+            if (call.toolId === AI_DJ_AGENT_TOOLS.search) searched = true;
+            payload = { tool: call.toolId, result: result ?? null };
+          } catch (error) {
+            // A tool that fails, times out or is refused must still answer the call, or the
+            // conversation has a dangling tool_call and the provider rejects the whole request.
+            // The model gets a readable reason and can carry on; the run does not die here.
+            const code = (error as { code?: string } | undefined)?.code ?? 'tool_error';
+            if (code === 'cancelled' || code === 'timeout') throw error;
+            payload = { tool: call.toolId, error: TOOL_ERROR_MESSAGES[code] ?? TOOL_ERROR_MESSAGES.tool_error };
+          }
           messages.push({
             role: 'tool',
-            content: JSON.stringify({ tool: call.toolId, result: result ?? null }),
+            toolCallId: call.callId,
+            name: call.toolId,
+            content: JSON.stringify(payload),
           });
-          // A tool the feature did not declare cannot arrive (the runtime rejects it), but be safe.
         }
         continue;
       }
@@ -437,6 +518,7 @@ export const aiDjAgentFeature: AiFeatureDefinition<AiDjAgentInputV1, AiDjAgentOu
         if (!output.ok) throw makeAiServiceError('invalid_output', runtime.requestId, undefined, undefined, output.issues[0]?.path);
         return Object.freeze({
           reply: output.value.reply,
+          ...(plan.trimmed ? { droppedTurns: plan.droppedTurns } : {}),
           searched,
           toolCallCount,
         });
@@ -451,6 +533,10 @@ export const aiDjAgentFeature: AiFeatureDefinition<AiDjAgentInputV1, AiDjAgentOu
 /** Map a runtime stream event to what the UI should show the person. */
 export function aiDjAgentActivity(event: AiStreamEvent): AiDjAgentActivity | undefined {
   switch (event.type) {
+    case 'tool_progress':
+      // The tool itself reported what it is doing ("đang tìm trong catalogue · ngọt"). Prefer that
+      // over the generic label: it is the difference between a spinner and visible work.
+      return { kind: 'searching', queries: event.detail ? [event.detail] : [event.title] };
     case 'tool_started':
       if (event.toolId === AI_DJ_AGENT_TOOLS.search) {
         const args = event.arguments as { queries?: unknown } | undefined;
@@ -467,8 +553,52 @@ export function aiDjAgentActivity(event: AiStreamEvent): AiDjAgentActivity | und
       }
       return { kind: 'thinking' };
     case 'text_delta':
+      // The provider streams the *JSON envelope* of the reply (`{"reply":"…","searched":…}`), not
+      // prose: every feature here forces `response_format: json_schema`. Appending it raw is how the
+      // chat once showed `{"reply":"` on screen. `readingReply` below turns the envelope back into
+      // the sentence the person is meant to read.
       return { kind: 'writing', text: event.delta };
     default:
       return undefined;
   }
+}
+
+/**
+ * Turn the streamed JSON envelope into the sentence inside it.
+ *
+ * Streaming a structured response means the deltas are JSON, not prose. This reads `"reply": "…"`
+ * out of the buffer as it arrives, handling an escaped quote and stopping at the end of the string,
+ * so the chat can show the reply forming instead of showing its own wire format.
+ *
+ * Deliberately forgiving: a partial buffer is normal here. Before `"reply"` appears this returns
+ * '', and an incomplete escape is not emitted until it is complete.
+ */
+export function streamedReplyText(buffer: string): string {
+  const key = /"reply"\s*:\s*"/.exec(buffer);
+  if (!key) return '';
+  let out = '';
+  let index = key.index + key[0].length;
+  while (index < buffer.length) {
+    const char = buffer[index];
+    if (char === '\\') {
+      const next = buffer[index + 1];
+      if (next === undefined) break; // wait for the rest of the escape
+      if (next === 'n') out += '\n';
+      else if (next === 't') out += '\t';
+      else if (next === 'u') {
+        const hex = buffer.slice(index + 2, index + 6);
+        if (hex.length < 4) break;
+        const code = Number.parseInt(hex, 16);
+        out += Number.isFinite(code) ? String.fromCharCode(code) : '';
+        index += 6;
+        continue;
+      } else out += next;
+      index += 2;
+      continue;
+    }
+    if (char === '"') break;
+    out += char;
+    index += 1;
+  }
+  return out.slice(0, 4_000);
 }

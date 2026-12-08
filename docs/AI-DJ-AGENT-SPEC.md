@@ -54,11 +54,28 @@ Anything that would change 1–4 needs a new decision in this file first, not a 
 | 2 | Two tool layers: `agentTools.ts` (closed registry, declared `network_read` transfer) plus `agent.ts` bypassing `executeTool` via three ad-hoc runtime methods. The declared permission was decorative, and its redaction/max-result logic was skipped | high | **fixed**, see §3 |
 | 3 | `aiDjAgentFeature.contextPolicy.remoteCategories` claimed `library`; nothing in the agent reads the library | medium | **fixed** |
 | 4 | `orchestrator.ts` computed `inputBytes` once before the loop → the per-turn budget was wrong for rounds 2…n | medium | open, §5 |
-| 5 | Dead platform surface: `context/contextBuilder.ts` (181 lines), `memory/memoryRepository.ts` (412), `diagnostics/localDiagnostics.ts` (175), `registry/providerRegistry.ts` (83) — **zero** production references, reachable only from `scripts/tests/ai-persistence.test.ts` and `ai-platform.test.ts` | medium | open, decision needed, §4 |
+| 5 | Dead platform surface: `context/contextBuilder.ts` (181 lines), `memory/memoryRepository.ts` (412), `diagnostics/localDiagnostics.ts` (175), `registry/providerRegistry.ts` (83) — **zero** production references, reachable only from `scripts/tests/ai-persistence.test.ts` and `ai-platform.test.ts` | medium | **deleted**, §4 |
 | 6 | Duplicated consent orchestration: `revokeAiDjPromptConsent`/`saveAiDjProviderConfig` hard-code one array literal each; `grantAiDjPromptConsent` another — the second list is why gap 1 existed | medium | needs helper, §5 |
 | 7 | `scripts/tests/ai-dj-agent.test.ts` fakes `generate()` and calls tools itself instead of driving `runtime.executeTool`, so it would not have caught gap 2 | medium | **fixed**, see §3 |
 | 8 | `appRuntime.ts` imports `../ai-dj/agent` twice (lines 14–22 and 24) | low | **fixed** |
 | 9 | `AiDjChatModal.tsx` is 400 lines with 6 `useState` and the tool host inline; past the point where the next feature should be added here | low | boundary set, §6 |
+| 11 | The composer kept three local readiness booleans (`aiReady`, `endpointReady`, `consentReady`) after moving to `checkAiDjReadiness`; nothing reset them, so `allGuardsReady` was permanently false and **the send button could not be pressed** while the banner said everything was fine | **high** | **fixed**, §3 |
+| 12 | The conversation trimmed history to a hard-coded 12 turns, overriding the `maxHistoryTurns` the person set in settings, and under-reported how many turns were left out | high | **fixed**, §9 |
+| 13 | Deleting a conversation did not stay deleted: `persist` closed over the old `sessionId` and recreated the session on the next message; two quick deletes could resurrect the first | **high** | **fixed**, §9 |
+| 14 | The memory panel counted notes with `selectMemoryNotes`, which ignored the block header, so "3/4 notes fit" promised a note `buildMemoryBlock` dropped | medium | **fixed**, §9 |
+| 15 | Rename shared its text field with the note box: a half-written note could become a conversation title or vanish | medium | **fixed**, §9 |
+| 16 | The chat checked readiness once, when the sheet opened; consent revoked behind the sheet would still send (including memory notes) | high | **fixed**, §9 |
+| 17a | A stopped turn left the question in the transcript, as if it had been asked and ignored; accepting a proposal that was already fully queued wrote "added 0 tracks"; a track that refused to play failed silently | medium | **fixed**, §9 |
+| 20 | The composer's "Replace queue" button called `playOne`, which asked "this will replace the queue, continue?" again — on a device already playing something the mix could never start | **high** | **fixed**, §3 |
+| 21 | `playTrack` returns `'failed'`/`'superseded'` and never throws, but every caller wrapped it in try/catch; a failed start closed the sheet and left the old track playing, as if it had worked | **high** | **fixed**, §3 |
+| 22 | Removing a track from the preview did not return it to the replacement pool, so "swap" starved exactly while a person curated; the header counted on-screen tracks while Play/Add/Save used the filtered list | medium | **fixed**, §3 |
+| 23 | `testConnection()` existed on the adapter with **no caller**: the only way to learn an endpoint or key was wrong was to spend consent and a request | medium | **fixed**, §10 |
+| 24 | Conversations were kept with no age limit — a year-old transcript stayed in storage indefinitely | medium | **fixed**, §9 |
+| 25 | The chat planned context with an empty `head` and sent the memory block beside the plan, so notes were never charged to the window and the estimate under-reported the prompt | **high** | **fixed**, §9 |
+| 26 | The starter suggestions in the chat did nothing at all while the gate was shut: no message, no reason | low | **fixed**, §9 |
+| 19 | The memory panel appended new notes at the end while `normalizeMemoryNotes` keeps the first 20, so the 21st note was saved and then silently discarded on the next read; the panel neither refused it nor showed a count | medium | **fixed**, §9 |
+| 18 | With `apiFormat: 'responses'`, the assistant's `toolCalls` were dropped when building `input`: the result became a `function_call_output` with no preceding `function_call`, which OpenAI-compatible gateways reject with 400 mid-round. Only the *first* request of a conversation was covered by a test, so nothing caught the second | **high** | **fixed**, §5 |
+| 17 | `validateProviderResponse` parsed **tool arguments** with the tool's own schema and threw `policy_rejected`, so one malformed argument from the model killed the whole turn — the literal "the AI hangs" report. Arguments are now shape-checked there and refused inside `executeTool`, which the agent turns into a tool error the model reads and corrects | **high** | **fixed**, §3 |
 | 10 | Spec drift: agent missing from `AI-DJ-FEATURE-SPEC.md`; its §5 rule now false | doc | this file |
 
 ---
@@ -76,36 +93,79 @@ Anything that would change 1–4 needs a new decision in this file first, not a 
   (the search tool's own transfer still declares `catalogue_query`); `library` removed.
 - **Tests drive the real dispatch path**, including a check that a disallowed tool ID is refused.
 
-## 4. Dead platform surface — decision needed
+**Four layers, four different failures — do not confuse them.** `scripts/tests/ai-dj-agent-conversation.test.ts`
+drives the orchestrator exactly as `appRuntime.runAiDjAgentTurn` wires it, with a provider that
+behaves like a model having a conversation:
 
-`contextBuilder`, `memoryRepository`, `localDiagnostics`, `providerRegistry` are fully implemented,
-schema-validated, tested… and unused by the app. They are not cruft to delete blindly (they encode
-privacy rules) but they are *not* a foundation the current features use either — the agent builds
-its own two-line context in `toProviderMessages()`.
+| The model does | Where it is caught | What the person sees |
+|---|---|---|
+| names a tool the feature may never call | request-shape validation (`validateProviderResponse`) | the turn fails: `policy_rejected` |
+| names an allowed tool with unusable arguments | `executeTool` → tool args schema | the model is told, and it answers anyway |
+| calls a tool that throws or times out | `executeTool` → answered with a reason | same: the turn continues |
+| proposes an ID no search returned | the tool's own gate | `accepted: false` with "search first" |
 
-Recommended, cheapest first: **keep `contextBuilder`/`memoryRepository` only if memory is on the
-roadmap within the next milestone; otherwise delete all four with their tests and re-add from git
-history when needed.** Do not leave them imported by nothing while a fourth copy of the same idea
-grows in `ai-dj/`. Ask before deleting — it is 850 lines and a test file.
+Only the first is fatal, and that is deliberate: it means the conversation would be sent with a
+call this feature is not allowed to make. The other three are the model being wrong about a call,
+which is recoverable information, not a policy violation.
 
-## 5. Open items, in the order they should be fixed
+## 4. Dead platform surface — deleted
 
-1. **Per-round input budget** (`orchestrator.ts`, `inputBytes` computed once). Conversations are the
-   first feature where the request grows per call; fix by measuring per generation.
-2. **Consent helper**: replace the three hard-coded feature lists with `AI_DJ_CONSENT_FEATURES`
-   iteration in grant/revoke/config-change.
-3. **`tool_call_id`**: tool results are `{role:'tool', content}` with no correlation ID. Tolerated by
-   the custom OpenAI-compatible endpoint today; if a stricter provider is ever supported, the
-   message shape needs the call ID. Add a provider capability flag rather than a branch.
+`contextBuilder`, `memoryRepository`, `localDiagnostics`, `providerRegistry` were fully implemented,
+schema-validated, tested… and unused by the app. They encoded real privacy rules but they were *not*
+a foundation the current features use: the agent builds its own context in `toProviderMessages()`,
+and the notes the DJ remembers are the user-authored, inspectable ones in `ai-dj/memoryNotes.ts`.
+
+**Decision (asked, answered): delete all four plus their tests.** ~850 lines removed; the two test
+files keep what still guards production code (`normalizeProviderCapabilities`, `toolRegistry`,
+settings/consent persistence). Nothing was re-implemented elsewhere to replace them, and git history
+holds the old code if an inferred-memory feature is ever decided on (§6).
+
+The rule that outlives them: **no new file under `src/services/ai/` may be written "for later".** If a
+module has zero production importers, it does not ship.
+
+## 5. Open items
+
+1. ~~Consent helper~~ — done: one `AI_DJ_CONSENT_FEATURES` list (§3).
+2. ~~`tool_call_id`~~ — done: `ProviderMessage` carries `toolCallId`, `name` and `toolCalls`; the
+   orchestrator validates and forwards them; the adapter maps them to `tool_call_id` / `tool_calls`
+   (Chat Completions) and `function_call_output` (Responses). The agent replays the assistant call
+   before its result.
+3. **Per-round input budget.** `inputBytes` is still measured once per generation call, which is
+   correct: each call sends a bigger message array and is measured on its own. What remains is the
+   *run* ceiling (`maxInputBytes` per call vs `providerInputBytes` accumulated) — it is conservative
+   but not wrong. Leave it; change only with a measurement.
+
+### What actually made tool rounds stall (2026-12-08)
+
+Recorded because "the AI hangs" was the report and none of it was the model:
+
+| Cause | Effect | Fix |
+|---|---|---|
+| Tool results sent without `tool_call_id`, assistant `tool_calls` never replayed | provider rejects the follow-up or the model loses its own thread | message correlation, §5.2 |
+| Responses API replay dropped the `function_call` item, keeping only the output | 400 on the second request of every tool round on that API format | one message may yield several input items, tested on the replay request |
+| One failed/refused tool call threw out of the loop | run died mid-conversation with a generic error | the call is always answered, with a reason the model can act on |
+| Whole-run tool byte budget reused the per-result ceiling | a single large search result exhausted the allowance; every later call failed | `maxToolResultTotalBytes`, separate number |
+| `stream: true` answered with plain JSON (or the wrong content type) | `invalid_response` mid-run | sniff the body, not the header |
+| Streamed deltas are the JSON envelope | chat showed `{"reply":"` instead of words | `streamedReplyText()` reads the sentence out of the envelope |
+| `invalid_response` treated as non-retryable | one dropped stream = one dead turn | retried once; genuinely malformed output still fails |
+| `supportsModel` required the model to be in the fetched list | manual model IDs failed with `unsupported` on gateways that block discovery | the configured model is accepted |
 
 ## 6. Roadmap — what may be added, and what may not
 
-**Now (v1, shipped):** composer + conversation, three tools, propose-only safety, 18 agent checks.
+**Now (v1, shipped):**
+- composer + conversation, three tools, propose-only safety
+- conversations persisted across sheet closes (30 kept, renameable, deletable), memory notes the
+  person writes or promotes from a message, a context window they set
+- tests: 22 agent checks, 8 conversation checks through the real orchestrator, 20 adapter checks,
+  18 context/memory-budget checks, 8 readiness checks, 13 streaming checks, 5 settings-persistence
+  checks, 2 capability/tool-registry checks
 
 **Next, only when there is a real need:**
-- persistent conversation per session (today it lives in component state and dies on close)
 - a `dj-save-playlist` tool *proposing* a playlist (still user-confirmed)
-- memory recall, if §4 keeps `memoryRepository`
+- memory recall — `ai-dj/memoryNotes.ts` covers the user-authored case, and that is the only kind of
+  memory that ships. *Inferred* preferences were removed with §4 and would need a product decision
+  (and a new module) to come back
+- a real tokenizer instead of the conservative characters-per-token estimate
 
 **Not without a new decision here:** any tool that mutates playback; any second autonomous loop;
 any second place that builds AI prompts; any feature that skips `AI_DJ_CONSENT_FEATURES`.
@@ -154,3 +214,118 @@ it. If the message would be identical for two different problems, it is not spec
 
 **Not allowed:** a third entry point, a second readiness calculation, or a new AI surface that does
 not appear in this table.
+
+---
+
+## 8. Streaming and mid-run resilience (contract)
+
+**Streaming is real, and it is not the reply.** Every feature forces a structured response, so the
+provider streams the *envelope*. `streamedReplyText()` turns it back into prose for the chat; the
+provider adapter emits `text_delta` per chunk, `tool_call_delta` while a call is being written, and
+`tool_progress` while a tool runs. The chat shows: streaming text → tool activity line → finished
+bubble. No spinner without a verb.
+
+**A run may not die of one bad tool call.** `executeTool` failures other than cancel/timeout are
+converted into a tool message the model can read (`TOOL_ERROR_MESSAGES`), and the loop continues.
+Cancel and timeout still end the run, because the person or the clock said so.
+
+**Transient transport failures are retried once.** `invalid_response` is retryable: dropped streams,
+proxies answering JSON, truncated tool deltas. Deterministic failures (`invalid_output`,
+`policy_rejected`, `provider_refused`) are not.
+
+**Failures are described, not lumped.** `describeAiDjFailure(code, vi)` maps every error code to a
+next step; the chat renders it with a one-tap Retry of the failed turn. Cancelling is not an error.
+
+**The transcript outlives the sheet.** `sessions.ts` (shape, bounds, titles, retention, tested) and
+`sessionStore.ts` (durable IO) keep up to 30 named conversations of 40 turns each on device. The
+older single-transcript modules (`conversation.ts`, `conversationStore.ts`) were deleted with the
+storage key they owned — after the first read, `adoptLegacyConversation` folds that text into a
+conversation and the old key is removed, so text a person typed is never left in storage with no
+screen that can show or delete it.
+
+**Nothing is written into a conversation that is no longer the one on screen.** A turn carries the
+session it was asked in and a monotonic token (`turnScope.ts`, tested); `Stop` keeps its scope so the
+optimistic question can still be taken back out, while delete / new / open-another / close all
+abandon it. Without this, a late answer appended itself to a conversation the person had just
+deleted or replaced. Retry follows the same rule: the failed text and the conversation are stored
+together, and the button only appears in that conversation.
+
+**What is still not done, honestly**
+- No token-level cancellation of an in-flight provider request beyond aborting the fetch.
+- The composer does not stream its progress text the way the chat does.
+- Under a multi-round conversation, tool results are re-sent every round; a cheap dedupe would cut
+  input bytes, but it needs a measurement before it becomes an optimisation.
+
+---
+
+## 10. Checking a connection without spending a request
+
+`testConnection()` is on the adapter, but the useful question a person has is narrower than the
+adapter method: *does what I just typed work?* The settings screen performs the same declared request
+(`GET` the model list, with the key and custom headers from the draft, nothing saved) and reports:
+
+- latency in milliseconds — the difference between "wrong" and "slow"
+- how many models came back, or the failure code mapped to a sentence that names the fix
+- what the check does **not** prove: the list loading does not mean the chosen model can generate.
+  Saying that is cheaper than a false green.
+
+The draft is used deliberately. A check that required saving first would revoke consent on an
+endpoint change, which is the wrong order for "let me see if this works".
+
+---
+
+## 9. Context, memory and conversations (contract)
+
+Four things that look like features and are really one question: *what does the model get to see,
+and who decides?*
+
+| Concern | Module | The rule |
+|---|---|---|
+| How much fits | `ai-dj/contextPlan.ts` (pure) | Budget in tokens from settings; trim history from the oldest end; never split a turn; say how many were left out |
+| What the person chose to remember | `ai-dj/memoryNotes.ts` (pure) + `memoryStore.ts` | Only user-written notes, visible and deletable; sent only when sharing is on; dropped before history if space is short |
+| Which conversation | `ai-dj/sessions.ts` (pure) + `sessionStore.ts` | Up to 30 sessions × 40 turns; titled from the first message, renameable; newest first |
+| Whether it may be sent at all | `ai-dj/readiness.ts` | Whatever is actually in the prompt must be in the consent receipt: turning memory on adds the `memory` category to the gate |
+
+**Context budget is endpoint state, not feature state.** It lives in `AiSettingsV1.context`
+(`contextWindowTokens`, `reserveForOutputTokens`, `charsPerToken`, `maxHistoryTurns`) because it
+describes the model, not the DJ. The estimate is deliberately pessimistic — 3 characters per token
+by default — because underestimating the prompt is recoverable and overestimating means a rejected
+request. The default window is 8k; the picker offers 4k…128k.
+
+**Memory here is not the memory feature under `services/ai/memory`.** That one stores
+schema-validated inferences about the person, gated behind review and consent, and is still unused by
+any feature (§4). This one stores sentences the person typed into a box. Keeping them separate is
+deliberate: an assistant that quietly infers your taste is a different product decision, and this is
+not that decision.
+
+**Nothing here is inferred.** No note is created from listening history, search results or model
+output. `createMemoryNote` only accepts text a person typed. That is the line: memory that is
+inspectable and authored is a feature; memory that is guessed is a liability.
+
+**Three places to look, one list.** The conversation panel, the composer's privacy line and the
+settings card all read the same stored notes, and settings can delete them: a note that can only be
+removed from inside a chat is not really "deletable at any time". Counts shown in those three places
+come from `selectMemoryNotes`, so they agree with what is actually sent.
+
+**Two doors into the same memory.** The conversation panel lets a person write a note by hand; a
+message they already sent can also become a note in one tap (`createMemoryNote` on the message text
+only, capped at 160 characters, duplicates ignored). The composer sends the same `memoryNotes`
+through `interpretAiDjRequest`, so "make me a playlist" and "keep talking to the DJ" see one list,
+not two. Both paths add the `memory` category to the consent gate.
+
+**The gate is asked twice, on purpose.** `checkAiDjReadiness` fills the banner when the sheet opens;
+`isAiDjRequestAuthorized` — with the same `aiDjConversationRequirements` input, plus the categories
+of what is *actually* in this request — is asked again immediately before the model call, because
+consent and the endpoint can change while a sheet is open. The memory block is built from that
+second reading, so a note is never sent without the `memory` category. A refusal removes the
+optimistically-added user turn and puts the text back in the box: a message that looks sent but was
+never sent is worse than an error message.
+
+**Still open, stated plainly**
+- The context estimate is characters-based. A real tokenizer would be better and is not worth a
+  dependency yet; the pessimistic ratio absorbs most of the error.
+- Memory notes are not shown to the model as structured fields, only as a labelled system block. If
+  they need to be filterable later (e.g. "never suggest this artist"), that becomes a tool.
+- The chat's "Play" replaces what is playing and "Add to queue" appends; there is no context API to
+  insert the proposal at an arbitrary position, so the card says plainly how many tracks are already
+  queued instead of implying it reorders them.

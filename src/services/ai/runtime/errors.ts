@@ -38,7 +38,10 @@ const NON_RETRYABLE = new Set<AiErrorCode>([
   'unsupported',
   'unauthorized',
   'provider_request_rejected',
-  'invalid_response',
+  // `invalid_response` is deliberately NOT here: a dropped stream, a proxy that answered JSON
+  // instead of SSE, or a truncated tool-call delta are transient transport problems. The
+  // orchestrator retries once (bounded by `providerRetryUsed`), which is what turns an intermittent
+  // "it died mid-answer" into an answer. Genuinely malformed output still fails closed on the retry.
   'invalid_output',
   'incomplete_response',
   'provider_refused',
@@ -65,6 +68,78 @@ export function toAiServiceError(
     retryable: false,
     requestId,
   });
+}
+
+/**
+ * What to tell the person when a run fails.
+ *
+ * The chat used to say "DJ không trả lời được. Kiểm tra endpoint/model" for every failure, including
+ * a timeout and a cancelled run. Each of those needs a different next step, and only the error code
+ * knows which.
+ */
+export function describeAiDjFailure(code: AiErrorCode | undefined, vi: boolean): string {
+  switch (code) {
+    case 'timeout':
+      return vi
+        ? 'Model trả lời quá lâu. Thử lại, hoặc chọn model nhanh hơn trong AI & Quyền riêng tư.'
+        : 'The model took too long. Try again, or pick a faster model in AI & Privacy.';
+    case 'consent_required':
+      return vi ? 'Chưa có sự đồng ý gửi yêu cầu tới endpoint.' : 'Consent to send requests to this endpoint is missing.';
+    case 'disabled':
+      return vi ? 'AI DJ đang tắt trong cài đặt.' : 'AI DJ is turned off in settings.';
+    case 'cancelled':
+      return vi ? 'Đã dừng.' : 'Stopped.';
+    case 'provider_refused':
+      return vi ? 'Model từ chối trả lời yêu cầu này.' : 'The model refused this request.';
+    case 'incomplete_response':
+      return vi ? 'Câu trả lời bị cắt giữa chừng. Thử lại.' : 'The answer was cut short. Try again.';
+    case 'invalid_response':
+    case 'invalid_output':
+      return vi
+        ? 'Model trả về dữ liệu không đúng định dạng (có thể do endpoint không hỗ trợ JSON Schema). Thử lại hoặc đổi model.'
+        : 'The model returned data in the wrong shape (the endpoint may not support JSON Schema). Retry, or switch model.';
+    case 'unauthorized':
+      return vi ? 'Endpoint từ chối API key.' : 'The endpoint rejected the API key.';
+    case 'rate_limited':
+      return vi ? 'Bị giới hạn tần suất. Chờ một lát rồi thử lại.' : 'Rate limited. Wait a moment and retry.';
+    case 'offline':
+      return vi ? 'Không có kết nối mạng.' : 'No network connection.';
+    case 'tool_error':
+      return vi ? 'Một bước tra cứu thất bại. Thử lại.' : 'A lookup step failed. Try again.';
+    case 'policy_rejected':
+      // Two very different causes share this code, and only one is about data policy. Saying
+      // "blocked by the data policy" when the agent simply used up its tool rounds sends the person
+      // to the privacy settings to fix something that is not wrong there.
+      return vi
+        ? 'Yêu cầu bị dừng: hoặc do chính sách dữ liệu, hoặc DJ đã dùng hết số bước cho phép trong một lượt. Thử hỏi ngắn hơn.'
+        : 'The request was stopped: either by the data policy, or because the DJ used every step allowed in one turn. Try a shorter ask.';
+    default:
+      return vi
+        ? 'DJ không trả lời được. Kiểm tra endpoint/model trong AI & Quyền riêng tư.'
+        : 'The DJ could not answer. Check the endpoint/model in AI & Privacy.';
+  }
+}
+
+/**
+ * Whether going to AI & Privacy is actually the fix.
+ *
+ * The chat's error line has an "Open settings" button. It used to appear for *every* failure the
+ * refusal path produced and never for the rest, so a timeout and a bad API key looked the same and
+ * a rate limit sent people to a settings page that could not help. This is the one place that
+ * decides, so the button means something.
+ */
+export function isSettingsFixableFailure(code: AiErrorCode | undefined): boolean {
+  switch (code) {
+    case 'disabled':
+    case 'consent_required':
+    case 'unauthorized':
+    case 'unsupported':
+    case 'invalid_output':
+    case 'provider_request_rejected':
+      return true;
+    default:
+      return false;
+  }
 }
 
 export function makeAiServiceError(

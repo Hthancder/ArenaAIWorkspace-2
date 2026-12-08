@@ -263,9 +263,20 @@ Do not persist raw prompts, raw provider transcripts, or duplicate event histori
 - If later encryption or secure-store requirements cannot be met by current storage, add a storage adapter/migration before introducing sensitive memory; do not pretend AsyncStorage is encrypted.
 - Cross-device sync is out of scope until an account and conflict/deletion model exist.
 
-### Provider-free repository implementation
+### What the repository implementation actually contains
 
-The current code provides `settings/settingsRepository.ts`, `memory/memoryRepository.ts`, `diagnostics/localDiagnostics.ts`, sealed compiled provider/tool registries, and `context/contextBuilder.ts`, all provider-free. Durable repositories use an injected `AiDurableStore` adapter. Settings default to disabled with no provider/data sharing; unknown feature/provider/model IDs are removed. Memory is schema-validated, feature-namespace-scoped, provenance-aware, bounded, expiring and clearable without touching music data; feature reads default off and accepted inferences require explicit confirmation. Diagnostics are an opt-in bounded seven-day local ring buffer built from an explicit metadata allowlist. Context construction applies feature/category/current-consent allowlists, byte ceilings and secret-shaped key removal. These are service contracts only: no Settings UI, user feature, real provider adapter, credential storage, or production policy wiring is implied.
+`settings/settingsRepository.ts` (settings + consent) and `registry/toolRegistry.ts` (sealed tool
+definitions) ship, both provider-free, with an injected `AiDurableStore` adapter. Settings default to
+disabled with no provider/data sharing; unknown feature/provider/model IDs are discarded; an
+unreadable value is never replaced by defaults. The feature itself lives in `src/services/ai-dj/`:
+the composer, the conversation agent, `planContext` (budgets, trimming, secret-shaped key removal)
+and `memoryNotes.ts` — user-authored notes only, bounded, inspectable, deletable, and sent only when
+memory sharing is on.
+
+The schema-validated *inferred*-memory repository, the local diagnostics ring buffer, the generic
+context builder and the provider registry were **deleted** (`docs/AI-DJ-AGENT-SPEC.md` §4): they had
+zero production importers. This section describes the target design, not a promise that every module
+in it exists.
 
 ## 10. Reliability, timeouts, retries, and partial failure
 

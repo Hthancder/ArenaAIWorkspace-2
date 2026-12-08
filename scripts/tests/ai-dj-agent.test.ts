@@ -45,6 +45,8 @@ function scriptedRuntime(
     search?: (queries: readonly string[]) => Promise<readonly Track[]>;
     nowPlaying?: () => Promise<{ title: string; artist: string } | undefined>;
     offer?: (tracks: readonly Track[], note?: string) => Promise<{ proposalId: string; tracks: readonly Track[]; note?: string } | undefined>;
+    /** Make the search tool throw, to test that a failure is answered rather than thrown. */
+    failSearch?: boolean;
   } = {}
 ) {
   const seen = new Set<string>();
@@ -62,12 +64,16 @@ function scriptedRuntime(
   });
   let i = 0;
   const calls: { toolId: string; args: unknown }[] = [];
+  /** Every message the feature sent, so the tests can check the conversation it replays. */
+  const sentMessages: any[] = [];
   const runtime = {
     requestId,
     featureId: AI_DJ_AGENT_FEATURE_ID,
     signal: new AbortController().signal,
     deadlineAt: Date.now() + 60_000,
-    async generate() {
+    async generate(request: { messages: any[] }) {
+      // Snapshot: the feature keeps pushing into its own array between rounds.
+      if (Array.isArray(request?.messages)) sentMessages.push(...request.messages.map((m) => ({ ...m })));
       const step = script[i++];
       if (!step) throw new Error('script exhausted');
       if (step.status === 'tool_calls') calls.push(...step.calls.map((c) => ({ toolId: c.toolId, args: c.args })));
@@ -75,8 +81,17 @@ function scriptedRuntime(
     },
     // The feature reaches the app only through this, exactly like the real runtime.
     async executeTool(toolId: string, args: unknown) {
+      if (host.failSearch && toolId === AI_DJ_AGENT_TOOLS.search) {
+        const error = new Error('the tool failed to produce a result') as Error & { code?: string };
+        error.code = 'tool_error';
+        throw error;
+      }
       const tool = registry.get(toolId);
-      if (!tool) throw new Error(`tool ${toolId} is not registered for this feature`);
+      if (!tool) {
+        const error = new Error(`tool ${toolId} is not registered for this feature`) as Error & { code?: string };
+        error.code = 'unsupported';
+        throw error;
+      }
       const parsed = tool.argsSchema.parse(args);
       if (!parsed.ok) throw new Error(`invalid args for ${toolId}`);
       return tool.execute(parsed.value!, {
@@ -85,7 +100,7 @@ function scriptedRuntime(
       });
     },
   };
-  return { runtime: runtime as any, calls, seen };
+  return { runtime: runtime as any, calls, seen, sentMessages };
 }
 
 // ── schema boundaries ────────────────────────────────────────────────────
@@ -300,18 +315,56 @@ test('the app never trusts the model about what it offered: no offer, no proposa
 });
 
 test('every app capability goes through executeTool, so a tool outside the allowlist cannot run', async () => {
-  const { runtime } = scriptedRuntime(
+  const { runtime, sentMessages } = scriptedRuntime(
     [
       { status: 'tool_calls', calls: [{ callId: 'c1', toolId: 'dj-play-now', args: {} }] },
       { status: 'completed', output: { reply: 'ok', searched: false, toolCallCount: 1 } },
     ],
     {}
   );
-  await assert.rejects(
-    () => aiDjAgentFeature.run(baseInput(), runtime),
-    /not registered for this feature/,
-    'an undeclared tool must be refused by the dispatch path'
+  // The invariant is not "the run dies": it is "the tool does not run, and the model is told".
+  // A dangling tool_call would make the provider reject the next request, so the call must still be
+  // answered — with a refusal the model can read.
+  const out = await aiDjAgentFeature.run(baseInput(), runtime);
+  assert.equal(out.reply, 'ok', 'the run must survive a refused tool');
+  const toolMessage = sentMessages.find((m) => m.role === 'tool');
+  assert.ok(toolMessage, 'the refused call must still get an answer');
+  assert.match(toolMessage!.content, /refused|not available|not registered/, 'and the answer must say so');
+});
+
+test('a tool failure is answered, not thrown: the conversation keeps its thread', async () => {
+  const { runtime, sentMessages } = scriptedRuntime(
+    [
+      { status: 'tool_calls', calls: [{ callId: 'c1', toolId: AI_DJ_AGENT_TOOLS.search, args: { queries: ['ngọt'] } }] },
+      { status: 'completed', output: { reply: 'Mình chưa tìm được, thử cách khác nhé.', searched: false, toolCallCount: 1 } },
+    ],
+    { failSearch: true }
   );
+  const out = await aiDjAgentFeature.run(baseInput(), runtime);
+  assert.match(out.reply, /thử cách khác/);
+  const toolMessage = sentMessages.find((m) => m.role === 'tool');
+  assert.ok(toolMessage?.toolCallId, 'the failure must carry the call ID');
+  assert.match(toolMessage!.content, /failed|refused/, 'the model must receive a reason it can act on');
+});
+
+test('every tool call is replayed before its result, with a matching tool_call_id', async () => {
+  const tracks = [track('t1', 'Chuyện của mùa đông')];
+  const { runtime, sentMessages } = scriptedRuntime(
+    [
+      { status: 'tool_calls', calls: [{ callId: 'call-abc', toolId: AI_DJ_AGENT_TOOLS.search, args: { queries: ['mùa đông'] } }] },
+      { status: 'completed', output: { reply: 'Đây nhé.', searched: true, toolCallCount: 1 } },
+    ],
+    { search: async () => tracks }
+  );
+  await aiDjAgentFeature.run(baseInput(), runtime);
+
+  const assistant = sentMessages.find((m) => m.role === 'assistant' && m.toolCalls?.length);
+  assert.ok(assistant, 'the model must see the call it made, not only the result');
+  assert.equal(assistant!.toolCalls![0].callId, 'call-abc');
+  assert.equal(assistant!.toolCalls![0].toolId, AI_DJ_AGENT_TOOLS.search);
+  const tool = sentMessages.find((m) => m.role === 'tool');
+  assert.equal(tool!.toolCallId, 'call-abc', 'result must be correlated to the call');
+  assert.equal(tool!.name, AI_DJ_AGENT_TOOLS.search);
 });
 
 // ── run ──────────────────────────────────────────────────────────────────

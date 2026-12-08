@@ -74,7 +74,8 @@ export const RecapModal: React.FC = () => {
   const playTopTracks = async () => {
     if (!stats.topSongs.length) return;
     const queue = stats.topSongs.map((item) => item.track);
-    try { await playTrack(queue[0], queue); setIsPlayerOpen(true); } catch { /* playback owns its error UI */ }
+    // `playTrack` reports its own failures and returns an outcome rather than throwing.
+    if (await playTrack(queue[0], queue) === 'started') setIsPlayerOpen(true);
   };
 
   const slideBase = () => [styles.story, { width: cardWidth, height: cardHeight, paddingHorizontal: 18 }];

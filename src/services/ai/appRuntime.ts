@@ -152,8 +152,14 @@ const policy: AiRuntimePolicy = {
 const providers = {
   get(providerId: string) { return providerId === CUSTOM_PROVIDER_ID ? providerAdapter : undefined; },
   supportsModel(providerId: string, modelId: string) {
-    return providerId === CUSTOM_PROVIDER_ID &&
-      (customProviderConfigRepository.getCached()?.models.some((model) => model.id === modelId) ?? false);
+    if (providerId !== CUSTOM_PROVIDER_ID) return false;
+    const config = customProviderConfigRepository.getCached();
+    const listed = config?.models.some((model) => model.id === modelId) ?? false;
+    // The configured model is also the one the endpoint declared. Model discovery is optional and
+    // frequently fails on OpenAI-compatible gateways; refusing a model that the person typed in
+    // (and that the config stores) made every request fail with `unsupported` — an error that reads
+    // like a settings problem but is really "we never fetched the list".
+    return listed || config?.modelId === modelId;
   },
 };
 

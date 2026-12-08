@@ -34,19 +34,16 @@ Mix It UI
        └─ Diagnostics → stage timings and error codes; never raw prompts by default
 ```
 
-Suggested source layout (names can change during implementation):
+As built (see `docs/AI-DJ-AGENT-SPEC.md` §4 and §6 for the files that were deliberately *not* kept):
 
 ```text
 src/services/ai/
-  contracts.ts             # provider, feature, tool, request/result, error contracts
-  providerRegistry.ts      # selected provider profile and capability checks
-  orchestrator.ts          # bounded request lifecycle; no feature-specific UI
-  toolRegistry.ts          # schemas, permissions, timeouts, concurrency limits
-  contextBuilder.ts        # assembles only the context approved for this request
-  policy.ts                # hard constraints, privacy, budgets, output validation
-  memory/                  # local records, migrations, summaries, edit/forget
-  features/mix/            # MixPlan schema, prompts, candidate/ranking policy
-  adapters/                # provider-specific transport; add one only after selection
+  contracts/               # provider, feature, tool, request/result, error contracts
+  runtime/                 # orchestrator, appRuntime, budgets, cancellation
+  registry/toolRegistry.ts # schemas, permissions, timeouts, concurrency limits
+  providers/               # provider-specific transport (custom OpenAI-compatible)
+  settings/                # settings + consent persistence
+src/services/ai-dj/        # the feature itself: intent, curate, agent, tools, context, memory notes
 ```
 
 A feature registers an ID/version, input and output validators, prompt version, allowed tools, memory namespaces, policy and execution function. It does not own an API key, network client, global memory, or unrestricted tool loop. A second AI feature can register separately without gaining Mix It's tools by default.

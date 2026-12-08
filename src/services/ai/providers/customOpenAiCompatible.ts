@@ -5,6 +5,7 @@ import type {
   AiStreamEvent,
   NormalizedGenerationRequest,
   NormalizedGenerationResponse,
+  ProviderMessage,
 } from '../contracts/types';
 import { makeAiServiceError } from '../runtime/errors';
 import { utf8ByteLength } from '../contracts/validation';
@@ -213,15 +214,17 @@ function monotonicNow(): number {
   return typeof now === 'function' ? now.call(globalThis.performance) : Date.now();
 }
 
-function deadlineSignal(parent: AbortSignal, deadlineAt: number): { signal: AbortSignal; cleanup: () => void } {
+function deadlineSignal(parent: AbortSignal | undefined, deadlineAt: number): { signal: AbortSignal; cleanup: () => void } {
   const controller = new AbortController();
   const abort = () => controller.abort();
-  parent.addEventListener('abort', abort, { once: true });
-  if (parent.aborted) abort();
+  // The adapter is also called from tests and connection checks with no caller signal; a hard crash
+  // on `undefined.addEventListener` is not an acceptable answer to that.
+  parent?.addEventListener('abort', abort, { once: true });
+  if (parent?.aborted) abort();
   // deadlineAt comes from AiOrchestrator's monotonic clock (performance.now in supported runtimes).
   const remaining = Math.max(0, deadlineAt - monotonicNow());
   const timer = setTimeout(abort, remaining);
-  return { signal: controller.signal, cleanup: () => { clearTimeout(timer); parent.removeEventListener('abort', abort); } };
+  return { signal: controller.signal, cleanup: () => { clearTimeout(timer); parent?.removeEventListener('abort', abort); } };
 }
 
 function parseFunctionArguments(value: unknown): unknown {
@@ -301,6 +304,8 @@ function createSseParser(
   let finalResponse: unknown;
   const calls = new Map<number, StreamedCall>();
   const responseCalls = new Map<string, StreamedCall>();
+  /** Did the provider tell us the response was finished, or did the socket just go quiet? */
+  let sawTerminalEvent = false;
 
   const push = (block: string) => {
     const lines = block.split(/\r?\n/);
@@ -374,7 +379,10 @@ function createSseParser(
       if (typeof value.arguments === 'string') call.argumentsText = value.arguments;
       responseCalls.set(key, call);
     }
-    if (eventName === 'response.completed' || eventName === 'response.incomplete') finalResponse = value.response;
+    if (eventName === 'response.completed' || eventName === 'response.incomplete') {
+      finalResponse = value.response;
+      sawTerminalEvent = true;
+    }
   };
 
   return {
@@ -425,17 +433,54 @@ async function readStreamingResponse(
   apiFormat: CustomProviderApiFormat,
   onStreamEvent?: (event: AiStreamEvent) => void
 ): Promise<NormalizedGenerationResponse> {
-  const contentType = response.headers.get('content-type') || '';
-  if (!contentType.toLowerCase().includes('text/event-stream')) {
-    return extractStructuredOutput(await readJson(response), apiFormat);
-  }
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
   const reader = response.body?.getReader?.();
-  if (!reader) return parseSseText(await response.text(), apiFormat, onStreamEvent);
+
+  /** A body is SSE if its first meaningful characters look like SSE fields. */
+  const isSse = (text: string) => /^(data|event|id|retry|:)/.test(text.trimStart());
+
+  const asJson = (text: string): NormalizedGenerationResponse => {
+    if (utf8ByteLength(text) > MAX_RESPONSE_BYTES) throw makeAiServiceError('invalid_response');
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch { throw makeAiServiceError('invalid_response'); }
+    return extractStructuredOutput(parsed, apiFormat);
+  };
+
+  if (!reader) {
+    const text = await response.text();
+    if (isSse(text) || (contentType.includes('text/event-stream') && text.trimStart().startsWith('data:'))) {
+      return parseSseText(text, apiFormat, onStreamEvent);
+    }
+    return asJson(text);
+  }
 
   const decoder = new TextDecoder();
   const parser = createSseParser(apiFormat, onStreamEvent);
   let buffer = '';
   let received = 0;
+  /** Undecided until the first bytes arrive: the header alone is not trustworthy. */
+  let mode: 'unknown' | 'sse' | 'json' = 'unknown';
+  let json = '';
+
+  const consume = (chunk: string) => {
+    if (mode === 'unknown') {
+      if (!chunk.trim()) return;
+      // A JSON answer starts with `{` or `[`; every SSE body starts with a field name.
+      mode = isSse(chunk) ? 'sse' : 'json';
+    }
+    if (mode === 'json') {
+      json += chunk;
+      return;
+    }
+    buffer += chunk;
+    while (true) {
+      const match = /\r\n\r\n|\n\n|\r\r/.exec(buffer);
+      if (!match || match.index === undefined) break;
+      parser.push(buffer.slice(0, match.index));
+      buffer = buffer.slice(match.index + match[0].length);
+    }
+  };
+
   try {
     while (true) {
       const next = await reader.read();
@@ -445,21 +490,81 @@ async function readStreamingResponse(
         await reader.cancel();
         throw makeAiServiceError('invalid_response');
       }
-      buffer += decoder.decode(next.value, { stream: true });
-      while (true) {
-        const match = /\r\n\r\n|\n\n|\r\r/.exec(buffer);
-        if (!match || match.index === undefined) break;
-        parser.push(buffer.slice(0, match.index));
-        buffer = buffer.slice(match.index + match[0].length);
-      }
+      consume(decoder.decode(next.value, { stream: true }));
     }
-    buffer += decoder.decode();
+    consume(decoder.decode());
+    const finalMode: string = mode;
+    if (finalMode !== 'sse') return asJson(json);
     if (buffer.trim()) parser.push(buffer);
     return parser.finish();
   } catch (error) {
     try { await reader.cancel(); } catch { /* best-effort stream cleanup */ }
     throw error;
   }
+}
+
+/**
+ * Provider-shaped messages.
+ *
+ * The platform carries tool correlation on the message (`toolCallId`, `name`, `toolCalls`); each API
+ * format spells it differently, and getting it wrong is not cosmetic: without `tool_call_id` an
+ * OpenAI-compatible endpoint rejects the follow-up request, and without the assistant's `tool_calls`
+ * the model sees a result for a call it has no record of asking for. That is what made tool rounds
+ * stall halfway through a conversation.
+ */
+function toChatMessage(message: ProviderMessage): Record<string, unknown> {
+  if (message.role === 'assistant' && message.toolCalls?.length) {
+    return {
+      role: 'assistant',
+      content: message.content || null,
+      tool_calls: message.toolCalls.map((call) => ({
+        id: call.callId,
+        type: 'function',
+        function: { name: call.toolId, arguments: call.arguments },
+      })),
+    };
+  }
+  if (message.role === 'tool') {
+    return {
+      role: 'tool',
+      content: message.content,
+      ...(message.toolCallId ? { tool_call_id: message.toolCallId } : {}),
+      ...(message.name ? { name: message.name } : {}),
+    };
+  }
+  return { role: message.role, content: message.content };
+}
+
+/**
+ * One provider message may become several Responses API input items.
+ *
+ * The Responses API has no `tool_calls` field: the assistant's call is its own `function_call` item,
+ * and the result is a `function_call_output` correlated by `call_id`. Dropping the call — which is
+ * what sending only `{role:'assistant'}` did — left an output that answers a call the model has no
+ * record of, and OpenAI-compatible gateways reject that with a 400 in the middle of a tool round.
+ */
+function toResponsesInput(message: ProviderMessage): Array<Record<string, unknown>> {
+  if (message.role === 'tool') {
+    return [{
+      type: 'function_call_output',
+      call_id: message.toolCallId ?? '',
+      output: message.content,
+    }];
+  }
+  if (message.role === 'assistant' && message.toolCalls?.length) {
+    const items: Array<Record<string, unknown>> = [];
+    if (message.content) items.push({ role: 'assistant', content: [{ type: 'output_text', text: message.content }] });
+    for (const call of message.toolCalls) {
+      items.push({
+        type: 'function_call',
+        call_id: call.callId,
+        name: call.toolId,
+        arguments: call.arguments,
+      });
+    }
+    return items;
+  }
+  return [{ role: message.role, content: message.content }];
 }
 
 /** OpenAI Chat Completions-compatible adapter. It forwards only the platform-normalized payload. */
@@ -479,6 +584,11 @@ export function createCustomOpenAiCompatibleAdapter(
   return Object.freeze({
     id: CUSTOM_PROVIDER_ID,
     async capabilities() { return capabilities; },
+    /**
+     * What this proves: the saved endpoint answers the declared GET /models request with the saved
+     * key and headers. What it does not prove: that the configured model can generate. The settings
+     * screen says so in the same words.
+     */
     async testConnection() {
       const checkedAt = Date.now();
       try {
@@ -515,7 +625,7 @@ export function createCustomOpenAiCompatibleAdapter(
         const body = config.apiFormat === 'responses'
           ? {
               model: modelId,
-              input: request.messages.map((message) => ({ role: message.role, content: message.content })),
+              input: request.messages.flatMap(toResponsesInput),
               temperature: request.temperature ?? 0.2,
               max_output_tokens: maxTokens,
               ...(streaming ? { stream: true } : {}),
@@ -524,7 +634,7 @@ export function createCustomOpenAiCompatibleAdapter(
             }
           : {
               model: modelId,
-              messages: request.messages.map((message) => ({ role: message.role, content: message.content })),
+              messages: request.messages.map(toChatMessage),
               temperature: request.temperature ?? 0.2,
               max_tokens: maxTokens,
               ...(streaming ? { stream: true } : {}),
@@ -546,7 +656,7 @@ export function createCustomOpenAiCompatibleAdapter(
         );
         return await readStreamingResponse(response, config.apiFormat, options.onStreamEvent);
       } catch (error: any) {
-        if (options.signal.aborted) throw makeAiServiceError('cancelled', options.requestId);
+        if (options.signal?.aborted) throw makeAiServiceError('cancelled', options.requestId);
         if (monotonicNow() >= options.deadlineAt) throw makeAiServiceError('timeout', options.requestId);
         if (error?.code) throw makeAiServiceError(error.code, options.requestId, error.retryAfterMs, error.providerStatus);
         throw makeAiServiceError('provider_error', options.requestId);

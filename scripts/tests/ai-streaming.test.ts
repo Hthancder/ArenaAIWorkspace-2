@@ -1,0 +1,215 @@
+// Streaming, tool correlation and mid-run resilience.
+//   npx tsx scripts/tests/ai-streaming.test.ts
+//
+// Three things broke here in practice, and all three looked like "the AI is stuck":
+//   1. tool results were sent without `tool_call_id`, and the assistant's `tool_calls` were never
+//      replayed — providers reject or ignore that, and the model loses its own thread;
+//   2. the streamed deltas are the JSON envelope, so the chat showed `{"reply":"` instead of words;
+//   3. one failed tool call killed the whole run instead of answering the call.
+//
+// These tests exercise the provider stream parser with real SSE text, so they fail on the wire
+// format rather than on a mock of it.
+
+import assert from 'node:assert/strict';
+import { createCustomOpenAiCompatibleAdapter } from '../../src/services/ai/providers/customOpenAiCompatible';
+import { streamedReplyText, aiDjAgentActivity } from '../../src/services/ai-dj/agent';
+
+const pass: string[] = [];
+const fail: string[] = [];
+const pending: { name: string; run: () => void | Promise<void> }[] = [];
+const test = (name: string, run: () => void | Promise<void>) => pending.push({ name, run });
+
+const CONFIG = {
+  label: 'test',
+  baseUrl: 'https://api.example.com/v1',
+  apiFormat: 'chat_completions' as const,
+  customHeaderNames: [],
+  modelId: 'test-model',
+  modelMode: 'manual' as const,
+  allowInsecureHttp: false,
+  models: [{ id: 'test-model', label: 'test-model' }],
+};
+
+function adapterWith(body: string, contentType = 'text/event-stream') {
+  const fetchImpl = (async () => new Response(body, { status: 200, headers: { 'content-type': contentType } })) as unknown as typeof fetch;
+  return createCustomOpenAiCompatibleAdapter(
+    { load: async () => CONFIG },
+    { getApiKey: async () => 'k' },
+    fetchImpl
+  );
+}
+
+const generateArgs = {
+  requestId: 'req-1' as never,
+  featureId: 'ai-dj-agent' as never,
+  deadlineAt: Date.now() + 30_000,
+  modelId: 'test-model',
+  maxOutputBytes: 8_000,
+  attempt: 1,
+};
+
+function generationRequest(extra: Record<string, unknown> = {}) {
+  return {
+    schemaId: 'ai-dj-agent-output',
+    schemaVersion: 1,
+    messages: [{ role: 'user' as const, content: 'chào' }],
+    dataCategories: ['prompt' as const],
+    maxOutputBytes: 8_000,
+    responseSchema: { type: 'object', additionalProperties: false, required: ['reply'], properties: { reply: { type: 'string' } } },
+    ...extra,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1. Streaming text: the envelope is not the answer
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('the reply is read out of the streamed JSON envelope', () => {
+  const deltas = ['{"re', 'ply":', '"Mình gợi ý', ' hai bài', ' này nhé."', ',"searched":true}'];
+  let buffer = '';
+  const seen: string[] = [];
+  for (const delta of deltas) {
+    buffer += delta;
+    seen.push(streamedReplyText(buffer));
+  }
+  assert.equal(seen[seen.length - 1], 'Mình gợi ý hai bài này nhé.');
+  // and it grows, never shows the wire format
+  assert.equal(seen.some((text) => text.includes('{')), false);
+});
+
+test('escaped quotes and newlines survive, and a half-arrived escape is not emitted', () => {
+  assert.equal(streamedReplyText('{"reply":"Anh nói \\"không\\" à"}'), 'Anh nói "không" à');
+  assert.equal(streamedReplyText('{"reply":"dòng 1\\ndòng 2"}'), 'dòng 1\ndòng 2');
+  // a lone backslash at the end of the buffer: wait, do not print a replacement
+  assert.equal(streamedReplyText('{"reply":"abc\\'), 'abc');
+});
+
+test('nothing is shown before the reply key arrives', () => {
+  assert.equal(streamedReplyText('{"sea'), '');
+  assert.equal(streamedReplyText(''), '');
+});
+
+test('a writing event still maps to text, so the chat knows to stream', () => {
+  const activity = aiDjAgentActivity({ type: 'text_delta', delta: '{"reply":"x' });
+  assert.deepEqual(activity, { kind: 'writing', text: '{"reply":"x' });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2. SSE parsing: completed answers, tool calls, truncation
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('a normal SSE reply streams deltas and completes', async () => {
+  // The envelope is split across deltas exactly as a provider splits it: half-way through a word.
+  const sse = [
+    'data: {"choices":[{"delta":{"content":"{\\"reply\\":\\"Ch\\u00e0o"}}]}',
+    '',
+    'data: {"choices":[{"delta":{"content":" b\\u1ea1n\\"}"}}]}',
+    '',
+    'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+    '',
+    'data: [DONE]',
+    '',
+  ].join('\n');
+  const events: any[] = [];
+  const adapter = adapterWith(sse);
+  const result = await adapter.generate(generationRequest(), { ...generateArgs, onStreamEvent: (e: any) => events.push(e) } as never);
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(result.status === 'completed' ? result.output : null, { reply: 'Chào bạn' });
+  assert.ok(events.filter((e) => e.type === 'text_delta').length >= 2, 'deltas must reach the UI');
+});
+
+test('streamed tool calls are assembled with their call IDs', async () => {
+  const sse = [
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"dj-search-catalogue","arguments":"{\\"queries\\":"}}]}}]}',
+    '',
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"[\\"ngọt\\"]}"}}]}}]}',
+    '',
+    'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}',
+    '',
+    'data: [DONE]',
+    '',
+  ].join('\n');
+  const adapter = adapterWith(sse);
+  const result = await adapter.generate(generationRequest(), generateArgs as never);
+  assert.equal(result.status, 'tool_calls');
+  if (result.status === 'tool_calls') {
+    assert.equal(result.calls[0].callId, 'call_1', 'the call ID must survive the stream');
+    assert.equal(result.calls[0].toolId, 'dj-search-catalogue');
+    assert.deepEqual(result.calls[0].args, { queries: ['ngọt'] });
+  }
+});
+
+test('a stream that dies before finishing is an error, not a half answer', async () => {
+  // no finish_reason, no [DONE]: the connection dropped mid-sentence
+  const sse = 'data: {"choices":[{"delta":{"content":"{\\"reply\\":\\"Mình đang"}}]}\n\n';
+  const adapter = adapterWith(sse);
+  await assert.rejects(
+    () => adapter.generate(generationRequest(), generateArgs as never),
+    (error: any) => error?.code === 'invalid_response',
+    'a truncated answer must not be presented as complete'
+  );
+});
+
+test('a provider that answers plain JSON to a stream request still works', async () => {
+  // real gateways and proxies do this; treating it as SSE produced invalid_response mid-run
+  const body = JSON.stringify({ choices: [{ message: { content: '{"reply":"Ổn"}' }, finish_reason: 'stop' }] });
+  const adapter = adapterWith(body, 'application/json');
+  const result = await adapter.generate(generationRequest(), { ...generateArgs, onStreamEvent: () => {} } as never);
+  assert.equal(result.status, 'completed');
+});
+
+test('a JSON body served with the wrong content type is read as JSON, not lost', async () => {
+  const body = JSON.stringify({ choices: [{ message: { content: '{"reply":"Ổn"}' }, finish_reason: 'stop' }] });
+  const adapter = adapterWith(body, 'text/event-stream');
+  const result = await adapter.generate(generationRequest(), { ...generateArgs, onStreamEvent: () => {} } as never);
+  assert.equal(result.status, 'completed');
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. What goes on the wire: tool correlation
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('tool messages carry tool_call_id and the assistant replays its tool_calls', async () => {
+  let sent: any;
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    sent = JSON.parse(String(init.body));
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"reply":"ok"}' }, finish_reason: 'stop' }] }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    });
+  }) as unknown as typeof fetch;
+  const adapter = createCustomOpenAiCompatibleAdapter({ load: async () => CONFIG }, { getApiKey: async () => 'k' }, fetchImpl);
+
+  await adapter.generate(
+    generationRequest({
+      messages: [
+        { role: 'user', content: 'tìm gì đó' },
+        { role: 'assistant', content: '', toolCalls: [{ callId: 'call_1', toolId: 'dj-search-catalogue', arguments: '{"queries":["ngọt"]}' }] },
+        { role: 'tool', toolCallId: 'call_1', name: 'dj-search-catalogue', content: '{"tracks":[]}' },
+      ],
+    }),
+    generateArgs as never
+  );
+
+  const messages = sent.messages;
+  const assistant = messages.find((m: any) => m.role === 'assistant');
+  assert.equal(assistant.tool_calls[0].id, 'call_1', 'the model must see the call it made');
+  assert.equal(assistant.tool_calls[0].function.name, 'dj-search-catalogue');
+  const tool = messages.find((m: any) => m.role === 'tool');
+  assert.equal(tool.tool_call_id, 'call_1', 'the result must name the call it answers');
+  assert.equal(tool.name, 'dj-search-catalogue');
+});
+
+void (async () => {
+  for (const t of pending) {
+    try {
+      await t.run();
+      pass.push(t.name);
+      console.log(`[OK  ] ${t.name}`);
+    } catch (e) {
+      fail.push(t.name);
+      console.log(`[FAIL] ${t.name}\n        ${e instanceof Error ? e.message : e}`);
+    }
+  }
+  console.log(`\n${pass.length}/${pass.length + fail.length} checks passed`);
+  process.exit(fail.length ? 1 : 0);
+})();

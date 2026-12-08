@@ -134,6 +134,30 @@ test('every blocked state has a message in both languages', () => {
   }
 });
 
+test('turning memory on makes the memory category required, not optional', () => {
+  // A note that is sent without the `memory` category would be data leaving the device without a
+  // receipt that mentions it — the exact thing the consent model exists to prevent.
+  const settings = healthy();
+  const withMemory = checkAiDjReadiness({
+    ...settings,
+    ...aiDjConversationRequirements(AGENT, SEARCH, { sharesMemory: true }),
+    settings: { ...settings.settings, remoteDataCategories: ['prompt', 'catalogue_query'] },
+  });
+  assert.equal(withMemory.ready, false);
+  assert.equal(withMemory.blockedBy, 'consent_required');
+
+  const allowed = checkAiDjReadiness({
+    ...settings,
+    ...aiDjConversationRequirements(AGENT, SEARCH, { sharesMemory: true }),
+    settings: {
+      ...settings.settings,
+      remoteDataCategories: ['prompt', 'catalogue_query', 'memory'],
+      consents: [...settings.settings.consents.map((r) => ({ ...r, categories: [...r.categories, 'memory' as const] }))],
+    },
+  });
+  assert.equal(allowed.ready, true);
+});
+
 test('the ready state carries no blocker and no action', () => {
   const result = checkAiDjReadiness(healthy());
   assert.deepEqual(result, { ready: true, blockedBy: undefined, action: undefined });

@@ -27,6 +27,40 @@ async function main() {
       assert.equal(aiDjInputSchema.parse(hostile).ok, false);
       assert.equal(getterInvoked, false);
     }],
+    ['memory notes are bounded, trimmed, and declared as a data category when sent', async () => {
+      const base = {
+        prompt: 'jazz cho buổi tối', target: 'auto', useListeningTaste: false,
+        avoidRecentlyPlayed: false, explicitMode: 'default', sources: ['itunes'],
+      };
+      assert.equal(aiDjInputSchema.parse({ ...base, memoryNotes: ['  thích bossa  ', 'không thích nhạc buồn'] }).ok, true);
+      const parsed = aiDjInputSchema.parse({ ...base, memoryNotes: ['  thích bossa  '] });
+      assert.equal(parsed.ok, true);
+      if (parsed.ok) assert.deepEqual(parsed.value.memoryNotes, ['thích bossa']);
+      assert.equal(aiDjInputSchema.parse({ ...base, memoryNotes: Array.from({ length: 21 }, (_, i) => `note ${i}`) }).ok, false);
+      assert.equal(aiDjInputSchema.parse({ ...base, memoryNotes: Array.from({ length: 20 }, (_, i) => `note ${i}`) }).ok, true);
+      assert.equal(aiDjInputSchema.parse({ ...base, memoryNotes: ['   '] }).ok, false);
+      assert.equal(aiDjInputSchema.parse({ ...base, memoryNotes: ['x'.repeat(161)] }).ok, false);
+      assert.equal(aiDjInputSchema.parse({ ...base, memoryNotes: ['ok', ''] }).ok, false);
+      assert.equal(aiDjInputSchema.parse({ ...base, memoryNotes: 'không phải mảng' }).ok, false);
+
+      let captured: readonly unknown[] = [];
+      const runtime = {
+        generate: async (request: AiGenerationRequest) => {
+          captured = request.messages;
+          return {
+            status: 'completed' as const,
+            output: {
+              summary: 'jazz', searchTerms: ['jazz'], proposedExclusions: [], uncertainties: [],
+              needsClarification: false, clarificationQuestion: null,
+            },
+          };
+        },
+      } as unknown as AiFeatureRuntime;
+      await aiDjFeature.run({ ...base, memoryNotes: ['  thích bossa  '] } as never, runtime);
+      const text = captured.map((message) => (message as { content: string }).content).join('\n');
+      assert.ok(text.includes('- thích bossa'));
+      assert.equal(text.includes('  thích bossa  '), false);
+    }],
     ['intent parser accepts simple model output and normalizes it to bounded app-owned fields', async () => {
       const valid = {
         summary: 'Nhạc indie Việt', searchTerms: ['indie Viet', 'Vietnam indie'],

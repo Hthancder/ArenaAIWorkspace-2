@@ -25,6 +25,13 @@ assert.deepEqual(profile.likedTracks, [{ title: 'Bài Yêu Thích', artist: 'Ngh
 const serialized = JSON.stringify(profile);
 assert.ok(!serialized.includes('private-artwork-url'));
 assert.ok(!serialized.includes('private-stream-url'));
+// Nothing outside the six allowed fields: an artist's name is fine, the flag saying a track is
+// explicit is a label about the person's taste that the consent screen never offered.
+const allowedKeys = new Set(['windowDays', 'playCount', 'topArtists', 'topGenres', 'favoriteTracks', 'recentlyPlayed', 'likedTracks']);
+assert.deepEqual(Object.keys(profile).filter((key) => !allowedKeys.has(key)), []);
+for (const list of [profile.favoriteTracks, profile.recentlyPlayed, profile.likedTracks]) {
+  for (const entry of list) assert.deepEqual(Object.keys(entry).sort(), ['artist', 'title']);
+}
 assert.ok(!serialized.includes('event-1'));
 assert.ok(!serialized.includes('event-old'));
 console.log('✓ AI DJ shares a concise, on-device taste snapshot without IDs, timestamps, artwork, or stream URLs');

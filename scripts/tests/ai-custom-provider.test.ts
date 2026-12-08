@@ -195,6 +195,81 @@ async function main() {
       assert.equal(sentBody.tools[0].strict, true);
       assert.deepEqual(response, { status: 'tool_calls', calls: [{ callId: 'call-r1', toolId: 'search-ai-dj-catalog', args: { query: 'ambient' } }] });
     }],
+    ['Responses API replays the assistant function_call before its output, per call_id', async () => {
+      // The second request of a tool round is the one that used to break: its history contains the
+      // assistant's call and the app's result. The Responses API has no `tool_calls` field, so the
+      // call must be its own `function_call` item — otherwise the gateway answers 400 and the turn
+      // dies mid-conversation.
+      let sentBody: any;
+      const adapter = createCustomOpenAiCompatibleAdapter(
+        { load: async () => normalizeCustomProviderConfig(config({ apiFormat: 'responses' })) },
+        { getApiKey: async () => undefined },
+        (async (_url: RequestInfo | URL, init?: RequestInit) => {
+          sentBody = JSON.parse(String(init?.body));
+          // The Responses API puts text inside a `message` item, not at the top level.
+          return jsonResponse({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: '{"reply":"x"}' }] }] });
+        }) as typeof fetch
+      );
+      await adapter.generate({
+        ...request,
+        messages: [
+          { role: 'system', content: 'rules' },
+          { role: 'user', content: 'tìm gì đó' },
+          { role: 'assistant', content: '', toolCalls: [
+            { callId: 'call-a', toolId: 'dj-search-catalogue', arguments: '{"queries":["jazz"]}' },
+          ] },
+          { role: 'tool', toolCallId: 'call-a', name: 'dj-search-catalogue', content: '{"tracks":[]}' },
+        ],
+      } as never, {
+        signal: new AbortController().signal, deadlineAt: monotonicNow() + 3_000,
+        requestId: 'replay-responses', attempt: 2, modelId: 'model-a',
+      });
+
+      const input = sentBody.input as Array<Record<string, unknown>>;
+      const callIndex = input.findIndex((item) => item.type === 'function_call');
+      const outputIndex = input.findIndex((item) => item.type === 'function_call_output');
+      assert.ok(callIndex >= 0, 'the assistant function_call is present');
+      assert.ok(outputIndex > callIndex, 'the output comes after the call it answers');
+      assert.equal(input[callIndex].call_id, 'call-a');
+      assert.equal(input[outputIndex].call_id, 'call-a');
+      assert.equal(input[callIndex].name, 'dj-search-catalogue');
+      assert.equal(input[callIndex].arguments, '{"queries":["jazz"]}');
+      // No stray empty assistant message: an item with no content and no call is noise the API rejects.
+      assert.equal(input.some((item) => item.role === 'assistant' && item.content === undefined), false);
+    }],
+
+    ['Chat Completions replays tool_calls and tool_call_id so the model keeps its thread', async () => {
+      let sentBody: any;
+      const adapter = createCustomOpenAiCompatibleAdapter(
+        { load: async () => normalizeCustomProviderConfig(config()) },
+        { getApiKey: async () => undefined },
+        (async (_url: RequestInfo | URL, init?: RequestInit) => {
+          sentBody = JSON.parse(String(init?.body));
+          return jsonResponse({ choices: [{ message: { content: '{"reply":"x"}' }, finish_reason: 'stop' }] });
+        }) as typeof fetch
+      );
+      await adapter.generate({
+        ...request,
+        messages: [
+          { role: 'user', content: 'tìm gì đó' },
+          { role: 'assistant', content: '', toolCalls: [{ callId: 'call-b', toolId: 'dj-now-playing', arguments: '{}' }] },
+          { role: 'tool', toolCallId: 'call-b', name: 'dj-now-playing', content: '{"nothingPlaying":true}' },
+        ],
+      } as never, {
+        signal: new AbortController().signal, deadlineAt: monotonicNow() + 3_000,
+        requestId: 'replay-chat', attempt: 2, modelId: 'model-a',
+      });
+      const messages = sentBody.messages as Array<Record<string, any>>;
+      const assistant = messages.find((message) => message.role === 'assistant')!;
+      assert.equal(assistant.tool_calls[0].id, 'call-b');
+      assert.equal(assistant.tool_calls[0].type, 'function');
+      assert.equal(assistant.tool_calls[0].function.name, 'dj-now-playing');
+      const tool = messages.find((message) => message.role === 'tool')!;
+      assert.equal(tool.tool_call_id, 'call-b');
+      assert.equal(tool.name, 'dj-now-playing');
+      assert.equal(assistant.content, null, 'content must be null, not an empty string, alongside tool_calls');
+    }],
+
     ['Chat Completions SSE streams structured text across arbitrary chunk boundaries', async () => {
       const events: any[] = [];
       const wire = [

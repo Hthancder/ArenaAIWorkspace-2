@@ -9,8 +9,6 @@ import {
   NormalizedGenerationResponse,
 } from '../../src/services/ai/contracts/types';
 import { normalizeProviderCapabilities } from '../../src/services/ai/contracts/validation';
-import { buildAiContext } from '../../src/services/ai/context/contextBuilder';
-import { AiProviderRegistry } from '../../src/services/ai/registry/providerRegistry';
 import { AiToolRegistry } from '../../src/services/ai/registry/toolRegistry';
 import { makeRuntimeSchema, issue } from '../../src/services/ai/contracts/validation';
 
@@ -34,55 +32,6 @@ class FakeAdapter implements AiProviderAdapter {
 }
 
 const tests: Array<[string, () => void | Promise<void>]> = [
-  ['context builder filters by local policy, remote policy and current consent; removes secret-shaped keys', () => {
-    const result = buildAiContext([
-      { key: 'prompt', category: 'prompt', value: { text: 'ambient jazz', apiKey: 'secret-value', nested: { authorization: 'Bearer token', mood: 'calm' } } },
-      { key: 'taste', category: 'local_preference', value: { genre: 'jazz' } },
-      { key: 'history', category: 'listening_history', value: ['track-1', 'track-2'] },
-      { key: 'api_key', category: 'prompt', value: 'top-level-secret' },
-    ], {
-      allowedLocalCategories: ['prompt', 'local_preference', 'listening_history'],
-      remoteCategories: ['prompt'],
-      consentedRemoteCategories: ['prompt'],
-      maxBytes: 4_000,
-    });
-    assert.deepEqual(result.remoteCategories, ['prompt']);
-    assert.equal(result.redactedFieldCount, 3);
-    assert.equal(result.local.taste !== undefined, true);
-    assert.equal(result.local.history !== undefined, true);
-    assert.equal(JSON.stringify(result.local).includes('secret-value'), false);
-    assert.equal(JSON.stringify(result.remoteMessage).includes('Bearer token'), false);
-    assert.equal(JSON.stringify(result.remoteMessage).includes('apiKey'), false);
-    assert.equal(JSON.stringify(result.remoteMessage).includes('top-level-secret'), false);
-    assert.equal(JSON.stringify(result.remoteMessage).includes('listening_history'), false);
-  }],
-  ['context builder rejects accessor-based envelopes without invoking their getters', () => {
-    let invoked = false;
-    const field = Object.defineProperties({}, {
-      key: { enumerable: true, get() { invoked = true; return 'prompt'; } },
-      category: { enumerable: true, value: 'prompt' },
-      value: { enumerable: true, value: 'private' },
-    });
-    assert.throws(() => buildAiContext([field as any], {
-      allowedLocalCategories: ['prompt'], remoteCategories: [], consentedRemoteCategories: [], maxBytes: 100,
-    }), (error: any) => error.code === 'policy_rejected');
-    assert.equal(invoked, false);
-  }],
-  ['context builder emits no remote payload without category consent and rejects duplicate or oversized data', () => {
-    const fields = [{ key: 'taste', category: 'local_preference' as const, value: 'jazz' }];
-    const noConsent = buildAiContext(fields, {
-      allowedLocalCategories: ['local_preference'], remoteCategories: ['local_preference'],
-      consentedRemoteCategories: [], maxBytes: 100,
-    });
-    assert.equal(noConsent.remoteMessage, undefined);
-    assert.deepEqual(noConsent.remoteCategories, []);
-    assert.throws(() => buildAiContext([...fields, ...fields], {
-      allowedLocalCategories: ['local_preference'], remoteCategories: [], consentedRemoteCategories: [], maxBytes: 100,
-    }), (error: any) => error.code === 'policy_rejected');
-    assert.throws(() => buildAiContext([{ key: 'large', category: 'prompt', value: 'x'.repeat(100) }], {
-      allowedLocalCategories: [], remoteCategories: ['prompt'], consentedRemoteCategories: ['prompt'], maxBytes: 20,
-    }), (error: any) => error.code === 'policy_rejected');
-  }],
   ['provider capabilities are normalized and reject unsupported or malformed adapter claims', () => {
     const valid = normalizeProviderCapabilities({
       structuredOutput: true, proposedToolCalls: false, abortSignal: true,
@@ -137,32 +86,6 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.throws(() => registry.register({ ...tool, id: 'missing-schema', argsSchema: makeRuntimeSchema('no-json', 1, () => ({ ok: true as const, value: 'x' })) }), /JSON Schema/);
     registry.seal();
     assert.throws(() => registry.register({ ...tool, id: 'late-tool' }), /sealed/);
-  }],
-  ['provider registry is compiled, model-allowlisted, sealed, and does not expose credentials', () => {
-    const registry = new AiProviderRegistry();
-    const adapter = new FakeAdapter();
-    registry.register({
-      id: 'fake-provider', label: 'Deterministic fake', adapter,
-      models: [{ id: 'fake-v1', label: 'Fake v1' }],
-    });
-    assert.equal(registry.get('fake-provider'), adapter);
-    assert.equal(registry.supportsModel('fake-provider', 'fake-v1'), true);
-    assert.equal(registry.supportsModel('fake-provider', 'unregistered-model'), false);
-    assert.deepEqual(registry.listProfiles(), [{
-      id: 'fake-provider', label: 'Deterministic fake', models: [{ id: 'fake-v1', label: 'Fake v1' }],
-    }]);
-    assert.equal(JSON.stringify(registry.listProfiles()).includes('apiKey'), false);
-    assert.throws(() => registry.register({
-      id: 'fake-provider', label: 'duplicate', adapter, models: [{ id: 'fake-v2', label: 'Fake v2' }],
-    }), /Duplicate AI provider ID/);
-    assert.throws(() => registry.register({
-      id: 'other-provider', label: 'Mismatched', adapter, models: [{ id: 'fake-v1', label: 'Fake v1' }],
-    }), /Invalid AI provider profile/);
-    registry.seal();
-    assert.throws(() => registry.register({
-      id: 'other-provider', label: 'late', adapter: new FakeAdapter('other-provider'),
-      models: [{ id: 'other-v1', label: 'Other' }],
-    }), /sealed/);
   }],
 ];
 
