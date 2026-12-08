@@ -42,6 +42,7 @@ import { useTabScrollToTop } from '../../services/ui/tabBus';
 import { Tap } from '../ui/Tap';
 import { perfCount } from '../../services/perfProbe';
 import { AiDjComposerModal } from './AiDjComposerModal';
+import { AiDjChatModal } from './AiDjChatModal';
 import {
   DEFAULT_HOME,
   DoorId,
@@ -176,6 +177,7 @@ export const HomeScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const vi = prefs.language === 'vi';
   const [aiDjVisible, setAiDjVisible] = useState(false);
+  const [aiDjChatVisible, setAiDjChatVisible] = useState(false);
   const L = prefs.homeLayout || DEFAULT_HOME;
   const shown = (id: HomeBlockId) => !L.hidden.includes(id);
   const isFolded = (id: HomeBlockId) => L.folded.includes(id);
@@ -652,6 +654,11 @@ export const HomeScreen: React.FC = () => {
     secondaryAction: {
       label: vi ? 'Mô tả mix' : 'Describe a mix',
       onPress: () => setAiDjVisible(true),
+    },
+    // the conversational entry: a different door, not a replacement for the form
+    tertiaryAction: {
+      label: vi ? 'Nói với DJ' : 'Talk to the DJ',
+      onPress: () => setAiDjChatVisible(true),
     },
   });
   if (!taste && chartLocal.length >= 4) {
@@ -1316,6 +1323,14 @@ export const HomeScreen: React.FC = () => {
           from={80}
           to={130}
           fontFamily={DISPLAY_SERIF}
+        />
+        <AiDjChatModal
+          visible={aiDjChatVisible}
+          onClose={() => setAiDjChatVisible(false)}
+          onOpenSettings={() => {
+            setAiDjChatVisible(false);
+            setActiveTab('settings');
+          }}
         />
         <AiDjComposerModal
           visible={aiDjVisible}

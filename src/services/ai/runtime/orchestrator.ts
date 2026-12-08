@@ -223,7 +223,7 @@ function assertValidRequest(
   for (const message of request.messages) {
     if (
       !message ||
-      !['system', 'developer', 'user', 'tool'].includes(message.role) ||
+      !['system', 'developer', 'user', 'assistant', 'tool'].includes(message.role) ||
       typeof message.content !== 'string'
     ) {
       throw makeAiServiceError('policy_rejected');

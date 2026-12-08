@@ -362,6 +362,8 @@ export interface TopPick {
   tint: string;
   onPress: () => void;
   secondaryAction?: { label: string; onPress: () => void };
+  /** a second door under the first (Describe a mix / Talk to the DJ) */
+  tertiaryAction?: { label: string; onPress: () => void };
 }
 
 const leadUri = (a: PickArt) =>
@@ -457,6 +459,17 @@ const PickCardView: React.FC<{ p: TopPick; w: number }> = ({ p, w }) => {
         >
           <Ionicons name="sparkles" size={14} color={UI.gold} />
           <Text style={styles.pickSecondaryText}>{p.secondaryAction.label}</Text>
+        </Tap>
+      ) : null}
+      {p.tertiaryAction ? (
+        <Tap
+          onPress={p.tertiaryAction.onPress}
+          style={styles.pickSecondary}
+          accessibilityRole="button"
+          accessibilityLabel={p.tertiaryAction.label}
+        >
+          <Ionicons name="chatbubbles-outline" size={14} color={UI.gold} />
+          <Text style={styles.pickSecondaryText}>{p.tertiaryAction.label}</Text>
         </Tap>
       ) : null}
     </View>

@@ -212,7 +212,8 @@ export interface AiProviderCapabilities {
 }
 
 export interface ProviderMessage {
-  role: 'system' | 'developer' | 'user' | 'tool';
+  /** `assistant` carries the agent's own earlier turns back to the model (multi-turn tools). */
+  role: 'system' | 'developer' | 'user' | 'assistant' | 'tool';
   content: string;
 }
 

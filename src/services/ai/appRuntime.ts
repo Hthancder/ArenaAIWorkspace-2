@@ -3,7 +3,7 @@ import { createAiDurableStore } from './contracts/durableAdapter';
 import { appDurable } from '../storage/store';
 import { AiFeatureRegistry } from './registry/featureRegistry';
 import { AiOrchestrator, AiRuntimePolicy, type AiRunEvent } from './runtime/orchestrator';
-import type { AiDataCategory, AiStreamEvent } from './contracts/types';
+import type { AiDataCategory, AiStreamEvent, AiToolDefinition } from './contracts/types';
 import { makeAiServiceError } from './runtime/errors';
 import { aiDjFeature, type AiDjInputV1, type AiDjIntentV1 } from '../ai-dj/intent';
 import {
@@ -14,6 +14,14 @@ import {
   type AiDjCatalogSearchSessionInput,
 } from '../ai-dj/searchTool';
 import { loadAiDjPreferences } from '../ai-dj/preferences';
+import {
+  AI_DJ_AGENT_FEATURE_ID,
+  aiDjAgentFeature,
+  type AiDjAgentInputV1,
+  type AiDjAgentOutputV1,
+} from '../ai-dj/agent';
+import { createAiDjAgentToolRegistry, type AiDjAgentToolHost } from '../ai-dj/agentTools';
+import { AI_DJ_AGENT_DEADLINE_MS } from '../ai-dj/agent';
 import { CUSTOM_PROVIDER_ID, createCustomOpenAiCompatibleAdapter } from './providers/customOpenAiCompatible';
 import { customProviderConfigRepository } from './providers/customProviderConfig';
 import { aiApiKeyStore } from './providers/secureApiKeyStore';
@@ -21,7 +29,7 @@ import { aiApiKeyStore } from './providers/secureApiKeyStore';
 const POLICY_VERSION = 'ai-dj-custom-endpoint-v3';
 
 export const aiSettingsRepository = new AiSettingsRepository(createAiDurableStore(appDurable), {
-  featureIds: new Set(['ai-dj', AI_DJ_SEARCH_FEATURE_ID]),
+  featureIds: new Set(['ai-dj', AI_DJ_SEARCH_FEATURE_ID, AI_DJ_AGENT_FEATURE_ID]),
   providerIds: new Set([CUSTOM_PROVIDER_ID]),
   modelsForProvider: (providerId) => providerId === CUSTOM_PROVIDER_ID
     ? new Set(customProviderConfigRepository.getCached()?.models.map((model) => model.id) || [])
@@ -31,10 +39,16 @@ export const aiSettingsRepository = new AiSettingsRepository(createAiDurableStor
 export async function loadAiPlatformSettings() {
   await customProviderConfigRepository.load();
   const settings = await aiSettingsRepository.load();
-  if (settings.enabledFeatureIds.includes('ai-dj') && !settings.enabledFeatureIds.includes(AI_DJ_SEARCH_FEATURE_ID)) {
+  // Enabling AI DJ turns on the two supporting features it needs; enabling them is never a side
+  // effect of anything else, and the user still has to consent before a prompt is sent.
+  const needed = [AI_DJ_SEARCH_FEATURE_ID, AI_DJ_AGENT_FEATURE_ID];
+  const missing = settings.enabledFeatureIds.includes('ai-dj')
+    ? needed.filter((id) => !settings.enabledFeatureIds.includes(id))
+    : [];
+  if (missing.length) {
     return aiSettingsRepository.save({
       ...settings,
-      enabledFeatureIds: [...settings.enabledFeatureIds, AI_DJ_SEARCH_FEATURE_ID],
+      enabledFeatureIds: [...settings.enabledFeatureIds, ...missing],
     });
   }
   return settings;
@@ -48,6 +62,7 @@ const providerAdapter = createCustomOpenAiCompatibleAdapter(
 const features = new AiFeatureRegistry();
 features.register(aiDjFeature);
 features.register(aiDjSearchFeature);
+features.register(aiDjAgentFeature);
 features.seal();
 
 const policy: AiRuntimePolicy = {
@@ -120,8 +135,18 @@ const providers = {
   },
 };
 
-const tools = { get: (toolId: string) => aiDjToolRegistry.get(toolId) };
+/**
+ * Tools resolve through the catalogue-search registry first, then the agent registry of the run
+ * in flight. The agent's registry is per-run on purpose: "tracks the model has actually seen" must
+ * not leak between conversations.
+ */
+let activeAgentTools: { get(toolId: string): AiToolDefinition | undefined } | undefined;
+const tools = {
+  get: (toolId: string) => aiDjToolRegistry.get(toolId) ?? activeAgentTools?.get(toolId),
+};
 export const aiOrchestrator = new AiOrchestrator({ features, providers, tools, policy });
+
+export type AiDjAgentHost = AiDjAgentToolHost;
 
 export interface AiDjRunCallbacks {
   readonly onEvent?: (event: AiRunEvent) => void;
@@ -244,3 +269,37 @@ export async function revokeAiDjPromptConsent() {
 }
 
 export const AI_DJ_POLICY_VERSION = POLICY_VERSION;
+
+/**
+ * One turn of a conversation with the DJ.
+ *
+ * Unlike `interpretAiDjRequest` (one call, intent only), this exposes tools to the model: it
+ * searches catalogues, reads what is playing, and can *propose* a queue. The host supplies those
+ * three capabilities and receives every streamed event so the UI can show the agent working.
+ */
+export async function runAiDjAgentTurn(
+  input: AiDjAgentInputV1,
+  host: AiDjAgentHost,
+  signal?: AbortSignal,
+  callbacks: AiDjRunCallbacks = {}
+): Promise<{ requestId: string; value: AiDjAgentOutputV1 }> {
+  const preferences = await loadAiDjPreferences();
+  const { registry } = createAiDjAgentToolRegistry({
+    search: host.search,
+    nowPlaying: host.nowPlaying,
+    propose: host.propose,
+  });
+  activeAgentTools = registry;
+  try {
+    return await aiOrchestrator.run({
+      featureId: AI_DJ_AGENT_FEATURE_ID,
+      input,
+      signal,
+      replaceExisting: true,
+      deadlineMs: Math.min(AI_DJ_AGENT_DEADLINE_MS, Math.max(30_000, preferences.timeoutSeconds * 4_000)),
+      ...callbacks,
+    });
+  } finally {
+    activeAgentTools = undefined;
+  }
+}
