@@ -7,6 +7,22 @@
 // work fine. Two screens, two answers, one of them wrong.
 
 import assert from 'node:assert/strict';
+import { AiSettingsRepository } from '../../src/services/ai/settings/settingsRepository';
+import { CUSTOM_PROVIDER_ID } from '../../src/services/ai/providers/customOpenAiCompatible';
+
+/** The same tiny durable store the persistence suite uses: map + the three write guarantees. */
+class FakeDurable {
+  readonly data = new Map<string, unknown>();
+  async read<T>(key: string, options: { fallback: T; validate: (value: unknown) => boolean }) {
+    const exists = this.data.has(key);
+    const value = exists ? this.data.get(key) : options.fallback;
+    return { value: options.validate(value) ? (value as T) : options.fallback, source: exists ? ('stored' as const) : ('empty' as const) };
+  }
+  async write(key: string, value: unknown) { this.data.set(key, JSON.parse(JSON.stringify(value))); }
+  async writeChecked(key: string, value: unknown) { this.data.set(key, JSON.parse(JSON.stringify(value))); return true; }
+  async remove(key: string) { this.data.delete(key); }
+  async removeChecked(key: string) { this.data.delete(key); return true; }
+}
 import type { AiDataCategory } from '../../src/services/ai/contracts/types';
 import {
   AI_DJ_DEFAULT_TIMEOUT_SECONDS,
@@ -24,14 +40,19 @@ import {
 
 const pass: string[] = [];
 const fail: string[] = [];
-const test = (name: string, run: () => void) => {
+// Async because one check walks the real settings repository end to end.
+const pending: { name: string; run: () => void | Promise<void> }[] = [];
+const test = (name: string, run: () => void | Promise<void>) => pending.push({ name, run });
+const runAll = async () => {
+  for (const { name, run } of pending) {
   try {
-    run();
+    await run();
     pass.push(name);
     console.log(`[OK  ] ${name}`);
   } catch (e) {
     fail.push(name);
     console.log(`[FAIL] ${name}\n        ${e instanceof Error ? e.message : e}`);
+  }
   }
 };
 
@@ -140,6 +161,51 @@ test('every blocked state has a message in both languages', () => {
   }
 });
 
+test('consent granted in Settings makes the chat ready — the whole path, not each part', async () => {
+  // "I allowed it in settings but cannot chat" was two bugs stacked, and neither threw:
+  //   1. `sanitize` discarded any consent receipt whose categories were not already in
+  //      `remoteDataCategories`, so a receipt written before the category list was dropped on the
+  //      next read;
+  //   2. `save()` rewrote the receipt list from the sanitized view, so the second of three receipts
+  //      erased the first two.
+  // This test walks the exact order the Settings screen writes things in, through the real
+  // repository, and asks the same question the chat asks.
+  const store = new FakeDurable();
+  const features = ['ai-dj', 'ai-dj-search', 'ai-dj-agent'];
+  let cached: any;
+  const repo = new AiSettingsRepository(store as any, {
+    featureIds: new Set(features),
+    providerIds: new Set([CUSTOM_PROVIDER_ID]),
+    modelsForProvider: () => new Set(cached?.models?.map((model: any) => model.id) || []),
+  });
+  await repo.save({ ...(await repo.load()), masterEnabled: true, enabledFeatureIds: features });
+  const config = {
+    label: 'My AI', baseUrl: 'https://api.example.com/v1', allowInsecureHttp: false,
+    modelMode: 'auto' as const, apiFormat: 'chat_completions' as const, customHeaderNames: [],
+    modelId: 'gpt-4o-mini', models: [{ id: 'gpt-4o-mini', label: 'gpt-4o-mini' }],
+  };
+  await store.writeChecked('@holysic/ai/custom_provider_v1', { version: 1, ...config });
+  cached = config; // what `saveAiDjProviderConfig` refreshes before saving the model
+  await repo.save({ ...(await repo.load()), providerProfileId: CUSTOM_PROVIDER_ID, modelId: 'gpt-4o-mini' });
+  const grantedAt = Date.now();
+  for (const featureId of features) {
+    await repo.recordConsent({
+      policyVersion: POLICY, providerId: CUSTOM_PROVIDER_ID, featureId, grantedAt,
+      categories: featureId === 'ai-dj' ? ['prompt'] : ['prompt', 'catalogue_query'],
+    });
+  }
+  await repo.save({ ...(await repo.load()), remoteDataCategories: ['prompt', 'catalogue_query'] });
+
+  const settings = await repo.load();
+  assert.equal(settings.modelId, 'gpt-4o-mini', 'the model chosen on that screen survives');
+  assert.equal(settings.consents.length, 3, 'every feature keeps its receipt');
+  const readiness = checkAiDjReadiness({
+    settings, config: config as any, policyVersion: POLICY,
+    ...aiDjConversationRequirements('ai-dj-agent', 'ai-dj-search', { sharesMemory: false }),
+  });
+  assert.equal(readiness.ready, true, `the chat must be usable after consenting (blocked by ${readiness.blockedBy})`);
+});
+
 test('the timeout has three answers, and the default is one of them', () => {
   // The settings card shows pills instead of a number box, so the choices have to be sane and the
   // default has to be selectable — otherwise the card opens with nothing highlighted.
@@ -184,5 +250,7 @@ test('the ready state carries no blocker and no action', () => {
   assert.deepEqual(result, { ready: true, blockedBy: undefined, action: undefined });
 });
 
-console.log(`\n${pass.length}/${pass.length + fail.length} checks passed`);
-process.exit(fail.length ? 1 : 0);
+void runAll().then(() => {
+  console.log(`\n${pass.length}/${pass.length + fail.length} checks passed`);
+  process.exit(fail.length ? 1 : 0);
+});

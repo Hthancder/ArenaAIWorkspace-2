@@ -174,6 +174,36 @@ ago"), and the same 30-day rule is offered as a *Delete ones older than 30 days*
 definition of "old", passed as an argument to `pruneSessions` rather than reimplemented in the
 screen. "Delete all conversations" stays for people who want exactly that.
 
+## 5b. "I allowed it in settings and still cannot chat" (2026-12-09)
+
+Reported from real use, with the two halves of the app disagreeing: Settings showed the consent
+granted, the chat showed *consent needed* and kept the input shut. Nothing threw, so no test failed.
+Three causes, all in the same seam between what Settings writes and what the chat reads:
+
+1. **Consent receipts were discarded on the next read.** `sanitize` dropped any receipt whose
+   categories were not already in `remoteDataCategories`. The grant path writes the receipts first
+   and the category list second, so the receipt existed for one read and then vanished. It now keeps
+   every valid receipt; the overlap between a receipt and `remoteDataCategories` is still required —
+   at the gate, where `checkAiDjReadiness` demands both, which is the place that decides whether data
+   may leave. Keeping the record and allowing the transfer are different questions.
+2. **Each consent write erased the others.** `recordConsent` and `revokeConsent` rebuilt the receipt
+   list from the *sanitized* view, so the second of three grants (one per feature) took the first
+   away. Both now edit the stored records and persist, which is also why a revoke for one feature
+   can no longer take another one with it.
+3. **A model typed by hand was dropped.** The sanitizer validates `modelId` against the cached
+   provider catalogue; `saveAiDjProviderConfig` wrote settings before that cache was refreshed, so
+   the model was checked against the previous list and discarded — leaving "Setup needed, no model
+   selected" on a card the person had just filled in. The save now refreshes the cache first.
+
+And the screen-level half: the conversation answered "can I run?" once, when the sheet opened.
+Settings opens *over* it, so returning after consenting met the stale answer. It now re-asks on
+foreground (`AppState`), re-asks before a send is refused, and Settings reports what was written
+rather than what was requested.
+
+`ai-dj-readiness.test.ts` now walks the whole order against the real repository — enable, save
+provider, type a model, grant three receipts, set categories — and asserts the chat is ready at the
+end. That test fails on any of the three bugs.
+
 ## 6. Open items
 
 1. ~~Consent helper~~ — done: one `AI_DJ_CONSENT_FEATURES` list (§3).

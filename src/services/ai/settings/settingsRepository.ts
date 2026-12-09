@@ -127,6 +127,28 @@ export class AiSettingsRepository {
     return safe;
   }
 
+  /**
+   * The stored shape, before `normalizeConsent` can drop anything.
+   *
+   * Kept because a receipt's categories are only legitimate on their own terms; the settings that
+   * actually decide whether a request may leave the device are `remoteDataCategories`, which any
+   * other save can narrow. Normalizing a receipt on the way *out* of `save` would then destroy it,
+   * so consent updates are applied to the raw records rather than to the sanitized view.
+   */
+  private async readRawConsents(): Promise<unknown[]> {
+    try {
+      const stored = await this.storage.read<unknown>(STORAGE_KEY, {
+        fallback: DEFAULTS,
+        validate: (value) => isPlainRecord(value) && value.version === 1,
+        backup: true,
+      });
+      const raw = isPlainRecord(stored.value) ? stored.value.consents : undefined;
+      return Array.isArray(raw) ? raw.slice() : [];
+    } catch {
+      return [];
+    }
+  }
+
   private sanitize(raw: unknown): AiSettingsV1 {
     if (!isPlainRecord(raw) || raw.version !== 1) return DEFAULTS;
     const enabledFeatureIds = Array.isArray(raw.enabledFeatureIds)
@@ -151,11 +173,19 @@ export class AiSettingsRepository {
       (diagnostics.verboseUntil as number) <= now + 24 * 60 * 60 * 1000
       ? diagnostics.verboseUntil as number
       : undefined;
+    // A receipt is kept as long as it is valid *on its own terms*. It used to be dropped whenever
+    // any of its categories was missing from `remoteDataCategories`, which turned a transient
+    // ordering problem into permanent data loss: the grant path writes receipts first and the
+    // category list second, so a receipt could be written and then silently discarded on the very
+    // next read — Settings said "allowed", the chat said "consent needed", and nothing threw.
+    // The overlap is enforced where it belongs, at the gate (`checkAiDjReadiness` requires both the
+    // receipt and the remote category), so a receipt can never be used to send data the person did
+    // not allow to leave the device. Here the only job is to not lose what was recorded.
     const consents = Array.isArray(raw.consents)
       ? raw.consents
         .slice(-100)
         .map((entry) => normalizeConsent(entry, this.catalog))
-        .filter((item): item is AiConsentReceipt => !!item && item.categories.every((category) => remoteDataCategories.includes(category)))
+        .filter((item): item is AiConsentReceipt => !!item)
       : [];
     return Object.freeze({
       version: 1,
@@ -238,7 +268,10 @@ export class AiSettingsRepository {
       const current = await this.readSettings();
       return this.persist({
         ...current,
-        consents: current.consents.filter((receipt) => receipt.providerId !== providerId || receipt.featureId !== featureId),
+        // Same reason as `recordConsent`: operate on what is stored, so a revoke for one feature
+        // cannot take another feature's receipt with it.
+        consents: (await this.readRawConsents())
+          .filter((entry) => !isPlainRecord(entry) || entry.providerId !== providerId || entry.featureId !== featureId),
       });
     });
   }
@@ -246,10 +279,14 @@ export class AiSettingsRepository {
   async recordConsent(receipt: AiConsentReceipt): Promise<AiSettingsV1> {
     return this.enqueue(async () => {
       const current = await this.readSettings();
+      const stored = await this.readRawConsents();
       return this.persist({
         ...current,
+        // Rewritten from the stored receipts, not from `current.consents`: a save that narrowed
+        // `remoteDataCategories` in between would otherwise have erased every other feature's
+        // receipt on this write.
         consents: [
-          ...current.consents.filter((entry) => entry.providerId !== receipt.providerId || entry.featureId !== receipt.featureId),
+          ...stored.filter((entry) => !isPlainRecord(entry) || entry.providerId !== receipt.providerId || entry.featureId !== receipt.featureId),
           receipt,
         ],
       });

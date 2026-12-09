@@ -12,7 +12,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AccessibilityInfo, Animated, Easing, Image, KeyboardAvoidingView, Platform,
+  AccessibilityInfo, Animated, AppState, Easing, Image, KeyboardAvoidingView, Platform,
   ScrollView, Text, TextInput, View,
 } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
@@ -268,27 +268,42 @@ export const AiDjChatModal: React.FC<{
    * Ask the same question the composer asks, through the same function. The chat used to skip this
    * entirely and discovered the problem only after a failed round trip.
    */
+  /**
+   * Ask the same question the composer asks, and be able to ask it again.
+   *
+   * The first version ran once, when the sheet opened. Consent is granted on a screen that opens
+   * *over* this one, so coming back found the stale answer: the block said "consent needed" and the
+   * input stayed shut on a setup that was already complete. Asking again is cheap — two local reads.
+   */
+  const refreshReadiness = useCallback(async (): Promise<AiDjReadiness | null> => {
+    try {
+      const [settings, config] = await Promise.all([
+        loadAiPlatformSettings(),
+        customProviderConfigRepository.load(),
+      ]);
+      // Sharing a note is a settings decision, not a UI toggle that can drift from it.
+      const sharesMemory = settings.memory.useLocally && settings.memory.shareWithProvider;
+      setShareMemory(sharesMemory);
+      const requirements = aiDjConversationRequirements(AI_DJ_AGENT_FEATURE_ID, AI_DJ_SEARCH_FEATURE_ID, { sharesMemory });
+      const next = checkAiDjReadiness({ settings, config, policyVersion: AI_DJ_POLICY_VERSION, ...requirements });
+      setReadiness(next);
+      return next;
+    } catch {
+      const failed: AiDjReadiness = { ready: false, blockedBy: 'master_off', action: 'open_settings' };
+      setReadiness(failed);
+      return failed;
+    }
+  }, []);
+
   useEffect(() => {
     if (!visible) return;
-    let live = true;
-    void (async () => {
-      try {
-        const [settings, config] = await Promise.all([
-          loadAiPlatformSettings(),
-          customProviderConfigRepository.load(),
-        ]);
-        if (!live) return;
-        // Sharing a note is a settings decision, not a UI toggle that can drift from it.
-        const sharesMemory = settings.memory.useLocally && settings.memory.shareWithProvider;
-        setShareMemory(sharesMemory);
-        const requirements = aiDjConversationRequirements(AI_DJ_AGENT_FEATURE_ID, AI_DJ_SEARCH_FEATURE_ID, { sharesMemory });
-        setReadiness(checkAiDjReadiness({ settings, config, policyVersion: AI_DJ_POLICY_VERSION, ...requirements }));
-      } catch {
-        if (live) setReadiness({ ready: false, blockedBy: 'master_off', action: 'open_settings' });
-      }
-    })();
-    return () => { live = false; };
-  }, [visible]);
+    void refreshReadiness();
+    // Coming back from Settings is a foreground on iOS and a resume on Android; both land here.
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refreshReadiness();
+    });
+    return () => subscription.remove();
+  }, [refreshReadiness, visible]);
 
   useEffect(() => {
     if (!visible) {
@@ -312,8 +327,14 @@ export const AiDjChatModal: React.FC<{
     // Nothing leaves the device unless every gate is satisfied — and say which gate, not "the DJ
     // could not answer", which is what the person used to see after a wasted round trip.
     if (readiness && !readiness.ready) {
-      setError(aiDjBlockMessage(readiness.blockedBy ?? 'master_off', vi));
-      return;
+      // Re-ask rather than trusting the answer from when the sheet opened: the person may have just
+      // granted consent in Settings and come straight back. Send if that changed, otherwise name the
+      // gate in the words that gate uses.
+      const fresh = await refreshReadiness();
+      if (!fresh?.ready) {
+        setError(aiDjBlockMessage(fresh?.blockedBy ?? readiness.blockedBy ?? 'master_off', vi));
+        return;
+      }
     }
     setDraft('');
     setError('');
@@ -541,7 +562,7 @@ export const AiDjChatModal: React.FC<{
         scrollToEnd();
       }
     }
-  }, [busy, contextBudget, currentTrack, draft, history, isBlocked, notes, queue.length, savePlaylistFromTracks, scrollToEnd, searchAiDjCatalog, sessionId, sessions, vi]);
+  }, [busy, contextBudget, currentTrack, draft, history, isBlocked, notes, queue.length, readiness, refreshReadiness, savePlaylistFromTracks, scrollToEnd, searchAiDjCatalog, sessionId, sessions, vi]);
 
   const stop = () => {
     // Keep the scope alive: the `cancelled` branch below uses it to take the optimistic question

@@ -232,6 +232,10 @@ export async function runAiDjCatalogSearchWithAi(
 export async function saveAiDjProviderConfig(value: unknown) {
   const previous = await customProviderConfigRepository.load();
   const next = await customProviderConfigRepository.save(value);
+  // Refresh the catalog the settings sanitizer checks a manual model ID against. The cache is
+  // otherwise filled lazily, so a model typed by hand was validated against the *previous* list and
+  // dropped — leaving "Setup needed / no model selected" on a screen the person just filled in.
+  await customProviderConfigRepository.load().catch(() => undefined);
   if (previous && previous.baseUrl !== next.baseUrl) {
     // A different endpoint is a different recipient: every prompt consent must be asked again.
     await Promise.all(

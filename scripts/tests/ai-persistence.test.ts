@@ -112,6 +112,42 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     assert.equal((await repo.reset()).masterEnabled, false);
     assert.equal((await repo.load()).providerProfileId, undefined);
   }],
+  ['a granted consent survives the next read, which is what "I consented but cannot chat" was', async () => {
+    // The bug: `sanitize` dropped every receipt whose categories were not already in
+    // `remoteDataCategories`. Consent grants happened on a device where the categories had not been
+    // written yet (or were revoked a moment earlier by an endpoint change), so the receipt was
+    // written, then silently discarded on the very next read. Settings showed "already allowed";
+    // the chat said "consent needed". Nothing threw, so no test failed.
+    const storage = new FakeDurable();
+    const repo = new AiSettingsRepository(storage, {
+      featureIds: new Set(['ai-dj', 'ai-dj-search', 'ai-dj-agent']),
+      providerIds: new Set(['custom-openai-compatible']),
+      modelsForProvider: () => new Set(['model-a']),
+    });
+    await repo.save({
+      version: 1, masterEnabled: true,
+      enabledFeatureIds: ['ai-dj', 'ai-dj-search', 'ai-dj-agent'],
+      providerProfileId: 'custom-openai-compatible', modelId: 'model-a',
+    });
+    // A receipt arriving while remoteDataCategories is still empty — the exact order that broke.
+    await repo.recordConsent({
+      policyVersion: 'ai-dj-custom-endpoint-v3', providerId: 'custom-openai-compatible',
+      featureId: 'ai-dj-agent', categories: ['prompt', 'catalogue_query'], grantedAt: Date.now(),
+    });
+    const read = await repo.load();
+    assert.equal(read.consents.length, 1, 'the receipt must still be there on the next read');
+    assert.deepEqual(read.consents[0].categories, ['prompt', 'catalogue_query']);
+    // Keeping the receipt is not the same as allowing the transfer: the gate requires the receipt
+    // *and* the matching entry in `remoteDataCategories`. A receipt therefore cannot become a back
+    // door into sending data — `ai-dj-readiness.test.ts` covers that half, from the other side.
+    const contradictory = await repo.save({
+      ...read,
+      consents: [{ policyVersion: 'v1', providerId: 'custom-openai-compatible', featureId: 'ai-dj', categories: ['listening_history'], grantedAt: Date.now() }],
+      remoteDataCategories: [],
+    });
+    assert.equal(contradictory.consents.length, 1, 'the receipt is still recorded, as it was given');
+    assert.deepEqual(contradictory.remoteDataCategories, [], 'but nothing is allowed to leave the device');
+  }],
   ['settings do not migrate an unknown schema version into enabled/network consent', async () => {
     const storage = new FakeDurable();
     storage.data.set('@holysic/ai/settings_v1', { version: 99, masterEnabled: true, remoteDataCategories: ['prompt'] });

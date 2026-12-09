@@ -376,9 +376,15 @@ export const AiPrivacySettings: React.FC = () => {
     if (recipientChanged || !validEndpoint) { setErrorCode(!endpoint.trim() ? 'endpoint_missing' : 'invalid_endpoint'); return; }
     setBusy(true); setErrorCode(undefined);
     try {
-      await grantAiDjPromptConsent({ shareLocalTime: shareLocalTimeDraft, shareListeningTaste: shareTasteDraft });
+      const saved = await grantAiDjPromptConsent({ shareLocalTime: shareLocalTimeDraft, shareListeningTaste: shareTasteDraft });
       setSettings((current) => ({ ...current, consented: true, shareLocalTime: shareLocalTimeDraft, shareListeningTaste: shareTasteDraft }));
       setConsentDialog(false);
+      // Say it from the settings that were written, not from what we asked for. The chat reads the
+      // same object, so what this line reports is exactly what the next message will meet.
+      const written = saved.consents.filter((receipt) => receipt.featureId === 'ai-dj' && receipt.policyVersion === AI_DJ_POLICY_VERSION).length;
+      setStatus(written === 0
+        ? (vi ? 'Đã đồng ý nhưng chưa ghi được vào bộ lưu trữ. Thử lại.' : 'Consent was accepted but could not be stored. Try again.')
+        : (vi ? 'Đã lưu sự đồng ý. AI DJ đã sẵn sàng trong khung chat.' : 'Consent saved. AI DJ is ready in the chat.'));
     } catch (error: any) { setErrorCode(error?.code || 'storage_error'); }
     finally { setBusy(false); }
   };
