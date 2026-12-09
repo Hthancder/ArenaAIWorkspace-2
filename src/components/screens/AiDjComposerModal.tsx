@@ -791,6 +791,13 @@ export const AiDjComposerModal: React.FC<{
             </View>
             {customTarget.length > 0 && !validCustom ? <Text style={styles.error}>{vi ? 'Nhập từ 15 đến 180 phút' : 'Enter 15 to 180 minutes'}</Text> : null}
             <Text style={styles.sectionTitle}>{vi ? 'Nguồn tìm nhạc' : 'Music sources'}</Text>
+            {/* A source that is switched on in settings but cannot run here (Zing on web) has to say
+                so: feature spec §2 asks for it, and a missing chip reads as a broken switch. */}
+            {prefs.enabledModules.zing && Platform.OS === 'web' ? (
+              <Text style={styles.helper}>
+                {vi ? 'Zing đang bật trong cài đặt nhưng không chạy trên web — bản web bỏ qua nguồn này.' : 'Zing is enabled in settings but cannot run on the web — this web build skips that source.'}
+              </Text>
+            ) : null}
             {availableSources.length ? <View style={styles.chipRowWrap}>{availableSources.map((source) => {
               const selected = sources.includes(source);
               return <Tap key={source} onPress={() => toggleSource(source)} style={[styles.chip, selected && styles.chipSelected]} accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={`${SOURCE_LABELS[source][vi ? 'vi' : 'en']}, ${selected ? vi ? 'đã chọn' : 'selected' : vi ? 'chưa chọn' : 'not selected'}`}><Text style={[styles.chipText, selected && styles.chipTextSelected]}>{SOURCE_LABELS[source][vi ? 'vi' : 'en']}</Text></Tap>;
