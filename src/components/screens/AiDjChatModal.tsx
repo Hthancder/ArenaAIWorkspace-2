@@ -36,7 +36,7 @@ import {
   type AiDjMemoryNote,
 } from '../../services/ai-dj/memoryNotes';
 import { loadAiDjMemoryNotes, saveAiDjMemoryNotes } from '../../services/ai-dj/memoryStore';
-import { AI_DJ_MEMORY_MAX_NOTES } from '../../services/ai-dj/memoryNotes';
+import { AI_DJ_MEMORY_MAX_NOTE_LENGTH, AI_DJ_MEMORY_MAX_NOTES } from '../../services/ai-dj/memoryNotes';
 import {
   AI_DJ_SESSION_MAX_AGE_DAYS,
   AI_DJ_SESSION_MAX_COUNT,
@@ -616,6 +616,46 @@ export const AiDjChatModal: React.FC<{
     scrollToEnd();
   };
 
+  /**
+   * Keep one of your own messages as a memory note.
+   *
+   * Two dead ends used to live here: a message over 160 characters had no button at all (it simply
+   * was not rendered, with nothing explaining the absence), and tapping twice on the same message
+   * returned silently, which reads as a broken button. The first is now a truncated note that says
+   * so, the second says the note already exists.
+   */
+  const rememberMessage = (text: string) => {
+    const whole = text.trim();
+    const clipped = whole.length > AI_DJ_MEMORY_MAX_NOTE_LENGTH
+      ? whole.slice(0, AI_DJ_MEMORY_MAX_NOTE_LENGTH).trimEnd()
+      : text;
+    const note = createMemoryNote(clipped);
+    if (!note) {
+      setNoteLine(vi ? 'Không lưu được câu này.' : 'That message cannot be kept.');
+      return;
+    }
+    if (notes.some((existing) => existing.text.toLocaleLowerCase() === note.text.toLocaleLowerCase())) {
+      setNoteLine(vi ? 'Câu này đã có trong điều DJ nhớ.' : 'That is already in what the DJ remembers.');
+      return;
+    }
+    if (notes.length >= AI_DJ_MEMORY_MAX_NOTES) {
+      setNoteLine(vi
+        ? `Đã đủ ${AI_DJ_MEMORY_MAX_NOTES} ghi chú — xoá bớt một cái trước đã.`
+        : `${AI_DJ_MEMORY_MAX_NOTES} notes is the limit — delete one first.`);
+      return;
+    }
+    const next = [...notes, note];
+    setNotes(next);
+    void saveAiDjMemoryNotes(next);
+    // Say the note was shortened, at the moment it is shortened. Quietly keeping 160 of 400
+    // characters is a quiet lie about what the DJ will remember.
+    setNoteLine(clipped.length < whole.length
+      ? (vi
+        ? `Đã lưu ${AI_DJ_MEMORY_MAX_NOTE_LENGTH} ký tự đầu — ghi chú ngắn để DJ dễ dùng.`
+        : `Kept the first ${AI_DJ_MEMORY_MAX_NOTE_LENGTH} characters — short notes work better.`)
+      : (vi ? 'Đã lưu vào điều DJ nhớ.' : 'Saved to what the DJ remembers.'));
+  };
+
   const suggestions = vi
     ? ['Đang phát gì thế?', 'Nhạc nhẹ cho buổi tối', 'Tìm gì đó giống bài này nhưng ít nổi tiếng hơn']
     : ['What is playing?', 'Something mellow for the evening', 'Find me something like this but less obvious'];
@@ -950,22 +990,9 @@ export const AiDjChatModal: React.FC<{
               {entry.role === 'assistant' ? <View style={styles.djAvatar}><Ionicons name="sparkles" size={12} color={UI.gold} /></View> : null}
               <View style={entry.role === 'user' ? styles.userBubble : styles.djBubble}>
                 <Text style={entry.role === 'user' ? styles.userText : styles.djText}>{entry.text}</Text>
-                {entry.role === 'user' && entry.text.length <= 160 ? (
+                {entry.role === 'user' ? (
                   <Tap
-                    onPress={() => {
-                      const note = createMemoryNote(entry.text);
-                      if (!note || notes.some((existing) => existing.text.toLocaleLowerCase() === note.text.toLocaleLowerCase())) return;
-                      if (notes.length >= AI_DJ_MEMORY_MAX_NOTES) {
-                        setNoteLine(vi
-                          ? `Đã đủ ${AI_DJ_MEMORY_MAX_NOTES} ghi chú — xoá bớt một cái trước đã.`
-                          : `${AI_DJ_MEMORY_MAX_NOTES} notes is the limit — delete one first.`);
-                        return;
-                      }
-                      const next = [...notes, note];
-                      setNotes(next);
-                      void saveAiDjMemoryNotes(next);
-                      setNoteLine(vi ? 'Đã lưu vào điều DJ nhớ.' : 'Saved to what the DJ remembers.');
-                    }}
+                    onPress={() => rememberMessage(entry.text)}
                     style={styles.rememberTap} hitSlop={6}
                     accessibilityRole="button"
                     accessibilityLabel={vi ? 'Lưu câu này vào điều DJ nhớ' : 'Keep this as a note'}

@@ -9,6 +9,12 @@
 import assert from 'node:assert/strict';
 import type { AiDataCategory } from '../../src/services/ai/contracts/types';
 import {
+  AI_DJ_DEFAULT_TIMEOUT_SECONDS,
+  AI_DJ_MAX_TIMEOUT_SECONDS,
+  AI_DJ_MIN_TIMEOUT_SECONDS,
+  AI_DJ_TIMEOUT_CHOICES,
+} from '../../src/services/ai-dj/intent';
+import {
   aiDjBlockMessage,
   aiDjComposerRequirements,
   aiDjConversationRequirements,
@@ -132,6 +138,21 @@ test('every blocked state has a message in both languages', () => {
       assert.equal(/check your settings/i.test(message), false, 'never say "check your settings"');
     }
   }
+});
+
+test('the timeout has three answers, and the default is one of them', () => {
+  // The settings card shows pills instead of a number box, so the choices have to be sane and the
+  // default has to be selectable — otherwise the card opens with nothing highlighted.
+  assert.ok(AI_DJ_TIMEOUT_CHOICES.length >= 3);
+  assert.ok(AI_DJ_TIMEOUT_CHOICES.some((choice) => choice.seconds === AI_DJ_DEFAULT_TIMEOUT_SECONDS));
+  for (const choice of AI_DJ_TIMEOUT_CHOICES) {
+    assert.ok(choice.seconds >= AI_DJ_MIN_TIMEOUT_SECONDS && choice.seconds <= AI_DJ_MAX_TIMEOUT_SECONDS);
+    assert.ok(choice.vi.trim() && choice.en.trim(), 'both languages, or the pill is blank in one');
+  }
+  assert.equal(AI_DJ_DEFAULT_TIMEOUT_SECONDS, 30, 'the advertised default is the one the store uses');
+  // Ascending, so the pills read 15 · 30 · 60 rather than in declaration order luck.
+  const seconds = AI_DJ_TIMEOUT_CHOICES.map((choice) => choice.seconds);
+  assert.deepEqual(seconds, [...seconds].sort((a, b) => a - b));
 });
 
 test('turning memory on makes the memory category required, not optional', () => {

@@ -3,8 +3,10 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Modal, Platform, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { AI_DJ_DEFAULT_SYSTEM_PROMPT } from '../../services/ai-dj/intent';
 import {
+  AI_DJ_DEFAULT_TIMEOUT_SECONDS,
   AI_DJ_MAX_TIMEOUT_SECONDS,
   AI_DJ_MIN_TIMEOUT_SECONDS,
+  AI_DJ_TIMEOUT_CHOICES,
   loadAiDjPreferences,
   saveAiDjPreferences,
 } from '../../services/ai-dj/preferences';
@@ -123,9 +125,14 @@ export const AiPrivacySettings: React.FC = () => {
   const [shareLocalTimeDraft, setShareLocalTimeDraft] = useState(false);
   const [shareTasteDraft, setShareTasteDraft] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState(AI_DJ_DEFAULT_SYSTEM_PROMPT);
-  const [timeoutDraft, setTimeoutDraft] = useState('30');
-  const [appliedTimeoutSeconds, setAppliedTimeoutSeconds] = useState(30);
+  const [timeoutDraft, setTimeoutDraft] = useState(String(AI_DJ_DEFAULT_TIMEOUT_SECONDS));
+  const [appliedTimeoutSeconds, setAppliedTimeoutSeconds] = useState(AI_DJ_DEFAULT_TIMEOUT_SECONDS);
   const [temperature, setTemperature] = useState(0.2);
+  // Behaviour still has a Save button, so it has to say whether there is anything to save — the old
+  // card let you press Save on unchanged values and read "saved", which teaches nothing.
+  const [behaviorDirty, setBehaviorDirty] = useState(false);
+  const [behaviorAdvancedOpen, setBehaviorAdvancedOpen] = useState(false);
+  const TIMEOUT_CHOICES = AI_DJ_TIMEOUT_CHOICES;
   /**
    * The real numbers, kept as state so the advanced panel is exact — but the card only shows two
    * presets. `contextSize` is derived from the stored numbers, so the pill always matches what the
@@ -154,8 +161,8 @@ export const AiPrivacySettings: React.FC = () => {
   const [status, setStatus] = useState('');
   const [errorCode, setErrorCode] = useState<string>();
   const [errorStatus, setErrorStatus] = useState<number>();
-  const parsedTimeout = timeoutDraft.trim() ? Number(timeoutDraft) : 30;
-  const timeoutSeconds = Number.isInteger(parsedTimeout) ? parsedTimeout : 30;
+  const parsedTimeout = timeoutDraft.trim() ? Number(timeoutDraft) : AI_DJ_DEFAULT_TIMEOUT_SECONDS;
+  const timeoutSeconds = Number.isInteger(parsedTimeout) ? parsedTimeout : AI_DJ_DEFAULT_TIMEOUT_SECONDS;
   const validTimeout = !timeoutDraft.trim() || (Number.isInteger(parsedTimeout) && parsedTimeout >= AI_DJ_MIN_TIMEOUT_SECONDS && parsedTimeout <= AI_DJ_MAX_TIMEOUT_SECONDS);
   // What would be lost if this screen closed right now. Named per setting, because "unsaved changes"
   // makes a person re-read the whole page to find out which one.
@@ -602,6 +609,13 @@ export const AiPrivacySettings: React.FC = () => {
     }
   };
 
+  const applyTimeoutChoice = (seconds: number) => {
+    setTimeoutDraft(String(seconds));
+    setBehaviorDirty(true);
+    setBehaviorError('');
+    setBehaviorStatus('');
+  };
+
   const saveBehavior = async () => {
     const cleanedPrompt = systemPrompt.trim();
     if (!cleanedPrompt || cleanedPrompt.length > 4_000) {
@@ -610,7 +624,7 @@ export const AiPrivacySettings: React.FC = () => {
       return;
     }
     if (!validTimeout) {
-      setBehaviorError(vi ? `Thời hạn phải từ ${AI_DJ_MIN_TIMEOUT_SECONDS} đến ${AI_DJ_MAX_TIMEOUT_SECONDS} giây, hoặc để trống để dùng 30 giây.` : `Timeout must be ${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} seconds, or blank for the 30-second default.`);
+      setBehaviorError(vi ? `Thời hạn phải từ ${AI_DJ_MIN_TIMEOUT_SECONDS} đến ${AI_DJ_MAX_TIMEOUT_SECONDS} giây, hoặc để trống để dùng ${AI_DJ_DEFAULT_TIMEOUT_SECONDS} giây.` : `Timeout must be ${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} seconds, or blank for the ${AI_DJ_DEFAULT_TIMEOUT_SECONDS}-second default.`);
       setBehaviorStatus('');
       return;
     }
@@ -620,7 +634,8 @@ export const AiPrivacySettings: React.FC = () => {
       setSystemPrompt(saved.systemPrompt);
       setTimeoutDraft(String(saved.timeoutSeconds));
       setAppliedTimeoutSeconds(saved.timeoutSeconds);
-      setBehaviorStatus(vi ? 'Đã lưu hướng dẫn AI DJ và thời hạn chờ.' : 'AI DJ prompt and timeout saved.');
+      setBehaviorDirty(false);
+      setBehaviorStatus(vi ? 'Đã lưu.' : 'Saved.');
     } catch (error: any) {
       setBehaviorError(messageFor(error?.code || 'storage_error', vi));
     } finally { setBusy(false); }
@@ -928,46 +943,128 @@ export const AiPrivacySettings: React.FC = () => {
           </Text>
         ) : null}
 
-        <Text style={styles.cardTitle}>{vi ? 'Hành vi AI DJ' : 'AI DJ behavior'}</Text>
-        <Text style={styles.helper}>{vi ? 'Tuỳ chỉnh hướng dẫn cho bước phân tích intent, thời hạn chờ và độ ngẫu hứng. Bước gọi tool dùng hợp đồng riêng để giữ nguyên cụm từ/nguồn bạn đã duyệt; schema JSON của app vẫn được bảo vệ.' : 'Customize intent-analysis instructions, timeout, and response variation. Tool routing uses a separate fixed contract so reviewed terms/sources stay unchanged; the app’s JSON schema remains protected.'}</Text>
-        <Text style={styles.fieldLabel}>{vi ? 'System prompt · phân tích intent' : 'System prompt · intent analysis'}</Text>
-        <TextInput
-          value={systemPrompt}
-          onChangeText={(value) => { setSystemPrompt(value); setBehaviorError(''); setBehaviorStatus(''); }}
-          multiline
-          textAlignVertical="top"
-          maxLength={4_000}
-          placeholder={AI_DJ_DEFAULT_SYSTEM_PROMPT}
-          placeholderTextColor={UI.text3}
-          style={[styles.field, styles.promptField]}
-          accessibilityLabel={vi ? 'System prompt của AI DJ' : 'AI DJ system prompt'}
-        />
-        <Text style={styles.helper}>{vi ? `${systemPrompt.length}/4000 ký tự · chỉ gửi cùng yêu cầu AI DJ sau khi bạn đã đồng ý.` : `${systemPrompt.length}/4000 characters · sent only with an AI DJ request after consent.`}</Text>
-        <Text style={styles.fieldLabel}>{vi ? 'Thời hạn chờ AI DJ' : 'AI DJ request timeout'}</Text>
-        <View style={styles.timeoutInputRow}>
-          <TextInput
-            value={timeoutDraft}
-            onChangeText={(value) => { setTimeoutDraft(value.replace(/[^0-9]/g, '').slice(0, 4)); setBehaviorError(''); setBehaviorStatus(''); }}
-            keyboardType="number-pad"
-            placeholder="30"
-            placeholderTextColor={UI.text3}
-            style={[styles.field, styles.timeoutInput, !validTimeout && styles.invalidField]}
-            accessibilityLabel={vi ? 'Thời hạn chờ AI DJ tính bằng giây; để trống dùng 30 giây' : 'AI DJ timeout in seconds; blank uses 30 seconds'}
-          />
-          <Text style={styles.timeoutUnit}>{vi ? 'giây' : 'seconds'}</Text>
-          <ActionButton label={vi ? 'Mặc định 30' : 'Default 30'} onPress={() => { setTimeoutDraft(''); setBehaviorError(''); setBehaviorStatus(''); }} />
-        </View>
-        <Text style={styles.helper}>{vi ? `Nhập ${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} giây. Để trống = 30 giây. Có thể huỷ bất cứ lúc nào.` : `Enter ${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} seconds. Blank = 30 seconds. Requests remain cancellable.`}</Text>
-        {!validTimeout ? <Text style={styles.error}>{vi ? `Nhập số giây từ ${AI_DJ_MIN_TIMEOUT_SECONDS} đến ${AI_DJ_MAX_TIMEOUT_SECONDS}.` : `Enter a timeout from ${AI_DJ_MIN_TIMEOUT_SECONDS} to ${AI_DJ_MAX_TIMEOUT_SECONDS} seconds.`}</Text> : null}
-        <Text style={styles.fieldLabel}>{vi ? 'Độ ngẫu hứng (temperature)' : 'Response variation (temperature)'}</Text>
+        <Text style={styles.cardTitle}>{vi ? 'DJ trả lời thế nào' : 'How the DJ answers'}</Text>
+        {/*
+          This card used to open with a 4,000-character system prompt and 30 seconds of timeout as
+          editable text. Neither is a decision a person has: a prompt is a thing you write when you
+          have something to say, and a timeout is only interesting when a request hangs. Both moved
+          behind "Advanced", and the two questions that *are* decisions — how long to wait on a slow
+          network, and how predictable the answers should be — are now pills with words on them.
+        */}
+        <Text style={styles.fieldLabel}>{vi ? 'Chờ tối đa' : 'Wait up to'}</Text>
         <View style={styles.modeRow}>
-          {[0, 0.2, 0.4, 0.6, 0.8, 1].map((value) => <ModePill key={value} selected={temperature === value} label={value.toFixed(1)} onPress={() => { setTemperature(value); setBehaviorError(''); setBehaviorStatus(''); }} />)}
+          {TIMEOUT_CHOICES.map((choice) => (
+            <ModePill
+              key={choice.seconds}
+              selected={timeoutSeconds === choice.seconds}
+              label={vi ? choice.vi : choice.en}
+              onPress={() => { applyTimeoutChoice(choice.seconds); }}
+            />
+          ))}
         </View>
-        <Text style={styles.helper}>{vi ? 'Thấp = kết quả ổn định hơn; cao = cách diễn đạt đa dạng hơn. Hỗ trợ tuỳ model/provider.' : 'Lower is more consistent; higher allows more variation. Support depends on the selected model/provider.'}</Text>
+        <Text style={styles.helper}>
+          {vi
+            ? `Chậm hơn mức này thì yêu cầu bị huỷ và bạn có thể thử lại. Mặc định ${AI_DJ_DEFAULT_TIMEOUT_SECONDS} giây.`
+            : `Slower than this and the request is cancelled so you can try again. Default ${AI_DJ_DEFAULT_TIMEOUT_SECONDS} seconds.`}
+        </Text>
+
+        <Text style={styles.fieldLabel}>{vi ? 'Cách diễn đạt' : 'Wording'}</Text>
+        <View style={styles.modeRow}>
+          <ModePill
+            selected={temperature <= 0.35}
+            label={vi ? 'Ổn định' : 'Steady'}
+            onPress={() => { setTemperature(0.2); setBehaviorDirty(true); }}
+          />
+          <ModePill
+            selected={temperature > 0.35 && temperature <= 0.7}
+            label={vi ? 'Cân bằng' : 'Balanced'}
+            onPress={() => { setTemperature(0.5); setBehaviorDirty(true); }}
+          />
+          <ModePill
+            selected={temperature > 0.7}
+            label={vi ? 'Phóng khoáng' : 'Loose'}
+            onPress={() => { setTemperature(0.9); setBehaviorDirty(true); }}
+          />
+        </View>
+        <Text style={styles.helper}>
+          {vi
+            ? 'Cùng một câu hỏi, ổn định = trả lời giống nhau hơn; phóng khoáng = cách diễn đạt khác nhau hơn. Một số model bỏ qua mục này.'
+            : 'Same question, steady gives more repeatable answers, loose gives more variety. Some models ignore this.'}
+        </Text>
+
+        <Tap
+          onPress={() => setBehaviorAdvancedOpen((open) => !open)}
+          style={styles.secondaryLink}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: behaviorAdvancedOpen }}
+        >
+          <Text style={styles.link}>
+            {behaviorAdvancedOpen
+              ? (vi ? 'Ẩn câu lệnh & thời hạn' : 'Hide prompt & timeout')
+              : (vi ? 'Câu lệnh riêng & thời hạn tuỳ chỉnh' : 'Custom prompt & exact timeout')}
+          </Text>
+        </Tap>
+        {behaviorAdvancedOpen ? (
+          <View style={styles.advancedBox}>
+            <Text style={styles.fieldLabel}>{vi ? 'Câu lệnh cho bước phân tích' : 'Instruction for intent analysis'}</Text>
+            <TextInput
+              value={systemPrompt}
+              onChangeText={(value) => { setSystemPrompt(value); setBehaviorDirty(true); setBehaviorError(''); setBehaviorStatus(''); }}
+              multiline
+              textAlignVertical="top"
+              maxLength={4_000}
+              placeholder={AI_DJ_DEFAULT_SYSTEM_PROMPT}
+              placeholderTextColor={UI.text3}
+              style={[styles.field, styles.promptField]}
+              accessibilityLabel={vi ? 'Câu lệnh của AI DJ' : 'AI DJ instruction'}
+            />
+            <Text style={styles.helper}>
+              {vi
+                ? `${systemPrompt.length}/4000 ký tự · chỉ gửi cùng yêu cầu AI DJ sau khi bạn đã đồng ý. Chỉ ảnh hưởng bước hiểu câu hỏi; bước chọn bài dùng hợp đồng cố định.`
+                : `${systemPrompt.length}/4000 characters · sent only with an AI DJ request after consent. Affects only how your question is read; track selection uses a fixed contract.`}
+            </Text>
+            <Text style={styles.fieldLabel}>{vi ? 'Thời hạn chính xác' : 'Exact timeout'}</Text>
+            <View style={styles.timeoutInputRow}>
+              <TextInput
+                value={timeoutDraft}
+                onChangeText={(value) => { setTimeoutDraft(value.replace(/[^0-9]/g, '').slice(0, 4)); setBehaviorDirty(true); setBehaviorError(''); setBehaviorStatus(''); }}
+                keyboardType="number-pad"
+                placeholder={String(AI_DJ_DEFAULT_TIMEOUT_SECONDS)}
+                placeholderTextColor={UI.text3}
+                style={[styles.field, styles.timeoutInput, !validTimeout && styles.invalidField]}
+                accessibilityLabel={vi ? 'Thời hạn chờ tính bằng giây; để trống dùng mặc định' : 'Timeout in seconds; blank uses the default'}
+              />
+              <Text style={styles.timeoutUnit}>{vi ? 'giây' : 'seconds'}</Text>
+            </View>
+            <Text style={styles.helper}>
+              {vi
+                ? `${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} giây. Để trống = ${AI_DJ_DEFAULT_TIMEOUT_SECONDS} giây. Có thể huỷ bất cứ lúc nào.`
+                : `${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} seconds. Blank = ${AI_DJ_DEFAULT_TIMEOUT_SECONDS} seconds. Requests stay cancellable.`}
+            </Text>
+            {!validTimeout ? <Text style={styles.error}>{vi ? `Nhập số giây từ ${AI_DJ_MIN_TIMEOUT_SECONDS} đến ${AI_DJ_MAX_TIMEOUT_SECONDS}.` : `Enter a timeout from ${AI_DJ_MIN_TIMEOUT_SECONDS} to ${AI_DJ_MAX_TIMEOUT_SECONDS} seconds.`}</Text> : null}
+            <View style={styles.buttonRow}>
+              <ActionButton
+                disabled={busy}
+                label={vi ? 'Câu lệnh mặc định' : 'Default instruction'}
+                onPress={() => { setSystemPrompt(AI_DJ_DEFAULT_SYSTEM_PROMPT); setBehaviorDirty(true); setBehaviorError(''); setBehaviorStatus(''); }}
+              />
+            </View>
+          </View>
+        ) : null}
+
         <View style={styles.buttonRow}>
-          <ActionButton disabled={busy} label={vi ? 'Khôi phục mặc định' : 'Restore default'} onPress={() => { setSystemPrompt(AI_DJ_DEFAULT_SYSTEM_PROMPT); setBehaviorError(''); setBehaviorStatus(''); }} />
-          <ActionButton disabled={busy || !systemPrompt.trim() || systemPrompt.length > 4_000 || !validTimeout} label={vi ? 'Lưu hành vi AI' : 'Save AI behavior'} onPress={() => void saveBehavior()} primary />
+          <ActionButton
+            disabled={busy || !behaviorDirty || !systemPrompt.trim() || systemPrompt.length > 4_000 || !validTimeout}
+            label={vi ? 'Lưu' : 'Save'}
+            onPress={() => void saveBehavior()}
+            primary
+          />
         </View>
+        <Text style={styles.helper}>
+          {behaviorDirty
+            ? (vi ? 'Có thay đổi chưa lưu.' : 'You have unsaved changes.')
+            : (vi ? 'Đang dùng đúng những gì đã lưu.' : 'Using exactly what is saved.')}
+        </Text>
         {behaviorStatus ? <Text style={styles.success}>{behaviorStatus}</Text> : null}
         {behaviorError ? <Text style={styles.error}>{behaviorError}</Text> : null}
       </View>

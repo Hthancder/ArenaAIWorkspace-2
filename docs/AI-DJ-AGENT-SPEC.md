@@ -153,6 +153,18 @@ to fit the model's context" — context and tokens are the implementation, not t
 says the DJ only remembers the last few turns and how many were left out. A test asserts the line
 contains no jargon.
 
+The behaviour card followed. It opened with a 4,000-character system prompt and a timeout in seconds;
+neither is a decision a person has. It now asks the two questions that are: **how long to wait** — 15
+/ 30 / 60 s pills, with 30 highlighted because that is the default (`AI_DJ_DEFAULT_TIMEOUT_SECONDS`,
+one constant shared by the store, the pills and a test) — and **how the DJ should word things** —
+Steady / Balanced / Loose, which map to temperature ranges rather than a number from 0 to 1. The
+prompt and an exact timeout are one tap away under *Custom prompt & exact timeout*, and Save is
+disabled while nothing has changed, with the card saying "Using exactly what is saved."
+
+Two smaller dead ends in the chat: "Remember this" was not rendered at all on a message over 160
+characters, and a second tap on an already-kept message returned silently. A long message now keeps
+its first 160 characters and says so in the line under the note; a repeat tap says the note exists.
+
 ## 6. Open items
 
 1. ~~Consent helper~~ — done: one `AI_DJ_CONSENT_FEATURES` list (§3).

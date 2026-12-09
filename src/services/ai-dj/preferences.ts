@@ -1,10 +1,21 @@
 import { appDurable } from '../storage/store';
 import { makeAiServiceError } from '../ai/runtime/errors';
-import { AI_DJ_DEFAULT_SYSTEM_PROMPT } from './intent';
+import {
+  AI_DJ_DEFAULT_SYSTEM_PROMPT,
+  AI_DJ_DEFAULT_TIMEOUT_SECONDS,
+  AI_DJ_MAX_TIMEOUT_SECONDS,
+  AI_DJ_MIN_TIMEOUT_SECONDS,
+} from './intent';
 
 const STORAGE_KEY = '@holysic/ai/ai_dj_preferences_v1';
-export const AI_DJ_MIN_TIMEOUT_SECONDS = 1;
-export const AI_DJ_MAX_TIMEOUT_SECONDS = 3_600;
+// Defined in `intent.ts` (no storage imports, so tests can reach them) and re-exported here so
+// every existing importer keeps working.
+export {
+  AI_DJ_DEFAULT_TIMEOUT_SECONDS,
+  AI_DJ_MAX_TIMEOUT_SECONDS,
+  AI_DJ_MIN_TIMEOUT_SECONDS,
+  AI_DJ_TIMEOUT_CHOICES,
+} from './intent';
 
 export interface AiDjPreferences {
   readonly systemPrompt: string;
@@ -14,7 +25,7 @@ export interface AiDjPreferences {
 
 export const DEFAULT_AI_DJ_PREFERENCES: AiDjPreferences = Object.freeze({
   systemPrompt: AI_DJ_DEFAULT_SYSTEM_PROMPT,
-  timeoutSeconds: 30,
+  timeoutSeconds: AI_DJ_DEFAULT_TIMEOUT_SECONDS,
   temperature: 0.2,
 });
 

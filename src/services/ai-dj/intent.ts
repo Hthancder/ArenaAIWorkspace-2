@@ -16,6 +16,26 @@ export type AiDjExplicitMode = 'default' | 'exclude_known_explicit' | 'metadata_
 /** Structured generation may need a cold-start/network round trip; keep the whole-run cap user-cancellable. */
 export const AI_DJ_REQUEST_DEADLINE_MS = 30_000;
 export const AI_DJ_MAX_REQUEST_DEADLINE_MS = 3_600_000;
+// Timeout bounds live here, beside the prompt, so a test can import the numbers without pulling in
+// the storage layer. `preferences.ts` re-exports them; there is still one definition.
+export const AI_DJ_MIN_TIMEOUT_SECONDS = 1;
+export const AI_DJ_MAX_TIMEOUT_SECONDS = 3_600;
+/** What "just work" means when nobody chooses. Named once so the UI, the store and the tests agree. */
+export const AI_DJ_DEFAULT_TIMEOUT_SECONDS = 30;
+
+/**
+ * The timeout, as the three answers a person actually has.
+ *
+ * A request that has not answered in 30 seconds has usually failed in a way waiting will not fix,
+ * and 15 is for a network that is slow but alive. 60 exists for big self-hosted models on a home
+ * server, where first-token latency is real. Anything else is the advanced field.
+ */
+export const AI_DJ_TIMEOUT_CHOICES: ReadonlyArray<{ seconds: number; vi: string; en: string }> = Object.freeze([
+  { seconds: 15, vi: '15 giây', en: '15s' },
+  { seconds: AI_DJ_DEFAULT_TIMEOUT_SECONDS, vi: '30 giây', en: '30s' },
+  { seconds: 60, vi: '60 giây', en: '60s' },
+]);
+
 export const AI_DJ_DEFAULT_SYSTEM_PROMPT = 'You are a thoughtful personal music DJ. Understand the full request and any optional local context, then create a useful discovery plan with complementary catalogue searches. Respond in the language of the user request; use the app language only if the request language is ambiguous. Preserve original artist and track names and do not translate search terms unless the request asks for another language or translation is likely to improve discovery. Use the local time, listening taste, favourite tracks, genres, and recent listening when provided, but never invent personal facts. Make a reasonable best-effort interpretation without unnecessary follow-up questions. Be creative and specific; the app automatically searches catalogues and the user chooses what to do with the resulting tracks.';
 export const AI_DJ_SYSTEM_OUTPUT_CONTRACT = 'Return the exact structured response: summary is concise and in the user request language (use app language only if ambiguous); searchTerms is an array of 1 to 4 complementary plain-text catalogue queries, normally in that same language; proposedExclusions and uncertainties are arrays (use [] when none); needsClarification is boolean; clarificationQuestion is a short string or null. Do not translate the request by default. Do not return tracks, IDs, source IDs, URLs, or playback claims.';
 
