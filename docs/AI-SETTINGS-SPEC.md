@@ -175,6 +175,10 @@ Do not place secrets, memory records, diagnostics payloads, or provider transcri
 ## 6. Settings search and localization
 
 The new page and its individual controls must be searchable by both the setting name and plain-language intent, in Vietnamese and English. Search terms should include equivalents of: AI, trí tuệ nhân tạo, privacy, quyền riêng tư, provider/model, nhà cung cấp/mô hình, memory, ghi nhớ, data sharing, dữ liệu gửi đi, consent, đồng ý, diagnostics, nhật ký, clear/delete, xoá, and disconnect.
+It must also be searchable by the words the controls display *after* they were simplified: "context
+window", "cửa sổ ngữ cảnh", "trí nhớ", "nhớ lâu", "temperature", "cách diễn đạt", "timeout", "thời
+hạn chờ". Renaming a card without teaching search its new name makes a setting unfindable, which is
+the exact failure the search keywords were added to prevent.
 
 All user-facing labels, explanations, empty states, confirmation text, dates, sizes and errors must use the existing localization patterns. Do not show provider-specific raw error text. Accessibility labels should state current values and whether remote sharing is on. Confirmation dialogs must name the exact data affected.
 

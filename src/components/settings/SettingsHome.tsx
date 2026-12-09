@@ -101,6 +101,11 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'conversation', 'cuộc trò chuyện', 'chat', 'trò chuyện',
     'clear', 'delete', 'xoá', 'xoá dữ liệu', 'delete ai data',
     'disconnect', 'ngắt kết nối', 'kiểm tra kết nối', 'connection',
+    // The words the cards now use. Searching for a setting by what it is called on screen has to
+    // work, or the rename quietly broke search: "context window" and "temperature" are what the
+    // old card said, "nhớ lâu" and "cách diễn đạt" are what the new ones say.
+    'context window', 'cửa sổ ngữ cảnh', 'trí nhớ', 'nhớ lâu', 'longer memory',
+    'temperature', 'độ ngẫu hứng', 'cách diễn đạt', 'timeout', 'thời hạn chờ',
   ],
   player: [
     'standby',
