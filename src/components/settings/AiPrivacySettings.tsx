@@ -25,7 +25,13 @@ import * as Sharing from 'expo-sharing';
 import * as Clipboard from 'expo-clipboard';
 import { aiApiKeyStore } from '../../services/ai/providers/secureApiKeyStore';
 import { isSafeCustomHeaderName, type CustomProviderSecretHeader } from '../../services/ai/providers/apiKeyStoreCore';
-import { CONTEXT_WINDOW_CHOICES } from '../../services/ai-dj/contextPlan';
+import {
+  AI_CONTEXT_SIZE_PRESETS,
+  CONTEXT_WINDOW_CHOICES,
+  DEFAULT_CONTEXT_BUDGET,
+  contextSizeOf,
+  type AiContextSize,
+} from '../../services/ai-dj/contextPlan';
 import type { AiDjMemoryNote } from '../../services/ai-dj/memoryNotes';
 import { loadAiDjMemoryNotes, saveAiDjMemoryNotes } from '../../services/ai-dj/memoryStore';
 import { clearAiDjSessions, loadAiDjSessions } from '../../services/ai-dj/sessionStore';
@@ -120,7 +126,14 @@ export const AiPrivacySettings: React.FC = () => {
   const [timeoutDraft, setTimeoutDraft] = useState('30');
   const [appliedTimeoutSeconds, setAppliedTimeoutSeconds] = useState(30);
   const [temperature, setTemperature] = useState(0.2);
-  const [contextWindow, setContextWindow] = useState(8_192);
+  /**
+   * The real numbers, kept as state so the advanced panel is exact — but the card only shows two
+   * presets. `contextSize` is derived from the stored numbers, so the pill always matches what the
+   * chat will actually send.
+   */
+  const [contextWindowTokens, setContextWindowTokens] = useState(DEFAULT_CONTEXT_BUDGET.contextWindowTokens);
+  const [contextSize, setContextSize] = useState<AiContextSize>('standard');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [contextReserve, setContextReserve] = useState(1_024);
   const [contextRatio, setContextRatio] = useState(3);
   const [contextTurns, setContextTurns] = useState(12);
@@ -146,8 +159,8 @@ export const AiPrivacySettings: React.FC = () => {
   const validTimeout = !timeoutDraft.trim() || (Number.isInteger(parsedTimeout) && parsedTimeout >= AI_DJ_MIN_TIMEOUT_SECONDS && parsedTimeout <= AI_DJ_MAX_TIMEOUT_SECONDS);
   // What would be lost if this screen closed right now. Named per setting, because "unsaved changes"
   // makes a person re-read the whole page to find out which one.
-  const contextUnsaved = contextWindow !== savedContext.window
-    || Math.min(contextReserve, Math.floor(contextWindow / 2)) !== savedContext.reserve
+  const contextUnsaved = contextWindowTokens !== savedContext.window
+    || Math.min(contextReserve, Math.floor(contextWindowTokens / 2)) !== savedContext.reserve
     || contextRatio !== savedContext.ratio
     || contextTurns !== savedContext.turns;
 
@@ -185,7 +198,8 @@ export const AiPrivacySettings: React.FC = () => {
       setTimeoutDraft(String(behavior.timeoutSeconds));
       setAppliedTimeoutSeconds(behavior.timeoutSeconds);
       setTemperature(behavior.temperature);
-      setContextWindow(storedSettings.context.contextWindowTokens);
+      setContextWindowTokens(storedSettings.context.contextWindowTokens);
+      setContextSize(contextSizeOf(storedSettings.context));
       setSavedContext({
         window: storedSettings.context.contextWindowTokens,
         reserve: storedSettings.context.reserveForOutputTokens,
@@ -527,6 +541,39 @@ export const AiPrivacySettings: React.FC = () => {
     }
   };
 
+  /**
+   * Pick a preset and save it immediately.
+   *
+   * No Save button on this card on purpose: two choices with an obvious meaning should apply when
+   * tapped, and a failure puts the pill back and says so. A setting that looks changed but is not
+   * is worse than one that refused.
+   */
+  const chooseContextSize = async (size: AiContextSize) => {
+    const preset = AI_CONTEXT_SIZE_PRESETS[size];
+    const previous = contextSize;
+    setContextSize(size);
+    setContextWindowTokens(preset.contextWindowTokens);
+    setContextReserve(preset.reserveForOutputTokens);
+    setContextTurns(preset.maxHistoryTurns);
+    try {
+      const current = await loadAiPlatformSettings();
+      const next = await aiSettingsRepository.save({ ...current, context: preset });
+      setContextSize(contextSizeOf(next.context));
+      setContextWindowTokens(next.context.contextWindowTokens);
+      setSavedContext({
+        window: next.context.contextWindowTokens,
+        reserve: next.context.reserveForOutputTokens,
+        ratio: next.context.charsPerToken,
+        turns: next.context.maxHistoryTurns,
+      });
+      setContextStatus(vi ? 'Đã lưu.' : 'Saved.');
+    } catch {
+      setContextSize(previous);
+      setContextWindowTokens(savedContext.window);
+      setContextStatus(vi ? 'Không lưu được — vẫn dùng lựa chọn cũ.' : 'Could not save — still using the previous choice.');
+    }
+  };
+
   const saveContext = async () => {
     setContextStatus('');
     try {
@@ -534,13 +581,14 @@ export const AiPrivacySettings: React.FC = () => {
       const next = await aiSettingsRepository.save({
         ...current,
         context: {
-          contextWindowTokens: contextWindow,
-          reserveForOutputTokens: Math.min(contextReserve, Math.floor(contextWindow / 2)),
+          contextWindowTokens,
+          reserveForOutputTokens: Math.min(contextReserve, Math.floor(contextWindowTokens / 2)),
           charsPerToken: contextRatio,
           maxHistoryTurns: contextTurns,
         },
       });
-      setContextWindow(next.context.contextWindowTokens);
+      setContextWindowTokens(next.context.contextWindowTokens);
+      setContextSize(contextSizeOf(next.context));
       setContextReserve(next.context.reserveForOutputTokens);
       setSavedContext({
         window: next.context.contextWindowTokens,
@@ -704,71 +752,107 @@ export const AiPrivacySettings: React.FC = () => {
       </View>
 
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>{vi ? 'Ngữ cảnh & bộ nhớ' : 'Context & memory'}</Text>
+        <Text style={styles.cardTitle}>{vi ? 'Trí nhớ hội thoại' : 'Conversation memory'}</Text>
+        {/*
+          One question, two answers. This card used to be five numbers — window, reserved tokens,
+          characters per token, maximum turns, plus a save button — for a decision that is really
+          "does your endpoint have a big window or not". The numbers still exist and are still
+          bounded; they are just chosen for you, and the advanced escape hatch is one row below for
+          anybody who actually knows their model.
+        */}
+        <View style={styles.modeRow}>
+          <ModePill
+            selected={contextSize === 'standard'}
+            label={vi ? 'Vừa phải' : 'Standard'}
+            onPress={() => void chooseContextSize('standard')}
+          />
+          <ModePill
+            selected={contextSize === 'big'}
+            label={vi ? 'Nhớ lâu hơn' : 'Longer memory'}
+            onPress={() => void chooseContextSize('big')}
+          />
+        </View>
+        <Text style={styles.helper}>
+          {contextSize === 'big'
+            ? vi
+              ? 'Gửi tới 40 lượt gần nhất. Chọn mục này nếu endpoint của bạn là model cửa sổ lớn; nếu không, endpoint có thể từ chối yêu cầu dài.'
+              : 'Sends up to 40 recent turns. Choose this if your endpoint has a large window; otherwise it may reject long requests.'
+            : vi
+              ? 'Gửi tới 12 lượt gần nhất — an toàn với hầu hết endpoint, kể cả model nhỏ tự chạy.'
+              : 'Sends up to 12 recent turns — safe with almost every endpoint, including small self-hosted models.'}
+        </Text>
         <Text style={styles.helper}>
           {vi
-            ? 'Cửa sổ ngữ cảnh là của model bạn chọn: đặt đúng thì DJ nhớ được nhiều lượt hơn mà không bị endpoint từ chối. Ước lượng token ở đây là thận trọng (tiếng Việt tốn token hơn tiếng Anh).'
-            : 'The context window belongs to the model you chose: set it right and the DJ remembers more turns without the endpoint rejecting the request. The token estimate here is deliberately conservative (Vietnamese costs more tokens than English).'}
+            ? 'Khi cuộc trò chuyện dài hơn, phần đầu được lược bớt và DJ nói rõ đã bỏ bao nhiêu lượt. Không cần chỉnh token.'
+            : 'When a conversation gets longer, the beginning is left out and the DJ says how many turns it dropped. No token settings to get right.'}
         </Text>
-        <Text style={styles.fieldLabel}>{vi ? 'Cửa sổ ngữ cảnh' : 'Context window'}</Text>
-        <View style={styles.chipRow}>
-          {CONTEXT_WINDOW_CHOICES.map((choice) => (
-            <Tap
-              key={choice}
-              onPress={() => setContextWindow(choice)}
-              style={[styles.chip, contextWindow === choice && styles.chipActive]}
-              accessibilityRole="button"
-            >
-              <Text style={[styles.chipText, contextWindow === choice && styles.chipTextActive]}>
-                {choice >= 1_000 ? `${Math.round(choice / 1_000)}k` : String(choice)}
-              </Text>
-            </Tap>
-          ))}
-        </View>
-        <View style={styles.twoCol}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.fieldLabel}>{vi ? 'Chừa cho câu trả lời' : 'Reserved for the answer'}</Text>
-            <TextInput
-              value={String(contextReserve)}
-              onChangeText={(text) => setContextReserve(Number(text.replace(/[^0-9]/g, '')) || 0)}
-              keyboardType="number-pad"
-              style={styles.field}
-              accessibilityLabel={vi ? 'Token chừa cho câu trả lời' : 'Tokens reserved for the answer'}
-            />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.fieldLabel}>{vi ? 'Ký tự mỗi token' : 'Characters per token'}</Text>
-            <TextInput
-              value={String(contextRatio)}
-              onChangeText={(text) => setContextRatio(Number(text.replace(/[^0-9.]/g, '')) || 3)}
-              keyboardType="decimal-pad"
-              style={styles.field}
-              accessibilityLabel={vi ? 'Ước lượng ký tự trên token' : 'Characters per token estimate'}
-            />
-          </View>
-        </View>
-        <Text style={styles.fieldLabel}>{vi ? 'Số lượt tối đa gửi kèm' : 'Turns sent at most'}</Text>
-        <TextInput
-          value={String(contextTurns)}
-          onChangeText={(text) => setContextTurns(Number(text.replace(/[^0-9]/g, '')) || 0)}
-          keyboardType="number-pad"
-          style={styles.field}
-          accessibilityLabel={vi ? 'Số lượt hội thoại tối đa' : 'Maximum conversation turns'}
-        />
-        <Text style={styles.helper}>
-          {vi
-            ? `Hiện tại: dùng ${contextWindow - Math.min(contextReserve, Math.floor(contextWindow / 2))} token cho hội thoại, ${Math.min(contextReserve, Math.floor(contextWindow / 2))} cho câu trả lời. Lượt cũ nhất bị bỏ trước.`
-            : `Currently: ${contextWindow - Math.min(contextReserve, Math.floor(contextWindow / 2))} tokens for conversation, ${Math.min(contextReserve, Math.floor(contextWindow / 2))} for the answer. Oldest turns are dropped first.`}
-        </Text>
-        {contextUnsaved ? (
-          <Text style={styles.warning}>
-            {vi ? 'Thay đổi chưa lưu — đóng màn hình này thì mất.' : 'Unsaved change — it is lost if you close this screen.'}
-          </Text>
-        ) : null}
-        <Tap onPress={() => void saveContext()} style={[styles.actionButton, styles.primaryButton]} accessibilityRole="button">
-          <Text style={styles.actionText}>{vi ? 'Lưu ngân sách ngữ cảnh' : 'Save context budget'}</Text>
-        </Tap>
         {contextStatus ? <Text style={styles.helper}>{contextStatus}</Text> : null}
+
+        <Tap
+          onPress={() => setAdvancedOpen((open) => !open)}
+          style={styles.secondaryLink}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: advancedOpen }}
+        >
+          <Text style={styles.link}>{advancedOpen ? (vi ? 'Ẩn tuỳ chỉnh nâng cao' : 'Hide advanced') : (vi ? 'Tuỳ chỉnh nâng cao' : 'Advanced options')}</Text>
+        </Tap>
+        {advancedOpen ? (
+          <View style={styles.advancedBox}>
+            <Text style={styles.helper}>
+              {vi
+                ? 'Chỉ dành cho người biết rõ model của mình. Đặt sai ở đây có thể làm endpoint từ chối yêu cầu.'
+                : 'For people who know their model. A wrong value here can make the endpoint reject requests.'}
+            </Text>
+            <Text style={styles.fieldLabel}>{vi ? 'Cửa sổ ngữ cảnh (token)' : 'Context window (tokens)'}</Text>
+            <View style={styles.chipRow}>
+              {CONTEXT_WINDOW_CHOICES.map((choice) => (
+                <Tap
+                  key={choice}
+                  onPress={() => setContextWindowTokens(choice)}
+                  style={[styles.chip, contextWindowTokens === choice && styles.chipActive]}
+                  accessibilityRole="button"
+                >
+                  <Text style={[styles.chipText, contextWindowTokens === choice && styles.chipTextActive]}>
+                    {choice >= 1_000 ? `${Math.round(choice / 1_000)}k` : String(choice)}
+                  </Text>
+                </Tap>
+              ))}
+            </View>
+            <View style={styles.twoCol}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fieldLabel}>{vi ? 'Chừa cho câu trả lời' : 'Reserved for the answer'}</Text>
+                <TextInput
+                  value={String(contextReserve)}
+                  onChangeText={(text) => setContextReserve(Number(text.replace(/[^0-9]/g, '')) || 0)}
+                  keyboardType="number-pad"
+                  style={styles.field}
+                  accessibilityLabel={vi ? 'Token chừa cho câu trả lời' : 'Tokens reserved for the answer'}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fieldLabel}>{vi ? 'Số lượt tối đa' : 'Turns sent at most'}</Text>
+                <TextInput
+                  value={String(contextTurns)}
+                  onChangeText={(text) => setContextTurns(Number(text.replace(/[^0-9]/g, '')) || 0)}
+                  keyboardType="number-pad"
+                  style={styles.field}
+                  accessibilityLabel={vi ? 'Số lượt hội thoại tối đa' : 'Maximum conversation turns'}
+                />
+              </View>
+            </View>
+            <Text style={styles.helper}>
+              {vi
+                ? `Ước lượng: ${contextWindowTokens - Math.min(contextReserve, Math.floor(contextWindowTokens / 2))} token cho hội thoại, ${Math.min(contextReserve, Math.floor(contextWindowTokens / 2))} cho câu trả lời. Lượt cũ nhất bị bỏ trước.`
+                : `Estimate: ${contextWindowTokens - Math.min(contextReserve, Math.floor(contextWindowTokens / 2))} tokens for the conversation, ${Math.min(contextReserve, Math.floor(contextWindowTokens / 2))} for the answer. Oldest turns are dropped first.`}
+            </Text>
+            <Text style={styles.helper}>
+              {vi ? `Ước lượng ký tự/token: ${contextRatio} (tiếng Việt tốn token hơn tiếng Anh).` : `Characters per token used for the estimate: ${contextRatio} (Vietnamese costs more tokens than English).`}
+            </Text>
+            <View style={styles.buttonRow}>
+              <ActionButton label={vi ? 'Lưu' : 'Save'} onPress={() => void saveContext()} primary />
+            </View>
+          </View>
+        ) : null}
 
         <View style={styles.divider} />
         <Text style={styles.fieldLabel}>{vi ? 'Đang lưu trên máy này' : 'Stored on this device'}</Text>
@@ -1140,6 +1224,10 @@ const styles = themedSheet(() => ({
   chipText: { color: UI.text2, fontSize: 12 },
   chipTextActive: { color: UI.gold, fontWeight: '600' },
   twoCol: { flexDirection: 'row', gap: 10 },
+  // A quiet row of text that opens the numbers; not a button, not a warning.
+  secondaryLink: { paddingVertical: 6, alignSelf: 'flex-start' },
+  // The escape hatch is visually set apart, so it never reads as required configuration.
+  advancedBox: { gap: 8, paddingTop: 4, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: UI.fg(0.12) },
   divider: { height: 1, backgroundColor: UI.fg(0.08), marginVertical: 4 },
 
   footer: { color: UI.text3, fontSize: 11, lineHeight: 16, marginTop: 4, paddingHorizontal: 3 },

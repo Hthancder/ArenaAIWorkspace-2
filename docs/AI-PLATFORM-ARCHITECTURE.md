@@ -34,7 +34,7 @@ Mix It UI
        └─ Diagnostics → stage timings and error codes; never raw prompts by default
 ```
 
-As built (see `docs/AI-DJ-AGENT-SPEC.md` §4 and §6 for the files that were deliberately *not* kept):
+As built (see `docs/AI-DJ-AGENT-SPEC.md` §4 and §7 for the files that were deliberately *not* kept):
 
 ```text
 src/services/ai/

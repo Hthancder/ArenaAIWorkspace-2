@@ -89,7 +89,7 @@ export const AiDjChatModal: React.FC<{
 }> = ({ visible, onClose, onOpenSettings, onOpenComposer }) => {
   const {
     prefs, currentTrack, queue, playTrack, queueTracks, setIsPlayerOpen,
-    searchAiDjCatalog, isBlocked,
+    searchAiDjCatalog, isBlocked, savePlaylistFromTracks,
   } = useHolySic();
   const vi = prefs.language === 'vi';
 
@@ -532,7 +532,7 @@ export const AiDjChatModal: React.FC<{
         scrollToEnd();
       }
     }
-  }, [busy, contextBudget, currentTrack, draft, history, isBlocked, notes, queue.length, scrollToEnd, searchAiDjCatalog, vi]);
+  }, [busy, contextBudget, currentTrack, draft, history, isBlocked, notes, queue.length, savePlaylistFromTracks, scrollToEnd, searchAiDjCatalog, sessionId, sessions, vi]);
 
   const stop = () => {
     // Keep the scope alive: the `cancelled` branch below uses it to take the optimistic question
@@ -547,13 +547,35 @@ export const AiDjChatModal: React.FC<{
   };
 
   /** Accept a proposal: it replaces or extends the queue, but only because you pressed this. */
-  const acceptProposal = async (proposal: AiDjAgentProposal, mode: 'play' | 'queue') => {
+  const acceptProposal = async (proposal: AiDjAgentProposal, mode: 'play' | 'queue' | 'save') => {
     const safe = filterAiDjReviewedTracks(proposal.tracks, {
       confirmedExclusions: [], explicitMode: 'default', isBlocked,
       avoidRecentlyPlayed: false,
     });
     if (!safe.length) {
       setError(vi ? 'Không còn bài hợp lệ trong đề xuất này.' : 'No eligible tracks remain in this proposal.');
+      return;
+    }
+    if (mode === 'save') {
+      // The composer has had "Save playlist" for its preview all along; a chat proposal — the same
+      // list of tracks, resolved the same way — could only be played or queued, so a good result
+      // disappeared when the conversation was cleared. The name comes from the conversation, not
+      // from the model: it is a title the person can find later, not generated text.
+      // Same name rule as the composer: a title the person will recognise in their playlist list.
+      const raw = (sessions.find((entry) => entry.id === sessionId)?.title || '').trim()
+        || (vi ? 'Gợi ý từ DJ' : 'From the DJ');
+      const name = raw.slice(0, 80);
+      try {
+        savePlaylistFromTracks(
+          name,
+          [...safe],
+          vi ? `AI DJ · ${safe.length} bài, bạn đã duyệt` : `AI DJ · ${safe.length} tracks, reviewed by you`
+        );
+        setError('');
+        setNoteLine(vi ? `Đã lưu "${name}".` : `Saved as "${name}".`);
+      } catch {
+        setError(vi ? 'Không lưu được playlist.' : 'Could not save the playlist.');
+      }
       return;
     }
     if (mode === 'play') {
@@ -979,6 +1001,9 @@ export const AiDjChatModal: React.FC<{
                       <Tap onPress={() => void acceptProposal(entry.proposal!, 'queue')} style={styles.secondaryButton} accessibilityRole="button">
                         <Text style={styles.secondaryText}>{vi ? 'Thêm vào hàng chờ' : 'Add to queue'}</Text>
                       </Tap>
+                      <Tap onPress={() => void acceptProposal(entry.proposal!, 'save')} style={styles.secondaryButton} accessibilityRole="button">
+                        <Text style={styles.secondaryText}>{vi ? 'Lưu playlist' : 'Save playlist'}</Text>
+                      </Tap>
                     </View>
                   </View>
                 ) : null}
@@ -1143,7 +1168,7 @@ const styles = themedSheet(() => ({
   proposalQueueNote: { color: UI.text3, fontSize: 10.5, marginTop: 6 },
   privacyNote: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginBottom: 10, paddingHorizontal: 2 },
   privacyText: { color: UI.text3, fontSize: 10.5, lineHeight: 15, flex: 1 },
-  proposalActions: { flexDirection: 'row', gap: 8, paddingTop: 3 },
+  proposalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 3 },
   primaryButton: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 13, paddingVertical: 9, borderRadius: 11, backgroundColor: UI.gold },
   primaryText: { color: UI.bg, fontSize: 12, fontWeight: '800' },
   secondaryButton: { paddingHorizontal: 13, paddingVertical: 9, borderRadius: 11, borderWidth: 1, borderColor: UI.fg(0.14), backgroundColor: UI.fg(0.04) },

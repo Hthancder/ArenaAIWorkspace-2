@@ -6,8 +6,10 @@
 
 import assert from 'node:assert/strict';
 import {
+  AI_CONTEXT_SIZE_PRESETS,
   CONTEXT_WINDOW_CHOICES,
   DEFAULT_CONTEXT_BUDGET,
+  contextSizeOf,
   describeContextPlan,
   estimateTokens,
   normalizeContextBudget,
@@ -104,12 +106,32 @@ test('the budget cannot be configured into nonsense', () => {
   assert.ok(CONTEXT_WINDOW_CHOICES.length >= 4);
 });
 
+test('two presets cover the choice, and the escape hatch still bounds itself', () => {
+  // The settings screen asks one question ("standard or longer memory") instead of five numbers.
+  // Both presets must be usable as-is: normalized to themselves, and always smaller than the window.
+  for (const size of ['standard', 'big'] as const) {
+    const preset = AI_CONTEXT_SIZE_PRESETS[size];
+    assert.deepEqual(normalizeContextBudget(preset), preset, `${size} is a valid budget`);
+    assert.ok(preset.contextWindowTokens > preset.reserveForOutputTokens);
+    assert.ok(preset.maxHistoryTurns >= 12, `${size} keeps a useful amount of history`);
+    assert.equal(contextSizeOf(preset), size, `${size} is recognised from its own numbers`);
+  }
+  // "Longer memory" must actually be longer, in both directions that matter.
+  assert.ok(AI_CONTEXT_SIZE_PRESETS.big.maxHistoryTurns > AI_CONTEXT_SIZE_PRESETS.standard.maxHistoryTurns);
+  assert.ok(AI_CONTEXT_SIZE_PRESETS.big.contextWindowTokens > AI_CONTEXT_SIZE_PRESETS.standard.contextWindowTokens);
+  // Anything hand-edited that is not the big window reads as standard, so the pill never lies.
+  assert.equal(contextSizeOf({ ...DEFAULT_CONTEXT_BUDGET, contextWindowTokens: 16_384 }), 'standard');
+  assert.equal(contextSizeOf({ ...DEFAULT_CONTEXT_BUDGET, contextWindowTokens: 999_999 }), 'standard');
+});
+
 test('the estimate is pessimistic on purpose, and the trim is explained to the person', () => {
   assert.equal(estimateTokens('', 3), 0);
   assert.ok(estimateTokens('a'.repeat(300), 3) >= 100);
   const plan = planContext({ head: [], history: [msg('x'.repeat(5_000))], tail: [msg('mới')] }, { ...DEFAULT_CONTEXT_BUDGET, contextWindowTokens: 1_024, reserveForOutputTokens: 256 });
   const line = describeContextPlan(plan, true);
   assert.ok(line && line.includes('lược'), 'the UI must be able to say history was shortened');
+  // Said in the person's terms: nothing about tokens, windows or ratios.
+  assert.ok(!/token|ngữ cảnh|context window/i.test(line), `the line is not jargon: ${line}`);
   assert.equal(describeContextPlan({ trimmed: false, droppedTurns: 0 }, true), undefined);
 });
 

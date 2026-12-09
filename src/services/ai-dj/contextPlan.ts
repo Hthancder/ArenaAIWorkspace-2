@@ -23,13 +23,44 @@ export interface AiContextBudget {
 export const DEFAULT_CONTEXT_BUDGET: AiContextBudget = Object.freeze({
   contextWindowTokens: 8_192,
   reserveForOutputTokens: 1_024,
-  // 3 is deliberately pessimistic: Vietnamese with diacritics is commonly 2–3 chars/token, and
-  // underestimating the budget is recoverable while overestimating means a rejected request.
+  // 3 is deliberately pessimistic: Vietnamese with diacritics is commonly 2–3 tokens per char,
+  // and underestimating the budget is recoverable while overestimating means a rejected request.
   charsPerToken: 3,
   maxHistoryTurns: 12,
 });
 
-/** Windows a person can pick from. Small enough to be honest, large enough to be useful. */
+/**
+ * Two presets, not a settings panel.
+ *
+ * Knowing whether your endpoint's window is 8k or 128k, how many tokens the answer needs, and what
+ * a "chars per token" ratio means is model-provider trivia — and a person who guesses wrong gets
+ * either a giant unhelpful prompt or a rejected request. Every one of those numbers used to be a
+ * field in Settings. Now they are derived: pick one of two modes and the numbers follow, with the
+ * worst case still guaranteed to fit.
+ *
+ * - `standard` — what most free/self-hosted OpenAI-compatible endpoints accept (8k). Safe default.
+ * - `big` — a large window; sends more history *and* reserves more for the answer.
+ */
+export type AiContextSize = 'standard' | 'big';
+
+export const AI_CONTEXT_SIZE_PRESETS: Record<AiContextSize, AiContextBudget> = Object.freeze({
+  standard: DEFAULT_CONTEXT_BUDGET,
+  big: Object.freeze({
+    contextWindowTokens: 32_768,
+    reserveForOutputTokens: 4_096,
+    charsPerToken: DEFAULT_CONTEXT_BUDGET.charsPerToken,
+    maxHistoryTurns: 40,
+  }),
+});
+
+/** Which preset a stored budget corresponds to — so the UI can show the current choice. */
+export function contextSizeOf(budget: AiContextBudget): AiContextSize {
+  const normalized = normalizeContextBudget(budget);
+  if (normalized.contextWindowTokens === AI_CONTEXT_SIZE_PRESETS.big.contextWindowTokens) return 'big';
+  return 'standard';
+}
+
+/** Windows accepted by the advanced field. Kept for existing installs and for power users. */
 export const CONTEXT_WINDOW_CHOICES = Object.freeze([4_096, 8_192, 16_384, 32_768, 65_536, 128_000]);
 
 export function normalizeContextBudget(value: unknown): AiContextBudget {
@@ -129,7 +160,9 @@ export function planContext<M extends AiBudgetedMessage>(
 /** One line the UI can show when history was shortened. */
 export function describeContextPlan(plan: Pick<AiContextPlan<AiBudgetedMessage>, 'trimmed' | 'droppedTurns'>, vi: boolean): string | undefined {
   if (!plan.trimmed) return undefined;
+  // No mention of tokens, windows, ratios or budgets: the person's question was "why did it forget
+  // the beginning of my conversation", and the useful half of the answer is how much was left out.
   return vi
-    ? `Đã lược ${plan.droppedTurns} lượt cũ để vừa ngữ cảnh model.`
-    : `Left out ${plan.droppedTurns} older turns to fit the model's context.`;
+    ? `DJ chỉ nhớ ${plan.droppedTurns} lượt gần nhất trong cuộc này — phần đầu đã được lược bớt.`
+    : `The DJ only remembers the last few turns here — ${plan.droppedTurns} older on${plan.droppedTurns === 1 ? 'e was' : 'es were'} left out.`;
 }
