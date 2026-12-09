@@ -254,38 +254,15 @@ export const AiPrivacySettings: React.FC = () => {
     const config = normalizeCustomProviderConfig(configInput);
     if (!config) { setErrorCode('unsupported'); return; }
     if (headerResolution.error || !headerResolution.value) { setErrorCode(headerResolution.error || 'invalid_custom_headers'); return; }
-    setBusy(true); setErrorCode(undefined); setErrorStatus(undefined); setStatus('');
+    setBusy(true); setErrorCode(undefined); setErrorStatus(undefined); setStatus(''); setCheckResult(null);
+    // One request answers both questions ("does it work?" and "what models are there?"), so there is
+    // one button. Two buttons that hit the same URL made people choose between them for no reason.
+    const startedAt = Date.now();
     try {
       const apiKey = key || (clearKey ? undefined : await aiApiKeyStore.get());
       const list = await fetchCustomProviderModels(config, apiKey, {}, headerResolution.value);
       setModels(list);
       if (modelMode === 'auto' && (!modelId || !list.some((item) => item.id === modelId))) setModelId(list[0].id);
-      setStatus(vi ? `Đã tải ${list.length} model từ endpoint.` : `Fetched ${list.length} models from the endpoint.`);
-    } catch (error: any) {
-      setErrorCode(error?.code || 'provider_error');
-      setErrorStatus(error?.providerStatus);
-    } finally { setBusy(false); }
-  };
-
-  /**
-   * Check the endpoint without changing anything.
-   *
-   * `testConnection()` existed on the adapter and had no caller, so the only way to find out whether
-   * an endpoint, key and headers actually work was to build a mix and watch it fail. This performs
-   * the same declared request as "Fetch models" (GET the model list, with the key and custom headers
-   * from this draft) and reports the outcome separately, so a person can tell "wrong key" from
-   * "wrong /models route" without touching their saved configuration.
-   */
-  const checkConnection = async () => {
-    if (!validEndpoint) { setErrorCode('invalid_endpoint'); return; }
-    if (headerResolution.error || !headerResolution.value) { setErrorCode(headerResolution.error || 'invalid_custom_headers'); return; }
-    const config = normalizeCustomProviderConfig(draftConfig({ customHeaderNames: headerResolution.value.map((header) => header.name) }));
-    if (!config) { setErrorCode('unsupported'); return; }
-    setBusy(true); setErrorCode(undefined); setErrorStatus(undefined); setStatus(''); setCheckResult(null);
-    const startedAt = Date.now();
-    try {
-      const apiKey = apiKeyDraft.trim() || (clearKey ? undefined : await aiApiKeyStore.get());
-      const list = await fetchCustomProviderModels(config, apiKey, {}, headerResolution.value);
       setCheckResult({
         ok: true,
         latencyMs: Date.now() - startedAt,
@@ -294,6 +271,7 @@ export const AiPrivacySettings: React.FC = () => {
         // was actually proven.
         note: vi ? 'Danh sách model tải được. Chưa gọi thử sinh văn bản.' : 'The model list loaded. Text generation was not exercised.',
       });
+      setStatus(vi ? `Đã tải ${list.length} model từ endpoint.` : `Fetched ${list.length} models from the endpoint.`);
     } catch (error: any) {
       setCheckResult({
         ok: false,
@@ -301,6 +279,8 @@ export const AiPrivacySettings: React.FC = () => {
         code: error?.code || 'provider_error',
         status: error?.providerStatus,
       });
+      setErrorCode(error?.code || 'provider_error');
+      setErrorStatus(error?.providerStatus);
     } finally { setBusy(false); }
   };
 
@@ -741,11 +721,12 @@ export const AiPrivacySettings: React.FC = () => {
         </View>
       ) : null}
       <View style={styles.buttonRow}>
-        <ActionButton disabled={busy || !validEndpoint} label={vi ? 'Tải model' : 'Fetch models'} onPress={() => void fetchModels()} />
+        <ActionButton
+          disabled={busy || !validEndpoint}
+          label={vi ? 'Kiểm tra & tải model' : 'Check & load models'}
+          onPress={() => void fetchModels()}
+        />
         <ActionButton disabled={busy || !readyToSave} label={vi ? 'Lưu cấu hình' : 'Save config'} onPress={() => void save()} primary />
-      </View>
-      <View style={styles.buttonRow}>
-        <ActionButton disabled={busy || !validEndpoint} label={vi ? 'Kiểm tra kết nối' : 'Check connection'} onPress={() => void checkConnection()} />
       </View>
       {checkResult ? (
         <View style={checkResult.ok ? styles.checkOk : styles.checkFail}>

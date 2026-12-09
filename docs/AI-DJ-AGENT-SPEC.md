@@ -390,4 +390,9 @@ adapter method: *does what I just typed work?* The settings screen performs the 
 The draft is used deliberately. A check that required saving first would revoke consent on an
 endpoint change, which is the wrong order for "let me see if this works".
 
+"Check connection" and "Fetch models" were two buttons behind one GET to the model list, and people
+had to choose between them for no reason. They are now one button — *Check & load models* — which
+reports latency and the outcome and fills the list in the same pass. The draft, the "what this does
+not prove" line and the separate error mapping all stay.
+
 ---
