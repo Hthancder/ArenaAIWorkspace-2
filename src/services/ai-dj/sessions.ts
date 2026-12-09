@@ -135,11 +135,23 @@ export function takeSessionPruneReport(): number {
 
 export function pruneSessions(
   sessions: readonly AiDjSession[],
-  now = Date.now()
+  now = Date.now(),
+  /**
+   * How old is too old. The default is the retention policy; a smaller number lets the settings
+   * screen answer "delete the ones I will never open again" with the same rule the store applies,
+   * instead of a second definition that would drift.
+   */
+  maxAgeDays = AI_DJ_SESSION_MAX_AGE_DAYS
 ): { kept: readonly AiDjSession[]; dropped: number } {
-  const cutoff = now - AI_DJ_SESSION_MAX_AGE_DAYS * 24 * 60 * 60 * 1_000;
+  const cutoff = now - Math.max(0, maxAgeDays) * 24 * 60 * 60 * 1_000;
   const kept = sessions.filter((session) => !Number.isFinite(session.updatedAt) || session.updatedAt >= cutoff);
   return Object.freeze({ kept: Object.freeze(kept), dropped: sessions.length - kept.length });
+}
+
+/** Whole days since a conversation was last touched, for "oldest N days ago". */
+export function sessionAgeDays(session: AiDjSession, now = Date.now()): number {
+  if (!Number.isFinite(session.updatedAt)) return 0;
+  return Math.max(0, Math.floor((now - session.updatedAt) / (24 * 60 * 60 * 1_000)));
 }
 
 /** The single transcript this feature used before it had named conversations. */

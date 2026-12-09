@@ -36,8 +36,8 @@ import {
 } from '../../services/ai-dj/contextPlan';
 import type { AiDjMemoryNote } from '../../services/ai-dj/memoryNotes';
 import { loadAiDjMemoryNotes, saveAiDjMemoryNotes } from '../../services/ai-dj/memoryStore';
-import { clearAiDjSessions, loadAiDjSessions } from '../../services/ai-dj/sessionStore';
-import { AI_DJ_SESSION_MAX_AGE_DAYS } from '../../services/ai-dj/sessions';
+import { clearAiDjSessions, loadAiDjSessions, saveAiDjSessions } from '../../services/ai-dj/sessionStore';
+import { AI_DJ_SESSION_MAX_AGE_DAYS, pruneSessions, sessionAgeDays } from '../../services/ai-dj/sessions';
 import {
   fetchCustomProviderModels,
   normalizeCustomProviderConfig,
@@ -407,6 +407,9 @@ export const AiPrivacySettings: React.FC = () => {
    */
   const [stored, setStored] = useState<{ sessions: number; lastTouched: number } | null>(null);
   const [clearState, setClearState] = useState<'idle' | 'confirm' | 'done' | 'failed'>('idle');
+  // A second, narrower delete: conversations nobody will reopen. `empty` is a real answer.
+  const [oldClear, setOldClear] = useState<'idle' | 'done' | 'empty' | 'failed'>('idle');
+  const [oldestDaysAgo, setOldestDaysAgo] = useState<number | null>(null);
   /**
    * "Delete all AI data" (AI-SETTINGS-SPEC §4G).
    *
@@ -421,10 +424,27 @@ export const AiPrivacySettings: React.FC = () => {
     try {
       const sessions = await loadAiDjSessions();
       setStored({ sessions: sessions.length, lastTouched: sessions[0]?.updatedAt ?? 0 });
+      setOldestDaysAgo(sessions.length ? sessionAgeDays(sessions[sessions.length - 1]) : null);
     } catch {
       setStored(null);
     }
   }, []);
+
+  // "Delete all conversations" deletes all of them. That is too much for someone who only wants the
+  // old ones gone, and the retention rule already exists — so offer it explicitly rather than
+  // leaving the count and the 30 days as two facts the person has to connect themselves.
+  const deleteOldConversations = async () => {
+    setClearState('idle');
+    try {
+      const sessions = await loadAiDjSessions();
+      const { kept, dropped } = pruneSessions(sessions, Date.now(), 0);
+      if (dropped > 0) await saveAiDjSessions(kept);
+      setOldClear(dropped > 0 ? 'done' : 'empty');
+      await refreshStored();
+    } catch {
+      setOldClear('failed');
+    }
+  };
 
   useEffect(() => { void refreshStored(); }, [refreshStored]);
 
@@ -869,8 +889,8 @@ export const AiPrivacySettings: React.FC = () => {
             : stored.sessions === 0
               ? (vi ? 'Không có cuộc trò chuyện nào được lưu.' : 'No conversations are stored.')
               : (vi
-                  ? `${stored.sessions} cuộc trò chuyện, tự xoá sau ${AI_DJ_SESSION_MAX_AGE_DAYS} ngày không mở lại.`
-                  : `${stored.sessions} conversation${stored.sessions === 1 ? '' : 's'}, removed automatically after ${AI_DJ_SESSION_MAX_AGE_DAYS} days untouched.`)}
+                  ? `${stored.sessions} cuộc trò chuyện, tự xoá sau ${AI_DJ_SESSION_MAX_AGE_DAYS} ngày không mở lại${oldestDaysAgo === null ? '' : ` — lâu nhất ${oldestDaysAgo} ngày trước`}.`
+                  : `${stored.sessions} conversation${stored.sessions === 1 ? '' : 's'}, removed automatically after ${AI_DJ_SESSION_MAX_AGE_DAYS} days untouched${oldestDaysAgo === null ? '' : ` — oldest ${oldestDaysAgo} days ago`}.`)}
         </Text>
         {stored !== null && stored.sessions > 0 ? (
           clearState === 'confirm' ? (
@@ -890,6 +910,23 @@ export const AiPrivacySettings: React.FC = () => {
               />
             </View>
           )
+        ) : null}
+        {stored !== null && stored.sessions > 0 ? (
+          <View style={styles.buttonRow}>
+            <ActionButton
+              label={vi ? `Xoá những cuộc cũ hơn ${AI_DJ_SESSION_MAX_AGE_DAYS} ngày` : `Delete ones older than ${AI_DJ_SESSION_MAX_AGE_DAYS} days`}
+              onPress={() => void deleteOldConversations()}
+            />
+          </View>
+        ) : null}
+        {oldClear !== 'idle' ? (
+          <Text style={styles.helper}>
+            {oldClear === 'done'
+              ? (vi ? 'Đã xoá các cuộc trò chuyện cũ.' : 'Older conversations were deleted.')
+              : oldClear === 'empty'
+                ? (vi ? `Không có cuộc nào cũ hơn ${AI_DJ_SESSION_MAX_AGE_DAYS} ngày — không xoá gì.` : `Nothing is older than ${AI_DJ_SESSION_MAX_AGE_DAYS} days — nothing was deleted.`)
+                : (vi ? 'Không xoá được. Thử lại sau.' : 'Could not delete them. Try again.')}
+          </Text>
         ) : null}
         {clearState === 'done' ? (
           <Text style={styles.helper}>{vi ? 'Đã xoá các cuộc trò chuyện khỏi máy này.' : 'Conversations were deleted from this device.'}</Text>

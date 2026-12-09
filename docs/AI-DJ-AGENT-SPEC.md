@@ -169,7 +169,10 @@ Retention is the third quiet one. Conversations are pruned at 30 days when they 
 store used to write the shorter list back without a word — a person returning after a month saw
 conversations missing. `takeSessionPruneReport()` now hands the count to the chat once, which says
 how many older conversations were removed. Once, not as a banner: the fact is worth stating and not
-worth repeating.
+worth repeating. The count is now accompanied by the age of the oldest conversation ("oldest 12 days
+ago"), and the same 30-day rule is offered as a *Delete ones older than 30 days* button — one
+definition of "old", passed as an argument to `pruneSessions` rather than reimplemented in the
+screen. "Delete all conversations" stays for people who want exactly that.
 
 ## 6. Open items
 

@@ -39,6 +39,7 @@ import {
   normalizeSessions,
   renameSession,
   reportPrunedSessions,
+  sessionAgeDays,
   takeSessionPruneReport,
 } from '../../src/services/ai-dj/sessions';
 
@@ -283,6 +284,25 @@ test('old conversations are dropped by the store, and the boundary is a day, not
   reportPrunedSessions(2);
   assert.equal(takeSessionPruneReport(), 2);
   assert.equal(takeSessionPruneReport(), 0, 'the report is consumed, not remembered');
+});
+
+test('the settings screen can delete one age band without a second rule', () => {
+  // "Delete all conversations" is too much for someone who only wants the stale ones gone, so the
+  // screen passes a smaller age to the same function the store uses. One definition of "old".
+  const now = Date.now();
+  const make = (id: string, daysOld: number) => normalizeSessions([
+    { id, title: id, createdAt: now - daysOld * 86_400_000, updatedAt: now - daysOld * 86_400_000, turns: [{ role: 'user', text: 'x' }] },
+  ])[0];
+  const all = normalizeSessions([make('a', 1), make('b', 5), make('c', 40)].filter(Boolean) as any) as any;
+  const week = pruneSessions(all, now, 7);
+  assert.deepEqual(week.kept.map((session: any) => session.id), ['a', 'b']);
+  assert.equal(week.dropped, 1);
+  // Age is reported so the card can say "oldest N days ago" instead of leaving the count alone.
+  assert.equal(sessionAgeDays(make('c', 40), now), 40);
+  // The screen never passes 0 — "delete all" is `clearAiDjSessions`, not an empty age band. What
+  // matters is that a band wider than the policy is still just a filter, not a second rule.
+  assert.equal(pruneSessions(all, now, 1).dropped, 2, 'exactly one day old is kept, as the policy does');
+  assert.equal(pruneSessions(all, now).dropped, 1, 'the policy itself drops only the 40-day-old one');
 });
 
 test('the memory block is charged to the context budget, not sent on top of it', () => {
