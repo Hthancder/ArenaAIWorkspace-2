@@ -84,6 +84,9 @@ function resolveHeaderDrafts(
 
 const messageFor = (code: string | undefined, vi: boolean, providerStatus?: number) => {
   const status = Number.isInteger(providerStatus) && providerStatus! >= 100 && providerStatus! <= 599 ? ` (HTTP ${providerStatus})` : '';
+  // The two states of this card that used to be a dead disabled button.
+  if (code === 'endpoint_missing') return vi ? 'Chưa nhập API base URL. Đây là địa chỉ gốc của endpoint OpenAI-compatible, không kèm /models.' : 'No API base URL yet. That is the root address of the OpenAI-compatible endpoint, without /models.';
+  if (code === 'invalid_endpoint') return vi ? 'URL chưa hợp lệ. Dùng https:// (hoặc http:// nếu bạn đã cho phép kết nối không mã hoá).' : 'That URL is not valid yet. Use https:// (or http:// if you allowed unencrypted connections).';
   if (code === 'unauthorized') return vi ? 'Endpoint từ chối API key hoặc quyền truy cập.' : 'The endpoint rejected the API key or access.';
   if (code === 'offline') return vi ? 'Không kết nối được endpoint. Kiểm tra mạng và URL.' : 'Could not reach the endpoint. Check the network and URL.';
   if (code === 'timeout') return vi ? 'Endpoint không phản hồi trong thời hạn. Kiểm tra mạng, proxy và log endpoint.' : 'The endpoint did not respond before the deadline. Check the network, proxy, and endpoint logs.';
@@ -368,7 +371,9 @@ export const AiPrivacySettings: React.FC = () => {
   };
 
   const saveConsentChoices = async () => {
-    if (recipientChanged || !validEndpoint) { setErrorCode('unsupported'); return; }
+    // Granting consent is about the recipient, so the refusal has to name the recipient problem.
+    // 'unsupported' ("could not complete the action") said nothing a person could act on.
+    if (recipientChanged || !validEndpoint) { setErrorCode(!endpoint.trim() ? 'endpoint_missing' : 'invalid_endpoint'); return; }
     setBusy(true); setErrorCode(undefined);
     try {
       await grantAiDjPromptConsent({ shareLocalTime: shareLocalTimeDraft, shareListeningTaste: shareTasteDraft });
@@ -722,9 +727,15 @@ export const AiPrivacySettings: React.FC = () => {
       ) : null}
       <View style={styles.buttonRow}>
         <ActionButton
-          disabled={busy || !validEndpoint}
+          disabled={busy}
           label={vi ? 'Kiểm tra & tải model' : 'Check & load models'}
-          onPress={() => void fetchModels()}
+          onPress={() => {
+            // A blank endpoint is the most common state of this card, and a disabled button with no
+            // explanation is where people stop. Say what is missing instead of refusing silently.
+            if (!endpoint.trim()) { setErrorCode('endpoint_missing'); return; }
+            if (!validEndpoint) { setErrorCode('invalid_endpoint'); return; }
+            void fetchModels();
+          }}
         />
         <ActionButton disabled={busy || !readyToSave} label={vi ? 'Lưu cấu hình' : 'Save config'} onPress={() => void save()} primary />
       </View>
@@ -1070,8 +1081,13 @@ export const AiPrivacySettings: React.FC = () => {
             ? (vi ? `Đã cho phép yêu cầu${settings.shareLocalTime ? ' · giờ địa phương' : ''}${settings.shareListeningTaste ? ' · gu nghe' : ''}.` : `Request allowed${settings.shareLocalTime ? ' · local time' : ''}${settings.shareListeningTaste ? ' · listening taste' : ''}.`)
             : (vi ? 'Chưa xác nhận dữ liệu gửi tới endpoint.' : 'Sharing has not been confirmed for this endpoint.')}</Text>
         </View>
+        {!validEndpoint && !recipientChanged ? (
+          <Text style={styles.warning}>{vi
+            ? 'Chưa có API base URL hợp lệ, nên chưa thể xác nhận người nhận. Điền URL ở thẻ phía trên trước.'
+            : 'There is no valid API base URL yet, so a recipient cannot be confirmed. Fill in the URL in the card above first.'}</Text>
+        ) : null}
         <View style={styles.buttonRow}>
-          <ActionButton disabled={busy || !validEndpoint || recipientChanged} label={settings.consented ? (vi ? 'Xem quyền chia sẻ' : 'Review sharing') : (vi ? 'Xem và xác nhận' : 'Review and allow')} onPress={openConsentDialog} primary={!settings.consented} />
+          <ActionButton disabled={busy || recipientChanged} label={settings.consented ? (vi ? 'Xem quyền chia sẻ' : 'Review sharing') : (vi ? 'Xem và xác nhận' : 'Review and allow')} onPress={openConsentDialog} primary={!settings.consented} />
           {settings.consented ? <ActionButton disabled={busy} label={vi ? 'Thu hồi' : 'Revoke'} onPress={() => void revokeConsent()} /> : null}
         </View>
       </View>
