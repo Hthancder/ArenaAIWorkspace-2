@@ -45,9 +45,9 @@ generated `ios/` directory was deleted afterwards.
 
 ## Last verified build
 
-Run **48234849360** for commit `4c73d58` — success, 8m0s, all 21 steps green.
+Run **48236038499** for commit `7645074` — success, 8m30s, all 21 steps green.
 This is the build that carries the consent fix (a granted receipt is no longer
-discarded on the next read):
+discarded on the next read). 48234849360 (`4c73d58`) built the same code.
 
 | Artifact | Size |
 |---|---|
