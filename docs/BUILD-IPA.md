@@ -42,3 +42,23 @@ Not available here, and therefore only proven by the workflow run:
 `expo prebuild --platform ios` was run once in the sandbox to confirm the config generates a project
 (it warned only about a missing `ios.appleTeamId`, which the unsigned build does not need), and the
 generated `ios/` directory was deleted afterwards.
+
+## Last verified build
+
+Run **48192810257** for commit `c3d417f` — success, 10m11s, all 21 steps green:
+
+| Artifact | Size |
+|---|---|
+| `HolySic-unsigned-IPA` | 40 MB |
+| `HolySic-TrollStore` (`ldid`-signed, App Group embedded) | 40 MB |
+| `xcodebuild-log`, `npm-ci-log` | for reading, not installing |
+
+Download from the run page: Actions → "Build iOS IPA …" → that run → Artifacts.
+Install with AltStore/SideStore (unsigned IPA is re-signed on import) or
+TrollStore (the `.tipa`, which already carries the `TROLLTROLL` team id and
+the widget's App Group).
+
+Because the workflow now has `concurrency: ios-ipa-${{ github.ref }}` with
+`cancel-in-progress`, a push supersedes a build that has not reached the
+runner yet — so if you push again, wait for the newest run rather than
+downloading the older artifact.
