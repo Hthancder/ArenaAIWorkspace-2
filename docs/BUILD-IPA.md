@@ -45,7 +45,9 @@ generated `ios/` directory was deleted afterwards.
 
 ## Last verified build
 
-Run **48192810257** for commit `c3d417f` — success, 10m11s, all 21 steps green:
+Run **48234849360** for commit `4c73d58` — success, 8m0s, all 21 steps green.
+This is the build that carries the consent fix (a granted receipt is no longer
+discarded on the next read):
 
 | Artifact | Size |
 |---|---|
@@ -58,7 +60,11 @@ Install with AltStore/SideStore (unsigned IPA is re-signed on import) or
 TrollStore (the `.tipa`, which already carries the `TROLLTROLL` team id and
 the widget's App Group).
 
-Because the workflow now has `concurrency: ios-ipa-${{ github.ref }}` with
+Earlier verified runs: 48192810257 (`c3d417f`, 10m11s) and 48119449017
+(`656eb48`). Both are superseded — install from the newest successful run.
+
+Because the workflow has `concurrency: ios-ipa-${{ github.ref }}` with
 `cancel-in-progress`, a push supersedes a build that has not reached the
 runner yet — so if you push again, wait for the newest run rather than
-downloading the older artifact.
+downloading the older artifact. macOS runners also queue: a run can sit for
+minutes before the first step starts, which is not a failure.
