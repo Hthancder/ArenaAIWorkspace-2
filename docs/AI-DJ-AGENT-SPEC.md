@@ -165,6 +165,12 @@ Two smaller dead ends in the chat: "Remember this" was not rendered at all on a 
 characters, and a second tap on an already-kept message returned silently. A long message now keeps
 its first 160 characters and says so in the line under the note; a repeat tap says the note exists.
 
+Retention is the third quiet one. Conversations are pruned at 30 days when they are read, and the
+store used to write the shorter list back without a word — a person returning after a month saw
+conversations missing. `takeSessionPruneReport()` now hands the count to the chat once, which says
+how many older conversations were removed. Once, not as a banner: the fact is worth stating and not
+worth repeating.
+
 ## 6. Open items
 
 1. ~~Consent helper~~ — done: one `AI_DJ_CONSENT_FEATURES` list (§3).

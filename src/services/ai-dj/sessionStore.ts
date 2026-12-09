@@ -9,6 +9,7 @@ import {
   adoptLegacyConversation,
   normalizeSessions,
   pruneSessions,
+  reportPrunedSessions,
   type AiDjSession,
 } from './sessions';
 
@@ -57,7 +58,10 @@ export async function loadAiDjSessions(): Promise<readonly AiDjSession[]> {
     const { kept, dropped } = pruneSessions(normalized);
     // Write the pruned list back, or the text stays in storage while being invisible to the app —
     // which is the worst of both: the person thinks it is gone and it is not.
-    if (dropped > 0) await appDurable.writeChecked(STORAGE_KEY, kept);
+    if (dropped > 0) {
+      reportPrunedSessions(dropped);
+      await appDurable.writeChecked(STORAGE_KEY, kept);
+    }
     return await adoptLegacyInto(kept);
   } catch {
     return [];

@@ -39,6 +39,7 @@ import { loadAiDjMemoryNotes, saveAiDjMemoryNotes } from '../../services/ai-dj/m
 import { AI_DJ_MEMORY_MAX_NOTE_LENGTH, AI_DJ_MEMORY_MAX_NOTES } from '../../services/ai-dj/memoryNotes';
 import {
   AI_DJ_SESSION_MAX_AGE_DAYS,
+  takeSessionPruneReport,
   AI_DJ_SESSION_MAX_COUNT,
   appendTurn,
   createSession,
@@ -243,6 +244,14 @@ export const AiDjChatModal: React.FC<{
       else setContextBudget(DEFAULT_CONTEXT_BUDGET);
       const listed = listSessions(stored);
       setSessions(listed);
+      // Old conversations are removed on read. Saying how many keeps that from looking like the app
+      // lost something, and it is stated once rather than kept as a flag that nags on every open.
+      const pruned = takeSessionPruneReport();
+      if (pruned > 0) {
+        setNoteLine(vi
+          ? `Đã bỏ ${pruned} cuộc trò chuyện cũ hơn ${AI_DJ_SESSION_MAX_AGE_DAYS} ngày.`
+          : `${pruned} conversation${pruned === 1 ? '' : 's'} older than ${AI_DJ_SESSION_MAX_AGE_DAYS} days were removed.`);
+      }
       // Reopen the conversation you were last in; a first visit starts fresh.
       const latest = listed[0];
       if (latest && !entries.length) {

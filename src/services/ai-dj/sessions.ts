@@ -113,6 +113,26 @@ export function normalizeSessions(value: unknown): readonly AiDjSession[] {
  * it reads. The count is returned so the UI can say what happened instead of a list quietly
  * shrinking between visits.
  */
+/**
+ * How many conversations the last read dropped for age — reported once.
+ *
+ * Retention happened invisibly: the store pruned and wrote back, so a person who came back after a
+ * month found a shorter list with nothing said. The count is handed to whoever asks, once, so it can
+ * be shown as a sentence and then forgotten. A stored flag would nag on every open, and importing
+ * the store from a test would drag in storage — this counter is pure, so it can be tested.
+ */
+let pendingPruneReport = 0;
+
+export function reportPrunedSessions(dropped: number): void {
+  if (dropped > 0) pendingPruneReport += dropped;
+}
+
+export function takeSessionPruneReport(): number {
+  const dropped = pendingPruneReport;
+  pendingPruneReport = 0;
+  return dropped;
+}
+
 export function pruneSessions(
   sessions: readonly AiDjSession[],
   now = Date.now()

@@ -38,7 +38,10 @@ import {
   AI_DJ_SESSION_MAX_AGE_DAYS,
   normalizeSessions,
   renameSession,
+  reportPrunedSessions,
+  takeSessionPruneReport,
 } from '../../src/services/ai-dj/sessions';
+
 
 const pass: string[] = [];
 const fail: string[] = [];
@@ -272,6 +275,14 @@ test('old conversations are dropped by the store, and the boundary is a day, not
   assert.equal(pruneSessions([make('exact', AI_DJ_SESSION_MAX_AGE_DAYS)], now).kept.length, 1);
   // Nothing to drop means nothing is reported, so the UI never says "removed 0".
   assert.equal(pruneSessions([make('fresh', 0)], now).dropped, 0);
+
+  // The store hands the count to the UI exactly once. Retention used to happen silently, so coming
+  // back after a month looked like the app had lost conversations; reporting it once says otherwise
+  // without turning into a permanent banner.
+  assert.equal(takeSessionPruneReport(), 0, 'a clean read reports nothing');
+  reportPrunedSessions(2);
+  assert.equal(takeSessionPruneReport(), 2);
+  assert.equal(takeSessionPruneReport(), 0, 'the report is consumed, not remembered');
 });
 
 test('the memory block is charged to the context budget, not sent on top of it', () => {
