@@ -1445,7 +1445,7 @@ class LocalLibraryStore {
    * Lyrics that come with a local song: a sidecar "Song.lrc" next to "Song.mp3" (synced or plain),
    * otherwise lyrics embedded in its tags. Null when there are none (→ online lyrics).
    */
-  async lyricsFor(track: Track): Promise<{ text: string; from: 'lrc' | 'tags' } | null> {
+  async lyricsFor(track: Track, requireComplete = false): Promise<{ text: string; from: 'lrc' | 'tags' } | null> {
     if (!isLocalTrack(track)) return null;
     let rel = localPathOf(track);
     if (!this.backend.exists(rel)) rel = this.byName.get(nameKey(baseOf(rel))) || rel;
@@ -1454,12 +1454,15 @@ class LocalLibraryStore {
       try {
         const r = await this.backend.reader(lrc);
         try {
-          const text = decodeText(await r.read(0, Math.min(r.size, 512 * 1024))).trim();
-          if (text) return { text, from: 'lrc' };
+          if (requireComplete && r.size > 512 * 1024) throw Error('lyrics_sidecar_too_large');
+          const text = decodeText(await r.read(0, Math.min(r.size, 512 * 1024)));
+          // Whitespace decides emptiness, but is part of the user's source when editing.
+          if (text.trim()) return { text, from: 'lrc' };
         } finally {
           r.close();
         }
-      } catch {
+      } catch (error) {
+        if(requireComplete)throw error;
         // unreadable sidecar → try the tags
       }
     }

@@ -1,3 +1,4 @@
+import { askAiDjAboutTrack } from '../../services/ai-dj/itemPickerActions';
 // The song menu as a native iOS menu (touch and hold a row, or its "…" button) — the everyday
 // actions with SF Symbols, sections and an "Add to Playlist" submenu, like Music. The rarer ones
 // (block, save to Files …) stay in the full in-app sheet behind "More Options…".
@@ -144,6 +145,9 @@ export function useTrackMenu() {
       }
       items.push(
         {
+          id:'ask-dj', title:vi?'Hỏi DJ về bài này':'Ask DJ about this track', icon:'bubble.left', section:2,
+        },
+        {
           id: 'radio',
           title: vi ? 'Radio từ bài này' : 'Start Station',
           icon: 'dot.radiowaves.left.and.right',
@@ -171,6 +175,7 @@ export function useTrackMenu() {
   const select = useCallback(
     (track: Track, id: string) => {
       const later = (fn: () => void) => setTimeout(fn, AFTER_MENU);
+      if(id==='ask-dj'){later(()=>askAiDjAboutTrack(track));return;}
       if (id.startsWith('pl:')) {
         const plId = id.slice(3);
         const pl = playlists.find((p) => p.id === plId);

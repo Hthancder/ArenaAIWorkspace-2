@@ -1,3 +1,4 @@
+import { askAiDjAboutPlaylist } from '../../services/ai-dj/itemPickerActions';
 // Dedicated Album / Artist / Playlist / Liked / Offline / Tag Detail View
 
 import { Ionicons } from '@expo/vector-icons';
@@ -48,6 +49,8 @@ import { ToastStore } from '../../services/ui/toastStore';
 import { normTag, Tag, TagStore, useTags } from '../../services/library/tags';
 import { openTagSheet } from '../tags/TagSheet';
 import { TagChip } from '../tags/TagChip';
+import { downloadOffer, downloadOfferLabel } from '../../services/download/downloadOffer';
+import {foldDeviceText} from '../../services/search/deviceSearch';
 import { useDownloadRequest } from '../download/DownloadOptionsSheet';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
@@ -328,14 +331,14 @@ export const CollectionModal: React.FC = () => {
   const allTracks = tracks;
   const canFilter = collectionTarget.kind !== 'album' && allTracks.length >= 6;
   if (canFilter && (filterQ.trim() || sortBy !== 'default')) {
-    const q = filterQ.trim().toLowerCase();
+    const q = foldDeviceText(filterQ);
     // songs match on title, artist, album — and their tags ("chill" finds songs tagged Chill)
     const tq = normTag(q);
     const tagHit = (x: Track) =>
-      !!tq && TagStore.tagsOfTrack(x.id).some((tg) => normTag(tg.name).includes(tq));
+      !!tq && TagStore.tagsOfTrack(x.id).some((tg) => foldDeviceText(normTag(tg.name)).includes(tq));
     let list = q
       ? allTracks.filter(
-          (x) => `${x.title} ${x.artist} ${x.album || ''}`.toLowerCase().includes(q) || tagHit(x)
+          (x) => foldDeviceText(`${x.title} ${x.artist} ${x.album || ''}`).includes(q) || tagHit(x)
         )
       : [...allTracks];
     if (sortBy === 'title') list = list.sort((a, b) => a.title.localeCompare(b.title));
@@ -379,7 +382,10 @@ export const CollectionModal: React.FC = () => {
     showToast(vi ? `Đã lưu thành playlist "${pl.name}"` : `Saved as playlist "${pl.name}"`);
   };
   // asks what comes along (lyrics / video) when the user wants to be asked
-  const downloadAll = () => requestDownload(tracks.slice(0, 50));
+  const offer = downloadOffer(tracks, downloads, downloadingIds);
+  const downloadLabel = downloadOfferLabel(offer,vi,canFilter && !!filterQ.trim());
+  // Confirm only the exact scoped batch. Opening or dismissing never starts transfers.
+  const downloadAll = () => requestDownload(offer.tracks,{confirm:true});
   // tag page: take the tag off songs (undo from the toast)
   const untagWithUndo = (list: Track[]) => {
     if (!tag) return;
@@ -477,7 +483,6 @@ export const CollectionModal: React.FC = () => {
       }
     );
   };
-  const downloadingCount = Object.keys(downloadingIds).length;
   const pageMenu: MenuItem[] = [];
   if (tracks.length > 0) {
     pageMenu.push({
@@ -497,13 +502,7 @@ export const CollectionModal: React.FC = () => {
     if (collectionTarget.kind !== 'offline') {
       pageMenu.push({
         id: 'download',
-        title: vi ? 'Tải tất cả' : 'Download All',
-        subtitle:
-          downloadingCount > 0
-            ? vi
-              ? `Đang tải ${downloadingCount} bài`
-              : `${downloadingCount} downloading`
-            : undefined,
+        title: downloadLabel, disabled: !offer.remaining,
         icon: 'arrow.down.circle',
         section: 1,
       });
@@ -523,6 +522,7 @@ export const CollectionModal: React.FC = () => {
     section: 2,
   });
   if (removablePlaylistId) {
+    pageMenu.push({id:'ask-dj',title:vi?'Hỏi DJ về playlist này':'Ask DJ about this playlist',icon:'bubble.left',section:1});
     pageMenu.push(
       {
         id: 'pin',
@@ -577,7 +577,8 @@ export const CollectionModal: React.FC = () => {
     );
   }
   const onPageMenu = (id: string) => {
-    if (id === 'select') toggleSelecting();
+    if(id==='ask-dj' && removablePlaylistId)askAiDjAboutPlaylist(removablePlaylistId,title);
+    else if (id === 'select') toggleSelecting();
     else if (id === 'tagManage') setTimeout(() => openTagSheet({ kind: 'manage' }), 350);
     else if (id === 'tagDelete') setTimeout(deleteTag, 350);
     else if (id === 'save') saveAsPlaylist();
@@ -702,6 +703,10 @@ export const CollectionModal: React.FC = () => {
                       />
                     </Tap>
                   )}
+                  {removablePlaylistId && !selecting && (
+                    <Tap accessibilityRole="button" accessibilityLabel={vi?'Hỏi DJ về playlist này':'Ask DJ about this playlist'} style={styles.backBtn} onPress={()=>onPageMenu('ask-dj')}>
+                      <Ionicons name="chatbubble-outline" size={19} color={UI.text}/>
+                    </Tap>)}
                   {removablePlaylistId && !selecting && (
                     <Tap
                       onPress={confirmDelete}
@@ -958,14 +963,10 @@ export const CollectionModal: React.FC = () => {
                     </Tap>
                   )}
                   {collectionTarget.kind !== 'offline' && (
-                    <Tap onPress={downloadAll} style={styles.chipBtn}>
+                    <Tap onPress={downloadAll} disabled={!offer.remaining} accessibilityLabel={downloadLabel} style={styles.chipBtn}>
                       <Ionicons name="arrow-down-circle-outline" size={15} color={UI.text} />
                       <Text style={styles.chipText}>
-                        {Object.keys(downloadingIds).length > 0
-                          ? `${Object.keys(downloadingIds).length}…`
-                          : vi
-                            ? 'Tải tất cả'
-                            : 'Download all'}
+                        {downloadLabel}
                       </Text>
                     </Tap>
                   )}

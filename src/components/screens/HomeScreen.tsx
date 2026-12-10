@@ -1,3 +1,4 @@
+import { type AiDjPickedItem } from '../../services/ai-dj/itemPicker';
 // HolySic Home — preview 52, "Apple Music × Halo Noir". Opens on you: the date, a serif greeting,
 // one line about what you have actually been playing (only with enough history), mood tabs and up to
 // four shortcuts pinned from ⋯. Then the blocks you chose, in your order — each in its own form:
@@ -42,6 +43,7 @@ import { useTabScrollToTop } from '../../services/ui/tabBus';
 import { Tap } from '../ui/Tap';
 import { perfCount } from '../../services/perfProbe';
 import { AiDjComposerModal } from './AiDjComposerModal';
+import { AiDjMixWorkbench } from './AiDjMixWorkbench';
 import { AiDjChatModal } from './AiDjChatModal';
 import { openSettingsPage } from './SettingsScreen';
 import {
@@ -137,7 +139,7 @@ function useHour(): number {
   return h;
 }
 
-export const HomeScreen: React.FC = () => {
+export const HomeScreen: React.FC<{pickedItem?:AiDjPickedItem;clearPickedItem:()=>void;onDjRunning?:(running:boolean)=>void}> = ({pickedItem,clearPickedItem,onDjRunning}) => {
   perfCount('render:Home');
   const {
     prefs,
@@ -178,7 +180,13 @@ export const HomeScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const vi = prefs.language === 'vi';
   const [aiDjVisible, setAiDjVisible] = useState(false);
+  const [workbenchOpen,setWorkbenchOpen]=useState(false);
   const [aiDjChatVisible, setAiDjChatVisible] = useState(false);
+  const [chatWorking,setChatWorking]=useState(false);
+  const [composerWorking,setComposerWorking]=useState(false);
+  useEffect(()=>{onDjRunning?.(chatWorking||composerWorking);},[chatWorking,composerWorking,onDjRunning]);
+  useEffect(()=>()=>{onDjRunning?.(false);},[onDjRunning]);
+  useEffect(()=>{if(pickedItem){setWorkbenchOpen(false);setAiDjChatVisible(true);}},[pickedItem]);
   const L = prefs.homeLayout || DEFAULT_HOME;
   const shown = (id: HomeBlockId) => !L.hidden.includes(id);
   const isFolded = (id: HomeBlockId) => L.folded.includes(id);
@@ -1183,7 +1191,7 @@ export const HomeScreen: React.FC = () => {
                 accessibilityLabel={vi ? 'Nói với AI DJ' : 'Talk to AI DJ'}
               >
                 <Ionicons name="sparkles" size={13} color={UI.gold} />
-                <Text style={styles.aiDjEntryText}>{vi ? 'Hỏi DJ' : 'Ask DJ'}</Text>
+                <Text style={styles.aiDjEntryText}>{chatWorking ? (vi?'DJ đang trả lời…':'DJ is working…') : (vi ? 'Hỏi DJ' : 'Ask DJ')}</Text>
               </Tap>
               <Tap
                 onPress={HomeEditorStore.open}
@@ -1223,6 +1231,12 @@ export const HomeScreen: React.FC = () => {
                 {line[2]}
               </Text>
             ) : null}
+            <Tap testID="ai-dj-workbench-open" accessibilityRole="button"
+              onPress={()=>setWorkbenchOpen(true)} style={{alignSelf:'flex-start',flexDirection:'row',alignItems:'center',gap:7,minHeight:44}}>
+              <Ionicons name="albums-outline" size={16} color={UI.gold}/>
+              <Text style={{color:UI.text2,fontSize:13,fontWeight:'600'}}>{vi?'Công thức & bản mix nháp':'Mix recipes & drafts'}</Text>
+              <Ionicons name="chevron-forward" size={12} color={UI.text3}/>
+            </Tap>
           </Animated.View>
 
           {L.moods && (
@@ -1327,30 +1341,33 @@ export const HomeScreen: React.FC = () => {
           to={130}
           fontFamily={DISPLAY_SERIF}
         />
+        {workbenchOpen && <AiDjMixWorkbench vi={vi} onClose={()=>setWorkbenchOpen(false)}
+          onOpenSettings={()=>{setWorkbenchOpen(false);openSettingsPage('ai',undefined,{source:'workbench',open:()=>{setActiveTab('home');setWorkbenchOpen(true);}});setActiveTab('settings');}}/>}
         <AiDjChatModal
-          visible={aiDjChatVisible}
-          onClose={() => setAiDjChatVisible(false)}
-          onOpenSettings={() => {
-            setAiDjChatVisible(false);
+          visible={aiDjChatVisible} onBusyChange={setChatWorking}
+          pickedItem={pickedItem} clearPickedItem={clearPickedItem}
+          onClose={() => {clearPickedItem();setAiDjChatVisible(false);}}
+          onOpenSettings={(door) => {
+            clearPickedItem();setAiDjChatVisible(false);
             // land on the AI page itself, not whichever settings page was last open
-            openSettingsPage('ai');
+            openSettingsPage('ai',door,{source:'chat',open:()=>{setActiveTab('home');setAiDjChatVisible(true);}});
             setActiveTab('settings');
           }}
           onOpenComposer={() => {
-            setAiDjChatVisible(false);
+            clearPickedItem();setAiDjChatVisible(false);
             setAiDjVisible(true);
           }}
         />
         <AiDjComposerModal
-          visible={aiDjVisible}
+          visible={aiDjVisible} onRunningChange={setComposerWorking}
           onClose={() => setAiDjVisible(false)}
           onUseStandardMix={() => {
             setAiDjVisible(false);
             void startInstantMix();
           }}
-          onOpenSettings={() => {
+          onOpenSettings={(door) => {
             setAiDjVisible(false);
-            openSettingsPage('ai');
+            openSettingsPage('ai',door,{source:'composer',open:()=>{setActiveTab('home');setAiDjVisible(true);}});
             setActiveTab('settings');
           }}
           onOpenChat={() => {

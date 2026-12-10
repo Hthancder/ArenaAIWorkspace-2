@@ -16,7 +16,11 @@ import {
 import type { AiSettingsV1 } from '../ai/settings/settingsRepository';
 
 /** Non-negotiable: the app never sends a prompt without a consent receipt on this version. */
+export type AiSettingsDoor='memory'|'privacy'|'connection'|'behavior'|'data';
+export function aiDjSetupDoor(block?:AiDjBlockCode):AiSettingsDoor {return block==='model_missing'||block==='endpoint_missing'?'connection':'privacy';}
+
 export type AiDjBlockCode =
+  | 'read_unavailable'
   | 'master_off'
   | 'feature_off'
   | 'endpoint_missing'
@@ -33,6 +37,8 @@ export interface AiDjReadinessInput {
   readonly requiredCategories: readonly string[];
   /** Feature IDs whose consent receipt must cover `requiredCategories`. */
   readonly consentFeatureIds: readonly string[];
+  /** The sibling catalogue receives queries only, never optional data for inference. */
+  readonly catalogueFeatureId?: string;
   readonly preferences?: Pick<AiDjPreferences, 'timeoutSeconds'>;
 }
 
@@ -45,6 +51,37 @@ export interface AiDjReadiness {
 }
 
 const isOn = (settings: AiDjReadinessInput['settings'], id: string) => settings.enabledFeatureIds.includes(id);
+
+/** Check the actual recipient, feature receipts, policy revision and global categories, independently
+ * of whether AI is presently enabled. Settings and both entry points must never guess differently. */
+export function aiDjConsentCovers(
+  settings: AiDjReadinessInput['settings'], policyVersion: string,
+  input: Pick<AiDjReadinessInput, 'consentFeatureIds' | 'catalogueFeatureId' | 'requiredCategories'>,
+): boolean {
+  if (settings.providerProfileId !== CUSTOM_PROVIDER_ID) return false;
+  // A receipt must exist for each feature and cover every category we intend to send.
+  const covered = input.consentFeatureIds.every((featureId) => {
+    const receipt = settings.consents.find(
+      (entry) => entry.providerId === CUSTOM_PROVIDER_ID && entry.featureId === featureId && entry.policyVersion === policyVersion
+    );
+    const required = input.catalogueFeatureId && featureId === input.catalogueFeatureId
+      ? ['prompt', 'catalogue_query']
+      : input.requiredCategories.filter((category) => category !== 'catalogue_query' || featureId !== 'ai-dj');
+    return !!receipt && required.every((category) => receipt.categories.includes(category as never));
+  });
+  const remoteAllowed = input.requiredCategories.every((category) =>
+    settings.remoteDataCategories.includes(category as never)
+  );
+  return covered && remoteAllowed;
+}
+
+export function aiDjFamilyConsent(settings: AiSettingsV1, policyVersion: string): boolean {
+  const sharesMemory = settings.memory.useLocally && settings.memory.shareWithProvider;
+  const composer = aiDjComposerRequirements('ai-dj-search');
+  return aiDjConsentCovers(settings, policyVersion, {
+    ...composer, requiredCategories: [...composer.requiredCategories, ...(sharesMemory ? ['memory'] : [])],
+  }) && aiDjConsentCovers(settings, policyVersion, aiDjConversationRequirements('ai-dj-agent', 'ai-dj-search', { sharesMemory }));
+}
 
 export function checkAiDjReadiness(input: AiDjReadinessInput): AiDjReadiness {
   const { settings, config, policyVersion } = input;
@@ -65,20 +102,10 @@ export function checkAiDjReadiness(input: AiDjReadinessInput): AiDjReadiness {
   // Settings is the authority on the model: `saveAiDjProviderConfig` writes it there, and the
   // runtime policy refuses a request when `settings.modelId` is empty. Falling back to the config
   // would tell the person they are ready and then fail at the first call.
-  if (!settings.modelId) {
+  if (!settings.modelId || (config?.modelId && config.modelId !== settings.modelId)) {
     return { ready: false, blockedBy: 'model_missing', action: 'open_provider' };
   }
-  // A receipt must exist for each feature and cover every category we intend to send.
-  const covered = input.consentFeatureIds.every((featureId) => {
-    const receipt = settings.consents.find(
-      (entry) => entry.providerId === CUSTOM_PROVIDER_ID && entry.featureId === featureId && entry.policyVersion === policyVersion
-    );
-    return !!receipt && input.requiredCategories.every((category) => receipt.categories.includes(category as never));
-  });
-  const remoteAllowed = input.requiredCategories.every((category) =>
-    settings.remoteDataCategories.includes(category as never)
-  );
-  if (!covered || !remoteAllowed) {
+  if (!aiDjConsentCovers(settings, policyVersion, input)) {
     return { ready: false, blockedBy: 'consent_required', action: 'grant_consent' };
   }
   return { ready: true, blockedBy: undefined, action: undefined };
@@ -93,6 +120,7 @@ export function aiDjComposerRequirements(searchFeatureId: string) {
     requiredFeatureIds: ['ai-dj', searchFeatureId],
     requiredCategories: ['prompt', 'catalogue_query'],
     consentFeatureIds: ['ai-dj', searchFeatureId],
+    catalogueFeatureId: searchFeatureId,
   } as const;
 }
 
@@ -113,17 +141,20 @@ export function aiDjConversationRequirements(
     requiredCategories: [
       'prompt',
       'catalogue_query',
+      'catalogue_result',
       ...(options.sharesMemory ? (['memory'] as const) : []),
       ...(options.sharesTaste ? (['listening_history'] as const) : []),
       ...(options.sharesLocalTime ? (['local_preference'] as const) : []),
     ],
     consentFeatureIds: [agentFeatureId, searchFeatureId],
+    catalogueFeatureId: searchFeatureId,
   } as const;
 }
 
 /** Copy for the block, in the person's language. One line: what is wrong. */
 export function aiDjBlockMessage(code: AiDjBlockCode, vi: boolean): string {
   switch (code) {
+    case 'read_unavailable': return vi?'Chưa đọc được cài đặt trên máy. Bản nháp vẫn ở đây, chưa có gì được gửi.':'Could not read device settings. Your draft is here; nothing was sent.';
     case 'master_off':
       return vi ? 'AI đang tắt. Bật trong AI & Quyền riêng tư.' : 'AI is off. Turn it on in AI & Privacy.';
     case 'feature_off':
