@@ -1,0 +1,106 @@
+name: FluxDO iOS IPA (unsigned)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional marketing version (defaults to fluxdo/pubspec.yaml)'
+        required: false
+        type: string
+  push:
+    paths:
+      - 'fluxdo/**'
+      - '.github/workflows/fluxdo-ios-ipa.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fluxdo-ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    name: Build unsigned iOS IPA
+    runs-on: macos-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: fluxdo
+    steps:
+      - name: Checkout workspace
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          cache: true
+          cache-key: fluxdo-flutter-3.50.0
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fluxdo/core/net_core
+          key: ios-${{ runner.os }}-3.50.0
+
+      - name: Resolve Flutter packages
+        run: flutter pub get
+
+      - name: Run translation regression tests
+        run: >-
+          dart tool/flutterw.dart test
+          test/providers/ai_translation_provider_test.dart
+          test/services/ai_translation_service_test.dart
+          test/services/translation_memory_cache_test.dart
+          test/services/translation_service_test.dart
+
+      - name: Resolve build version
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          version="${REQUESTED_VERSION:-$(sed -n 's/^version: *//p' pubspec.yaml | head -n 1 | cut -d+ -f1)}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]; then
+            echo "Invalid marketing version: $version" >&2
+            exit 2
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build iOS app without code signing
+        env:
+          FLUXDO_BUILD_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          dart tool/flutterw.dart build ios --release --no-codesign \
+            --build-name="${FLUXDO_BUILD_VERSION%%-*}" \
+            --dart-define="FLUXDO_RELEASE_VERSION=$FLUXDO_BUILD_VERSION"
+
+      - name: Package unsigned IPA
+        env:
+          FLUXDO_BUILD_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          app="build/ios/iphoneos/Runner.app"
+          test -d "$app"
+          mkdir -p dist/Payload
+          ditto "$app" dist/Payload/Runner.app
+          (cd dist && /usr/bin/zip -qry "fluxdo-${FLUXDO_BUILD_VERSION}-unsigned.ipa" Payload)
+          test -s "dist/fluxdo-${FLUXDO_BUILD_VERSION}-unsigned.ipa"
+          shasum -a 256 "dist/fluxdo-${FLUXDO_BUILD_VERSION}-unsigned.ipa" | tee dist/SHA256SUMS.txt
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fluxdo-ios-${{ steps.version.outputs.version }}-unsigned
+          path: |
+            fluxdo/dist/fluxdo-*-unsigned.ipa
+            fluxdo/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

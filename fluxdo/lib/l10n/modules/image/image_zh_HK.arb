@@ -1,0 +1,253 @@
+{
+  "@@locale": "zh_HK",
+  "imageEditor_adjust": "調整",
+  "imageEditor_applyingChanges": "正在應用更改",
+  "imageEditor_arrow": "箭頭",
+  "imageEditor_arrowBoth": "雙端箭頭",
+  "imageEditor_arrowEnd": "終點箭頭",
+  "imageEditor_arrowStart": "起點箭頭",
+  "imageEditor_bgMode": "背景模式",
+  "imageEditor_blur": "模糊",
+  "imageEditor_brightness": "亮度",
+  "imageEditor_brush": "畫筆",
+  "imageEditor_changeOpacity": "調整透明度",
+  "imageEditor_circle": "圓形",
+  "imageEditor_closeWarningMessage": "確定要關閉圖片編輯器嗎？你的更改將不會被保存。",
+  "imageEditor_closeWarningTitle": "關閉圖片編輯器？",
+  "imageEditor_color": "顏色",
+  "imageEditor_contrast": "對比度",
+  "imageEditor_cropRotate": "裁剪/旋轉",
+  "imageEditor_dashDotLine": "點劃線",
+  "imageEditor_dashLine": "虛線",
+  "imageEditor_emoji": "表情",
+  "imageEditor_emojiActivities": "活動",
+  "imageEditor_emojiAnimals": "動物與自然",
+  "imageEditor_emojiFlags": "旗幟",
+  "imageEditor_emojiFood": "食物與飲品",
+  "imageEditor_emojiObjects": "物品",
+  "imageEditor_emojiSmileys": "笑臉與人物",
+  "imageEditor_emojiSymbols": "符號",
+  "imageEditor_emojiTravel": "旅行與地點",
+  "imageEditor_eraser": "橡皮擦",
+  "imageEditor_exposure": "曝光",
+  "imageEditor_fade": "褪色",
+  "imageEditor_fill": "填充",
+  "imageEditor_filter": "濾鏡",
+  "imageEditor_flip": "翻轉",
+  "imageEditor_fontSize": "字體大小",
+  "imageEditor_freeStyle": "自由繪製",
+  "imageEditor_hexagon": "六邊形",
+  "imageEditor_hue": "色調",
+  "imageEditor_initializingEditor": "正在初始化編輯器",
+  "imageEditor_inputText": "輸入文字",
+  "imageEditor_line": "直線",
+  "imageEditor_lineWidth": "線條寬度",
+  "imageEditor_luminance": "明度",
+  "imageEditor_noFilter": "無濾鏡",
+  "imageEditor_opacity": "透明度",
+  "imageEditor_pixelate": "像素化",
+  "imageEditor_polygon": "多邊形",
+  "imageEditor_ratio": "比例",
+  "imageEditor_rectangle": "矩形",
+  "imageEditor_rotate": "旋轉",
+  "imageEditor_rotateScale": "旋轉和縮放",
+  "imageEditor_saturation": "飽和度",
+  "imageEditor_sharpness": "鋭度",
+  "imageEditor_sticker": "貼紙",
+  "imageEditor_strokeWidth": "線條粗細",
+  "imageEditor_temperature": "色温",
+  "imageEditor_text": "文字",
+  "imageEditor_textAlign": "文字對齊",
+  "imageEditor_toggleFill": "切換填充",
+  "imageEditor_zoom": "縮放",
+  "imageFormat_generic": "圖片",
+  "imageFormat_gif": "GIF 動圖",
+  "imageFormat_jpeg": "JPEG 圖片",
+  "imageFormat_png": "PNG 圖片",
+  "imageFormat_webp": "WebP 圖片",
+  "imageUpload_compressionQuality": "壓縮質量：",
+  "imageUpload_confirmTitle": "上傳圖片確認",
+  "imageUpload_editImage": "編輯圖片",
+  "imageUpload_editNotSupported": "{format} 暫不支持編輯，否則會丟失動畫",
+  "@imageUpload_editNotSupported": {
+    "placeholders": {
+      "format": {
+        "type": "String"
+      }
+    }
+  },
+  "imageUpload_editNotSupportedLabel": "當前格式不支持編輯",
+  "imageUpload_estimatedSize": "約 {size}",
+  "@imageUpload_estimatedSize": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "imageUpload_gridLayoutHint": "上傳後將自動使用 [grid] 網格佈局",
+  "imageUpload_keepAtLeastOne": "至少需要保留一張圖片",
+  "imageUpload_keepOriginal": "{format} 將保留原圖上傳，不執行客户端壓縮。",
+  "@imageUpload_keepOriginal": {
+    "placeholders": {
+      "format": {
+        "type": "String"
+      }
+    }
+  },
+  "imageUpload_multiTitle": "上傳 {count} 張圖片",
+  "@imageUpload_multiTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "imageUpload_originalSize": "原始大小：{size}",
+  "@imageUpload_originalSize": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "imageUpload_processFailed": "處理圖片失敗: {error}",
+  "@imageUpload_processFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "imageUpload_totalEstimatedSize": "約 {size}",
+  "@imageUpload_totalEstimatedSize": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "imageUpload_totalOriginalSize": "總大小：{size}",
+  "@imageUpload_totalOriginalSize": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "imageUpload_uploadCount": "上傳 {count} 張",
+  "@imageUpload_uploadCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "imageViewer_editReply": "編輯圖片並回覆",
+  "imageViewer_editFrameHint": "動圖將編輯第一幀，結果儲存為靜態圖片",
+  "imageViewer_editFailed": "圖片編輯失敗，請重試",
+  "imageViewer_replyUploadFailed": "圖片上載失敗，已保留編輯結果，點擊編輯圖片並回覆可重試",
+  "imageViewer_recognizeText": "識別文字",
+  "imageViewer_recognizing": "正在識別文字",
+  "imageViewer_noText": "沒有識別到文字",
+  "imageViewer_ocrFailed": "文字識別失敗，請重試",
+  "imageViewer_downloadOcr": "下載文字識別模型",
+  "imageViewer_ocrDownloadFailed": "模型下載或驗證失敗，請重試",
+  "imageViewer_ocrDownloadDescription": "首次使用需下載約 {size} MiB 的識字模型，下載後可離線識別圖片中的文字。",
+  "imageViewer_downloadingOcr": "正在下載識字模型",
+  "imageViewer_downloadingOcrProgress": "已下載 {downloaded} / {total} MiB",
+  "imageViewer_detectingText": "正在定位文字區域",
+  "imageViewer_recognizingProgress": "正在識別文字（{completed}/{total}）",
+  "imageViewer_ocrModelReadyHint": "全程本機離線推理，圖片不會上載到任何伺服器",
+  "imageViewer_ocrStats": "{lines} 行 · {chars} 字",
+  "imageViewer_ocrSelectedStats": "已選 {count} 字",
+  "imageViewer_copySelected": "複製所選",
+  "imageViewer_ocrLayoutLabel": "換行",
+  "imageViewer_ocrLayoutSmart": "智能分段",
+  "imageViewer_ocrLayoutLines": "保留換行",
+  "imageViewer_ocrLayoutSingle": "合併單段",
+  "imageViewer_ocrPunctuationLabel": "標點",
+  "imageViewer_ocrPunctuationOriginal": "原樣",
+  "imageViewer_ocrPunctuationHalf": "半角",
+  "imageViewer_ocrPunctuationFull": "全角",
+  "imageViewer_translateSelected": "翻譯所選",
+  "imageViewer_translateImage": "翻譯圖片",
+  "imageViewer_translatingImage": "正在翻譯圖片",
+  "imageViewer_translateImageFailed": "圖片翻譯失敗，請重試",
+  "imageViewer_translateNoTranslatableText": "未檢測到可翻譯的文字",
+  "imageViewer_translateGrouping": "譯圖排版",
+  "imageViewer_translateGroupingParagraph": "按段翻譯",
+  "imageViewer_translateGroupingLine": "逐行翻譯",
+  "imageViewer_showOriginal": "原圖",
+  "imageViewer_showTranslated": "譯圖",
+  "imageViewer_saveTranslated": "保存譯圖",
+  "imageViewer_selectParagraph": "選整段",
+  "imageViewer_selectAll": "全選",
+  "imageViewer_fullText": "全文",
+  "imageViewer_liveTextHint": "點擊或拖動文字選擇",
+  "imageViewer_directTextSelect": "睇圖直接劃選文字",
+  "imageViewer_directTextSelectDescDesktop": "開啟圖片後靜默識別文字，直接按住拖動即可劃選（需已下載離線識字模型）",
+  "imageViewer_directTextSelectDescDesktopSystem": "開啟圖片後靜默識別文字，直接按住拖動即可劃選",
+  "imageViewer_directTextSelectDescMobile": "長按圖片中的文字直接劃選，長按空白處仍開啟選單（需已下載離線識字模型）",
+  "imageViewer_directTextSelectDescMobileSystem": "長按圖片中的文字直接劃選，長按空白處仍開啟選單",
+  "imageViewer_ocrEngine": "圖片文字識別引擎",
+  "imageViewer_ocrEngineSystem": "系統引擎（推薦）",
+  "imageViewer_ocrEngineSystemDesc": "調用系統內置 Vision 引擎硬件加速，免下載模型、速度更快",
+  "imageViewer_ocrEngineLitert": "離線模型（PP-OCR）",
+  "imageViewer_ocrEngineLitertDesc": "使用本機下載的通用離線識字模型，跨平台結果一致",
+  "imageViewer_rotateLeft": "逆時針旋轉",
+  "imageViewer_rotateRight": "順時針旋轉",
+  "imageViewer_zoomIn": "放大",
+  "imageViewer_zoomOut": "縮小",
+  "imageViewer_fitWindow": "適配視窗",
+  "imageViewer_actualSize": "原始尺寸 (1:1)",
+  "imageViewer_fitWidth": "適配寬度",
+  "imageMask_title": "私隱打碼",
+  "imageMask_entryButton": "私隱打碼",
+  "imageMask_scanning": "正在掃描敏感資訊",
+  "imageMask_scanningQr": "正在檢測二維碼",
+  "imageMask_foundCount": "檢測到 {count} 處私隱",
+  "imageMask_maskedCount": "已打碼 {count} 處",
+  "imageMask_noneFound": "未檢測到敏感資訊，可點擊文字行或拖動框選打碼",
+  "imageMask_ocrNotDownloadedHint": "未下載識字模型，目前僅檢測二維碼",
+  "imageMask_downloadOcrAction": "下載識字模型",
+  "imageMask_styleMosaic": "馬賽克",
+  "imageMask_styleBlur": "模糊",
+  "imageMask_styleSolid": "純色",
+  "imageMask_modeAuto": "智能點選",
+  "imageMask_modeManual": "框選打碼",
+  "imageMask_hintAuto": "點擊高亮框切換打碼，點擊任意文字行補充打碼",
+  "imageMask_hintManual": "在圖片上拖動框選需要遮擋的區域",
+  "imageMask_undo": "撤銷",
+  "imageMask_clearAll": "清空",
+  "imageMask_selectAll": "全選私隱",
+  "imageMask_apply": "套用打碼",
+  "imageMask_applying": "正在生成打碼圖片",
+  "imageMask_applyFailed": "套用打碼失敗，請重試",
+  "imageMask_catPhone": "手機號",
+  "imageMask_catEmail": "電郵",
+  "imageMask_catIdCard": "身份證",
+  "imageMask_catBankCard": "銀行卡",
+  "imageMask_catSecret": "密鑰/Token",
+  "imageMask_catIp": "IP 地址",
+  "imageMask_catAccount": "賬號/私隱",
+  "imageMask_catQrCode": "二維碼",
+  "imageMask_catManual": "手動區域",
+  "imageMask_multiTapHint": "點擊縮圖可對單張圖片進行私隱打碼或編輯",
+  "imageViewer_grantPermission": "請授予相冊訪問權限",
+  "imageViewer_saveFailed": "保存失敗: {error}",
+  "@imageViewer_saveFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "imageViewer_saveFailedRetry": "保存失敗，請重試",
+  "image_copied": "圖片已複製",
+  "image_copyFailed": "複製圖片失敗",
+  "image_copyImage": "複製圖片",
+  "image_copyLink": "複製鏈接",
+  "image_fetchFailed": "獲取圖片失敗",
+  "image_viewFull": "查看大圖"
+}

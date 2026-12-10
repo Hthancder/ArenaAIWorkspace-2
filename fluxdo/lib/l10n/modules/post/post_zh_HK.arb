@@ -1,0 +1,378 @@
+{
+  "@@locale": "zh_HK",
+  "poll_closed": "已關閉",
+  "poll_count": "計數",
+  "poll_percentage": "百分比",
+  "poll_undo": "撤銷",
+  "poll_viewResults": "查看結果",
+  "poll_vote": "投票",
+  "poll_voters": "{count} 投票人",
+  "@poll_voters": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "post_acceptSolution": "採納為解決方案",
+  "post_collapseReplies": "收起回覆",
+  "post_unfoldFullText": "展開全文",
+  "post_foldFullText": "收起全文",
+  "post_quoteExpand": "展開",
+  "post_quoteCollapse": "收起",
+  "post_quoteBlocked": "已隱藏來自本機封鎖用戶的引用。",
+  "post_quoteGoToFloor": "前往原帖第 {number} 樓",
+  "post_contentRequired": "請輸入內容",
+  "post_deleteReplyConfirm": "確定要刪除這條回覆嗎？此操作可以撤銷。",
+  "post_deleteReplyTitle": "刪除回覆",
+  "post_deviceSource": "來自 {device}",
+  "@post_deviceSource": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "post_deviceSourceTitle": "帖子來源",
+  "post_detail": "帖子詳情",
+  "post_discardConfirm": "你想放棄你的帖子嗎？",
+  "post_discardTitle": "放棄帖子",
+  "post_editPostTitle": "編輯帖子 #{postNumber}",
+  "@post_editPostTitle": {
+    "placeholders": {
+      "postNumber": {
+        "type": "int"
+      }
+    }
+  },
+  "post_firstPostNotice": "這是 {username} 的首次發帖——讓我們歡迎 TA 加入社區！",
+  "@post_firstPostNotice": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "post_flagDescriptionHint": "請描述具體問題...",
+  "post_flagFailed": "舉報失敗，請稍後重試",
+  "boost_flagAlreadyReported": "你已經舉報過這條 Boost",
+  "boost_danmaku": "彈幕",
+  "boost_danmakuDismiss": "暫時關閉此貼彈幕",
+  "boost_danmakuShow": "顯示此貼彈幕",
+  "post_flagMessageUser": "向 @{username} 發送消息",
+  "@post_flagMessageUser": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "post_flagNotifyModerators": "私下通知管理人員",
+  "post_flagSubmitted": "舉報已提交",
+  "post_flagTitle": "舉報帖子",
+  "post_generateShareImage": "生成分享圖片",
+  "post_lastReadHere": "上次看到這裏",
+  "post_loadContentFailed": "加載內容失敗: {error}",
+  "@post_loadContentFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "post_loadMoreReplies": "加載更多回復",
+  "post_longTimeAgo": "很久以前",
+  "post_meBadge": "我",
+  "post_moreLinks": "還有 {count} 條",
+  "@post_moreLinks": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "post_noReactions": "暫無回應",
+  "post_opBadge": "主",
+  "post_pendingReview": "你的帖子已提交，正在等待審核",
+  "post_reactions": "回應",
+  "post_relatedLinks": "相關鏈接",
+  "post_relatedRepliesCount": "相關回覆共 {count} 條",
+  "@post_relatedRepliesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "post_replySent": "回覆已發送",
+  "post_replySentAction": "查看",
+  "post_replyToTopic": "回覆話題",
+  "post_replyToUser": "回覆 @{username}",
+  "@post_replyToUser": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "post_returningUserNotice": "好久不見 {username}——TA 的上一條帖子是 {timeText}。",
+  "@post_returningUserNotice": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      },
+      "timeText": {
+        "type": "String"
+      }
+    }
+  },
+  "pm_recipientHint": "搜尋用戶或群組",
+  "pm_newTitle": "新建私信",
+  "pm_inviteParticipants": "邀請成員",
+  "pm_conversationMembers": "對話成員",
+  "pm_privateMessage": "私訊",
+  "pm_memberSeparator": "、",
+  "pm_alreadyJoined": "已加入",
+  "pm_leaveConversation": "退出對話",
+  "pm_inviteCount": "邀請 {count} 項",
+  "pm_inviteFailedRetry": "邀請未完成，可重試以下對象：{names}",
+  "pm_inviteParticipantsHint": "搜索用戶或可發私信的群組，加入本次私信。",
+  "pm_inviteSucceeded": "已邀請",
+  "pm_invitePartiallyFailed": "部分邀請失敗：{names}",
+  "@pm_invitePartiallyFailed": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "pm_noRecipient": "請至少新增一個收件人",
+  "post_sendPmTitle": "發送私信給 @{username}",
+  "@post_sendPmTitle": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "post_solutionAccepted": "已採納為解決方案",
+  "post_solutionUnaccepted": "已取消採納",
+  "post_solved": "已解決",
+  "post_submitFlag": "提交舉報",
+  "post_tipLdc": "打賞 LDC",
+  "post_titleRequired": "請輸入標題",
+  "post_todayIsBirthday": "今天是我的生日！",
+  "post_todayIsCakeday": "今天是您加入我們社區的紀念日！",
+  "post_topicSolved": "此話題已解決",
+  "post_unacceptSolution": "取消採納",
+  "post_unsolved": "待解決",
+  "post_videoLoadFailed": "影片無法播放，點按用瀏覽器開啟",
+  "post_viewBestAnswer": "查看最佳答案",
+  "post_solutionsCount": "{count} 解決方案",
+  "@post_solutionsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "post_readMore": "閱讀更多",
+  "post_viewHiddenInfo": "查看隱藏的信息",
+  "post_whisperIndicator": "僅管理員可見",
+  "smallAction_archivedDisabled": "取消歸檔了話題",
+  "smallAction_archivedEnabled": "歸檔了話題",
+  "smallAction_autobumped": "自動頂帖",
+  "smallAction_autoclosedDisabled": "話題被自動打開",
+  "smallAction_autoclosedEnabled": "話題被自動關閉",
+  "smallAction_bannerDisabled": "移除了橫幅",
+  "smallAction_bannerEnabled": "將話題設為橫幅",
+  "smallAction_categoryChanged": "更新了類別",
+  "smallAction_closedDisabled": "打開了話題",
+  "smallAction_closedEnabled": "關閉了話題",
+  "smallAction_forwarded": "轉發了郵件",
+  "smallAction_invitedGroup": "邀請了",
+  "smallAction_invitedUser": "邀請了",
+  "smallAction_openTopic": "轉換為話題",
+  "smallAction_pinnedDisabled": "取消置頂了話題",
+  "smallAction_pinnedEnabled": "置頂了話題",
+  "smallAction_pinnedGloballyDisabled": "取消全站置頂",
+  "smallAction_pinnedGloballyEnabled": "全站置頂了話題",
+  "smallAction_privateTopic": "轉換為私信",
+  "smallAction_publicTopic": "轉換為公開話題",
+  "smallAction_removedGroup": "移除了",
+  "smallAction_removedUser": "移除了",
+  "smallAction_splitTopic": "拆分了話題",
+  "smallAction_tagsChanged": "更新了標籤",
+  "smallAction_userLeft": "離開了對話",
+  "smallAction_visibleDisabled": "取消公開了話題",
+  "smallAction_visibleEnabled": "公開了話題",
+  "vote_cancelled": "已取消投票",
+  "vote_closed": "已關閉",
+  "postVoting_answer": "回答",
+  "postVoting_answerCount": "{count} 個回答",
+  "@postVoting_answerCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "postVoting_sortVotes": "按票數",
+  "postVoting_sortActivity": "按活動",
+  "postVoting_commentAdd": "添加評論",
+  "postVoting_commentSheetTitle": "評論 @{username} 的帖子",
+  "@postVoting_commentSheetTitle": {
+    "placeholders": {
+      "username": {"type": "String"}
+    }
+  },
+  "postVoting_commentSubmit": "發表",
+  "postVoting_commentHint": "寫下評論…",
+  "postVoting_cannotVoteOwn": "不能給自己的帖子投票",
+  "postVoting_commentTooShort": "至少需要 {count} 個字符",
+  "@postVoting_commentTooShort": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "postVoting_commentsMore": "還有 {count} 條評論",
+  "@postVoting_commentsMore": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "postVoting_noVoters": "暫無投票",
+  "postVoting_topicClosed": "話題已關閉,無法投票",
+  "postVoting_votersDown": "反對",
+  "postVoting_votersMore": "共 {count} 人投票,僅顯示最近 20 人",
+  "@postVoting_votersMore": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "postVoting_votersTitle": "投票用戶",
+  "postVoting_votersUp": "贊成",
+  "vote_label": "投票",
+  "vote_pleaseLogin": "請先登錄",
+  "vote_success": "投票成功",
+  "vote_successNoRemaining": "投票成功，您的投票已用完",
+  "vote_successRemaining": "投票成功，剩餘 {remaining} 票",
+  "@vote_successRemaining": {
+    "placeholders": {
+      "remaining": {
+        "type": "int"
+      }
+    }
+  },
+  "vote_topicClosed": "話題已關閉，無法投票",
+  "vote_voted": "已投票",
+  "sharedIssue_label": "我都係",
+  "sharedIssue_title": "我都遇到呢個問題",
+  "sharedIssue_authorTitle": "呢個係你建嘅話題",
+  "sharedIssue_marked": "已標記我都係",
+  "sharedIssue_unmarked": "已取消我都係",
+  "sharedIssue_rateLimited": "操作太頻繁，請稍後再試",
+  "postRevision_indicatorTooltipFirst": "創建於 {time}",
+  "@postRevision_indicatorTooltipFirst": {
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "postRevision_indicatorTooltipEdited": "最後編輯於 {time}",
+  "@postRevision_indicatorTooltipEdited": {
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "postRevision_wikiEditTooltip": "wiki · 最後編輯於 {time}",
+  "@postRevision_wikiEditTooltip": {
+    "placeholders": {"time": {"type": "String"}}
+  },
+  "postRevision_wikiAbout": "wiki 帖子,任何人都可以編輯",
+  "postRevision_indicatorDisabled": "冇權限睇編輯歷史",
+  "postRevision_modalTitle": "編輯歷史",
+  "postRevision_versionLabel": "v{current} / {total}",
+  "@postRevision_versionLabel": {
+    "placeholders": {"current": {"type": "int"}, "total": {"type": "int"}}
+  },
+  "postRevision_editedBy": "由 {user} 編輯",
+  "@postRevision_editedBy": {
+    "placeholders": {"user": {"type": "String"}}
+  },
+  "postRevision_editReason": "原因:{reason}",
+  "@postRevision_editReason": {
+    "placeholders": {"reason": {"type": "String"}}
+  },
+  "postRevision_editReasonEmpty": "冇填寫編輯原因",
+  "postRevision_diffInline": "行內對比",
+  "postRevision_diffSideBySide": "並排",
+  "postRevision_diffSideBySideMarkdown": "並排 Markdown",
+  "postRevision_diffError": "呢個版本嘅差異計算失敗",
+  "postRevision_emptyHistory": "暫無編輯歷史",
+  "postRevision_titleChange": "標題",
+  "postRevision_categoryChange": "分類",
+  "postRevision_tagsChange": "標籤",
+  "postRevision_wikiChange": "wiki 狀態",
+  "postRevision_postTypeChange": "帖子類型",
+  "postRevision_replyToChange": "回覆對象",
+  "postRevision_userChange": "作者",
+  "postRevision_localeChange": "語言",
+  "postRevision_hide": "隱藏此版本",
+  "postRevision_show": "顯示此版本",
+  "postRevision_revert": "回退到此版本",
+  "postRevision_revertConfirmTitle": "回退到版本 {revision}",
+  "@postRevision_revertConfirmTitle": {
+    "placeholders": {"revision": {"type": "int"}}
+  },
+  "postRevision_revertConfirmBody": "回退會建立一條新嘅編輯,目標版本嘅內容會作為最新內容寫返。確定繼續?",
+  "postRevision_revertSuccess": "已回退到版本 {revision}",
+  "@postRevision_revertSuccess": {
+    "placeholders": {"revision": {"type": "int"}}
+  },
+  "postRevision_permanentlyDelete": "永久刪除全部歷史",
+  "postRevision_permanentlyDeleteTitle": "永久刪除編輯歷史",
+  "postRevision_permanentlyDeleteBody": "此操作不可撤銷,該帖子嘅全部編輯歷史會被永久刪除。確定繼續?",
+  "postRevision_revisionHidden": "此版本已隱藏",
+  "postRevision_first": "首版",
+  "postRevision_previous": "上一版",
+  "postRevision_next": "下一版",
+  "postRevision_last": "末版",
+  "postRevision_loadFailed": "載入編輯歷史失敗",
+  "postRevision_retry": "重試",
+  "postRevision_actionFailed": "操作失敗,請稍後再試",
+  "postRevision_hideSuccess": "已隱藏版本 {revision}",
+  "@postRevision_hideSuccess": {
+    "placeholders": {"revision": {"type": "int"}}
+  },
+  "postRevision_showSuccess": "已顯示版本 {revision}",
+  "@postRevision_showSuccess": {
+    "placeholders": {"revision": {"type": "int"}}
+  },
+  "postRevision_deleteAllSuccess": "已永久刪除全部編輯歷史",
+  "nested_resumeReading": "繼續上次閱讀 · 第 {postNumber} 樓",
+  "@nested_resumeReading": {
+    "placeholders": {
+      "postNumber": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_nextRoot": "下一則主回覆",
+  "nested_showMoreReplies": "展開其餘 {count} 則回覆",
+  "@nested_showMoreReplies": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_restoreFailed": "暫時無法恢復此位置，請重試",
+  "nested_lineStyleAutoDesc": "流動端緊湊時間線，寬屏舒展時間線",
+  "nested_lineStyleTimeline": "時間線",
+  "nested_lineStyleTimelineDesc": "主回覆大頭像配樓層標籤，細圓弧支線串聯子回覆",
+  "nested_lineStyleLDesc": "統一頭像尺寸，經典 L 形圓角支線",
+  "nested_lineStyleStraightDesc": "內聯頭像配極窄豎線，保留最大正文寬度",
+  "nested_replyHeaderCount": "回覆 {count}",
+  "@nested_replyHeaderCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_collapseReplies": "收起"
+}

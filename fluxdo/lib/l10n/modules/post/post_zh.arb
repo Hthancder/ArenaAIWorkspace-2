@@ -1,0 +1,461 @@
+{
+  "@@locale": "zh",
+  "boost_authorProfile": "主页",
+  "boost_created": "Boost 已发送",
+  "boost_danmaku": "弹幕",
+  "boost_danmakuDismiss": "暂时关闭此帖弹幕",
+  "boost_danmakuShow": "显示此帖弹幕",
+  "boost_deleteConfirm": "确定要删除这条 Boost 吗？",
+  "boost_deleteFailed": "Boost 删除失败",
+  "boost_deleted": "Boost 已删除",
+  "boost_failed": "Boost 发送失败",
+  "boost_flagAlreadyReported": "你已经举报过这条 Boost",
+  "boost_flagSubmitted": "举报已提交",
+  "boost_flagTitle": "举报 Boost",
+  "boost_limitReached": "此帖子的 Boost 数量已达上限",
+  "boost_placeholder": "说点什么...",
+  "boost_send": "发送",
+  "boost_tooLong": "内容过长，最多 {count} 个字符",
+  "@boost_tooLong": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_flatView": "切换平铺视图",
+  "nested_loadMore": "加载更多",
+  "nested_loadMoreReplies": "加载更多回复",
+  "nested_repliesCount": "{count} 条回复",
+  "@nested_repliesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_sortNew": "最新",
+  "nested_sortOld": "最旧",
+  "nested_sortTop": "热门",
+  "nested_title": "树形视图",
+  "nested_continueThread": "继续此主题",
+  "nested_newReplies": "{count} 条新回复",
+  "@nested_newReplies": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_defaultView": "默认使用树形视图",
+  "nested_defaultViewDesc": "进入话题时自动切换到树形视图",
+  "nested_contextBanner": "正在查看部分回复的上下文",
+  "nested_contextViewFullTopic": "查看完整话题",
+  "nested_contextViewParent": "查看更早的上下文",
+  "nested_fallbackToFlat": "树形视图暂不可用，已切换为平铺视图",
+  "nested_lineStyle": "树形连接线样式",
+  "nested_lineStyleAuto": "自适应",
+  "nested_lineStyleAutoDesc": "移动端紧凑时间线，宽屏舒展时间线",
+  "nested_lineStyleTimeline": "时间线",
+  "nested_lineStyleTimelineDesc": "根回复大头像与楼层标签，细圆弧支线串联子回复",
+  "nested_lineStyleL": "L 形连接线",
+  "nested_lineStyleLDesc": "统一头像尺寸，经典 L 形圆角支线",
+  "nested_lineStyleStraight": "简化竖线",
+  "nested_lineStyleStraightDesc": "内联头像加极窄竖线，保留最大正文宽度",
+  "nested_replyHeaderCount": "回复 {count}",
+  "@nested_replyHeaderCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_collapseReplies": "收起",
+  "poll_closed": "已关闭",
+  "poll_count": "计数",
+  "poll_percentage": "百分比",
+  "poll_undo": "撤销",
+  "poll_viewResults": "查看结果",
+  "poll_vote": "投票",
+  "poll_voters": "{count} 投票人",
+  "@poll_voters": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "post_acceptSolution": "采纳为解决方案",
+  "post_collapseReplies": "收起回复",
+  "post_unfoldFullText": "展开全文",
+  "post_foldFullText": "收起全文",
+  "post_quoteExpand": "展开",
+  "post_quoteCollapse": "收起",
+  "post_quoteBlocked": "已隐藏来自本地拉黑用户的引用。",
+  "post_quoteGoToFloor": "前往原帖第 {number} 楼",
+  "@post_quoteGoToFloor": { "placeholders": { "number": { "type": "int" } } },
+  "post_contentRequired": "请输入内容",
+  "post_deleteReplyConfirm": "确定要删除这条回复吗？此操作可以撤销。",
+  "post_deleteReplyTitle": "删除回复",
+  "post_deviceSource": "来自 {device}",
+  "@post_deviceSource": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "post_deviceSourceTitle": "帖子来源",
+  "post_detail": "帖子详情",
+  "post_discardConfirm": "你想放弃你的帖子吗？",
+  "post_discardTitle": "放弃帖子",
+  "post_editPostTitle": "编辑帖子 #{postNumber}",
+  "@post_editPostTitle": {
+    "placeholders": {
+      "postNumber": {
+        "type": "int"
+      }
+    }
+  },
+  "post_firstPostNotice": "这是 {username} 的首次发帖——让我们欢迎 TA 加入社区！",
+  "@post_firstPostNotice": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "post_flagDescriptionHint": "请描述具体问题...",
+  "post_flagFailed": "举报失败，请稍后重试",
+  "post_flagMessageUser": "向 @{username} 发送消息",
+  "@post_flagMessageUser": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "post_flagNotifyModerators": "私下通知管理人员",
+  "post_flagSubmitted": "举报已提交",
+  "post_flagTitle": "举报帖子",
+  "post_generateShareImage": "生成分享图片",
+  "post_lastReadHere": "上次看到这里",
+  "post_loadContentFailed": "加载内容失败: {error}",
+  "@post_loadContentFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "post_loadMoreReplies": "加载更多回复",
+  "post_longTimeAgo": "很久以前",
+  "post_meBadge": "我",
+  "post_moreLinks": "还有 {count} 条",
+  "@post_moreLinks": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "post_noReactions": "暂无回应",
+  "post_opBadge": "主",
+  "post_pendingReview": "你的帖子已提交，正在等待审核",
+  "post_reactions": "回应",
+  "post_relatedLinks": "相关链接",
+  "post_relatedRepliesCount": "相关回复共 {count} 条",
+  "@post_relatedRepliesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "post_replySent": "回复已发送",
+  "post_replySentAction": "查看",
+  "post_replyToTopic": "回复话题",
+  "post_replyToUser": "回复 @{username}",
+  "@post_replyToUser": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "post_returningUserNotice": "好久不见 {username}——TA 的上一条帖子是 {timeText}。",
+  "@post_returningUserNotice": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      },
+      "timeText": {
+        "type": "String"
+      }
+    }
+  },
+  "pm_recipientHint": "搜索用户或群组",
+  "pm_newTitle": "新建私信",
+  "pm_inviteParticipants": "邀请成员",
+  "pm_conversationMembers": "会话成员",
+  "pm_privateMessage": "私信",
+  "pm_memberSeparator": "、",
+  "pm_alreadyJoined": "已加入",
+  "pm_leaveConversation": "退出会话",
+  "pm_inviteCount": "邀请 {count} 项",
+  "@pm_inviteCount": {"placeholders": {"count": {"type": "int"}}},
+  "pm_inviteFailedRetry": "邀请未完成，可重试下列对象：{names}",
+  "@pm_inviteFailedRetry": {"placeholders": {"names": {"type": "String"}}},
+  "pm_inviteParticipantsHint": "搜索用户或可发私信的群组，加入本次私信。",
+  "pm_inviteSucceeded": "已邀请",
+  "pm_invitePartiallyFailed": "部分邀请失败：{names}",
+  "@pm_invitePartiallyFailed": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "pm_noRecipient": "请至少添加一个收件人",
+  "post_sendPmTitle": "发送私信给 @{username}",
+  "@post_sendPmTitle": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "post_solutionAccepted": "已采纳为解决方案",
+  "post_solutionUnaccepted": "已取消采纳",
+  "post_solved": "已解决",
+  "post_submitFlag": "提交举报",
+  "post_tipLdc": "打赏 LDC",
+  "post_titleRequired": "请输入标题",
+  "post_todayIsBirthday": "今天是我的生日！",
+  "post_todayIsCakeday": "今天是您加入我们社区的纪念日！",
+  "post_topicSolved": "此话题已解决",
+  "post_unacceptSolution": "取消采纳",
+  "post_unsolved": "待解决",
+  "post_videoLoadFailed": "视频无法播放，点按用浏览器打开",
+  "post_viewBestAnswer": "查看最佳答案",
+  "post_solutionsCount": "{count} 解决方案",
+  "@post_solutionsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "post_readMore": "阅读更多",
+  "post_viewHiddenInfo": "查看隐藏的信息",
+  "post_whisperIndicator": "仅管理员可见",
+  "smallAction_archivedDisabled": "取消归档了话题",
+  "smallAction_archivedEnabled": "归档了话题",
+  "smallAction_autobumped": "自动顶帖",
+  "smallAction_autoclosedDisabled": "话题被自动打开",
+  "smallAction_autoclosedEnabled": "话题被自动关闭",
+  "smallAction_bannerDisabled": "移除了横幅",
+  "smallAction_bannerEnabled": "将话题设为横幅",
+  "smallAction_categoryChanged": "更新了类别",
+  "smallAction_closedDisabled": "打开了话题",
+  "smallAction_closedEnabled": "关闭了话题",
+  "smallAction_forwarded": "转发了邮件",
+  "smallAction_invitedGroup": "邀请了",
+  "smallAction_invitedUser": "邀请了",
+  "smallAction_openTopic": "转换为话题",
+  "smallAction_pinnedDisabled": "取消置顶了话题",
+  "smallAction_pinnedEnabled": "置顶了话题",
+  "smallAction_pinnedGloballyDisabled": "取消全站置顶",
+  "smallAction_pinnedGloballyEnabled": "全站置顶了话题",
+  "smallAction_privateTopic": "转换为私信",
+  "smallAction_publicTopic": "转换为公开话题",
+  "smallAction_removedGroup": "移除了",
+  "smallAction_removedUser": "移除了",
+  "smallAction_splitTopic": "拆分了话题",
+  "smallAction_tagsChanged": "更新了标签",
+  "smallAction_userLeft": "离开了对话",
+  "smallAction_visibleDisabled": "取消公开了话题",
+  "smallAction_visibleEnabled": "公开了话题",
+  "vote_cancelled": "已取消投票",
+  "vote_closed": "已关闭",
+  "postVoting_answer": "回答",
+  "postVoting_answerCount": "{count} 个回答",
+  "@postVoting_answerCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "postVoting_sortVotes": "按票数",
+  "postVoting_sortActivity": "按活动",
+  "postVoting_commentAdd": "添加评论",
+  "postVoting_commentSheetTitle": "评论 @{username} 的帖子",
+  "@postVoting_commentSheetTitle": {
+    "placeholders": {
+      "username": {"type": "String"}
+    }
+  },
+  "postVoting_commentSubmit": "发表",
+  "postVoting_commentHint": "写下评论…",
+  "postVoting_cannotVoteOwn": "不能给自己的帖子投票",
+  "postVoting_commentTooShort": "至少需要 {count} 个字符",
+  "@postVoting_commentTooShort": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "postVoting_commentsMore": "还有 {count} 条评论",
+  "@postVoting_commentsMore": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "postVoting_noVoters": "暂无投票",
+  "postVoting_topicClosed": "话题已关闭,无法投票",
+  "postVoting_votersDown": "反对",
+  "postVoting_votersMore": "共 {count} 人投票,仅显示最近 20 人",
+  "@postVoting_votersMore": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "postVoting_votersTitle": "投票用户",
+  "postVoting_votersUp": "赞成",
+  "vote_label": "投票",
+  "vote_pleaseLogin": "请先登录",
+  "vote_success": "投票成功",
+  "vote_successNoRemaining": "投票成功，您的投票已用完",
+  "vote_successRemaining": "投票成功，剩余 {remaining} 票",
+  "@vote_successRemaining": {
+    "placeholders": {
+      "remaining": {
+        "type": "int"
+      }
+    }
+  },
+  "vote_topicClosed": "话题已关闭，无法投票",
+  "vote_voted": "已投票",
+  "sharedIssue_label": "俺也一样",
+  "sharedIssue_title": "我也遇到了这个问题",
+  "sharedIssue_authorTitle": "这是你创建的话题",
+  "sharedIssue_marked": "已标记俺也一样",
+  "sharedIssue_unmarked": "已取消俺也一样",
+  "sharedIssue_rateLimited": "操作过于频繁，请稍后再试",
+  "postRevision_indicatorTooltipFirst": "创建于 {time}",
+  "@postRevision_indicatorTooltipFirst": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "postRevision_indicatorTooltipEdited": "最后编辑于 {time}",
+  "@postRevision_indicatorTooltipEdited": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "postRevision_wikiEditTooltip": "wiki · 最后编辑于 {time}",
+  "@postRevision_wikiEditTooltip": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "postRevision_wikiAbout": "wiki 帖子,任何人都可以编辑",
+  "postRevision_indicatorDisabled": "无权查看编辑历史",
+  "postRevision_modalTitle": "编辑历史",
+  "postRevision_versionLabel": "v{current} / {total}",
+  "@postRevision_versionLabel": {
+    "placeholders": {
+      "current": {"type": "int"},
+      "total": {"type": "int"}
+    }
+  },
+  "postRevision_editedBy": "由 {user} 编辑",
+  "@postRevision_editedBy": {
+    "placeholders": {
+      "user": {"type": "String"}
+    }
+  },
+  "postRevision_editReason": "原因:{reason}",
+  "@postRevision_editReason": {
+    "placeholders": {
+      "reason": {"type": "String"}
+    }
+  },
+  "postRevision_editReasonEmpty": "未填写编辑原因",
+  "postRevision_diffInline": "行内对比",
+  "postRevision_diffSideBySide": "并排",
+  "postRevision_diffSideBySideMarkdown": "并排 Markdown",
+  "postRevision_diffError": "该版本的差异计算失败",
+  "postRevision_emptyHistory": "暂无编辑历史",
+  "postRevision_titleChange": "标题",
+  "postRevision_categoryChange": "分类",
+  "postRevision_tagsChange": "标签",
+  "postRevision_wikiChange": "wiki 状态",
+  "postRevision_postTypeChange": "帖子类型",
+  "postRevision_replyToChange": "回复对象",
+  "postRevision_userChange": "作者",
+  "postRevision_localeChange": "语言",
+  "postRevision_hide": "隐藏此版本",
+  "postRevision_show": "显示此版本",
+  "postRevision_revert": "回退到此版本",
+  "postRevision_revertConfirmTitle": "回退到版本 {revision}",
+  "@postRevision_revertConfirmTitle": {
+    "placeholders": {
+      "revision": {"type": "int"}
+    }
+  },
+  "postRevision_revertConfirmBody": "回退会创建一条新的编辑,目标版本的内容将作为最新内容写回。确定继续吗?",
+  "postRevision_revertSuccess": "已回退到版本 {revision}",
+  "@postRevision_revertSuccess": {
+    "placeholders": {
+      "revision": {"type": "int"}
+    }
+  },
+  "postRevision_permanentlyDelete": "永久删除全部历史",
+  "postRevision_permanentlyDeleteTitle": "永久删除编辑历史",
+  "postRevision_permanentlyDeleteBody": "此操作不可撤销,该帖子的全部编辑历史将被永久删除。确定继续吗?",
+  "postRevision_revisionHidden": "此版本已隐藏",
+  "postRevision_first": "首版",
+  "postRevision_previous": "上一版",
+  "postRevision_next": "下一版",
+  "postRevision_last": "末版",
+  "postRevision_loadFailed": "加载编辑历史失败",
+  "postRevision_retry": "重试",
+  "postRevision_actionFailed": "操作失败,请稍后重试",
+  "postRevision_hideSuccess": "已隐藏版本 {revision}",
+  "@postRevision_hideSuccess": {
+    "placeholders": {
+      "revision": {"type": "int"}
+    }
+  },
+  "postRevision_showSuccess": "已显示版本 {revision}",
+  "@postRevision_showSuccess": {
+    "placeholders": {
+      "revision": {"type": "int"}
+    }
+  },
+  "postRevision_deleteAllSuccess": "已永久删除全部编辑历史",
+  "nested_resumeReading": "继续上次阅读 · 第 {postNumber} 楼",
+  "@nested_resumeReading": {
+    "placeholders": {
+      "postNumber": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_nextRoot": "下一条主回复",
+  "nested_showMoreReplies": "展开其余 {count} 条回复",
+  "@nested_showMoreReplies": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_restoreFailed": "暂时无法恢复该位置，请重试"
+}

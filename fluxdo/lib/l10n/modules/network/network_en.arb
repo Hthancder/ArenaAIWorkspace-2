@@ -1,0 +1,155 @@
+{
+  "@@locale": "en",
+  "engineStatus_reasonCore": "Sending with the browser fingerprint",
+  "engineStatus_reasonCoreWarmingUp": "Sampling the browser fingerprint",
+  "engineStatus_reasonFallback": "Network core unavailable, using the emergency path",
+  "engineStatus_webviewSplit": "Main-site APIs, images and trust-level queries use WebView; other requests use {engine}",
+  "@engineStatus_webviewSplit": {
+    "placeholders": {
+      "engine": {
+        "type": "String"
+      }
+    }
+  },
+  "networkAdapter_adapterType": "Adapter type",
+  "networkAdapter_autoFallbackDesc": "The network core is unavailable; temporarily using the Dart IO emergency path",
+  "networkAdapter_degradeReason": "Fallback reason",
+  "networkAdapter_resetFallback": "Reset fallback",
+  "networkAdapter_resetFallbackDesc": "Clear the fallback record and use the network core again",
+  "networkAdapter_resetSuccess": "Reset",
+  "networkAdapter_viewReason": "View reason",
+  "networkSettings_advanced": "Advanced",
+  "networkSettings_auxiliary": "Auxiliary",
+  "networkSettings_debug": "Debug",
+  "networkSettings_maxConcurrent": "Concurrent requests",
+  "networkSettings_maxConcurrentDesc": "How many requests can run at the same time",
+  "networkSettings_maxPerWindow": "Rate limit",
+  "networkSettings_maxPerWindowDesc": "Max requests within each time window",
+  "networkSettings_proxy": "DNS & Proxy",
+  "networkSettings_status": "Network status",
+  "networkSettings_title": "Network Settings",
+  "networkSettings_windowSeconds": "Time window",
+  "networkSettings_windowSecondsDesc": "Length of the rate-limit window",
+  "networkSettings_windowSecondsSuffix": "s",
+  "networkSettings_rateLimitTitle": "Concurrency & rate limit",
+  "networkSettings_rateLimitSubtitle": "Throttle outgoing requests to avoid server rate limits",
+  "networkSettings_rateLimitPresetGentle": "Gentle",
+  "networkSettings_rateLimitPresetGentleDesc": "Weak network, least likely to hit limits",
+  "networkSettings_rateLimitPresetBalanced": "Balanced",
+  "networkSettings_rateLimitPresetBalancedDesc": "Recommended for daily use",
+  "networkSettings_rateLimitPresetTurbo": "Turbo",
+  "networkSettings_rateLimitPresetTurboDesc": "Faster loading on stable networks",
+  "networkSettings_rateLimitPresetCustom": "Custom",
+  "networkSettings_rateLimitPresetCustomDesc": "Tune parameters manually below",
+  "networkSettings_rateLimitAdvanced": "Advanced parameters",
+  "networkSettings_rateLimitReset": "Restore defaults",
+  "networkSettings_rateLimitResetDone": "Restored to defaults",
+  "networkSettings_rateLimitSummary": "Up to {maxPerWindow} requests every {windowSeconds}s, {maxConcurrent} in parallel",
+  "@networkSettings_rateLimitSummary": {
+    "placeholders": {
+      "windowSeconds": {
+        "type": "int"
+      },
+      "maxPerWindow": {
+        "type": "int"
+      },
+      "maxConcurrent": {
+        "type": "int"
+      }
+    }
+  },
+  "network_adapterCore": "Network core",
+  "network_adapterEmergency": "Emergency path (Dart IO)",
+  "network_adapterWebView": "WebView adapter",
+  "networkStatus_applying": "Applying network settings…",
+  "networkStatus_restart": "Restart network core",
+  "networkStatus_startFailed": "The network core failed to start; requests use the emergency path",
+  "networkStatus_dnsSystem": "System DNS",
+  "networkStatus_proxyApp": "App proxy",
+  "networkStatus_proxySystem": "System proxy",
+  "networkStatus_direct": "Direct",
+  "networkStatus_webViewViaCore": "WebView via core",
+  "network_badRequest": "Invalid request parameters",
+  "network_forbidden": "No permission for this action",
+  "network_internalError": "Internal server error",
+  "network_notFound": "Resource not found",
+  "network_postPendingReview": "Your post is pending review",
+  "network_rateLimited": "Too many requests, please try later",
+  "network_rateLimitedWait": "Too many requests, please wait {duration}",
+  "network_requestFailed": "Request failed ({statusCode})",
+  "network_serverUnavailable": "Server temporarily unavailable ({statusCode})",
+  "network_serverUnavailableRetry": "Server temporarily unavailable, please retry",
+  "network_unauthorized": "Not logged in or session expired",
+  "network_unprocessable": "Request cannot be processed",
+  "webviewAdapter_disabledDesc": "Use the device browser engine for main-site requests and trust-level queries",
+  "webviewAdapter_enabledDesc": "Main-site APIs, images and trust-level queries use the browser",
+  "webviewAdapter_hint": "Trust-level sign-in redirects stay in the browser. MessageBus, other domains and unsupported requests still use the network core or fallback transport.",
+  "webviewAdapter_title": "WebView Network Engine",
+  "networkSettings_upload": "File uploads",
+  "networkSettings_forceDisableMultipart": "Force disable multipart uploads",
+  "networkSettings_forceDisableMultipartDescription": "Use standard uploads for all files regardless of site settings. Enable if multipart uploads are failing. Applies to the next upload.",
+  "webviewAdapter_autoFallbackTitle": "Auto-switch on ineffective verification",
+  "webviewAdapter_autoFallbackDesc": "Automatically switch to WebView compatibility mode for this session when verification passes but native requests are still blocked",
+  "webviewAdapter_siteTunnelTitle": "Align main-site transport protocol",
+  "webviewAdapter_siteTunnelDesc": "Route only main-site HTTPS through a local TCP tunnel (without TLS decryption) so WebView and the network core both use HTTP/2, helping when some proxy nodes still fail after verification",
+  "webviewAdapter_siteTunnelUnsupported": "The system WebView version does not support per-domain proxy rules",
+  "fingerprintPreset_title": "Fingerprint template",
+  "fingerprintPreset_auto": "Automatic",
+  "fingerprintPreset_autoDescription": "Use the device’s browser sample; use a matching preset until sampling completes.",
+  "fingerprintPreset_scope": "Applies to app requests using the network core (TLS/HTTP/2). Does not change the device User-Agent or WebView’s own fingerprint.",
+  "fingerprintPreset_active": "Using: {name}",
+  "fingerprintPreset_sampled": "Live browser sample",
+  "fingerprintPreset_cached": "Cached browser sample",
+  "fingerprintPreset_standard": "Standard TLS",
+  "fingerprintPreset_saveFailed": "Could not save the template selection",
+  "@fingerprintPreset_active": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "networkStatus_running": "Network core running",
+  "networkStatus_warming": "Preparing network core",
+  "networkStatus_backup": "Using a backup connection",
+  "networkStatus_template": "Connection template",
+  "networkStatus_systemNetwork": "System network",
+  "networkStatus_systemRules": "System proxy rules",
+  "networkStatus_routeNote": "These are routing rules, not a live connectivity check. A system VPN may still affect the connection.",
+  "networkStatus_splitNote": "Compatibility mode handles supported forum requests and same-origin images. Long polling, downloads, and verification endpoints still use the regular adapter.",
+  "networkStatus_dnsScope": "DNS shows the network core configuration. WebView uses it only when routed through the core.",
+  "networkStatus_fallbackScope": "The backup connection follows system networking. In-app DoH, proxy and connection templates are not used for this path.",
+  "networkStatus_updatingRoutes": "Paths update after settings are applied",
+  "fingerprintPreset_manual": "Choose manually",
+  "fingerprintPreset_scopeTitle": "What does a template change?",
+  "networkMap_bypassed": "Off",
+  "networkMap_outbound": "Outbound",
+  "networkMap_tapToConfigure": "Tap to configure · Lines show setting relationships",
+  "networkMap_showList": "Switch to list",
+  "networkMap_showGraph": "Switch to diagram",
+  "networkMap_restarting": "Restarting network core…",
+  "networkStatus_recentResponse": "Recent response from {host}",
+  "@networkStatus_recentResponse": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "networkStatus_recentFailure": "{host}: {count} failed requests",
+  "@networkStatus_recentFailure": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "networkCore_forceHttp3Section": "Transport protocol",
+  "networkCore_forceHttp3Title": "Force HTTP/3 without H3 template",
+  "networkCore_forceHttp3Desc": "Allow the network core to attempt HTTP/3 with default QUIC parameters when no H3 template is sampled (mutually exclusive with main-site protocol alignment; may affect anti-bot behavior)",
+  "networkCore_forceHttp3MutualExclusiveTip": "Forced HTTP/3 enabled; main-site protocol alignment turned off automatically",
+  "webviewAdapter_siteTunnelMutualExclusiveTip": "Main-site protocol alignment enabled; forced HTTP/3 turned off automatically"
+}

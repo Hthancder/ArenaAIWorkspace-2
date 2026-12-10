@@ -1,0 +1,379 @@
+{
+  "@@locale": "en",
+  "boost_authorProfile": "Profile",
+  "boost_created": "Boost sent",
+  "boost_danmaku": "Danmaku",
+  "boost_danmakuDismiss": "Hide danmaku for this post",
+  "boost_danmakuShow": "Show danmaku for this post",
+  "boost_deleteConfirm": "Are you sure you want to delete this boost?",
+  "boost_deleteFailed": "Failed to delete boost",
+  "boost_deleted": "Boost deleted",
+  "boost_failed": "Failed to send boost",
+  "boost_flagAlreadyReported": "You have already reported this boost",
+  "boost_flagSubmitted": "Flag submitted",
+  "boost_flagTitle": "Flag Boost",
+  "boost_limitReached": "Boost limit reached for this post",
+  "boost_placeholder": "Say something...",
+  "boost_send": "Send",
+  "boost_tooLong": "Content too long, max {count} characters",
+  "@boost_tooLong": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_flatView": "Switch to flat view",
+  "nested_loadMore": "Load more",
+  "nested_loadMoreReplies": "Load more replies",
+  "nested_repliesCount": "{count} replies",
+  "@nested_repliesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_sortNew": "New",
+  "nested_sortOld": "Old",
+  "nested_sortTop": "Top",
+  "nested_title": "Threaded View",
+  "nested_continueThread": "Continue this thread",
+  "nested_newReplies": "{count} new replies",
+  "@nested_newReplies": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_defaultView": "Default to threaded view",
+  "nested_defaultViewDesc": "Automatically switch to threaded view when opening a topic",
+  "nested_contextBanner": "Viewing context of selected replies",
+  "nested_contextViewFullTopic": "View full topic",
+  "nested_contextViewParent": "View earlier context",
+  "nested_fallbackToFlat": "Tree view unavailable, switched to flat view",
+  "nested_lineStyle": "Thread connector style",
+  "nested_lineStyleAuto": "Adaptive",
+  "nested_lineStyleAutoDesc": "Compact timeline on mobile, spacious on wide screens",
+  "nested_lineStyleTimeline": "Timeline",
+  "nested_lineStyleTimelineDesc": "Prominent root avatars with floor tags and curved branch lines",
+  "nested_lineStyleL": "L-shaped connectors",
+  "nested_lineStyleLDesc": "Uniform avatars with classic L-shaped connectors",
+  "nested_lineStyleStraight": "Simple vertical lines",
+  "nested_lineStyleStraightDesc": "Inline avatars with slim vertical bars for maximum width",
+  "nested_replyHeaderCount": "{count} Replies",
+  "@nested_replyHeaderCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_collapseReplies": "Collapse",
+  "poll_closed": "Closed",
+  "poll_count": "Count",
+  "poll_percentage": "Percentage",
+  "poll_undo": "Undo",
+  "poll_viewResults": "View results",
+  "poll_vote": "Vote",
+  "poll_voters": "{count} voters",
+  "post_acceptSolution": "Accept as solution",
+  "post_collapseReplies": "Collapse replies",
+  "post_unfoldFullText": "Show full post",
+  "post_foldFullText": "Show less",
+  "post_quoteExpand": "Expand",
+  "post_quoteCollapse": "Collapse",
+  "post_quoteBlocked": "Quote from a locally blocked user hidden.",
+  "post_quoteGoToFloor": "Go to original post #{number}",
+  "post_contentRequired": "Please enter content",
+  "post_deleteReplyConfirm": "Delete this reply? This can be undone.",
+  "post_deleteReplyTitle": "Delete reply",
+  "post_deviceSource": "From {device}",
+  "@post_deviceSource": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "post_deviceSourceTitle": "Post source",
+  "post_detail": "Post Detail",
+  "post_discardConfirm": "Discard your post?",
+  "post_discardTitle": "Discard post",
+  "post_editPostTitle": "Edit post #{postNumber}",
+  "post_firstPostNotice": "This is {username}'s first post — let's welcome them to the community!",
+  "post_flagDescriptionHint": "Describe the issue...",
+  "post_flagFailed": "Report failed, please retry",
+  "post_flagMessageUser": "Message @{username}",
+  "post_flagNotifyModerators": "Notify moderators privately",
+  "post_flagSubmitted": "Report submitted",
+  "post_flagTitle": "Report post",
+  "post_generateShareImage": "Generate share image",
+  "post_lastReadHere": "Last read here",
+  "post_loadContentFailed": "Failed to load content: {error}",
+  "post_loadMoreReplies": "Load more replies",
+  "post_longTimeAgo": "A long time ago",
+  "post_meBadge": "Me",
+  "post_moreLinks": "{count} more",
+  "post_noReactions": "No reactions",
+  "post_opBadge": "OP",
+  "post_pendingReview": "Your post is pending review",
+  "post_reactions": "Reactions",
+  "post_relatedLinks": "Related links",
+  "post_relatedRepliesCount": "{count} related replies",
+  "@post_relatedRepliesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "post_replySent": "Reply sent",
+  "post_replySentAction": "View",
+  "post_replyToTopic": "Reply to topic",
+  "post_replyToUser": "Reply to @{username}",
+  "post_returningUserNotice": "Welcome back {username} — their last post was {timeText}.",
+  "pm_recipientHint": "Search users or groups",
+  "pm_newTitle": "New message",
+  "pm_inviteParticipants": "Invite participants",
+  "pm_conversationMembers": "Conversation members",
+  "pm_privateMessage": "Private message",
+  "pm_memberSeparator": ", ",
+  "pm_alreadyJoined": "Already joined",
+  "pm_leaveConversation": "Leave conversation",
+  "pm_inviteCount": "Invite ({count})",
+  "pm_inviteFailedRetry": "Couldn’t invite {names}. Retry your selection.",
+  "pm_inviteParticipantsHint": "Search for users or groups that can receive messages.",
+  "pm_inviteSucceeded": "Invitation sent",
+  "pm_invitePartiallyFailed": "Some invitations failed: {names}",
+  "@pm_invitePartiallyFailed": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "pm_noRecipient": "Add at least one recipient",
+  "post_sendPmTitle": "Send PM to @{username}",
+  "post_solutionAccepted": "Accepted as solution",
+  "post_solutionUnaccepted": "Solution unaccepted",
+  "post_solved": "Solved",
+  "post_submitFlag": "Submit report",
+  "post_tipLdc": "Tip LDC",
+  "post_titleRequired": "Please enter a title",
+  "post_todayIsBirthday": "It's my birthday today!",
+  "post_todayIsCakeday": "Today is your anniversary of joining our community!",
+  "post_topicSolved": "This topic is solved",
+  "post_unacceptSolution": "Unaccept solution",
+  "post_unsolved": "Unsolved",
+  "post_videoLoadFailed": "Video failed to load. Tap to open in browser.",
+  "post_viewBestAnswer": "View best answer",
+  "post_solutionsCount": "{count} solutions",
+  "@post_solutionsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "post_readMore": "Read more",
+  "post_viewHiddenInfo": "View hidden info",
+  "post_whisperIndicator": "Staff only",
+  "smallAction_archivedDisabled": "Unarchived the topic",
+  "smallAction_archivedEnabled": "Archived the topic",
+  "smallAction_autobumped": "Auto-bumped",
+  "smallAction_autoclosedDisabled": "Topic auto-opened",
+  "smallAction_autoclosedEnabled": "Topic auto-closed",
+  "smallAction_bannerDisabled": "Removed banner",
+  "smallAction_bannerEnabled": "Made banner topic",
+  "smallAction_categoryChanged": "Category updated",
+  "smallAction_closedDisabled": "Opened the topic",
+  "smallAction_closedEnabled": "Closed the topic",
+  "smallAction_forwarded": "Forwarded email",
+  "smallAction_invitedGroup": "Invited",
+  "smallAction_invitedUser": "Invited",
+  "smallAction_openTopic": "Converted to topic",
+  "smallAction_pinnedDisabled": "Unpinned the topic",
+  "smallAction_pinnedEnabled": "Pinned the topic",
+  "smallAction_pinnedGloballyDisabled": "Globally unpinned",
+  "smallAction_pinnedGloballyEnabled": "Globally pinned",
+  "smallAction_privateTopic": "Converted to PM",
+  "smallAction_publicTopic": "Made public topic",
+  "smallAction_removedGroup": "Removed",
+  "smallAction_removedUser": "Removed",
+  "smallAction_splitTopic": "Split the topic",
+  "smallAction_tagsChanged": "Tags updated",
+  "smallAction_userLeft": "Left the conversation",
+  "smallAction_visibleDisabled": "Made private",
+  "smallAction_visibleEnabled": "Made public",
+  "vote_cancelled": "Vote cancelled",
+  "vote_closed": "Closed",
+  "postVoting_answer": "Answer",
+  "postVoting_answerCount": "{count} Answers",
+  "@postVoting_answerCount": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "postVoting_sortVotes": "Votes",
+  "postVoting_sortActivity": "Activity",
+  "postVoting_commentAdd": "Add a comment",
+  "postVoting_commentSheetTitle": "Comment on @{username}'s post",
+  "@postVoting_commentSheetTitle": {
+    "placeholders": {
+      "username": {"type": "String"}
+    }
+  },
+  "postVoting_commentSubmit": "Post",
+  "postVoting_commentHint": "Write a comment…",
+  "postVoting_cannotVoteOwn": "You can't vote on your own post",
+  "postVoting_commentTooShort": "At least {count} characters required",
+  "@postVoting_commentTooShort": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "postVoting_commentsMore": "{count} more comments",
+  "@postVoting_commentsMore": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "postVoting_noVoters": "No votes yet",
+  "postVoting_topicClosed": "Topic is closed, voting unavailable",
+  "postVoting_votersDown": "Downvotes",
+  "postVoting_votersMore": "{count} voters in total, showing latest 20",
+  "@postVoting_votersMore": {
+    "placeholders": {
+      "count": {"type": "int"}
+    }
+  },
+  "postVoting_votersTitle": "Voters",
+  "postVoting_votersUp": "Upvotes",
+  "vote_label": "Vote",
+  "vote_pleaseLogin": "Please log in first",
+  "vote_success": "Vote successful",
+  "vote_successNoRemaining": "Vote successful, no votes remaining",
+  "vote_successRemaining": "Vote successful, {remaining} votes remaining",
+  "vote_topicClosed": "Topic closed, cannot vote",
+  "vote_voted": "Voted",
+  "sharedIssue_label": "Me too",
+  "sharedIssue_title": "I am also experiencing this issue",
+  "sharedIssue_authorTitle": "You started this topic",
+  "sharedIssue_marked": "Marked as me too",
+  "sharedIssue_unmarked": "Removed me too",
+  "sharedIssue_rateLimited": "Too many actions, please try again later",
+  "postRevision_indicatorTooltipFirst": "Created at {time}",
+  "@postRevision_indicatorTooltipFirst": {
+    "placeholders": {
+      "time": {"type": "String"}
+    }
+  },
+  "postRevision_indicatorTooltipEdited": "Last edited at {time}",
+  "@postRevision_indicatorTooltipEdited": {
+    "placeholders": {
+      "time": {"type": "String"}
+    }
+  },
+  "postRevision_wikiEditTooltip": "Wiki · last edited at {time}",
+  "@postRevision_wikiEditTooltip": {
+    "placeholders": {
+      "time": {"type": "String"}
+    }
+  },
+  "postRevision_wikiAbout": "Wiki post, anyone can edit",
+  "postRevision_indicatorDisabled": "No permission to view edit history",
+  "postRevision_modalTitle": "Edit history",
+  "postRevision_versionLabel": "v{current} / {total}",
+  "@postRevision_versionLabel": {
+    "placeholders": {
+      "current": {"type": "int"},
+      "total": {"type": "int"}
+    }
+  },
+  "postRevision_editedBy": "Edited by {user}",
+  "@postRevision_editedBy": {
+    "placeholders": {
+      "user": {"type": "String"}
+    }
+  },
+  "postRevision_editReason": "Reason: {reason}",
+  "@postRevision_editReason": {
+    "placeholders": {
+      "reason": {"type": "String"}
+    }
+  },
+  "postRevision_editReasonEmpty": "No edit reason provided",
+  "postRevision_diffInline": "Inline",
+  "postRevision_diffSideBySide": "Side-by-side",
+  "postRevision_diffSideBySideMarkdown": "Side-by-side Markdown",
+  "postRevision_diffError": "Diff could not be computed",
+  "postRevision_emptyHistory": "No edit history",
+  "postRevision_titleChange": "Title",
+  "postRevision_categoryChange": "Category",
+  "postRevision_tagsChange": "Tags",
+  "postRevision_wikiChange": "Wiki",
+  "postRevision_postTypeChange": "Post type",
+  "postRevision_replyToChange": "Reply target",
+  "postRevision_userChange": "Author",
+  "postRevision_localeChange": "Locale",
+  "postRevision_hide": "Hide this revision",
+  "postRevision_show": "Show this revision",
+  "postRevision_revert": "Revert to this revision",
+  "postRevision_revertConfirmTitle": "Revert to revision {revision}",
+  "@postRevision_revertConfirmTitle": {
+    "placeholders": {
+      "revision": {"type": "int"}
+    }
+  },
+  "postRevision_revertConfirmBody": "Reverting creates a new edit using the chosen revision content. Continue?",
+  "postRevision_revertSuccess": "Reverted to revision {revision}",
+  "@postRevision_revertSuccess": {
+    "placeholders": {
+      "revision": {"type": "int"}
+    }
+  },
+  "postRevision_permanentlyDelete": "Permanently delete all revisions",
+  "postRevision_permanentlyDeleteTitle": "Permanently delete edit history",
+  "postRevision_permanentlyDeleteBody": "This is irreversible. All edit revisions for this post will be permanently deleted. Continue?",
+  "postRevision_revisionHidden": "This revision is hidden",
+  "postRevision_first": "First",
+  "postRevision_previous": "Previous",
+  "postRevision_next": "Next",
+  "postRevision_last": "Last",
+  "postRevision_loadFailed": "Failed to load edit history",
+  "postRevision_retry": "Retry",
+  "postRevision_actionFailed": "Action failed, please try again",
+  "postRevision_hideSuccess": "Hid revision {revision}",
+  "@postRevision_hideSuccess": {
+    "placeholders": {
+      "revision": {"type": "int"}
+    }
+  },
+  "postRevision_showSuccess": "Showed revision {revision}",
+  "@postRevision_showSuccess": {
+    "placeholders": {
+      "revision": {"type": "int"}
+    }
+  },
+  "postRevision_deleteAllSuccess": "All revisions permanently deleted",
+  "nested_resumeReading": "Continue reading · post #{postNumber}",
+  "@nested_resumeReading": {
+    "placeholders": {
+      "postNumber": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_nextRoot": "Next top-level reply",
+  "nested_showMoreReplies": "Show {count} more replies",
+  "@nested_showMoreReplies": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_restoreFailed": "Could not restore this position. Please try again."
+}

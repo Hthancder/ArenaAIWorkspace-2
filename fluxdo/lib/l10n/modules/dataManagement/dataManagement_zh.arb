@@ -1,0 +1,115 @@
+{
+  "@@locale": "zh",
+  "backup_invalidFormat": "无效的备份文件格式",
+  "backup_missingDataField": "备份文件格式错误：缺少 data 字段",
+  "dataManagement_aiChatCleared": "AI 聊天数据已清除",
+  "dataManagement_aiChatData": "AI 聊天数据",
+  "dataManagement_allCleared": "所有缓存已清除，请重新登录",
+  "dataManagement_apiKeysCount": "包含 {count} 个 API Key",
+  "@dataManagement_apiKeysCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "dataManagement_autoManagement": "自动管理",
+  "dataManagement_backupSource": "备份来源: v{version}",
+  "@dataManagement_backupSource": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "dataManagement_cacheManagement": "缓存管理",
+  "dataManagement_calculating": "计算中...",
+  "dataManagement_categoryAvatar": "头像",
+  "dataManagement_categoryContent": "帖子图片",
+  "dataManagement_categoryEmoji": "表情",
+  "dataManagement_categoryExternal": "外部图片",
+  "dataManagement_categoryOther": "其它",
+  "dataManagement_categorySticker": "表情包",
+  "dataManagement_clearAiChatContent": "将删除所有 AI 聊天记录，此操作不可恢复。",
+  "dataManagement_clearAiChatTitle": "清除 AI 聊天数据",
+  "dataManagement_clearAll": "全部清除",
+  "dataManagement_clearAllCache": "清除所有缓存",
+  "dataManagement_clearAllContent": "将清除所有缓存数据，包括图片缓存、AI 聊天数据和 Cookie。\n\n清除 Cookie 后需要重新登录。",
+  "dataManagement_clearAllTitle": "清除所有缓存",
+  "dataManagement_clearAndLogout": "清除并退出登录",
+  "dataManagement_clearCookieContent": "清除 Cookie 后需要重新登录，确定要继续吗？",
+  "dataManagement_clearCookieTitle": "清除 Cookie 缓存",
+  "dataManagement_clearOnExit": "退出时清除图片缓存",
+  "dataManagement_clearOnExitDesc": "下次启动时自动清除图片缓存",
+  "dataManagement_clearSelected": "清理所选 ({size})",
+  "@dataManagement_clearSelected": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "dataManagement_clearSelectedContent": "所选缓存清除后将在需要时重新下载。",
+  "dataManagement_clearSelectedTitle": "清理所选缓存",
+  "dataManagement_confirmImport": "确认导入",
+  "dataManagement_cookieCache": "Cookie 缓存",
+  "dataManagement_cookieCleared": "Cookie 缓存已清除，请重新登录",
+  "dataManagement_dataBackup": "数据备份",
+  "dataManagement_exportData": "导出数据",
+  "dataManagement_exportDesc": "将偏好设置导出为文件",
+  "dataManagement_exportSensitiveWarning": "备份文件包含 AI API Key、代理密码、Notion Token 等敏感信息，请妥善保管。",
+  "dataManagement_exportConfirmTitle": "导出数据",
+  "dataManagement_exportFailed": "导出失败: {error}",
+  "@dataManagement_exportFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "dataManagement_exportTime": "导出时间: {time}",
+  "@dataManagement_exportTime": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "dataManagement_freedSpace": "已释放 {size}",
+  "@dataManagement_freedSpace": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "dataManagement_imageCache": "图片缓存",
+  "dataManagement_imageCacheCleared": "图片缓存已清除",
+  "dataManagement_importAndRestart": "导入并重启",
+  "dataManagement_importData": "导入数据",
+  "dataManagement_importDesc": "从备份文件恢复偏好设置",
+  "dataManagement_importFailed": "导入失败: {error}",
+  "@dataManagement_importFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "dataManagement_importSuccess": "数据已导入，请重启应用",
+  "dataManagement_importWarning": "导入后将覆盖当前对应的设置项，需要重启应用生效。",
+  "dataManagement_noCache": "无缓存",
+  "dataManagement_ocrModel": "离线识字模型",
+  "dataManagement_ocrModelNotDownloaded": "未下载",
+  "dataManagement_clearOcrModelTitle": "删除离线识字模型",
+  "dataManagement_clearOcrModelContent": "删除后可释放本地存储空间，下次使用图片识字或隐私打码时可重新下载。",
+  "dataManagement_settingsCount": "包含 {count} 项设置",
+  "@dataManagement_settingsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "dataManagement_title": "数据管理"
+}

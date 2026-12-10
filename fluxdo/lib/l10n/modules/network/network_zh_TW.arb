@@ -1,0 +1,176 @@
+{
+  "@@locale": "zh_TW",
+  "engineStatus_reasonCore": "按瀏覽器指紋傳送",
+  "engineStatus_reasonCoreWarmingUp": "正在採集瀏覽器指紋",
+  "engineStatus_reasonFallback": "網路核心無法使用，已切換應急路徑",
+  "engineStatus_webviewSplit": "主站 API、圖片及信任等級查詢使用 WebView，其餘請求使用{engine}",
+  "@engineStatus_webviewSplit": {
+    "placeholders": {
+      "engine": {
+        "type": "String"
+      }
+    }
+  },
+  "networkAdapter_adapterType": "介面卡型別",
+  "networkAdapter_autoFallbackDesc": "網路核心無法使用，已暫時改用 Dart IO 應急路徑",
+  "networkAdapter_degradeReason": "降級原因",
+  "networkAdapter_resetFallback": "重置降級狀態",
+  "networkAdapter_resetFallbackDesc": "清除降級紀錄，重新使用網路核心",
+  "networkAdapter_resetSuccess": "已重設",
+  "networkAdapter_viewReason": "檢視降級原因",
+  "networkSettings_advanced": "高階",
+  "networkSettings_auxiliary": "輔助功能",
+  "networkSettings_debug": "除錯",
+  "networkSettings_maxConcurrent": "同時請求數",
+  "networkSettings_maxConcurrentDesc": "同一時刻最多發出的請求數",
+  "networkSettings_maxPerWindow": "限流閾值",
+  "networkSettings_maxPerWindowDesc": "每個時間視窗內最多發出的請求數",
+  "networkSettings_proxy": "DNS 與代理",
+  "networkSettings_status": "網路狀態",
+  "networkSettings_title": "網路設定",
+  "networkSettings_windowSeconds": "時間視窗",
+  "networkSettings_windowSecondsDesc": "限流統計的時間長度",
+  "networkSettings_windowSecondsSuffix": "秒",
+  "networkSettings_rateLimitTitle": "並行與限流",
+  "networkSettings_rateLimitSubtitle": "控制同時發出請求數，避免觸發伺服器限流",
+  "networkSettings_rateLimitPresetGentle": "省心",
+  "networkSettings_rateLimitPresetGentleDesc": "弱網環境，最不易觸發限流",
+  "networkSettings_rateLimitPresetBalanced": "均衡",
+  "networkSettings_rateLimitPresetBalancedDesc": "日常推薦",
+  "networkSettings_rateLimitPresetTurbo": "極速",
+  "networkSettings_rateLimitPresetTurboDesc": "網路穩定時載入更快",
+  "networkSettings_rateLimitPresetCustom": "自訂",
+  "networkSettings_rateLimitPresetCustomDesc": "手動調節下方參數",
+  "networkSettings_rateLimitAdvanced": "高階參數",
+  "networkSettings_rateLimitReset": "恢復預設",
+  "networkSettings_rateLimitResetDone": "已恢復預設設定",
+  "networkSettings_rateLimitSummary": "每 {windowSeconds} 秒內最多 {maxPerWindow} 個請求，同時進行 {maxConcurrent} 個",
+  "@networkSettings_rateLimitSummary": {
+    "placeholders": {
+      "windowSeconds": {
+        "type": "int"
+      },
+      "maxPerWindow": {
+        "type": "int"
+      },
+      "maxConcurrent": {
+        "type": "int"
+      }
+    }
+  },
+  "network_adapterCore": "網路核心",
+  "network_adapterEmergency": "應急路徑（Dart IO）",
+  "network_adapterWebView": "WebView 介面卡",
+  "networkStatus_applying": "正在套用網路設定…",
+  "networkStatus_restart": "重新啟動網路核心",
+  "networkStatus_startFailed": "網路核心啟動失敗，請求已改走應急路徑",
+  "networkStatus_dnsSystem": "系統 DNS",
+  "networkStatus_proxyApp": "應用程式代理",
+  "networkStatus_proxySystem": "系統代理",
+  "networkStatus_direct": "直連",
+  "networkStatus_webViewViaCore": "WebView 經核心",
+  "network_badRequest": "請求引數錯誤",
+  "network_forbidden": "沒有許可權執行此操作",
+  "network_internalError": "伺服器內部錯誤",
+  "network_notFound": "請求的資源不存在",
+  "network_postPendingReview": "你的帖子已提交，正在等待稽核",
+  "network_rateLimited": "請求過於頻繁，請稍後再試",
+  "network_rateLimitedWait": "請求過於頻繁，請等待 {duration} 後再試",
+  "@network_rateLimitedWait": {
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "network_requestFailed": "請求失敗 ({statusCode})",
+  "@network_requestFailed": {
+    "placeholders": {
+      "statusCode": {
+        "type": "int"
+      }
+    }
+  },
+  "network_serverUnavailable": "伺服器暫時不可用 ({statusCode})",
+  "@network_serverUnavailable": {
+    "placeholders": {
+      "statusCode": {
+        "type": "int"
+      }
+    }
+  },
+  "network_serverUnavailableRetry": "伺服器暫時不可用，請稍後再試",
+  "network_unauthorized": "未登入或登入已過期",
+  "network_unprocessable": "請求無法處理",
+  "networkSettings_upload": "檔案上傳",
+  "networkSettings_forceDisableMultipart": "強制關閉分片上傳",
+  "networkSettings_forceDisableMultipartDescription": "開啟後，所有檔案均使用一般上傳，忽略站點分片設定。伺服器分片異常時可開啟，對下一次上傳生效。",
+  "webviewAdapter_disabledDesc": "使用裝置瀏覽器核心處理主站請求和信任等級查詢",
+  "webviewAdapter_enabledDesc": "主站 API、主站圖片及信任等級查詢透過瀏覽器傳送",
+  "webviewAdapter_hint": "信任等級查詢的登入重新導向全程使用瀏覽器。訊息推播、其他網域及不支援的請求仍使用網路核心或備援通道。",
+  "webviewAdapter_title": "WebView 網路引擎",
+  "webviewAdapter_autoFallbackTitle": "驗證無效時自動切換相容模式",
+  "webviewAdapter_autoFallbackDesc": "安全驗證完成但原生網路仍被攔截時，自動在本次工作階段切換到 WebView 相容模式",
+  "webviewAdapter_siteTunnelTitle": "對齊主站傳輸協定",
+  "webviewAdapter_siteTunnelDesc": "僅將主站 HTTPS 經由本機 TCP 隧道轉發（不解密 TLS），讓 WebView 與網路核心統一使用 HTTP/2，緩解部分代理節點通過驗證後仍被攔截",
+  "webviewAdapter_siteTunnelUnsupported": "目前系統 WebView 版本不支援依網域代理，無法開啟協定對齊",
+  "fingerprintPreset_title": "指紋範本",
+  "fingerprintPreset_auto": "自動",
+  "fingerprintPreset_autoDescription": "優先使用目前裝置的瀏覽器取樣，取樣完成前使用相符的預設範本。",
+  "fingerprintPreset_scope": "用於經過網路核心的應用程式請求（TLS/HTTP/2），不會改變裝置 UA 或 WebView 本身的指紋。",
+  "fingerprintPreset_active": "目前生效：{name}",
+  "fingerprintPreset_sampled": "即時瀏覽器取樣",
+  "fingerprintPreset_cached": "瀏覽器取樣快取",
+  "fingerprintPreset_standard": "標準 TLS",
+  "fingerprintPreset_saveFailed": "無法儲存範本選擇",
+  "@fingerprintPreset_active": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "networkStatus_running": "網路核心執行中",
+  "networkStatus_warming": "網路核心準備中",
+  "networkStatus_backup": "正在使用備用連線",
+  "networkStatus_template": "連線範本",
+  "networkStatus_systemNetwork": "系統網路",
+  "networkStatus_systemRules": "系統代理規則",
+  "networkStatus_routeNote": "這是目前的請求分流規則，不代表即時連通性。系統 VPN 仍可能影響出口。",
+  "networkStatus_splitNote": "相容模式接管支援的論壇請求與同源圖片；長輪詢、下載及驗證端點仍由一般介面卡處理。",
+  "networkStatus_dnsScope": "解析方式顯示網路核心的設定；WebView 僅在經核心時使用此設定。",
+  "networkStatus_fallbackScope": "備用連線跟隨系統網路，應用程式內 DoH、代理和連線範本暫不用於這條路徑。",
+  "networkStatus_updatingRoutes": "設定套用完成後更新路徑",
+  "fingerprintPreset_manual": "手動選擇",
+  "fingerprintPreset_scopeTitle": "範本會影響什麼？",
+  "networkMap_bypassed": "已關閉",
+  "networkMap_outbound": "出口",
+  "networkMap_tapToConfigure": "點擊節點設定 · 連線表示設定關聯",
+  "networkMap_showList": "切換一般顯示",
+  "networkMap_showGraph": "切換圖形顯示",
+  "networkMap_restarting": "正在重新啟動網路核心…",
+  "networkStatus_recentResponse": "{host} 最近收到回應",
+  "@networkStatus_recentResponse": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "networkStatus_recentFailure": "{host} 請求失敗 · {count} 次",
+  "@networkStatus_recentFailure": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "networkCore_forceHttp3Section": "傳輸協定",
+  "networkCore_forceHttp3Title": "無範本時強制開啟 HTTP/3",
+  "networkCore_forceHttp3Desc": "未採集到 H3 範本時，仍允許網路核心使用預設 QUIC 參數嘗試 HTTP/3（與主站協定對齊互斥，可能影響風控表現）",
+  "networkCore_forceHttp3MutualExclusiveTip": "已強制開啟 HTTP/3，並自動關閉主站協定對齊",
+  "webviewAdapter_siteTunnelMutualExclusiveTip": "已開啟主站協定對齊，並自動關閉強制 HTTP/3"
+}

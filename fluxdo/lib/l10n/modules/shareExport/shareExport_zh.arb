@@ -1,0 +1,149 @@
+{
+  "@@locale": "zh",
+  "download_alreadyInProgress": "已有下载任务正在进行",
+  "download_checksumFailed": "文件校验失败，下载的文件可能已损坏",
+  "download_connecting": "正在连接...",
+  "download_downloading": "正在下载 {name}",
+  "@download_downloading": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "download_failed": "下载失败: {error}",
+  "@download_failed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "download_failedWithError": "下载失败: {error}",
+  "@download_failedWithError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "download_installFailed": "安装失败: {error}",
+  "@download_installFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "download_installStarted": "已开始安装",
+  "download_installing": "正在安装...",
+  "download_internalError": "下载安装过程中发生内部错误",
+  "download_noInstallPermission": "未授予安装权限，请在设置中允许安装未知应用",
+  "download_verifying": "正在校验文件...",
+  "export_exporting": "导出中 ({progress}/{total})",
+  "@export_exporting": {
+    "placeholders": {
+      "progress": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "export_exportingNoProgress": "导出中...",
+  "export_failed": "导出失败: {error}",
+  "@export_failed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "export_fetchPostsFailed": "获取帖子数据失败",
+  "export_firstPostOnly": "仅主帖",
+  "export_format": "文件格式",
+  "export_deliverTitle": "导出到",
+  "export_deliverSave": "保存到文件",
+  "export_deliverSaveDescDesktop": "选择保存位置",
+  "export_deliverSaveDescMobile": "保存到系统「下载」目录",
+  "export_deliverSaveAs": "另存为…",
+  "export_deliverSaveAsDesc": "自己选保存位置",
+  "export_deliverShare": "分享",
+  "export_deliverShareDesc": "通过系统分享面板发送",
+  "export_deliverNotion": "同步到 Notion",
+  "export_deliverNotionDesc": "创建为 Notion 页面",
+  "export_deliverNotionUnconfigured": "尚未配置，点击前往设置",
+  "export_savedAs": "已保存: {name}",
+  "@export_savedAs": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "export_markdownLimit": "Markdown 格式最多导出前 {max} 条帖子",
+  "@export_markdownLimit": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "export_noPostsToExport": "没有可导出的帖子",
+  "export_range": "导出范围",
+  "export_title": "导出文章",
+  "exportHistory_title": "导出历史",
+  "exportHistory_empty": "暂无导出记录",
+  "exportHistory_filterAll": "全部",
+  "exportHistory_fileNotFound": "文件已不存在",
+  "exportHistory_openFailed": "没有可以打开该文件的应用",
+  "exportHistory_sharedNoFile": "这条是分享出去的，本地没有保存文件",
+  "exportHistory_revealInFolder": "打开所在文件夹",
+  "exportHistory_openFile": "打开文件",
+  "exportHistory_openInBrowser": "在浏览器中打开",
+  "exportHistory_shareAgain": "再次分享",
+  "exportHistory_deleteRecord": "删除记录",
+  "exportHistory_clearAll": "清空全部",
+  "exportHistory_clearConfirm": "确认清空所有导出记录？",
+  "exportHistory_statusFailed": "失败",
+  "exportHistory_targetLocalFile": "本地文件",
+  "exportHistory_targetNotion": "Notion",
+  "exportHistory_postCount": "{count} 条帖子",
+  "@exportHistory_postCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "share_aiAssistant": "AI 助手",
+  "share_aiQuestion": "提问",
+  "share_aiReply": "AI 回复",
+  "share_aiReplyAlt": "AI 助手回复",
+  "share_cannotGetPostId": "无法获取主帖 ID",
+  "share_copyFailed": "复制失败，请重试",
+  "share_exportChatImage": "导出对话图片",
+  "share_exportImage": "导出图片",
+  "share_generatedByAi": "由 FluxDO AI 助手生成",
+  "share_getPostFailed": "获取主帖失败",
+  "share_imageCopied": "图片已复制",
+  "share_imageSaved": "图片已保存到相册",
+  "share_loadingPost": "正在加载帖子...",
+  "share_replyToTopic": "回复话题",
+  "share_saveFailed": "保存失败，请重试",
+  "share_saveToGallery": "保存到相册",
+  "share_saveImageToFile": "保存图片",
+  "share_fileSaved": "文件已保存",
+  "share_selectSaveLocation": "选择保存位置",
+  "share_screenshotFailed": "截图失败",
+  "share_shareImageTitle": "分享图片",
+  "share_themeBlack": "纯黑",
+  "share_themeBlue": "蓝调",
+  "share_themeClassic": "经典",
+  "share_themeDark": "深色",
+  "share_themeGreen": "绿野",
+  "share_themeWhite": "纯白",
+  "share_uploadFailed": "上传失败，请重试",
+  "share_uploading": "正在上传..."
+}

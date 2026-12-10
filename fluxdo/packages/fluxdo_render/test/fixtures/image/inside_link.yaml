@@ -1,0 +1,11 @@
+source: https://example.com/t/sample/1/img4
+fetched_at: 2026-06-23
+primary_node: image
+sha256: f308c4d5c409b9490e73fae258a033f1ec961b491ac9a2f956912fbc9190b1d8
+also_contains: [paragraph]
+edge_case: true
+notes: |
+  img 嵌套在 link 内 — 验证 LinkRun.children 含 ImageRun 正常解析。
+  WidgetSpan 不吃 TextSpan 的 recognizer:flattener 用 ImageLinkScope 把
+  外层链接的点击回调递给图片,主项目图片 widget 读到后单击改为打开链接。
+sanitized: true

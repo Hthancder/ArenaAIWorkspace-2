@@ -1,0 +1,111 @@
+{
+  "@@locale": "zh",
+  "auth_cdkConfirmMessage": "Linux.do CDK 将获取你的基本信息，是否允许？",
+  "auth_cdkConfirmTitle": "授权确认",
+  "auth_clearDataAction": "清理数据",
+  "auth_cookieRepairLogoutHint": "检测到历史登录 Cookie 异常，应用已自动清理相关脏数据。这可能会让旧的无效登录态立即失效，请重新登录。",
+  "auth_frequentLogoutClearDataHint": "最近 24 小时内多次触发登录失效。如果重新登录后仍反复发生，建议前往“数据管理”清除 Cookie 或全部数据后再登录。",
+  "auth_ldcConfirmMessage": "Linux.do Credit 将获取你的基本信息，是否允许？",
+  "auth_ldcConfirmTitle": "授权确认",
+  "auth_logSubject": "认证日志",
+  "auth_loggedOutByServer": "您已被服务器登出，请重新登录",
+  "auth_loginExpiredRelogin": "登录已失效，请重新登录",
+  "auth_loginExpiredTitle": "登录失效",
+  "auth_oauthExpired": "{serviceName} 授权已过期",
+  "@auth_oauthExpired": {
+    "placeholders": {
+      "serviceName": {
+        "type": "String"
+      }
+    }
+  },
+  "login_browserHint": "将在浏览器中打开登录页面",
+  "login_qrAccount": "账号：{username}",
+  "@login_qrAccount": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "login_qrCameraUnavailable": "无法使用相机",
+  "login_qrConfirmAction": "确认生成",
+  "login_qrConfirmMessage": "将为另一台设备创建一枚 User API Key 并生成登录二维码。对方扫码后可使用你的账号登录。重新生成会使之前分享的登录二维码失效。请确认这是你本人操作，且周围没有他人窥视。",
+  "login_qrConfirmTitle": "确认生成登录二维码？",
+  "login_qrDecodingImage": "正在识别图片中的二维码…",
+  "login_qrDisplayHint": "请用另一台未登录的设备打开 FluxDO，扫描此二维码完成登录。",
+  "login_qrDisplayTitle": "登录二维码",
+  "login_qrExpiredTapRegenerate": "已过期，点击重新生成",
+  "login_qrGalleryOnlyHint": "当前平台不支持实时扫码，请从相册选择包含登录二维码的图片。",
+  "login_qrGenerateAction": "生成登录二维码",
+  "login_qrGenerateFailed": "生成登录二维码失败",
+  "login_qrLoggingIn": "正在完成登录…",
+  "login_qrNoCodeInImage": "图片中未识别到登录二维码",
+  "login_qrOtpWindowRemaining": "二维码有效时间 {time}",
+  "@login_qrOtpWindowRemaining": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "login_qrPickImage": "从相册选择",
+  "login_qrRefresh": "重新生成",
+  "login_qrScanFailed": "扫码登录失败，请重试",
+  "login_qrScannedSuccess": "对方设备已登录成功",
+  "login_qrScanHint": "将镜头对准另一台设备上的登录二维码",
+  "login_qrScanTitle": "扫码登录",
+  "login_qrSecurityWarning": "二维码含有 User API Key 与一次性登录令牌，约 10 分钟内有效。请勿分享给他人或在公共场合长时间展示。",
+  "login_qrShowCode": "显示登录二维码",
+  "login_qrSuccess": "扫码登录成功",
+  "login_scanToLogin": "扫码登录",
+  "login_slogan": "真诚、友善、团结、专业",
+  "migration_cookieUpgrade": "正在升级 Cookie 存储...",
+  "migration_reloginRequired": "本次版本升级优化了 Cookie 存储机制，已清除旧的登录状态。请重新登录。",
+  "migration_title": "数据升级",
+  "oauth_approvePageParseFailed": "授权页面解析失败，请确认已登录论坛",
+  "oauth_callbackFailed": "授权回调失败",
+  "oauth_getAuthUrlFailed": "获取授权链接失败",
+  "oauth_missingParams": "授权回调缺少必要参数",
+  "oauth_networkError": "网络请求失败，请检查网络连接",
+  "oauth_noRedirectResponse": "授权服务未返回重定向",
+  "onboarding_guestAccess": "游客访问",
+  "onboarding_networkSettings": "网络设置",
+  "onboarding_slogan": "真诚 · 友善 · 团结 · 专业",
+  "login_captchaTitle": "登录验证",
+  "login_captchaCheckbox": "勾选下方的 hCaptcha 即可继续登录。",
+  "login_captchaSubmitting": "正在登录…",
+  "login_confirmingVerification": "正在验证…",
+  "captcha_loading": "正在加载验证…",
+  "captcha_challengeHint": "请完成下方验证。",
+  "captcha_expired": "验证已过期，请重新验证。",
+  "captcha_unavailable": "验证暂时无法加载，请重试。",
+  "login_identifier": "用户名 / 邮箱",
+  "login_password": "密码",
+  "login_showPassword": "显示密码",
+  "login_hidePassword": "隐藏密码",
+  "login_rememberPassword": "记住密码",
+  "login_forgotPassword": "忘记密码？",
+  "login_clearSavedCredentials": "清除保存的账号",
+  "login_savedCredentialsCleared": "已清除保存的账号密码",
+  "login_or": "或",
+  "login_browserAuth": "浏览器授权登录",
+  "login_otherMethods": "其他方式登录 (OAuth / Passkey / 注册)",
+  "login_cfIncomplete": "Cloudflare 验证未完成，请重试",
+  "login_totpHint": "请输入身份验证器 App 显示的 6 位验证码",
+  "login_secondFactorRequired": "此账号需要二步验证",
+  "login_invalidCredentials": "用户名或密码错误",
+  "login_secondFactorFailed": "二步验证失败",
+  "login_notActivated": "账号未激活，请到邮箱 {email} 完成激活",
+  "login_notApproved": "账号尚未通过审核",
+  "login_passwordExpired": "密码已过期，请用浏览器登录重设密码",
+  "login_networkError": "网络异常",
+  "login_failed": "登录失败",
+  "@login_notActivated": {
+    "placeholders": {
+      "email": {
+        "type": "String"
+      }
+    }
+  }
+}

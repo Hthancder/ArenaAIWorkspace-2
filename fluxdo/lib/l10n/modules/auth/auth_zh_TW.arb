@@ -1,0 +1,104 @@
+{
+  "@@locale": "zh_TW",
+  "auth_cdkConfirmMessage": "Linux.do CDK 將獲取你的基本資訊，是否允許？",
+  "auth_cdkConfirmTitle": "授權確認",
+  "auth_clearDataAction": "清理資料",
+  "auth_cookieRepairLogoutHint": "檢測到歷史登入 Cookie 異常，應用已自動清理相關髒資料。這可能會讓舊的無效登入態立即失效，請重新登入。",
+  "auth_frequentLogoutClearDataHint": "最近 24 小時內多次觸發登入失效。如果重新登入後仍反覆發生，建議前往「資料管理」清除 Cookie 或全部資料後再登入。",
+  "auth_ldcConfirmMessage": "Linux.do Credit 將獲取你的基本資訊，是否允許？",
+  "auth_ldcConfirmTitle": "授權確認",
+  "auth_logSubject": "認證日誌",
+  "auth_loggedOutByServer": "您已被伺服器登出，請重新登入",
+  "auth_loginExpiredRelogin": "登入已失效，請重新登入",
+  "auth_loginExpiredTitle": "登入失效",
+  "auth_oauthExpired": "{serviceName} 授權已過期",
+  "@auth_oauthExpired": {
+    "placeholders": {
+      "serviceName": {
+        "type": "String"
+      }
+    }
+  },
+  "login_browserHint": "將在瀏覽器中開啟登入頁面",
+  "login_qrAccount": "帳號：{username}",
+  "login_qrCameraUnavailable": "無法使用相機",
+  "login_qrConfirmAction": "確認產生",
+  "login_qrConfirmMessage": "將為另一台裝置建立一枚 User API Key 並產生登入 QR Code。對方掃描後可使用你的帳號登入。重新產生會使先前分享的登入 QR Code 失效。請確認這是你本人操作，且周圍沒有他人窺視。",
+  "login_qrConfirmTitle": "確認產生登入 QR 碼？",
+  "login_qrDecodingImage": "正在辨識圖片中的 QR 碼…",
+  "login_qrDisplayHint": "請用另一台未登入的裝置開啟 FluxDO，掃描此 QR 碼完成登入。",
+  "login_qrDisplayTitle": "登入 QR 碼",
+  "login_qrExpiredTapRegenerate": "已過期，點擊重新產生",
+  "login_qrGalleryOnlyHint": "目前平台不支援即時掃碼，請從相簿選擇包含登入 QR 碼的圖片。",
+  "login_qrGenerateAction": "產生登入 QR 碼",
+  "login_qrGenerateFailed": "產生登入 QR 碼失敗",
+  "login_qrLoggingIn": "正在完成登入…",
+  "login_qrNoCodeInImage": "圖片中未辨識到登入 QR 碼",
+  "login_qrOtpWindowRemaining": "QR Code 有效時間 {time}",
+  "@login_qrOtpWindowRemaining": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "login_qrPickImage": "從相簿選擇",
+  "login_qrRefresh": "重新產生",
+  "login_qrScanFailed": "掃碼登入失敗，請重試",
+  "login_qrScannedSuccess": "對方裝置已登入成功",
+  "login_qrScanHint": "將鏡頭對準另一台裝置上的登入 QR 碼",
+  "login_qrScanTitle": "掃碼登入",
+  "login_qrSecurityWarning": "QR Code 含有 User API Key 與一次性登入權杖，約 10 分鐘內有效。請勿分享給他人或在公共場合長時間展示。",
+  "login_qrShowCode": "顯示登入 QR 碼",
+  "login_qrSuccess": "掃碼登入成功",
+  "login_scanToLogin": "掃碼登入",
+  "login_slogan": "真誠、友善、團結、專業",
+  "migration_cookieUpgrade": "正在升級 Cookie 儲存...",
+  "migration_reloginRequired": "本次版本升級優化了 Cookie 儲存機制，已清除舊的登入狀態。請重新登入。",
+  "migration_title": "資料升級",
+  "oauth_approvePageParseFailed": "授權頁面解析失敗，請確認已登入論壇",
+  "oauth_callbackFailed": "授權回調失敗",
+  "oauth_getAuthUrlFailed": "獲取授權連結失敗",
+  "oauth_missingParams": "授權回調缺少必要參數",
+  "oauth_networkError": "網路請求失敗，請檢查網路連線",
+  "oauth_noRedirectResponse": "授權服務未返回重定向",
+  "onboarding_guestAccess": "遊客訪問",
+  "onboarding_networkSettings": "網路設定",
+  "onboarding_slogan": "真誠 · 友善 · 團結 · 專業",
+  "login_captchaTitle": "登入驗證",
+  "login_captchaCheckbox": "勾選下方的 hCaptcha 即可繼續登入。",
+  "login_captchaSubmitting": "正在登入…",
+  "login_confirmingVerification": "正在驗證…",
+  "captcha_loading": "正在載入驗證…",
+  "captcha_challengeHint": "請完成下方驗證。",
+  "captcha_expired": "驗證已過期，請重新驗證。",
+  "captcha_unavailable": "暫時無法載入驗證，請重試。",
+  "login_identifier": "使用者名稱 / 電郵",
+  "login_password": "密碼",
+  "login_showPassword": "顯示密碼",
+  "login_hidePassword": "隱藏密碼",
+  "login_rememberPassword": "記住密碼",
+  "login_forgotPassword": "忘記密碼？",
+  "login_clearSavedCredentials": "清除儲存的帳號",
+  "login_savedCredentialsCleared": "已清除儲存的帳號密碼",
+  "login_or": "或",
+  "login_browserAuth": "瀏覽器授權登入",
+  "login_otherMethods": "其他方式登入 (OAuth / Passkey / 註冊)",
+  "login_cfIncomplete": "Cloudflare 驗證未完成，請重試",
+  "login_totpHint": "請輸入驗證器 App 顯示的 6 位驗證碼",
+  "login_secondFactorRequired": "此帳號需要兩步驗證",
+  "login_invalidCredentials": "使用者名稱或密碼錯誤",
+  "login_secondFactorFailed": "兩步驗證失敗",
+  "login_notActivated": "帳號未啟用，請到信箱 {email} 完成啟用",
+  "login_notApproved": "帳號尚未通過審核",
+  "login_passwordExpired": "密碼已過期，請用瀏覽器登入重設密碼",
+  "login_networkError": "網路異常",
+  "login_failed": "登入失敗",
+  "@login_notActivated": {
+    "placeholders": {
+      "email": {
+        "type": "String"
+      }
+    }
+  }
+}

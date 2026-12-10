@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <!-- Trust system CAs -->
+            <certificates src="system"/>
+            <!-- Trust user-installed CAs (for MITM proxy) -->
+            <certificates src="user"/>
+            <!-- 本地代理证书仅由 WebView 的当前 Core CA 回调验证，不能成为上游信任锚点。 -->
+        </trust-anchors>
+    </base-config>
+</network-security-config>
