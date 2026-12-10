@@ -52,13 +52,39 @@ jobs:
       - name: Resolve Flutter packages
         run: flutter pub get
 
-      - name: Run translation regression tests
-        run: >-
-          dart tool/flutterw.dart test
-          test/providers/ai_translation_provider_test.dart
-          test/services/ai_translation_service_test.dart
-          test/services/translation_memory_cache_test.dart
-          test/services/translation_service_test.dart
+      - name: Test Vietnamese target selection
+        id: provider_test
+        continue-on-error: true
+        run: dart tool/flutterw.dart test test/providers/ai_translation_provider_test.dart
+
+      - name: Test AI translation behavior and caching
+        id: ai_test
+        continue-on-error: true
+        run: dart tool/flutterw.dart test test/services/ai_translation_service_test.dart
+
+      - name: Test translation memory cache
+        id: cache_test
+        continue-on-error: true
+        run: dart tool/flutterw.dart test test/services/translation_memory_cache_test.dart
+
+      - name: Test chunking, translation cache, retries and cancellation
+        id: service_test
+        continue-on-error: true
+        run: dart tool/flutterw.dart test test/services/translation_service_test.dart
+
+      - name: Require all translation tests to pass
+        if: always()
+        env:
+          PROVIDER_TEST: ${{ steps.provider_test.outcome }}
+          AI_TEST: ${{ steps.ai_test.outcome }}
+          CACHE_TEST: ${{ steps.cache_test.outcome }}
+          SERVICE_TEST: ${{ steps.service_test.outcome }}
+        run: |
+          set -euo pipefail
+          test "$PROVIDER_TEST" = success
+          test "$AI_TEST" = success
+          test "$CACHE_TEST" = success
+          test "$SERVICE_TEST" = success
 
       - name: Resolve build version
         id: version
