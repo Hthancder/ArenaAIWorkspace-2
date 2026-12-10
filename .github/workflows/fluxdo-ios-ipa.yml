@@ -55,22 +55,22 @@ jobs:
       - name: Test Vietnamese target selection
         id: provider_test
         continue-on-error: true
-        run: dart tool/flutterw.dart test test/providers/ai_translation_provider_test.dart
+        run: bash tool/ci/run_flutter_test_with_annotations.sh test/providers/ai_translation_provider_test.dart
 
       - name: Test AI translation behavior and caching
         id: ai_test
         continue-on-error: true
-        run: dart tool/flutterw.dart test test/services/ai_translation_service_test.dart
+        run: bash tool/ci/run_flutter_test_with_annotations.sh test/services/ai_translation_service_test.dart
 
       - name: Test translation memory cache
         id: cache_test
         continue-on-error: true
-        run: dart tool/flutterw.dart test test/services/translation_memory_cache_test.dart
+        run: bash tool/ci/run_flutter_test_with_annotations.sh test/services/translation_memory_cache_test.dart
 
       - name: Test chunking, translation cache, retries and cancellation
         id: service_test
         continue-on-error: true
-        run: dart tool/flutterw.dart test test/services/translation_service_test.dart
+        run: bash tool/ci/run_flutter_test_with_annotations.sh test/services/translation_service_test.dart
 
       - name: Require all translation tests to pass
         if: always()
