@@ -168,11 +168,11 @@ class TranslationService {
 
     void launchPending() {
       while (nextToLaunch < parts.length && !cancelToken.isCancelled) {
-        var inFlight = 0;
+        var activeCount = 0;
         for (var i = 0; i < nextToLaunch; i++) {
-          if (futures[i] != null) inFlight++;
+          if (futures[i] != null) activeCount++;
         }
-        if (inFlight >= maxConcurrency) break;
+        if (activeCount >= maxConcurrency) break;
         final idx = nextToLaunch++;
         final part = parts[idx];
         if (part.trim().isEmpty) {
