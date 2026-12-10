@@ -58,7 +58,6 @@ class _TranslationSheetBodyState extends ConsumerState<TranslationSheetBody> {
   late String _target;
   int _generation = 0;
   bool _streaming = false;
-  bool _truncated = false;
   String? _error;
 
   @override
@@ -92,7 +91,6 @@ class _TranslationSheetBodyState extends ConsumerState<TranslationSheetBody> {
     setState(() {
       _result.clear();
       _error = null;
-      _truncated = false;
       _streaming = true;
     });
     try {
@@ -109,9 +107,6 @@ class _TranslationSheetBodyState extends ConsumerState<TranslationSheetBody> {
         if (apiKey == null || apiKey.trim().isEmpty) {
           throw S.current.ai_translationNoApiKey;
         }
-        final clamped = AiTranslationService.clampForTranslation(text);
-        _truncated = clamped.truncated;
-        text = clamped.text;
         stream = ref
             .read(aiTranslationServiceProvider)
             .translateStream(
@@ -255,8 +250,6 @@ class _TranslationSheetBodyState extends ConsumerState<TranslationSheetBody> {
             '${selected.provider.name} / ${selected.model.name ?? selected.model.id}',
             style: theme.textTheme.bodySmall,
           ),
-        if (_truncated)
-          Text(l10n.ai_translationTruncated, style: theme.textTheme.bodySmall),
         const SizedBox(height: 12),
         Flexible(
           child: SingleChildScrollView(
