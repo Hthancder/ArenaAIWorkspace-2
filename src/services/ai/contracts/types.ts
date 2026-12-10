@@ -40,6 +40,7 @@ export type AiErrorCode =
   | 'invalid_output'
   | 'incomplete_response'
   | 'provider_refused'
+  | 'context_too_small'
   | 'policy_rejected'
   | 'tool_error'
   | 'storage_error'
@@ -62,6 +63,7 @@ export type AiDataCategory =
   | 'local_preference'
   | 'memory'
   | 'catalogue_query'
+  | 'playback_context'
   | 'catalogue_result'
   | 'library'
   | 'listening_history'
@@ -260,6 +262,8 @@ export interface AiGenerationRequest {
   dataCategories: readonly AiDataCategory[];
   /** Optional provider generation temperature, bounded by the app runtime. */
   temperature?: number;
+  /** Provider completion-token ceiling; separate from the runtime's byte accounting. */
+  maxOutputTokens?: number;
   maxOutputBytes: number;
 }
 

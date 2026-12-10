@@ -1,3 +1,4 @@
+import { askAiDjAboutTrack } from '../services/ai-dj/itemPickerActions';
 // iOS Action Sheet for Track Context Menu (Play Next, Queue, Add to Playlist, Offline, Artist/Album, Share, Save to Files, Radio, Block)
 
 import { Ionicons } from '@expo/vector-icons';
@@ -413,6 +414,8 @@ export const TrackActionSheet: React.FC = () => {
                           }}
                         />
                       )}
+                      <SheetRow icon="chatbubble-outline" label={vi?'Hỏi DJ về bài này':'Ask DJ about this track'}
+                        onPress={()=>closeThen(()=>askAiDjAboutTrack(sheetTrack))} />
                       <SheetRow
                         icon="radio-outline"
                         label={vi ? 'Radio từ bài này' : 'Start song radio'}

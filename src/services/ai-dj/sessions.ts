@@ -12,11 +12,19 @@
 export type AiDjSessionRole = 'user' | 'assistant';
 
 export interface AiDjSessionTurn {
+  /** Set only by the app after a new answer was evaluated for private-scope provenance. */
+  readonly scopeVersion?: 1;
+  readonly privateScopes?: readonly ('library'|'memory'|'playback_context'|'listening_history')[];
+  readonly privateRecipient?: string;
   readonly role: AiDjSessionRole;
   readonly text: string;
 }
 
 export interface AiDjSession {
+  /** Retain an intentionally empty, rewound session instead of reopening an older one. */
+  readonly rewound?: true;
+  readonly localMessageCap?:100;
+  readonly revision?: string; // changes on every committed edit (including an empty rewind)
   readonly id: string;
   /** Always set: an untitled conversation is unfindable. Derived from the first turn, then editable. */
   readonly title: string;
@@ -27,6 +35,11 @@ export interface AiDjSession {
 
 export const AI_DJ_SESSION_MAX_TURNS = 40;
 export const AI_DJ_SESSION_MAX_COUNT = 30;
+/** Reserve both messages before any normal provider request, or just the answer for a continuation. */
+export function aiDjLocalMessageCap(session?:Pick<AiDjSession,'localMessageCap'>):40|100{return session?.localMessageCap===100?100:40;}
+export function aiDjThreadHasRoom(messages:number, continuation=false,cap:40|100=40):boolean {
+  return Number.isSafeInteger(messages) && messages>=0 && messages+(continuation?1:2)<=cap;
+}
 export const AI_DJ_SESSION_MAX_TITLE = 60;
 export const AI_DJ_SESSION_TURN_MAX_CHARS = 4_000;
 /**
@@ -46,7 +59,12 @@ function normalizeTurn(value: unknown): AiDjSessionTurn | undefined {
   const role = raw.role === 'user' || raw.role === 'assistant' ? raw.role : undefined;
   const text = typeof raw.text === 'string' ? raw.text : '';
   if (!role || !text.trim() || text.length > AI_DJ_SESSION_TURN_MAX_CHARS) return undefined;
-  return Object.freeze({ role, text });
+  const scopes = Array.isArray(raw.privateScopes) ? [...new Set(raw.privateScopes.filter((x): x is 'library'|'memory'|'playback_context'|'listening_history' =>
+    x === 'library' || x === 'memory' || x === 'playback_context' || x === 'listening_history'))] : [];
+  const trusted = raw.scopeVersion === 1 && (raw.privateScopes===undefined || (Array.isArray(raw.privateScopes) &&
+    raw.privateScopes.every(x=>scopes.includes(x)))) && (scopes.length ? (typeof raw.privateRecipient==='string' && raw.privateRecipient.length>0 && raw.privateRecipient.length<=500) : raw.privateRecipient===undefined);
+  return Object.freeze({role,text,...(trusted ? {scopeVersion:1 as const}:{}),...(scopes.length ? {privateScopes:scopes,
+    ...(typeof raw.privateRecipient === 'string' && raw.privateRecipient.length <= 500 ? {privateRecipient:raw.privateRecipient} : {})} : {})});
 }
 
 export function normalizeSessionTitle(value: string): string {
@@ -59,6 +77,14 @@ export function normalizeSessionTitle(value: string): string {
  * Deliberately mechanical: no model call to name a conversation, because that would spend a request
  * and send text to a provider for something a substring already does.
  */
+/** Old conversations stay readable; a pre-provenance assistant reply may contain a playing
+ * track or a private note. Never upgrade it to shareable just because the person opened or rewound it. */
+export function aiDjShareableHistory(turns:readonly AiDjSessionTurn[], recipient:string|undefined) {
+  return turns.filter(t => t.role==='user' || (t.scopeVersion===1 && (!t.privateScopes?.length ||
+    (!!recipient && t.privateRecipient===recipient)))).map(t=>({role:t.role,content:t.text,
+      ...(t.privateScopes?.length ? {privateScopes:t.privateScopes}: {})}));
+}
+
 export function deriveSessionTitle(turns: readonly AiDjSessionTurn[], vi: boolean): string {
   const first = turns.find((turn) => turn.role === 'user');
   if (!first) return vi ? 'Cuộc trò chuyện mới' : 'New conversation';
@@ -82,13 +108,14 @@ export function normalizeSession(value: unknown): AiDjSession | undefined {
       if (turn) turns.push(turn);
     }
   }
-  const bounded = turns.slice(-AI_DJ_SESSION_MAX_TURNS);
+  const cap=raw.localMessageCap===100?100:40;
+  const bounded = turns.slice(-cap);
   const createdAt = Number.isFinite(raw.createdAt) ? Number(raw.createdAt) : 0;
   const updatedAt = Number.isFinite(raw.updatedAt) ? Number(raw.updatedAt) : createdAt;
   const title = typeof raw.title === 'string' && normalizeSessionTitle(raw.title)
     ? normalizeSessionTitle(raw.title)
     : deriveSessionTitle(bounded, true);
-  return Object.freeze({ id, title, createdAt, updatedAt, turns: Object.freeze(bounded) });
+  return Object.freeze({ id, title, createdAt, updatedAt, ...(cap===100?{localMessageCap:100 as const}:{}), turns: Object.freeze(bounded), ...(typeof raw.revision === 'string' && /^[a-zA-Z0-9-]{1,96}$/.test(raw.revision) ? {revision:raw.revision} : {}), ...(raw.rewound === true ? {rewound:true as const} : {}) });
 }
 
 /** Most recently used first — that is the order a person looks for a conversation in. */
@@ -183,7 +210,7 @@ export function adoptLegacyConversation(value: unknown, now = Date.now()): AiDjS
   const bounded = turns.slice(-AI_DJ_SESSION_MAX_TURNS);
   // A fixed id, so folding the old transcript in twice (the removal failed, or the app was killed
   // between the two writes) is a no-op instead of a duplicate conversation. `normalizeSessions`
-  // drops repeated ids and this one is placed first, so the adopted copy always wins.
+  // drops repeated ids, and any existing primary session takes precedence over a migration.
   const seed = { ...createSession(now), id: 'legacy-transcript', turns: Object.freeze(bounded) };
   return Object.freeze({ ...seed, title: deriveSessionTitle(bounded, true) });
 }
@@ -203,7 +230,7 @@ export function appendTurn(
   options: { now?: number; vi?: boolean; renameTitle?: boolean } = {}
 ): AiDjSession {
   const now = options.now ?? Date.now();
-  const turns = Object.freeze([...session.turns, turn].slice(-AI_DJ_SESSION_MAX_TURNS));
+  const turns = Object.freeze([...session.turns, turn].slice(-aiDjLocalMessageCap(session)));
   const title = options.renameTitle !== false && turn.role === 'user' && !session.turns.some((t) => t.role === 'user')
     ? deriveSessionTitle(turns, options.vi ?? true)
     : session.title;
@@ -217,5 +244,5 @@ export function renameSession(session: AiDjSession, title: string): AiDjSession 
 
 /** Sessions with nothing said are not worth showing in the list. */
 export function listSessions(sessions: readonly AiDjSession[]): readonly AiDjSession[] {
-  return Object.freeze(normalizeSessions(sessions).filter((session) => session.turns.length > 0));
+  return Object.freeze(normalizeSessions(sessions).filter((session) => session.turns.length > 0 || !!session.rewound));
 }

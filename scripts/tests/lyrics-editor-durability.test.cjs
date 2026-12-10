@@ -1,0 +1,76 @@
+// node --require tsx/cjs scripts/tests/lyrics-editor-durability.test.cjs
+// All adapters are trusted in-memory implementations; no live network or native runtime.
+const assert = require('node:assert/strict');
+const Module = require('node:module'), original=Module._load;
+const db=new Map();let failWrite='', failRead=false,removes=0,requests=0,heldOnline=null;
+const kv={getItem:async k=>{if(failRead)throw Error('locked');return db.get(k)??null;},
+  setItem:async(k,v)=>{if(failWrite && k.includes(failWrite))throw Error('quota');db.set(k,v);},
+  removeItem:async k=>{db.delete(k);removes++;},multiRemove:async keys=>keys.forEach(k=>db.delete(k))};
+Module._load=function(name,...args){
+  if(name==='@react-native-async-storage/async-storage')return kv;
+  if(name==='react-native')return {Platform:{OS:'web'}};
+  if(name==='../local/localLibrary')return {isLocalTrack:t=>t.id.startsWith('lf:'),LocalLibrary:{lyricsFor:async()=>null}};
+  if(name==='../providers/zingProvider')return {};
+  if(name==='../local/tagReader')return {};
+  if(name==='./lyricsSources' && heldOnline)return {...original.call(this,name,...args),fetchOnlineLyrics:heldOnline};
+  return original.call(this,name,...args);
+};
+const {setLyricsOverride,lyricsRevision,editorLyricsSnapshot,loadPlaybackLyrics,markNoLyrics,
+  clearStoredLyrics}=require('../../src/services/lyrics/lyricsStore.ts');
+const {createLyricsDraftStore,MAX_DRAFT_CHARS}=require('../../src/services/lyrics/lyricsDrafts.ts');
+const {searchLyricsReport}=require('../../src/services/lyrics/lyricsSources.ts');
+const make=id=>({id,source:'local',artist:'Private Artist',title:'Private Title',durationSec:120,artworkUrl:''});
+const mkLyrics=(t,text)=>({trackId:t.id,provider:'User',synced:true,wordSynced:false,lines:[{id:'a',text:'line',startSec:1,endSec:2}],editText:text});
+async function main(){
+ const a=make('lf:a'),b=make('lf:b'),raw='[x-custom:unrecognized]\r\n[00:01.123]xin chào  \r\n';
+ global.fetch=async()=>{requests++;throw Error('no remote');};
+ for(const t of [a,b]){await editorLyricsSnapshot(t);await loadPlaybackLyrics(t,true);}assert.equal(requests,0);
+ // Create a second actual Store module instance; only the durable backing storage is shared.
+ const path=require.resolve('../../src/services/lyrics/lyricsStore.ts');
+ delete require.cache[path];const tabB=require(path);
+ const song={...make('itunes-cross-tab'),source:'itunes',title:'Cross tab public track'};
+ await tabB.loadPlaybackLyrics(song,false);
+ await setLyricsOverride(song,mkLyrics(song,raw),'user','');
+ assert.equal((await tabB.loadPlaybackLyrics(song,true)).editText,raw);
+ const row=JSON.parse(db.get('@holysic/lyrics_index_v1'))[song.id];
+ db.delete('@holysic/lyrics_v1/'+row.bodyId);
+ assert.equal((await tabB.loadPlaybackLyrics(song,true,{refresh:true})).provider,'None');
+ await markNoLyrics(song,await lyricsRevision(song));assert.equal((await tabB.loadPlaybackLyrics(song,true,{refresh:true})).origin,'override');
+ failRead=true;assert.equal((await tabB.loadPlaybackLyrics(song,true)).provider,'None');failRead=false;
+ assert.equal(requests,0,'unreadable override/locked index/explicit no lyrics must not probe');
+ // A result already in flight cannot replace/return earlier online text after an explicit none.
+ let enter,release;const started=new Promise(r=>enter=r),resume=new Promise(r=>release=r);
+ heldOnline=async()=>{enter();await resume;return mkLyrics(song,'stale public result');};
+ delete require.cache[path];const tabC=require(path);heldOnline=null;
+ const other={...song,id:'itunes-held',title:'Held public track'};
+ const pending=tabC.loadPlaybackLyrics(other,true,{keepOffline:true});
+ await started;await markNoLyrics(other,'');release();
+ assert.equal((await pending).origin,'override');
+ assert.equal(JSON.parse(db.get('@holysic/lyrics_index_v1'))[other.id].kind,'none');
+ const drafts=createLyricsDraftStore(kv); const legacyKey='@holysic/lyrics_draft_v1/lf%3Aa';
+ db.set(legacyKey,'old raw draft');assert.equal(await drafts.load(a.id),'old raw draft');
+ await drafts.save(a.id,raw,'old raw draft','',null);const before=await drafts.loadSnapshot(a.id);
+ assert.deepEqual(before,{text:raw,base:''});
+ await assert.rejects(drafts.save(a.id,'wrong','stale','',null),/conflict/);
+ await assert.rejects(drafts.save(a.id,'a'.repeat(MAX_DRAFT_CHARS+1)),/too_large/);
+ assert.deepEqual(await drafts.loadSnapshot(a.id),before);
+ const nil=await lyricsRevision(a);
+ await Promise.all([setLyricsOverride(a,mkLyrics(a,raw),'user',nil), setLyricsOverride(b,mkLyrics(b,'second'),'user','')]);
+ assert.equal((await editorLyricsSnapshot(a)).data.editText,raw);
+ assert.equal((await editorLyricsSnapshot(b)).data.editText,'second');
+ const v=await lyricsRevision(a);assert.notEqual(v,'');
+ await assert.rejects(markNoLyrics(a,nil),/conflict/);
+ assert.equal((await drafts.loadSnapshot(a.id)).base,''); // reopening can detect the stale saved base
+ for(const failing of ['@holysic/lyrics_v1/', '@holysic/lyrics_index_v1']) {
+   failWrite=failing;await assert.rejects(setLyricsOverride(a,mkLyrics(a,'not committed'),'user',v),/quota/);
+   failWrite='';assert.equal(await lyricsRevision(a),v);assert.equal((await editorLyricsSnapshot(a)).data.editText,raw);
+ }
+ failRead=true;await assert.rejects(drafts.load(a.id),/locked/);await assert.rejects(clearStoredLyrics(a,v),/locked/);failRead=false;
+ await clearStoredLyrics(a,v);assert.equal(await lyricsRevision(b)!=='',true);
+ assert.equal((await editorLyricsSnapshot(b)).data.editText,'second');
+ const q={title:'A',artist:'B'};const enabled={youlyplus:false,zing:false,lrclib:true,netease:false,kugou:false,lyricsovh:false};
+ global.fetch=async()=>new Response(null,{status:503});assert.equal((await searchLyricsReport(q,'public',enabled)).status,'unavailable');
+ global.fetch=async()=>Response.json([]);assert.deepEqual(await searchLyricsReport(q,'public',enabled),{status:'ready',candidates:[]});
+ console.log('PASS: device-only startup; raw draft migration/size/lock/quota/conflict, exact bytes and per-import isolation; revisioned body/index rollback; failed vs empty explicit search.');
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});

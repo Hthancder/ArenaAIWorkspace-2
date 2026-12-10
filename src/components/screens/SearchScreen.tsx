@@ -1,10 +1,12 @@
+import {File} from 'expo-file-system';
+import {deviceIndex,deviceQueryMode,searchDeviceIndex,remainingCatalogTracks} from '../../services/search/deviceSearch';
 // Multi-Source Search & Explore Hub (InnerTube · Monochrome FLAC · JioSaavn 320k · Apple Catalog)
 
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
+  ActivityIndicator, AppState,
   Platform,
   Animated,
   ScrollView,
@@ -53,8 +55,6 @@ const SOURCE_FILTERS: { id: SearchFilter; vi: string; en: string }[] = [
   { id: 'radio', vi: 'Radio', en: 'Radio' },
 ];
 
-/** sources that send no CORS headers: they answer in the iPhone app only */
-const NATIVE_ONLY: SearchFilter[] = ['soundcloud', 'bandcamp', 'deezer', 'zing'];
 
 const FEATURED_ARTISTS = [
   { name: 'tlinh', tag: 'V-Pop / R&B' },
@@ -73,7 +73,7 @@ export const SearchScreen: React.FC = () => {
   const {
     prefs,
     palette,
-    searchTracks,
+    searchTracks, downloads, isBlocked, activeTab,
     searchHistory,
     addSearchHistory,
     clearSearchHistory,
@@ -94,30 +94,40 @@ export const SearchScreen: React.FC = () => {
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkMsg, setLinkMsg] = useState<string | null>(null);
 
-  const [query, setQuery] = useState('');
+  const [query, setQueryValue] = useState('');
+  const pendingLink=useRef<AbortController|null>(null);
+  const cancelLink=()=>{pendingLink.current?.abort();pendingLink.current=null;setLinkBusy(false);setLinkMsg(null);};
+  const setQuery=(value:string)=>{cancelLink();setQueryValue(value);};
+  useEffect(()=>{if(activeTab!=='search'||!isOnline)cancelLink();return ()=>{pendingLink.current?.abort();};},[activeTab,isOnline]);
   const [sourceFilter, setSourceFilter] = useState<SearchFilter>('all');
   const [results, setResults] = useState<Track[]>([]);
   const [albumResults, setAlbumResults] = useState<AlbumSummary[]>([]);
   const [loading, setLoading] = useState(false);
-  const [searchFailed, setSearchFailed] = useState(false);
+  const [catalogStatus,setCatalogStatus]=useState<'ok'|'partial'|'unavailable'|'skipped'>('ok');
+  const [completedKey,setCompletedKey]=useState('');
   const [retryTick, setRetryTick] = useState(0);
-  const isLink = looksLikeLink(query);
+  const mode=deviceQueryMode(query,looksLikeLink(query));
+  const isLink=mode==='link';
   const localState = useLocalLibrary();
-  // Local Files matches show instantly, above the online results
-  const localHits = useMemo(
-    () => (isLink || query.trim().length < 2 ? [] : LocalLibrary.search(query, 30)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [query, isLink, localState.files]
-  );
-  const localTracks = useMemo(() => localHits.map((f) => f.track), [localHits]);
+  // Web exposes downloads only after cache restoration into a current blob URL, or after
+  // downloading real bytes. Native metadata alone is not proof that its file still exists.
+  const [deviceRevision,setDeviceRevision]=useState(0);
+  useEffect(()=>{if(activeTab!=='search')return;const sub=AppState.addEventListener('change',state=>{if(state==='active')setDeviceRevision(n=>n+1);});return ()=>sub.remove();},[activeTab]);
+  const index=useMemo(()=>activeTab!=='search'?[]:deviceIndex(localState.files,downloads,m=>{
+    if(Platform.OS==='web')return m.localUri.startsWith('blob:');
+    try{if(!/^file:/i.test(m.localUri))return false;const file=new File(m.localUri);return file.exists&&file.size>0;}catch{return false;}
+  },path=>Platform.OS==='web'?undefined:LocalLibrary.fileUri(path)),[downloads,localState.files,activeTab,deviceRevision]);
+  const deviceHits=useMemo(()=>mode==='normal'||mode==='device'?searchDeviceIndex(index,query,sourceFilter,isBlocked):[],
+    [index,mode,query,sourceFilter,isBlocked]);
+  const localTracks=useMemo(()=>deviceHits.map(x=>x.track),[deviceHits]);
   // your tags: "#chill" searches tags only (songs carrying them); plain words also show
   // the tags they name, as chips above the results
   const tagsVersion = useTags();
-  const tagQ = isLink ? null : tagQueryOf(query);
+  const tagQ = mode==='tag'?tagQueryOf(query):null;
   const tagHits = useMemo(
-    () => (isLink ? [] : TagStore.search(tagQ ?? (query.trim().length >= 2 ? query : ''))),
+    () => (mode!=='tag'&&mode!=='normal' ? [] : TagStore.search(tagQ ?? (query.trim().length >= 2 ? query : ''))),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [query, isLink, tagQ, tagsVersion]
+    [query, mode, tagQ, tagsVersion]
   );
   const tagTracks = useMemo(
     () => (tagQ !== null && tagHits.length ? TagStore.tracksWithAny(tagHits.map((x) => x.id)) : []),
@@ -129,86 +139,68 @@ export const SearchScreen: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [tagsVersion]
   );
-  const listCount =
-    !isLink && /[,;\n]/.test(query)
-      ? query.split(/[,;\n]/).filter((x) => x.trim().length > 1).length
-      : 0;
-
+  const listCount=mode==='bulk'?query.split(/[\r\n]+/).filter(x=>x.trim()).length:0;
+  const remoteAllowed=mode==='normal'&&isOnline&&activeTab==='search';
+  const resultKey=JSON.stringify([query,sourceFilter,retryTick]);
+  const [suggestKey,setSuggestKey]=useState('');
+  const liveResults=useMemo(()=>remoteAllowed&&completedKey===resultKey?remainingCatalogTracks(results,deviceHits):[],[remoteAllowed,completedKey,resultKey,results,deviceHits]);
+  const liveAlbums=remoteAllowed&&completedKey===resultKey?albumResults:[];
   const vi = prefs.language === 'vi';
   const fontFamily = resolveFontFamily(prefs.fontStyle);
 
   // Suggestions as you type (Musike)
   useEffect(() => {
     const q = query.trim();
-    if (q.length < 2 || isLink || listCount > 1 || q.startsWith('#') || q === submitted) {
+    if (q.length < 2 || !remoteAllowed || q === submitted) {
       setSuggestions([]);
       return;
     }
+    const controller=new AbortController();
     let cancelled = false;
     const timer = setTimeout(() => {
-      searchSuggestions(q)
+      searchSuggestions(q,sourceFilter,controller.signal)
         .then((s) => {
-          if (!cancelled)
-            setSuggestions(s.filter((x) => x.toLowerCase() !== q.toLowerCase()).slice(0, 6));
+          if (!cancelled){setSuggestKey(resultKey);
+            setSuggestions(s.filter((x) => x.toLowerCase() !== q.toLowerCase()).slice(0, 6));}
         })
         .catch(() => {});
     }, 180);
     return () => {
-      cancelled = true;
+      cancelled = true;controller.abort();
       clearTimeout(timer);
     };
-  }, [query, isLink, listCount, searchSuggestions, submitted]);
+  }, [query,remoteAllowed,sourceFilter,resultKey,searchSuggestions,submitted]);
 
   const runLink = async () => {
-    setLinkBusy(true);
-    setLinkMsg(null);
-    const res = await openMusicLink(query.trim());
-    setLinkBusy(false);
-    if (res.kind === 'playlist') openCollection({ kind: 'playlist', playlistId: res.playlist.id });
-    else if (res.kind === 'none') setLinkMsg(res.message);
-    else setQuery('');
+    if(!isOnline){setLinkMsg(vi?'Cần kết nối mạng để mở liên kết.':'A connection is required to open this link.');return;}
+    if(pendingLink.current)return;
+    const owner=new AbortController();pendingLink.current=owner;setLinkBusy(true);setLinkMsg(null);
+    try{
+      const res=await openMusicLink(query.trim(),undefined,owner.signal);
+      if(owner.signal.aborted)return;
+      if(res.kind==='playlist')openCollection({kind:'playlist',playlistId:res.playlist.id});
+      else if(res.kind==='none')setLinkMsg(res.message);else setQueryValue('');
+    }catch{if(!owner.signal.aborted)setLinkMsg(vi?'Không mở được liên kết. Hãy thử lại.':'Could not open the link. Try again.');}
+    finally{if(pendingLink.current===owner){pendingLink.current=null;setLinkBusy(false);}}
   };
 
   useEffect(() => {
     const trimmed = query.trim();
-    // "#tag" is a search of your own tags, never sent online
-    if (!trimmed || looksLikeLink(trimmed) || trimmed.startsWith('#')) {
-      setResults([]);
-      setAlbumResults([]);
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
-    setSearchFailed(false);
-    // a slower, older search must never overwrite the results of what is typed now
-    let stale = false;
-    const timer = setTimeout(async () => {
-      try {
-        const res = await searchTracks(trimmed, sourceFilter);
-        if (stale) return;
-        setResults(res.tracks);
-        setAlbumResults(res.albums);
-      } catch {
-        if (stale) return;
-        setResults([]);
-        setAlbumResults([]);
-        setSearchFailed(true);
-      }
-      setLoading(false);
-    }, 320);
-
-    return () => {
-      stale = true;
-      clearTimeout(timer);
-    };
-  }, [query, searchTracks, sourceFilter, retryTick]);
+    if(!remoteAllowed){setResults([]);setAlbumResults([]);setLoading(false);setCompletedKey('');return;}
+    let stale=false;const controller=new AbortController();setLoading(true);setCompletedKey('');setCatalogStatus('ok');
+    const timer=setTimeout(async()=>{try{
+      const res=await searchTracks(trimmed,sourceFilter,controller.signal);if(stale)return;
+      setResults(res.tracks);setAlbumResults(res.albums);setCatalogStatus(res.status);setCompletedKey(resultKey);
+    }catch{if(stale)return;setResults([]);setAlbumResults([]);setCatalogStatus('unavailable');setCompletedKey(resultKey);}
+    if(!stale)setLoading(false);},320);
+    return ()=>{stale=true;controller.abort();clearTimeout(timer);};
+  }, [query,remoteAllowed,searchTracks,sourceFilter,resultKey]);
 
   const submitQuery = (q: string) => {
     setQuery(q);
     setSubmitted(q.trim());
     setSuggestions([]);
-    addSearchHistory(q);
+    if(deviceQueryMode(q,looksLikeLink(q))==='normal')addSearchHistory(q);
   };
 
   const scrollRef = useTabScrollToTop('search');
@@ -236,7 +228,7 @@ export const SearchScreen: React.FC = () => {
             onSubmitEditing={() => submitQuery(query)}
             placeholder={t(prefs.language, 'searchPlaceholder')}
             placeholderTextColor={UI.text3}
-            returnKeyType="search"
+            returnKeyType="search" multiline submitBehavior="submit" testID="music-search-input"
             style={[styles.searchInput, { fontFamily }]}
           />
           {query.length > 0 && (
@@ -265,7 +257,7 @@ export const SearchScreen: React.FC = () => {
               </Text>
             </View>
             <Tap
-              onPress={runLink}
+              onPress={runLink} testID="music-link-open" accessibilityRole="button" accessibilityLabel={vi?'Mở liên kết nhạc':'Open music link'}
               disabled={linkBusy}
               style={[styles.linkBtn, { backgroundColor: palette.accent }]}
             >
@@ -282,7 +274,7 @@ export const SearchScreen: React.FC = () => {
 
         {/* Several songs typed at once → "Search a list" */}
         {listCount > 1 && (
-          <Tap onPress={() => openImport('list', query)} style={styles.linkCard}>
+          <Tap testID="search-bulk-import" accessibilityRole="button" disabled={!isOnline} onPress={() => openImport('list', query)} style={styles.linkCard}>
             <Ionicons name="list" size={20} color="#FBBF24" />
             <Text style={{ color: UI.text, fontWeight: '700', flex: 1 }}>
               {vi
@@ -293,8 +285,9 @@ export const SearchScreen: React.FC = () => {
           </Tap>
         )}
 
+        {mode==='bulk'&&!isOnline&&<Text style={{marginHorizontal:16,color:UI.text2}}>{vi?'Nhập danh sách cần kết nối mạng.':'Importing the list requires a connection.'}</Text>}
         {/* Suggestions while typing */}
-        {suggestions.length > 0 && (
+        {remoteAllowed && submitted!==query.trim() && suggestKey===resultKey && suggestions.length > 0 && (
           <View style={styles.suggestBox}>
             {suggestions.map((s) => (
               <Tap key={s} onPress={() => submitQuery(s)} style={styles.suggestRow}>
@@ -369,7 +362,7 @@ export const SearchScreen: React.FC = () => {
       >
         {query.trim().length > 0 ? (
           <>
-            {loading && (
+            {remoteAllowed && loading && (
               <View style={styles.loadingRow}>
                 <ActivityIndicator size="small" color={palette.accent} />
                 <Text style={styles.loadingText}>
@@ -444,23 +437,24 @@ export const SearchScreen: React.FC = () => {
                       ? `Trên máy (${localTracks.length})`
                       : `On this device (${localTracks.length})`}
                   </Text>
-                  <Tap
+                  {deviceHits.some(x=>x.origin==='import') && <Tap
                     onPress={() => LocalLibrary.open('')}
                     hitSlop={8}
                     accessibilityLabel={vi ? 'Mở Nhạc trên máy' : 'Open Local Files'}
                   >
                     <Text style={[styles.localMore, { color: palette.accent }]}>
-                      {vi ? 'Mở thư viện' : 'Open'}
+                      {vi ? 'Mở tệp trên máy' : 'Open local files'}
                     </Text>
-                  </Tap>
+                  </Tap>}
                 </View>
-                {localTracks.slice(0, 6).map((song) => (
-                  <TrackRow key={song.id} track={song} queueContext={localTracks} />
-                ))}
+                {deviceHits.map(hit=><View key={hit.track.id} testID={'search-device-'+hit.origin}>
+                  <Text style={[styles.localMore,{paddingHorizontal:18,color:UI.text2}]}>{hit.origin==='import'?(vi?'Tệp đã nhập':'Imported file'):(vi?'Bản tải về':'Download')}</Text>
+                  <TrackRow track={hit.track} queueContext={localTracks}/>
+                </View>)}
               </>
             )}
 
-            {albumResults.length > 0 && (
+            {liveAlbums.length > 0 && (
               <>
                 <Text style={styles.subHeading}>Albums</Text>
                 <ScrollView
@@ -468,7 +462,7 @@ export const SearchScreen: React.FC = () => {
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={{ paddingHorizontal: 16, gap: 12, marginBottom: 14 }}
                 >
-                  {albumResults.map((alb) => (
+                  {liveAlbums.map((alb) => (
                     <Tap
                       key={alb.id}
                       onPress={() => openCollection({ kind: 'album', id: alb.id, summary: alb })}
@@ -493,80 +487,29 @@ export const SearchScreen: React.FC = () => {
               </>
             )}
 
-            {tagQ === null && (
+            {remoteAllowed && liveResults.length>0 && (
               <Text style={styles.subHeading}>
-                {vi ? `Kết quả bài hát (${results.length})` : `Songs (${results.length})`}
+                {vi ? `Kết quả bài hát (${liveResults.length})` : `Songs (${liveResults.length})`}
               </Text>
             )}
 
-            {results.map((song, i) => (
+            {liveResults.map((song, i) => (
               <Rise key={song.id} index={i}>
-                <TrackRow track={song} queueContext={results} />
+                <TrackRow track={song} queueContext={liveResults} />
               </Rise>
             ))}
 
-            {tagQ === null && !loading && results.length === 0 && localTracks.length === 0 && (
-              <View style={styles.emptyWrap}>
-                <Ionicons
-                  name={
-                    !isOnline
-                      ? 'cloud-offline-outline'
-                      : searchFailed
-                        ? 'warning-outline'
-                        : 'musical-notes'
-                  }
-                  size={36}
-                  color={UI.text3}
-                />
-                <Text style={styles.emptyText}>
-                  {!isOnline
-                    ? vi
-                      ? 'Bạn đang ngoại tuyến. Chỉ tìm được nhạc trên máy và bài đã tải về.'
-                      : 'You’re offline. Only music on this device and downloads can be found.'
-                    : searchFailed
-                      ? vi
-                        ? 'Không kết nối được tới nguồn nhạc.'
-                        : 'Couldn’t reach the music sources.'
-                      : NATIVE_ONLY.includes(sourceFilter) && Platform.OS === 'web'
-                        ? vi
-                          ? 'Nguồn này chỉ có trong app iPhone (trình duyệt bị chặn CORS).'
-                          : 'This source works in the iPhone app only (the browser blocks it).'
-                        : sourceFilter !== 'all'
-                          ? vi
-                            ? 'Không tìm thấy trên nguồn này. Thử chọn "Tất cả" nhé.'
-                            : 'Nothing on this source. Try "All".'
-                          : vi
-                            ? `Không tìm thấy kết quả cho “${query.trim()}”. Thử từ khoá ngắn hơn hoặc bỏ dấu.`
-                            : `No results for “${query.trim()}”. Try fewer words.`}
-                </Text>
-                {(searchFailed || sourceFilter !== 'all') && isOnline && (
-                  <Tap
-                    onPress={() => {
-                      haptic('light');
-                      if (sourceFilter !== 'all') setSourceFilter('all');
-                      else setRetryTick((n) => n + 1);
-                    }}
-                    style={[styles.emptyAction, { borderColor: palette.accent + '55' }]}
-                    accessibilityRole="button"
-                  >
-                    <Ionicons
-                      name={sourceFilter !== 'all' ? 'apps-outline' : 'refresh'}
-                      size={15}
-                      color={palette.accent}
-                    />
-                    <Text style={[styles.emptyActionText, { color: palette.accent }]}>
-                      {sourceFilter !== 'all'
-                        ? vi
-                          ? 'Tìm ở tất cả nguồn'
-                          : 'Search all sources'
-                        : vi
-                          ? 'Thử lại'
-                          : 'Try again'}
-                    </Text>
-                  </Tap>
-                )}
-              </View>
-            )}
+            {remoteAllowed&&completedKey===resultKey&&(catalogStatus==='partial'||catalogStatus==='unavailable'||catalogStatus==='skipped')&&
+              <View style={styles.emptyWrap} testID={'search-status-'+catalogStatus}><Text style={styles.emptyText} accessibilityLiveRegion="polite">
+              {catalogStatus==='partial'?(vi?'Một số nguồn không phản hồi. Kết quả từ các nguồn khác vẫn được giữ.':'Some sources did not respond. Results from other sources are retained.'):
+                catalogStatus==='unavailable'?(vi?'Không kết nối được tới các nguồn đã chọn.':'Could not reach the selected sources.'):
+                (vi?'Nguồn đã chọn không khả dụng trên thiết bị hoặc đang tắt.':'The selected source is disabled or unavailable on this device.')}</Text>
+              {catalogStatus!=='skipped'&&<Tap testID="search-retry" accessibilityRole="button" style={styles.emptyAction} onPress={()=>setRetryTick(n=>n+1)}>
+                <Text style={[styles.emptyActionText,{color:palette.accent}]}>{vi?'Thử lại':'Try again'}</Text></Tap>}</View>}
+            {(mode==='normal'||mode==='device')&&localTracks.length===0&&(!isOnline||mode==='device'||completedKey===resultKey&&!loading&&catalogStatus==='ok'&&!liveResults.length&&!liveAlbums.length)&&
+              <View testID="search-status-empty" style={styles.emptyWrap}><Text accessibilityLiveRegion="polite" style={styles.emptyText}>
+                {!isOnline||mode==='device'?(vi?'Không tìm thấy tệp đã nhập hoặc bản tải về khớp trên thiết bị.':'No matching imports or downloads were found on this device.'):
+                (vi?'Không tìm thấy kết quả cho từ khoá này.':'No matches for this search.')}</Text></View>}
           </>
         ) : (
           /* Explore Hub when query is empty */

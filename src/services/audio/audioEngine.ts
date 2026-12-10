@@ -221,9 +221,12 @@ class HolySicAudioEngine {
     url: string,
     track: Track,
     volume = 1.0,
-    headers?: Record<string, string>
+    headers?: Record<string, string>,
+    stillCurrent?:()=>boolean
   ): Promise<void> {
     await this.ensureInitialized();
+    // Initialization can outlast the user's request; never replace a newer player's source.
+    if(stillCurrent&&!stillCurrent())return;
     this.loadSeq += 1;
     this.cancelPendingStart();
     if (this.fadeInSec <= 0) this.startAt = 0; // only a sequential crossfade delays the start
@@ -942,6 +945,7 @@ class HolySicAudioEngine {
     el.addEventListener('waiting', () => pushCurrent(false));
     el.addEventListener('ended', () => pushCurrent(true));
     el.addEventListener('error', () => {
+      if(this.webAudio!==el)return;
       // Retry on the same element without crossOrigin if a CDN rejected anonymous CORS
       if (el.crossOrigin) {
         el.crossOrigin = null;
@@ -963,6 +967,7 @@ class HolySicAudioEngine {
       if (this.audioCtx && this.audioCtx.state === 'suspended') {
         await this.audioCtx.resume();
       }
+      if(this.webAudio!==el)return;
       if (this.startAt > Date.now() + 30) {
         this.startWhenDue(() => {
           if (this.webAudio === el) el.play().catch(() => {});

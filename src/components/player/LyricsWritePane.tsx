@@ -89,8 +89,9 @@ export const LyricsWritePane: React.FC<{
   // The words view shows exactly what was typed (spaces and all) while the LRC is the one it
   // wrote; any other change (undo, the sync tab, paste…) shows the LRC's words afresh.
   const [typed, setTyped] = useState<{ plain: string; forLrc: string } | null>(null);
-  const derived = useMemo(() => lyricsTextOnly(text), [text]);
-  const plain = typed && typed.forLrc === text ? typed.plain : derived;
+  // Raw LRC editing must not strip/reparse the whole song for a words view that is not shown.
+  // A words-view keystroke already produced the exact plain text in typeWords below.
+  const plain=useMemo(()=>view!=='words'?'':typed?.forLrc===text?typed.plain:lyricsTextOnly(text),[view,typed,text]);
 
   const typeWords = (v: string) => {
     const r = mergeTextEdit(text, v);

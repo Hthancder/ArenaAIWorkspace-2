@@ -1,3 +1,4 @@
+import { onAskAiDjItem, type AiDjPickedItem } from './src/services/ai-dj/itemPicker';
 /**
  * HolySic — iOS music player (Expo / React Native + TypeScript)
  * Started life as an iOS port of Mochy Music by realidkroo (https://github.com/realidkroo/Mochy-Music)
@@ -83,6 +84,7 @@ import { swipeTouchOutside } from './src/components/ui/SwipeRow';
 const HolySicShell: React.FC = () => {
   const insets = useSafeAreaInsets();
   const {
+    openCollection, setIsPlayerOpen,
     activeTab,
     setActiveTab,
     prefs,
@@ -98,6 +100,11 @@ const HolySicShell: React.FC = () => {
     palette,
     ambient,
   } = useHolySic();
+  const [djItem,setDjItem]=useState<AiDjPickedItem>();
+  const [homeDjRunning,setHomeDjRunning]=useState(false);
+  useEffect(()=>onAskAiDjItem(item=>{
+    openCollection(null);setIsPlayerOpen(false);LocalLibrary.close();setActiveTab('home');setDjItem(item);
+  }),[openCollection,setIsPlayerOpen,setActiveTab]);
   // launch intro: the app's content settles in under it (styles only while it plays)
   const reveal = useRef(new Animated.Value(0)).current;
   const [introOn, setIntroOn] = useState(true);
@@ -263,9 +270,9 @@ const HolySicShell: React.FC = () => {
               tab switch, like a native UITabBarController); the shown one fades in */}
             {TAB_IDS.map((id) =>
               visited.includes(id) ? (
-                <TabPane key={id} active={activeTab === id}>
+                <TabPane key={id} active={activeTab === id} keepLive={id==='home' && homeDjRunning}>
                   {id === 'home' ? (
-                    <HomeScreen />
+                    <HomeScreen onDjRunning={setHomeDjRunning} pickedItem={djItem} clearPickedItem={()=>setDjItem(undefined)} />
                   ) : id === 'search' ? (
                     <SearchScreen />
                   ) : id === 'library' ? (
@@ -454,8 +461,8 @@ const TAB_IDS: MainTab[] = ['home', 'search', 'library', 'settings'];
 /** One tab's screen: kept mounted, hidden when inactive, fades + rises in when shown. The
  *  animated layer is dropped once settled, so the idle screen is a plain view (no lingering
  *  compositing layer over the blurred glass). */
-const TabPane: React.FC<{ active: boolean; children: React.ReactNode }> = ({
-  active,
+const TabPane: React.FC<{ active: boolean; keepLive?: boolean; children: React.ReactNode }> = ({
+  active, keepLive=false,
   children,
 }) => {
   const v = useRef(new Animated.Value(1)).current;
@@ -500,7 +507,8 @@ const TabPane: React.FC<{ active: boolean; children: React.ReactNode }> = ({
       ]}
     >
       <TabSeenContext.Provider value={active}>
-        <Freeze frozen={frozen && !active}>{children}</Freeze>
+        {/* Hidden DJ tools must see live blocklist/player/library refs during an authorized run. */}
+        <Freeze frozen={frozen && !active && !keepLive}>{children}</Freeze>
       </TabSeenContext.Provider>
     </Animated.View>
   );

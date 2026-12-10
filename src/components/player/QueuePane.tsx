@@ -48,6 +48,11 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   const scrollRef = useRef<ScrollView | null>(null);
   const upcoming = Math.max(0, queue.length - queueIndex - 1);
 
+  const [review,setReview]=useState<{queue:typeof queue;index:number}|null>(null);
+  const reviewing=review?.queue===queue && review.index===queueIndex;
+  useEffect(()=>{if(review && !reviewing)setReview(null);},[review,reviewing]);
+  const requestClear=()=>{if(upcoming>0)setReview({queue,index:queueIndex});};
+  const confirmClear=()=>{if(reviewing && review)clearUpcoming(review.queue,review.index);setReview(null);};
   // keep the playing song in view when the pane opens / the song changes
   useEffect(() => {
     const y = Math.max(0, queueIndex * ROW_H - ROW_H);
@@ -217,7 +222,9 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
           </Text>
         </Tap>
         <Tap
-          onPress={clearUpcoming}
+          onPress={requestClear}
+          accessibilityRole="button"
+          accessibilityLabel={vi ? `Xem trước xoá ${upcoming} bài sau` : `Review clearing ${upcoming} upcoming tracks`}
           disabled={upcoming === 0}
           style={[styles.tool, upcoming === 0 && { opacity: 0.4 }]}
         >
@@ -228,6 +235,11 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
         </Tap>
       </View>
 
+      {reviewing && <View style={styles.tools}>
+        <Text style={[styles.toolText,{flex:1}]}>{vi ? `Xoá ${upcoming} bài sau? Giữ bài hiện tại và các bài trước.` : `Clear ${upcoming} upcoming tracks? Keep the current and earlier tracks.`}</Text>
+        <Tap accessibilityRole="button" onPress={()=>setReview(null)} style={styles.tool}><Text style={styles.toolText}>{vi?'Huỷ':'Cancel'}</Text></Tap>
+        <Tap accessibilityRole="button" accessibilityLabel={vi?`Xác nhận xoá ${upcoming} bài sau`:`Confirm clearing ${upcoming} upcoming tracks`} onPress={confirmClear} style={styles.tool}><Text style={styles.toolText}>{vi?'Xác nhận':'Confirm'}</Text></Tap>
+      </View>}
       <ScrollView
         ref={scrollRef}
         showsVerticalScrollIndicator={false}
@@ -352,7 +364,7 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
                     disabled={current}
                     onPress={() => removeFromQueue(idx)}
                     style={[styles.iconBtn, current && { opacity: 0.25 }]}
-                    accessibilityLabel={vi ? 'Xoá khỏi hàng chờ' : 'Remove'}
+                    accessibilityLabel={vi ? `Xoá ${item.title} khỏi hàng chờ, vị trí ${idx+1}` : `Remove ${item.title} from queue, position ${idx+1}`}
                   >
                     <Ionicons name="close" size={17} color={HOLYSIC_COLORS.textSecondary} />
                   </Tap>

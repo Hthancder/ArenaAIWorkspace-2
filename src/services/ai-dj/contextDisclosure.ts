@@ -1,0 +1,38 @@
+// Ephemeral status only: no endpoint URL, content, track IDs, provider bytes or persistent audit log.
+import type {AiDjPrivateScope} from './agent';
+import type {AiDataCategory} from '../ai/contracts/types';
+
+export type MixFields={ taste:boolean; clock:boolean; notes:number };
+/** One field-to-scope map for the preview, the final consent check and the actual provider request. */
+export function mixTransferCategories(fields:MixFields):AiDataCategory[]{
+  return ['prompt',...(fields.clock?['local_preference' as const]:[]),...(fields.taste?['listening_history' as const]:[]),...(fields.notes?['memory' as const]:[])];
+}
+
+export function describeMixDisclosure(vi:boolean, fields:MixFields):string {
+  const categories=mixTransferCategories(fields);
+  const items=[vi?'yêu cầu và các tuỳ chọn mix':'your request and mix settings'];
+  if(categories.includes('listening_history'))items.push(vi?'tóm tắt gu nghe':'a taste summary');
+  if(categories.includes('local_preference'))items.push(vi?'giờ địa phương':'local time');
+  if(categories.includes('memory'))items.push(vi?`${fields.notes} ghi chú đã chọn`:`${fields.notes} saved note${fields.notes===1?'':'s'}`);
+  return vi?`Dự kiến gửi tới AI: ${items.join(', ')}. Nếu tra catalogue, chỉ cụm từ tìm nhạc được gửi đến đó; kết quả được xếp hạng trên máy.`:
+    `If you continue, your AI endpoint gets: ${items.join(', ')}. On a music catalogue search, only search terms are shared there; results are ranked on device.`;
+}
+export type ChatDisclosure={phase:'prepared'|'answered'|'unconfirmed'; history:number; notes:number;
+  picked?:'track'|'playlist'; scopes?:readonly AiDjPrivateScope[]; searched?:boolean};
+export function describeChatDisclosure(vi:boolean,d:ChatDisclosure):string {
+  const phase=vi?{prepared:'Đã chuẩn bị trên máy',answered:'Đã nhận phản hồi',unconfirmed:'Không xác nhận được dữ liệu đã tới nơi'}[d.phase]:
+    {prepared:'Prepared on device',answered:'Response received',unconfirmed:'Delivery unconfirmed'}[d.phase];
+  if(d.picked)return phase+(vi?`. Phạm vi: câu hỏi và ${d.picked==='playlist'?'tên playlist':'tên bài, nghệ sĩ'}. Không kèm hội thoại, ghi chú hay tra catalogue.`:
+    `. Scope: your question and the ${d.picked==='playlist'?'playlist name':'track title and artist'}. No history, saved notes or catalogue lookup.`);
+  const context=[vi?'tin nhắn của bạn':'your message'];
+  // Budgets can shrink later tool rounds. These are limits of the local plan, never exact
+  // delivery counts or a claim that every category reached a provider.
+  if(d.history)context.push(vi?`tối đa ${d.history} tin trước`:`up to ${d.history} earlier message${d.history===1?'':'s'}`);
+  if(d.notes)context.push(vi?`${d.notes} ghi chú đã chọn`:`${d.notes} selected note${d.notes===1?'':'s'}`);
+  const extras=(d.scopes??[]).filter(s=>s!=='memory'||!d.notes).map(s=>({
+    memory:vi?'ghi chú':'notes',library:vi?'nhạc đã lưu':'saved music',listening_history:vi?'lịch sử nghe':'listening history',playback_context:vi?'trình phát':'player context'
+  }[s]));
+  return phase+(vi?'. Ngữ cảnh đã chọn: ':'. Selected context: ')+context.join(', ')+'.'+
+    (extras.length?(vi?' Phạm vi khác của lượt này: ':' Other scopes used this turn: ')+extras.join(', ')+'.':'')+
+    (d.searched?(vi?' Đã tra catalogue nhạc.':' Searched music catalogues.'):'');
+}

@@ -155,7 +155,7 @@ async function requestJson(
 ): Promise<{ response: Response; body: unknown }> {
   if (options.signal?.aborted) throw makeAiServiceError('cancelled');
   try {
-    const response = await (options.fetchImpl ?? fetch)(url, { ...init, signal: options.signal });
+    const response = await (options.fetchImpl ?? fetch)(url, { ...init, redirect: 'error', signal: options.signal });
     if (!response.ok) throw makeAiServiceError(
       safeErrorCode(response.status),
       undefined,
@@ -614,7 +614,7 @@ export function createCustomOpenAiCompatibleAdapter(
         const schemaFormat = config.apiFormat === 'responses'
           ? { type: 'json_schema', name: schemaName, strict: true, schema: request.responseSchema }
           : { type: 'json_schema', json_schema: { name: schemaName, strict: true, schema: request.responseSchema } };
-        const maxTokens = Math.max(64, Math.min(8_192, Math.ceil(request.maxOutputBytes / 2)));
+        const maxTokens = Math.min(request.maxOutputTokens ?? 8_192, Math.max(64, Math.min(8_192, Math.ceil(request.maxOutputBytes / 2))));
         const providerTools = request.tools?.length
           ? request.tools.map((tool) => config.apiFormat === 'responses'
             ? { type: 'function', name: tool.id, description: tool.description, parameters: tool.inputSchema, strict: true }
@@ -644,6 +644,7 @@ export function createCustomOpenAiCompatibleAdapter(
         const headers = authHeaders(apiKey, customHeaders);
         if (streaming) headers.Accept = 'text/event-stream, application/json';
         const response = await fetchImpl(generationUrl(config), {
+          redirect: 'error',
           method: 'POST',
           headers,
           body: JSON.stringify(body),

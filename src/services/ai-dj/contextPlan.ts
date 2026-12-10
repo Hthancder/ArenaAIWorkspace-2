@@ -131,7 +131,7 @@ export function planContext<M extends AiBudgetedMessage>(
   const headTokens = input.head.reduce((sum, m) => sum + estimateTokens(m.content, budget.charsPerToken), 0);
   const tailTokens = input.tail.reduce((sum, m) => sum + estimateTokens(m.content, budget.charsPerToken), 0);
 
-  const candidates = input.history.slice(-Math.max(0, budget.maxHistoryTurns));
+  const candidates = budget.maxHistoryTurns ? input.history.slice(-budget.maxHistoryTurns) : [];
   const kept: M[] = [];
   let used = headTokens + tailTokens + 1; // +1 for the message-list overhead
   let dropped = input.history.length - candidates.length;
@@ -163,6 +163,6 @@ export function describeContextPlan(plan: Pick<AiContextPlan<AiBudgetedMessage>,
   // No mention of tokens, windows, ratios or budgets: the person's question was "why did it forget
   // the beginning of my conversation", and the useful half of the answer is how much was left out.
   return vi
-    ? `DJ chỉ nhớ ${plan.droppedTurns} lượt gần nhất trong cuộc này — phần đầu đã được lược bớt.`
-    : `The DJ only remembers the last few turns here — ${plan.droppedTurns} older on${plan.droppedTurns === 1 ? 'e was' : 'es were'} left out.`;
+    ? `DJ đã lược bỏ ${plan.droppedTurns} lượt cũ khỏi yêu cầu này.`
+    : `${plan.droppedTurns} older message${plan.droppedTurns === 1 ? ' was' : 's were'} left out of this request.`;
 }

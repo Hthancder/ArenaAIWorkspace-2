@@ -16,6 +16,8 @@ export interface AiSettingsV1 {
     readonly useLocally: boolean;
     readonly shareWithProvider: boolean;
     readonly inferredPreferences: 'off' | 'review';
+    /** Local monotonic version, so turning suggestions off then on never reactivates an old card. */
+    readonly reviewRevision?: number;
   };
   readonly network: 'wifi_only' | 'any';
   readonly response: {
@@ -47,7 +49,7 @@ export interface AiSettingsCatalog {
 
 const STORAGE_KEY = '@holysic/ai/settings_v1';
 const CATEGORIES = new Set<AiDataCategory>([
-  'prompt', 'local_preference', 'memory', 'catalogue_query', 'catalogue_result', 'library', 'listening_history', 'diagnostics',
+  'prompt', 'local_preference', 'memory', 'catalogue_query', 'playback_context', 'catalogue_result', 'library', 'listening_history', 'diagnostics',
 ]);
 const ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const DEFAULTS: AiSettingsV1 = Object.freeze({
@@ -97,6 +99,13 @@ function normalizeConsent(raw: unknown, catalog: AiSettingsCatalog): AiConsentRe
 /** Settings are isolated from general preferences and sanitized against compiled registries. */
 export class AiSettingsRepository {
   private queue: Promise<void> = Promise.resolve();
+  private reviewRevision = 0;
+  getMemorySuggestionVersion() { return this.reviewRevision; }
+  private readonly listeners = new Set<() => void>();
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
   constructor(private readonly storage: AiDurableStore, private readonly catalog: AiSettingsCatalog) {}
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -106,7 +115,7 @@ export class AiSettingsRepository {
   }
 
   private async persist(value: unknown): Promise<AiSettingsV1> {
-    const safe = this.sanitize(value);
+    let safe = this.sanitize(value);
     const bounded = validateJsonValue(safe, { maxDepth: 12, maxNodes: 2_000, maxTotalBytes: 64_000 });
     if (!bounded.ok) throw new TypeError('AI settings exceed the safe storage limit');
     try {
@@ -116,6 +125,11 @@ export class AiSettingsRepository {
         backup: true,
       });
       if (current.source === 'unreadable') throw makeAiServiceError('storage_error');
+      const prior = this.sanitize(current.value).memory;
+      const before = prior.reviewRevision ?? 0;
+      const changed = prior.inferredPreferences !== safe.memory.inferredPreferences;
+      const revision = changed ? (before >= Number.MAX_SAFE_INTEGER - 1 ? 1 : before + 1) : before;
+      if (revision || safe.memory.reviewRevision) safe = Object.freeze({ ...safe, memory: Object.freeze({ ...safe.memory, reviewRevision: revision }) });
       if (this.storage.writeChecked) {
         if (!(await this.storage.writeChecked(STORAGE_KEY, safe))) throw makeAiServiceError('storage_error');
       } else {
@@ -124,6 +138,9 @@ export class AiSettingsRepository {
     } catch {
       throw makeAiServiceError('storage_error');
     }
+    this.reviewRevision = safe.memory.reviewRevision ?? 0;
+    // Never announce unpersisted consent. Observers re-read the canonical settings.
+    for (const listener of this.listeners) { try { listener(); } catch { /* views cannot block a save */ } }
     return safe;
   }
 
@@ -205,6 +222,8 @@ export class AiSettingsRepository {
           providerProfileId !== undefined &&
           remoteDataCategories.includes('memory'),
         inferredPreferences: memory.inferredPreferences === 'review' ? 'review' : 'off',
+        ...(Number.isSafeInteger(memory.reviewRevision) && (memory.reviewRevision as number) > 0
+          ? {reviewRevision: memory.reviewRevision as number} : {}),
       }),
       network: raw.network === 'any' ? 'any' : 'wifi_only',
       response: Object.freeze({
@@ -218,25 +237,45 @@ export class AiSettingsRepository {
     });
   }
 
-  private async readSettings(): Promise<AiSettingsV1> {
+  private async readSettings(strict=false): Promise<AiSettingsV1> {
     try {
       const stored = await this.storage.read(STORAGE_KEY, {
         fallback: DEFAULTS,
         validate: (value) => isPlainRecord(value) && value.version === 1,
         backup: true,
       });
-      return this.sanitize(stored.value);
+      if(strict&&(stored.source==='unreadable'||stored.source==='fallback'))throw makeAiServiceError('storage_error');
+      const value = this.sanitize(stored.value);
+      this.reviewRevision = value.memory.reviewRevision ?? 0;
+      return value;
     } catch {
+      if(strict)throw makeAiServiceError('storage_error');
       return DEFAULTS;
     }
   }
 
-  async load(): Promise<AiSettingsV1> {
-    return this.enqueue(() => this.readSettings());
+  async load(strict=false): Promise<AiSettingsV1> {
+    return this.enqueue(() => this.readSettings(strict));
   }
 
   async save(next: unknown): Promise<AiSettingsV1> {
     return this.enqueue(() => this.persist(next));
+  }
+
+  /** This opt-in only allows a local review card. It never grants memory transfer or writes a note. */
+  async setMemorySuggestionReview(enabled: boolean): Promise<AiSettingsV1> {
+    return this.enqueue(async () => {
+      const current = await this.readSettings(true);
+      return this.persist({ ...current, memory: { ...current.memory, inferredPreferences: enabled ? 'review' : 'off' } });
+    });
+  }
+  /** Confirm against the persisted revision, including changes from another web view. */
+  async whileMemorySuggestionsAllowed<T>(version: number, save: () => Promise<T>): Promise<T | undefined> {
+    return this.enqueue(async () => {
+      const current = await this.readSettings(true);
+      if (current.memory.inferredPreferences !== 'review' || (current.memory.reviewRevision ?? 0) !== version) return undefined;
+      return save();
+    });
   }
 
   /** Local export contains sanitized settings/consent only; credentials and prompt data are not part of the schema. */
@@ -265,7 +304,7 @@ export class AiSettingsRepository {
   /** Revoke transfer permissions for the exact provider/feature pair; unrelated settings remain. */
   async revokeConsent(providerId: string, featureId: string): Promise<AiSettingsV1> {
     return this.enqueue(async () => {
-      const current = await this.readSettings();
+      const current = await this.readSettings(true);
       return this.persist({
         ...current,
         // Same reason as `recordConsent`: operate on what is stored, so a revoke for one feature
@@ -278,7 +317,7 @@ export class AiSettingsRepository {
 
   async recordConsent(receipt: AiConsentReceipt): Promise<AiSettingsV1> {
     return this.enqueue(async () => {
-      const current = await this.readSettings();
+      const current = await this.readSettings(true);
       const stored = await this.readRawConsents();
       return this.persist({
         ...current,
