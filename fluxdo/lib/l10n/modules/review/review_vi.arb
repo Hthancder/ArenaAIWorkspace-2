@@ -1,0 +1,24 @@
+{
+  "@@locale": "vi",
+  "review_myPending": "Đang chờ duyệt",
+  "review_awaitingApproval": "Chờ phê duyệt",
+  "review_withdraw": "Rút lại",
+  "review_withdrawConfirmTitle": "Rút mục đang chờ duyệt",
+  "review_withdrawConfirmContent": "Rút mục này khỏi hàng chờ duyệt? Mục sẽ bị xóa khỏi hàng chờ và không thể khôi phục.",
+  "review_withdrawn": "Đã rút lại",
+  "review_withdrawFailed": "Rút lại thất bại: {error}",
+  "@review_withdrawFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "review_withdrawAndEdit": "Rút lại và sửa",
+  "review_withdrawAndEditConfirmContent": "Mục sẽ được rút khỏi hàng chờ và văn bản gốc được đưa lại vào trình soạn thảo. Gửi lại sẽ cần phê duyệt lần nữa. Nếu bạn bỏ chỉnh sửa, nội dung sẽ không tự khôi phục.",
+  "review_replyTargetUnknownHint": "Lưu ý: không xác định được bài trả lời gốc; sau khi gửi lại, mục này sẽ trở thành trả lời trực tiếp cho chủ đề.",
+  "review_typeNewTopic": "Chủ đề mới",
+  "review_typeReply": "Câu trả lời",
+  "review_empty": "Không có nội dung chờ duyệt",
+  "review_viewAction": "Xem"
+}

@@ -453,5 +453,6 @@
   "reader_paperWarm": "暖纸",
   "reader_paperGreen": "护眼绿",
   "reader_paperDarkHint": "深色模式下固定跟随当前深色主题",
-  "reader_resetTypesetting": "恢复默认"
+  "reader_resetTypesetting": "恢复默认",
+  "topic_translateTitle": "翻译话题标题"
 }

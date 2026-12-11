@@ -20,6 +20,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../l10n/s.dart';
 import '../../../../models/topic.dart';
 import '../../../../providers/discourse_providers.dart';
+import '../../../../providers/preferences_provider.dart';
 import '../../../../services/app_error_handler.dart';
 import '../../../../services/discourse/discourse_service.dart';
 import '../../../../services/preloaded_data_service.dart';
@@ -27,6 +28,7 @@ import '../../../../services/toast_service.dart';
 import '../../../../utils/platform_utils.dart';
 import '../../../../utils/time_utils.dart';
 import '../../../common/emoji_text.dart';
+import '../../../ai/ai_translation_sheet.dart';
 import '../post_voting_comment_sheet.dart';
 import '../../../../theme/app_colors.dart';
 
@@ -212,6 +214,9 @@ class _PostVotingCommentsViewState
 
   Widget _commentRow(ThemeData theme, int index) {
     final comment = _comments[index];
+    final canTranslate = ref.watch(
+      preferencesProvider.select((p) => p.aiTranslationEnabled),
+    );
     final muted = theme.colorScheme.onSurfaceVariant;
     final displayName = (comment.name?.trim().isNotEmpty == true)
         ? comment.name!
@@ -289,6 +294,24 @@ class _PostVotingCommentsViewState
               ),
             ),
           ),
+          if (canTranslate)
+            Tooltip(
+              message: context.l10n.post_translateComment,
+              child: IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(
+                  width: 32,
+                  height: 32,
+                ),
+                iconSize: 16,
+                onPressed: () => showAiTranslationSheet(
+                  context,
+                  cookedHtml: comment.cooked,
+                ),
+                icon: const Icon(Symbols.translate_rounded),
+              ),
+            ),
         ],
       ),
     );

@@ -115,6 +115,9 @@ class _TranslationSheetBodyState extends ConsumerState<TranslationSheetBody> {
               apiKey: apiKey.trim(),
               text: text,
               targetLanguage: aiTranslationLanguageLabel(_target),
+              customInstructions: ref
+                  .read(preferencesProvider)
+                  .aiTranslationInstructions,
             );
       } else {
         stream = ref

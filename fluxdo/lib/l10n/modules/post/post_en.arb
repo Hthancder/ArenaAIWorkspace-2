@@ -375,5 +375,13 @@
       }
     }
   },
-  "nested_restoreFailed": "Could not restore this position. Please try again."
+  "nested_restoreFailed": "Could not restore this position. Please try again.",
+  "post_translateInPlace": "Translate in place",
+  "post_translationReady": "Translation ready",
+  "post_translatingInPlace": "Translating this post…",
+  "post_showOriginal": "Show original",
+  "post_hideTranslation": "Hide translation",
+  "post_showTranslation": "Show translation",
+  "post_translationRetry": "Retry translation",
+  "post_translateComment": "Translate comment"
 }

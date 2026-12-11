@@ -1,0 +1,16 @@
+{
+  "ldc_processingPayment": "Đang xử lý thanh toán…",
+  "@@locale": "vi",
+  "ldc_paymentMethod": "Phương thức thanh toán",
+  "ldc_deleteDigit": "Xóa chữ số cuối",
+  "ldc_biometricEnable": "Dùng sinh trắc học lần sau",
+  "ldc_biometricNote": "Lưu mật khẩu thanh toán trong bộ nhớ bảo mật trên thiết bị này. Những lần thanh toán sau cần xác nhận bằng sinh trắc học hệ thống.",
+  "ldc_biometricPay": "Thanh toán bằng sinh trắc học",
+  "ldc_biometricHint": "Xác nhận bằng vân tay hoặc nhận diện khuôn mặt",
+  "ldc_usePaymentPassword": "Dùng mật khẩu thanh toán",
+  "ldc_biometricDisable": "Tắt thanh toán sinh trắc học",
+  "ldc_biometricReason": "Xác nhận thanh toán {amount} LDC cho {merchant}",
+  "ldc_biometricFailed": "Chưa hoàn tất xác nhận sinh trắc học. Bạn có thể dùng mật khẩu thanh toán.",
+  "ldc_biometricEnabled": "Đã bật thanh toán sinh trắc học trên thiết bị này.",
+  "ldc_biometricSaveFailed": "Thanh toán hoàn tất. Chưa thiết lập sinh trắc học; bạn có thể thử lại ở lần thanh toán sau."
+}

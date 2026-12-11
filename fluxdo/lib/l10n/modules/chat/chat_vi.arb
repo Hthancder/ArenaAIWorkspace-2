@@ -1,0 +1,230 @@
+{
+  "chat_title": "Trò chuyện",
+  "chat_refresh": "Làm mới",
+  "chat_newChat": "Cuộc trò chuyện mới",
+  "chat_startChat": "Bắt đầu trò chuyện",
+  "chat_createGroup": "Tạo nhóm ({count})",
+  "@chat_createGroup": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chat_searchUserHint": "Tìm người dùng",
+  "chat_empty": "Chưa có cuộc trò chuyện",
+  "chat_noMessages": "Chưa có tin nhắn. Hãy gửi lời chào!",
+  "chat_previewImage": "[Ảnh]",
+  "chat_previewFile": "[Tệp]",
+  "chat_inputHint": "Tin nhắn…",
+  "chat_send": "Gửi",
+  "chat_resend": "Gửi lại",
+  "chat_discard": "Hủy",
+  "chat_edited": "(đã chỉnh sửa)",
+  "chat_messageDeleted": "Tin nhắn đã bị xóa",
+  "chat_deletedOne": "Một tin nhắn đã bị xóa · xem",
+  "chat_deletedMany": "{count} tin nhắn đã bị xóa · xem tất cả",
+  "@chat_deletedMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chat_deletedTag": "(đã xóa)",
+  "chat_unreadDivider": "Tin nhắn mới",
+  "chat_menuReply": "Trả lời",
+  "chat_menuCopy": "Sao chép",
+  "chat_menuEdit": "Chỉnh sửa",
+  "chat_menuDelete": "Xóa",
+  "chat_menuRestore": "Khôi phục",
+  "chat_menuPin": "Ghim",
+  "chat_menuUnpin": "Bỏ ghim",
+  "chat_pinnedBanner": "Tin nhắn đã ghim",
+  "chat_pinnedCount": "Đã ghim {count} tin nhắn",
+  "@chat_pinnedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chat_menuBookmark": "Đánh dấu",
+  "chat_menuRemoveBookmark": "Bỏ dấu trang",
+  "chat_deleteConfirm": "Xóa tin nhắn này?",
+  "chat_editingBanner": "Đang sửa tin nhắn",
+  "chat_replyingTo": "Trả lời {username}",
+  "@chat_replyingTo": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "chat_moreReactions": "Thêm cảm xúc",
+  "chat_memberCount": "{count} thành viên",
+  "@chat_memberCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chat_menuCopyLink": "Sao chép liên kết",
+  "chat_attach": "Đính kèm",
+  "chat_attachCamera": "Máy ảnh",
+  "chat_attachGallery": "Thư viện ảnh",
+  "chat_attachFile": "Tệp",
+  "chat_threadTitle": "Luồng trò chuyện",
+  "chat_threadReplies": "{count} câu trả lời",
+  "@chat_threadReplies": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chat_channelInfo": "Thông tin cuộc trò chuyện",
+  "chat_members": "Thành viên",
+  "chat_memberSelf": "Bạn",
+  "chat_addMembers": "Thêm thành viên",
+  "chat_addMembersConfirm": "Thêm ({count})",
+  "chat_membersAdded": "Đã thêm thành viên",
+  "chat_removeMember": "Xóa khỏi nhóm",
+  "chat_removeMemberConfirm": "Xóa {username} khỏi nhóm này?",
+  "chat_renameGroup": "Đổi tên nhóm",
+  "chat_groupNameHint": "Tên nhóm",
+  "chat_leave": "Rời cuộc trò chuyện",
+  "chat_leaveConfirm": "Rời cuộc trò chuyện này?",
+  "chat_leaveHint": "Lịch sử vẫn được giữ. Cuộc trò chuyện sẽ xuất hiện lại khi có tin nhắn mới.",
+  "@chat_addMembersConfirm": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@chat_removeMemberConfirm": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "chat_sectionChannels": "Kênh",
+  "chat_sectionDirect": "Tin nhắn riêng",
+  "chat_emptyChannels": "Chưa tham gia kênh nào",
+  "chat_typingOne": "{username} đang nhập…",
+  "chat_typingMany": "{count} người đang nhập…",
+  "@chat_typingOne": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "@chat_typingMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chat_markRead": "Đánh dấu đã đọc",
+  "chat_mute": "Tắt thông báo",
+  "chat_unmute": "Bật thông báo",
+  "chat_browseChannels": "Duyệt kênh",
+  "chat_searchChannelHint": "Tìm kênh",
+  "chat_noChannelsFound": "Không tìm thấy kênh",
+  "chat_joinChannel": "Tham gia",
+  "chat_enterChannel": "Mở",
+  "chat_upgradeToGroup": "Thêm thành viên để tạo nhóm",
+  "chat_upgradeToGroupHint": "Tạo cuộc trò chuyện nhóm mới. Lịch sử hiện tại vẫn được giữ ở đây.",
+  "chat_menuSelect": "Chọn",
+  "chat_selectedCount": "Đã chọn {count}",
+  "chat_selectionQuote": "Trích dẫn",
+  "chat_quoteCopied": "Đã sao chép trích dẫn — dán vào bài viết hoặc tin nhắn",
+  "chat_deleteSelectedConfirm": "Xóa {count} tin nhắn đã chọn?",
+  "@chat_selectedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@chat_deleteSelectedConfirm": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chat_menuFlag": "Báo cáo",
+  "chat_flagTitle": "Báo cáo tin nhắn",
+  "chat_flagSuccess": "Đã gửi báo cáo",
+  "chat_flagNoTypes": "Hiện không thể báo cáo tin nhắn này",
+  "chat_flagMessageHint": "Chi tiết bổ sung (tùy chọn)",
+  "chat_flagSubmit": "Gửi báo cáo",
+  "chat_emoji": "Biểu tượng cảm xúc",
+  "chat_insertTemplate": "Chèn mẫu",
+  "chat_insertDateTime": "Chèn ngày/giờ",
+  "chat_noTemplates": "Không có mẫu",
+  "chat_searchAll": "Tìm tin nhắn",
+  "chat_searchAllHint": "Tìm trong tất cả tin nhắn",
+  "chat_searchInChannel": "Tìm trong cuộc trò chuyện",
+  "chat_searchInChannelHint": "Tìm trong cuộc trò chuyện này",
+  "chat_searchPrompt": "Nhập để tìm tin nhắn trò chuyện",
+  "chat_searchNoResults": "Không tìm thấy tin nhắn phù hợp",
+  "chat_star": "Đánh dấu sao",
+  "chat_unstar": "Bỏ đánh dấu sao",
+  "chat_leaveChannel": "Rời kênh",
+  "chat_summarize": "Tóm tắt tin nhắn",
+  "chat_summarizeHours": "{count} giờ gần đây",
+  "chat_summarizeDays": "{count} ngày gần đây",
+  "@chat_summarizeHours": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@chat_summarizeDays": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chat_settingsSection": "Cài đặt",
+  "chat_muteChannel": "Tắt thông báo kênh",
+  "chat_notificationLevel": "Gửi thông báo đẩy",
+  "chat_levelNever": "Không bao giờ",
+  "chat_levelMention": "Chỉ khi được nhắc tên",
+  "chat_levelAlways": "Tất cả tin nhắn",
+  "chat_threadingEnabled": "Bật luồng trả lời",
+  "chat_threadingHint": "Câu trả lời sẽ nằm trong luồng riêng thay vì dòng tin chính",
+  "chat_viewMembers": "Xem thành viên",
+  "chat_infoCategory": "Danh mục",
+  "chat_infoRetention": "Lịch sử",
+  "chat_retentionForever": "Lưu vĩnh viễn",
+  "chat_retentionDays": "Lưu trong {count} ngày",
+  "@chat_retentionDays": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chat_reactionUsersMore": "{names} và {count} người khác",
+  "@chat_reactionUsersMore": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@@locale": "vi"
+}

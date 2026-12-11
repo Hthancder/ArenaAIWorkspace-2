@@ -1,0 +1,169 @@
+{
+  "@@locale": "vi",
+  "dohDetail_addServer": "Thêm máy chủ",
+  "dohDetail_bootstrapIpHelper": "Kết nối trực tiếp đến máy chủ DoH bằng IP, bỏ qua phân giải DNS",
+  "dohDetail_bootstrapIpHint": "Phân tách bằng dấu phẩy, ví dụ: 1.1.1.1, 1.0.0.1",
+  "dohDetail_bootstrapIpOptional": "IP bootstrap (tùy chọn)",
+  "dohDetail_clearCache": "Xóa bộ nhớ đệm",
+  "dohDetail_clearDnsCacheFailed": "Xóa bộ nhớ đệm DNS thất bại: {error}",
+  "@dohDetail_clearDnsCacheFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "dohDetail_copyAddress": "Sao chép địa chỉ",
+  "dohDetail_deleteServer": "Xóa máy chủ",
+  "dohDetail_deleteServerConfirm": "Bạn có chắc muốn xóa “{name}”?",
+  "@dohDetail_deleteServerConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dohDetail_dnsCacheCleared": "Đã xóa bộ nhớ đệm DNS",
+  "dohDetail_dnsCacheDesc": "Hiện đang lưu {count} tên miền. Chế độ proxy và truy vấn dùng chung bộ nhớ đệm; tự làm mới nền khi TTL sắp hết.",
+  "@dohDetail_dnsCacheDesc": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "dohDetail_dnsCacheRefreshed": "Đã buộc làm mới bộ nhớ đệm DNS ({count} tên miền)",
+  "@dohDetail_dnsCacheRefreshed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "dohDetail_dnsCacheRefreshedSimple": "Đã buộc làm mới bộ nhớ đệm DNS",
+  "dohDetail_dnsCacheSection": "Bộ nhớ đệm DNS",
+  "dohDetail_dnsRecords": "Bản ghi DNS",
+  "dohDetail_dohAddress": "Địa chỉ DoH",
+  "dohDetail_dohAddressCopied": "Đã sao chép địa chỉ DoH",
+  "dohDetail_echSameAsDnsDesc": "Dùng trình phân giải DNS để truy vấn cấu hình ECH",
+  "dohDetail_echServer": "Máy chủ ECH",
+  "dohDetail_editServer": "Sửa máy chủ",
+  "dohDetail_exampleDns": "Ví dụ: DNS của tôi",
+  "dohDetail_forceRefresh": "Buộc làm mới",
+  "dohDetail_ipAddress": "Địa chỉ IP",
+  "dohDetail_ipv6Prefer": "Ưu tiên IPv6",
+  "dohDetail_ipv6PreferDesc": "Thử IPv6 trước, nếu lỗi sẽ chuyển sang IPv4",
+  "dohDetail_localDnsCache": "Bộ nhớ đệm DNS cục bộ dùng chung",
+  "dohDetail_noServers": "Không có máy chủ",
+  "dohDetail_noDnsRecords": "Không có bản ghi trong bộ nhớ đệm DNS",
+  "dohDetail_processing": "Đang xử lý",
+  "dohDetail_recordCopied": "Đã sao chép bản ghi DNS",
+  "dohDetail_recordNoValue": "Bản ghi không có giá trị",
+  "dohDetail_recordTypeEch": "Cấu hình ECH",
+  "dohDetail_recordTypeEchNegative": "Không có ECH",
+  "dohDetail_recordTypeIp": "Bản ghi IP",
+  "dohDetail_recordTypePreferredIp": "IP ưu tiên",
+  "dohDetail_recordTypeUnknown": "Bản ghi DNS",
+  "dohDetail_searchHosts": "Tìm máy chủ",
+  "dohDetail_hostsCount": "Tổng cộng {count} máy chủ",
+  "@dohDetail_hostsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "dohDetail_hostsSearchEmpty": "Không tìm thấy máy chủ phù hợp",
+  "dohDetail_echAvailable": "ECH sẵn sàng",
+  "dohDetail_echUnavailable": "Không có ECH",
+  "dohDetail_stickyIp": "IP cố định",
+  "dohDetail_ipAddresses": "Địa chỉ IP",
+  "dohDetail_echConfig": "Cấu hình ECH",
+  "dohDetail_ttl": "TTL",
+  "dohDetail_refreshDnsCacheFailed": "Buộc làm mới bộ nhớ đệm DNS thất bại: {error}",
+  "@dohDetail_refreshDnsCacheFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "dohDetail_sameAsDns": "Giống DNS",
+  "dohDetail_selectEchServer": "Chọn máy chủ ECH",
+  "dohDetail_serverIp": "IP máy chủ",
+  "dohDetail_serverIpHint": "Chỉ định IP kết nối, bỏ qua phân giải DNS",
+  "dohDetail_servers": "Máy chủ",
+  "dohDetail_testAllSpeed": "Kiểm tra tất cả",
+  "dohDetail_testSpeed": "Kiểm tra tốc độ",
+  "dohDetail_testingSpeed": "Đang kiểm tra…",
+  "dohDetail_title": "Cài đặt chi tiết DoH",
+  "dohDetail_urlMustHttps": "Địa chỉ phải bắt đầu bằng https://",
+  "dohDetail_viewDnsRecords": "Xem bản ghi",
+  "dohSettings_certAllDone": "Đã hoàn tất mọi bước",
+  "dohSettings_certDialogDesc": "Chặn HTTPS cần cài đặt và tin cậy chứng chỉ CA; mỗi thiết bị tạo một chứng chỉ riêng",
+  "dohSettings_certDialogTitle": "Cài đặt chứng chỉ CA",
+  "dohSettings_certDownloadFailed": "Tải hồ sơ thất bại",
+  "dohSettings_certDownloadHint": "Chạm nút bên dưới, Safari sẽ hỏi tải xuống. Chọn “Cho phép”.",
+  "dohSettings_certDownloadProfile": "Tải hồ sơ",
+  "dohSettings_certInstall": "Cài đặt",
+  "dohSettings_certInstallHint": "Cài đặt và tin cậy chứng chỉ để chặn HTTPS",
+  "dohSettings_certInstallProfileHint": "Vào Cài đặt → Cài đặt chung → VPN & Quản lý thiết bị, tìm hồ sơ DOH Proxy CA rồi cài đặt.",
+  "dohSettings_certInstalled": "Đã cài chứng chỉ CA",
+  "dohSettings_certInstalledNext": "Đã cài, tiếp tục",
+  "dohSettings_certOpenSettings": "Mở Cài đặt",
+  "dohSettings_certPreparing": "Đang chuẩn bị…",
+  "dohSettings_certRegenerate": "Tạo lại chứng chỉ",
+  "dohSettings_certRegenerateFailed": "Tạo lại chứng chỉ thất bại",
+  "dohSettings_certRegenerated": "Đã tạo chứng chỉ mới",
+  "dohSettings_certReinstall": "Cài đặt lại",
+  "dohSettings_certReinstallHint": "Chạm để cài lại hoặc thay chứng chỉ",
+  "dohSettings_certRequired": "Cần chứng chỉ CA",
+  "dohSettings_certStepDownload": "Tải hồ sơ",
+  "dohSettings_certStepInstall": "Cài hồ sơ",
+  "dohSettings_certStepTrust": "Tin cậy chứng chỉ",
+  "dohSettings_certTrustHint": "Vào Cài đặt → Cài đặt chung → Giới thiệu → Cài đặt tin cậy chứng chỉ, bật tin cậy cho DOH Proxy CA.",
+  "dohSettings_disabledDesc": "Đang dùng DNS mặc định của hệ thống",
+  "dohSettings_enabledDesc": "Đã bật phân giải DNS mã hóa",
+  "dohSettings_moreSettings": "Cài đặt khác",
+  "dohSettings_moreSettingsDesc": "Máy chủ, IPv6, ECH, v.v.",
+  "dohSettings_perDeviceCert": "Chứng chỉ riêng cho từng thiết bị",
+  "dohSettings_perDeviceCertDisabledDesc": "Bật để tạo chứng chỉ CA riêng cho mỗi thiết bị, tăng bảo mật",
+  "dohSettings_perDeviceCertEnabledDesc": "Đã bật, mỗi thiết bị dùng chứng chỉ CA riêng",
+  "dohSettings_suppressedByVpn": "Tự tắt khi có VPN, sẽ khôi phục khi VPN ngắt kết nối",
+  "dohSettings_webViewRestartRequired": "Thay đổi proxy WebView có hiệu lực sau khi khởi động lại ứng dụng. Phiên này tiếp tục dùng tuyến mạng WebView trước đó.",
+  "doh_cannotConnect": "Không thể kết nối dịch vụ DoH",
+  "doh_executableNotFound": "Không tìm thấy chương trình proxy",
+  "doh_invalidHttpResponse": "Phản hồi HTTP không hợp lệ",
+  "doh_queryFailed": "Truy vấn DoH thất bại",
+  "doh_serverAlibaba": "DNS Alibaba",
+  "doh_serverError": "Lỗi máy chủ DoH: {statusLine}",
+  "doh_serverTencent": "DNS Tencent",
+  "doh_startTimeout": "Khởi động proxy quá thời gian chờ (5 giây)",
+  "doh_unknownReason": "Lý do không xác định",
+  "dohDetail_publicEch": "Điểm cuối ECH công khai",
+  "dohDetail_publicEchDesc": "Phân giải tên miền đã chọn qua điểm cuối công khai của Cloudflare để giảm nguy cơ đầu độc DNS",
+  "dohDetail_publicEchDisabledDesc": "Phân giải tên miền gốc và tiếp tục dùng ECH riêng của từng trang",
+  "dohDetail_echDomains": "Tên miền áp dụng",
+  "dohDetail_echDomainsCount": "{builtinCount} tích hợp sẵn · {customCount} tùy chỉnh",
+  "dohDetail_echDomainsHint": "Chỉ thêm tên miền hỗ trợ Cloudflare ECH. Quy tắc bao gồm tên miền con; không cần thêm lại tên miền tích hợp sẵn.",
+  "dohDetail_builtinDomains": "Tên miền tích hợp sẵn",
+  "dohDetail_customDomains": "Tên miền tùy chỉnh",
+  "dohDetail_includesSubdomains": "Bao gồm mọi tên miền con",
+  "dohDetail_noCustomDomains": "Chưa có tên miền tùy chỉnh. Quy tắc tích hợp đã bao gồm diễn đàn và tài nguyên tĩnh.",
+  "dohDetail_addEchDomain": "Thêm tên miền",
+  "dohDetail_editEchDomain": "Sửa tên miền",
+  "dohDetail_domain": "Tên miền",
+  "dohDetail_domainHelper": "Nhập tên miền không kèm giao thức, đường dẫn hoặc ký tự đại diện. Bao gồm các tên miền con.",
+  "dohDetail_invalidDomain": "Nhập tên miền hợp lệ, không kèm giao thức, cổng, đường dẫn hoặc ký tự đại diện",
+  "dohDetail_domainAlreadyCovered": "Tên miền này đã được quy tắc hiện có bao phủ",
+  "@dohDetail_echDomainsCount": {
+    "placeholders": {
+      "builtinCount": {
+        "type": "int"
+      },
+      "customCount": {
+        "type": "int"
+      }
+    }
+  }
+}

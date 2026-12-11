@@ -425,5 +425,6 @@
   "reader_paperWarm": "暖紙",
   "reader_paperGreen": "護眼綠",
   "reader_paperDarkHint": "深色模式下固定跟隨現時深色主題",
-  "reader_resetTypesetting": "重設預設"
+  "reader_resetTypesetting": "重設預設",
+  "topic_translateTitle": "翻譯主題標題"
 }

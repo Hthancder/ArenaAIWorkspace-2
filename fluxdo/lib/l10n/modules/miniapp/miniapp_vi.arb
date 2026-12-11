@@ -1,0 +1,175 @@
+{
+  "miniApp_engine": "Engine mini app",
+  "miniApp_engineWeb": "Trang web chính thức",
+  "miniApp_engineLightweight": "Máy chủ tích hợp gọn nhẹ",
+  "miniApp_engineSettingDescription": "Chọn engine cho mini app mở mới",
+  "miniApp_engineWebDescription": "Phương án tương thích khi máy chủ gọn nhẹ không chạy được ứng dụng",
+  "miniApp_engineLightweightDescription": "Bỏ qua khởi tạo diễn đàn nhưng vẫn dùng trình tải chính thức và bộ nhớ đệm tài nguyên",
+  "miniApp_engineRestart": "Đổi engine và khởi động lại",
+  "miniApp_engineFallback": "Thử lại bằng trang web chính thức",
+  "miniApp_engineBootFailed": "Không khởi chạy được máy chủ gọn nhẹ. Thử lại hoặc chuyển sang trang web chính thức.",
+  "miniApp_separateWindow": "Mở trong cửa sổ riêng",
+  "@@locale": "vi",
+  "miniApp_title": "Thư viện ứng dụng",
+  "miniApp_subtitle": "Công cụ và trò chơi từ cộng đồng",
+  "miniApp_search": "Tìm ứng dụng",
+  "miniApp_latest": "Mới nhất",
+  "miniApp_hot": "Thịnh hành",
+  "miniApp_rating": "Được đánh giá cao",
+  "miniApp_used": "Dùng nhiều nhất",
+  "miniApp_favorites": "Yêu thích",
+  "miniApp_recent": "Mở gần đây",
+  "miniApp_lastOpened": "Mở lần cuối",
+  "miniApp_empty": "Không tìm thấy ứng dụng",
+  "miniApp_emptyHint": "Thử tìm kiếm hoặc bộ lọc khác",
+  "miniApp_open": "Mở ứng dụng",
+  "miniApp_info": "Thông tin ứng dụng",
+  "miniApp_description": "Mô tả",
+  "miniApp_releaseNotes": "Ghi chú phát hành",
+  "miniApp_developer": "Nhà phát triển",
+  "miniApp_discussion": "Thảo luận",
+  "miniApp_noRating": "Chưa được đánh giá",
+  "miniApp_favorite": "Thêm vào yêu thích",
+  "miniApp_unfavorite": "Bỏ khỏi yêu thích",
+  "miniApp_rate": "Đánh giá của bạn",
+  "miniApp_tip": "Tip nhà phát triển",
+  "miniApp_report": "Báo cáo ứng dụng",
+  "miniApp_share": "Chia sẻ ứng dụng",
+  "miniApp_shareEmbed": "Sao chép mã nhúng",
+  "miniApp_sound": "Âm thanh",
+  "miniApp_mute": "Tắt tiếng",
+  "miniApp_unmute": "Bật tiếng",
+  "miniApp_fullscreen": "Toàn màn hình",
+  "miniApp_retry": "Thử lại",
+  "miniApp_loadMore": "Tải thêm",
+  "miniApp_pull": "Kéo để làm mới",
+  "miniApp_releaseRefresh": "Thả để làm mới",
+  "miniApp_releaseOpen": "Thả để mở ứng dụng",
+  "miniApp_refreshing": "Đang làm mới",
+  "miniApp_unavailable": "Ứng dụng không khả dụng. Thử lại",
+  "miniApp_browserBusy": "Trình duyệt đang bận. Thử lại sau ít phút",
+  "miniApp_sessionChanged": "Phiên đã thay đổi. Mở lại ứng dụng",
+  "miniApp_actionUnavailable": "Thao tác hiện không khả dụng",
+  "miniApp_confirm": "Xác nhận",
+  "miniApp_cancel": "Hủy",
+  "miniApp_saved": "Đã lưu",
+  "miniApp_copied": "Đã sao chép",
+  "miniApp_submit": "Gửi",
+  "miniApp_reportReason": "Mô tả vấn đề",
+  "miniApp_reportType": "Loại báo cáo",
+  "miniApp_reportSent": "Đã gửi báo cáo",
+  "miniApp_tipCooldown": "Ứng dụng này đang trong thời gian chờ tip",
+  "miniApp_tipNotice": "Điểm đã chọn sẽ bị trừ. Sau khi tip, hãy đợi hết thời gian chờ trước khi tip tiếp.",
+  "miniApp_tipConfirm": "Xác nhận tip",
+  "miniApp_balance": "Số dư: {balance}",
+  "@miniApp_balance": {
+    "placeholders": {
+      "balance": {
+        "type": "String"
+      }
+    }
+  },
+  "miniApp_points": "{amount} điểm",
+  "@miniApp_points": {
+    "placeholders": {
+      "amount": {
+        "type": "int"
+      }
+    }
+  },
+  "miniApp_count": "{count} ứng dụng",
+  "@miniApp_count": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "miniApp_recentUsage": "{count} lượt trong 7 ngày qua",
+  "miniApp_tipAvailable": "Có thể tip",
+  "miniApp_usage": "{count} lượt sử dụng",
+  "@miniApp_usage": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "miniApp_version": "Phiên bản {version}",
+  "@miniApp_version": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "miniApp_score": "{score} / 5 · {count} lượt đánh giá",
+  "@miniApp_score": {
+    "placeholders": {
+      "score": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "miniApp_discover": "Khám phá",
+  "miniApp_sort": "Sắp xếp ứng dụng",
+  "miniApp_searchResults": "Kết quả tìm kiếm",
+  "miniApp_backToCommunity": "Về trang chủ",
+  "miniApp_noFavorites": "Chưa có mục yêu thích",
+  "miniApp_favoritesHint": "Lưu ứng dụng từ menu để xem tại đây",
+  "miniApp_endOfList": "Bạn đã đến cuối danh sách",
+  "miniApp_keepPulling": "Kéo thêm để mở ứng dụng",
+  "miniApp_more": "Menu ứng dụng",
+  "miniApp_landscape": "Chuyển sang ngang",
+  "miniApp_portrait": "Chuyển sang dọc",
+  "miniApp_systemOrientation": "Theo hướng xoay hệ thống",
+  "miniApp_exitFullscreen": "Thoát toàn màn hình",
+  "miniApp_showControls": "Hiện điều khiển",
+  "miniApp_hideControls": "Ẩn điều khiển",
+  "miniApp_supportDeveloper": "Ủng hộ nhà phát triển",
+  "miniApp_moreActions": "Thao tác khác",
+  "miniApp_tipEncouragement": "Ủng hộ nhà sáng tạo bạn yêu thích",
+  "miniApp_pointsUnit": "điểm",
+  "miniApp_insufficientBalance": "Không đủ điểm để tip",
+  "miniApp_tipPay": "Xác nhận tip {amount} điểm",
+  "@miniApp_tipPay": {
+    "placeholders": {
+      "amount": {
+        "type": "int"
+      }
+    }
+  },
+  "miniApp_tipSent": "Đã gửi tip. Cảm ơn bạn đã ủng hộ nhà phát triển.",
+  "miniApp_ratingPrompt": "Trải nghiệm của bạn thế nào?",
+  "miniApp_ratingHint": "Chọn mức đánh giá rồi gửi. Bạn có thể đổi sau.",
+  "miniApp_ratingValue": "{score} sao",
+  "@miniApp_ratingValue": {
+    "placeholders": {
+      "score": {
+        "type": "int"
+      }
+    }
+  },
+  "miniApp_rating1": "Cần cải thiện",
+  "miniApp_rating2": "Có thể tốt hơn",
+  "miniApp_rating3": "Tốt",
+  "miniApp_rating4": "Rất tốt",
+  "miniApp_rating5": "Xuất sắc",
+  "miniApp_launchPreparing": "Đang chuẩn bị ứng dụng",
+  "miniApp_launchFailed": "Không thể khởi chạy ứng dụng",
+  "miniApp_permissionChoice": "Hãy xem mục đích ở trên trước khi chọn.",
+  "miniApp_pullSetting": "Kéo xuống để mở Mini Apps",
+  "miniApp_pullSettingDescription": "Kéo thêm ở Trang chủ để mở Mini Apps. Khi tắt, thao tác kéo chỉ làm mới; Mini Apps vẫn có trong hồ sơ.",
+  "miniApp_contentLabel": "Ứng dụng mini",
+  "miniApp_contentHint": "Mở để sử dụng; thu gọn để tiếp tục đọc chủ đề.",
+  "miniApp_metadataLoading": "Đang tải tên và mô tả ứng dụng…",
+  "miniApp_metadataFailed": "Không có thông tin ứng dụng. Vui lòng thử lại.",
+  "miniApp_expandPanel": "Mở rộng ứng dụng",
+  "miniApp_openPage": "Mở thành trang",
+  "miniApp_restorePanel": "Khôi phục bảng",
+  "miniApp_collapsePanel": "Thu gọn ứng dụng",
+  "miniApp_resumePanel": "Tiếp tục ứng dụng"
+}

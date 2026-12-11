@@ -1,6 +1,7 @@
 import 'dart:ui';
 
 import 'ai_l10n_en.dart';
+import 'ai_l10n_vi.dart';
 import 'ai_l10n_zh_hk.dart';
 import 'ai_l10n_zh_tw.dart';
 
@@ -15,6 +16,8 @@ class AiL10n {
   static void configureLocale(Locale locale) {
     if (locale.languageCode == 'en') {
       _instance = AiL10nEn();
+    } else if (locale.languageCode == 'vi') {
+      _instance = AiL10nVi();
     } else if (locale.languageCode == 'zh') {
       switch (locale.countryCode) {
         case 'TW':

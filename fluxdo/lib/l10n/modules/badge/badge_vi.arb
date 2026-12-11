@@ -1,0 +1,20 @@
+{
+  "@@locale": "vi",
+  "badge_bronze": "Huy hiệu đồng",
+  "badge_bronzeBadge": "Huy hiệu đồng",
+  "badge_defaultName": "Huy hiệu",
+  "badge_gold": "Vàng",
+  "badge_goldBadge": "Huy hiệu vàng",
+  "badge_grantedCount": "Đã trao {count} lần",
+  "badge_grantedSuffix": " đã nhận",
+  "badge_granteeCount": "{count} người dùng",
+  "badge_grantees": "Người nhận",
+  "badge_myBadges": "Huy hiệu của tôi",
+  "badge_noGrantees": "Chưa có ai nhận huy hiệu này",
+  "badge_silver": "Bạc",
+  "badge_silverBadge": "Huy hiệu bạc",
+  "myBadges_badgeUnit": " huy hiệu",
+  "myBadges_empty": "Chưa có huy hiệu",
+  "myBadges_title": "Huy hiệu của tôi",
+  "myBadges_totalEarned": "Tổng số đã nhận"
+}

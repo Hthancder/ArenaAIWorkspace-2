@@ -10,8 +10,10 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import '../../../l10n/s.dart';
 import '../../../models/topic.dart';
 import '../../../providers/discourse_providers.dart';
+import '../../../providers/preferences_provider.dart';
 import '../../../utils/font_awesome_helper.dart';
 import '../../../widgets/topic/topic_summary_widget.dart';
+import '../../../widgets/ai/ai_translation_sheet.dart';
 import '../../../widgets/common/emoji_text.dart';
 import '../../../widgets/common/inline_icon_span.dart';
 import '../../../widgets/common/relative_time_text.dart';
@@ -58,6 +60,9 @@ class TopicDetailHeader extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
+    final canTranslateTitle = ref.watch(
+      preferencesProvider.select((p) => p.aiTranslationEnabled),
+    );
     final showTopicStatistics = !detail.isPrivateMessage || expanded;
 
     // 获取分类信息
@@ -98,49 +103,68 @@ class TopicDetailHeader extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (showTitle)
-            SelectableText.rich(
-              TextSpan(
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  height: 1.4,
-                  letterSpacing: 0.2,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: SelectableText.rich(
+                    TextSpan(
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        height: 1.4,
+                        letterSpacing: 0.2,
+                      ),
+                      children: [
+                        if (detail.closed)
+                          WidgetSpan(
+                            alignment: PlaceholderAlignment.middle,
+                            child: Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: Icon(
+                                Symbols.lock_rounded,
+                                size: 20,
+                                color: theme.colorScheme.outline,
+                              ),
+                            ),
+                          ),
+                        if (detail.hasAcceptedAnswer)
+                          WidgetSpan(
+                            alignment: PlaceholderAlignment.middle,
+                            child: Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: Icon(
+                                Symbols.check_box_rounded,
+                                size: 20,
+                                color: context.appColors.green,
+                              ),
+                            ),
+                          ),
+                        ...EmojiText.buildEmojiSpans(
+                          context,
+                          detail.title,
+                          theme.textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            height: 1.4,
+                          ),
+                        ),
+                      ],
+                    ),
+                    key: headerKey,
+                  ),
                 ),
-                children: [
-                  if (detail.closed)
-                    WidgetSpan(
-                      alignment: PlaceholderAlignment.middle,
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: Icon(
-                          Symbols.lock_rounded,
-                          size: 20,
-                          color: theme.colorScheme.outline,
-                        ),
+                if (canTranslateTitle)
+                  Tooltip(
+                    message: context.l10n.topic_translateTitle,
+                    child: IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => showTextTranslationSheet(
+                        context,
+                        text: detail.title,
                       ),
-                    ),
-                  if (detail.hasAcceptedAnswer)
-                    WidgetSpan(
-                      alignment: PlaceholderAlignment.middle,
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: Icon(
-                          Symbols.check_box_rounded,
-                          size: 20,
-                          color: context.appColors.green,
-                        ),
-                      ),
-                    ),
-                  ...EmojiText.buildEmojiSpans(
-                    context,
-                    detail.title,
-                    theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      height: 1.4,
+                      icon: const Icon(Symbols.translate_rounded),
                     ),
                   ),
-                ],
-              ),
-              key: headerKey,
+              ],
             )
           else
             SizedBox(key: headerKey),

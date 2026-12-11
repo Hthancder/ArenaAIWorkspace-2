@@ -304,5 +304,6 @@
   "topicCardStyle_previewExcerpt": "This is the topic excerpt, showing part of the content to help you preview the card.",
   "topicCardStyle_previewUserName": "Preview User",
   "topicCardStyle_previewCategory": "Dev Tuning",
-  "topicCardStyle_previewTag": "featured"
+  "topicCardStyle_previewTag": "featured",
+  "appearance_languageVi": "Vietnamese"
 }

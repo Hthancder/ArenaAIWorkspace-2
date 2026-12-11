@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:common_ui/common_ui.dart';
+import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:app_icons/app_icons.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,9 +9,13 @@ import 'package:fluxdo_render/fluxdo_render.dart';
 
 import '../../../models/topic.dart';
 import '../../../l10n/s.dart';
+import '../../../models/translation_engine.dart';
+import '../../../providers/ai_translation_provider.dart';
 import '../../../providers/preferences_provider.dart';
 import '../../../providers/topic_session_provider.dart';
+import '../../../services/ai_translation_service.dart';
 import '../../../services/toast_service.dart';
+import '../../../services/translation_service.dart';
 import '../../../utils/blocked_user_filter.dart';
 import '../../../utils/code_selection_context.dart';
 import '../../../utils/fluxdo_render_callbacks.dart';
@@ -126,6 +133,14 @@ class PostItem extends ConsumerStatefulWidget {
 class _PostItemState extends ConsumerState<PostItem> {
   _ShortPostNewEngineRenderData? _newEngineRenderData;
   late bool _acceptedAnswer;
+  String? _inlineTranslation;
+  String? _inlineTranslationError;
+  bool _showInlineTranslation = false;
+  bool _translatingInline = false;
+  CancelToken? _inlineTranslationToken;
+  StreamSubscription<String>? _inlineTranslationSubscription;
+  Completer<void>? _inlineTranslationDone;
+  int _inlineTranslationGeneration = 0;
 
   @override
   void initState() {
@@ -142,6 +157,202 @@ class _PostItemState extends ConsumerState<PostItem> {
     if (!identical(oldWidget.post, widget.post)) {
       _newEngineRenderData = null;
     }
+    if (oldWidget.post.id != widget.post.id ||
+        oldWidget.post.cooked != widget.post.cooked) {
+      _cancelInlineTranslation();
+      _inlineTranslation = null;
+      _inlineTranslationError = null;
+      _showInlineTranslation = false;
+      _translatingInline = false;
+    }
+  }
+
+  void _cancelInlineTranslation() {
+    _inlineTranslationGeneration++;
+    _inlineTranslationToken?.cancel();
+    _inlineTranslationToken = null;
+    final subscription = _inlineTranslationSubscription;
+    _inlineTranslationSubscription = null;
+    if (subscription != null) unawaited(subscription.cancel());
+    final done = _inlineTranslationDone;
+    _inlineTranslationDone = null;
+    if (done != null && !done.isCompleted) done.complete();
+  }
+
+  void _stopInlineTranslation() {
+    _cancelInlineTranslation();
+    if (!mounted) return;
+    setState(() {
+      _translatingInline = false;
+      _inlineTranslationError = null;
+    });
+  }
+
+  void _translatePostInPlace() {
+    if (_inlineTranslation != null) {
+      setState(() => _showInlineTranslation = !_showInlineTranslation);
+      return;
+    }
+    if (_translatingInline) return;
+    unawaited(_startInlineTranslation());
+  }
+
+  Future<void> _startInlineTranslation() async {
+    if (!mounted) return;
+    _cancelInlineTranslation();
+    final generation = _inlineTranslationGeneration;
+    final token = CancelToken();
+    _inlineTranslationToken = token;
+    setState(() {
+      _translatingInline = true;
+      _inlineTranslationError = null;
+    });
+
+    try {
+      final text = AiTranslationService.extractPlainText(widget.post.cooked);
+      if (text.trim().isEmpty) throw S.current.ai_translationEmptyContent;
+      final targetCode = ref.read(aiTranslationTargetLanguageProvider);
+      final preferences = ref.read(preferencesProvider);
+      final engine = preferences.translationEngine;
+      late final Stream<String> stream;
+      if (engine == TranslationEngine.ai) {
+        final selected = ref.read(aiTranslationSelectedModelProvider);
+        if (selected == null) throw S.current.ai_translationNoModel;
+        final apiKey = await AiProviderListNotifier.getApiKey(
+          selected.provider.id,
+        );
+        if (!mounted || generation != _inlineTranslationGeneration) return;
+        if (apiKey == null || apiKey.trim().isEmpty) {
+          throw S.current.ai_translationNoApiKey;
+        }
+        stream = ref.read(aiTranslationServiceProvider).translateStream(
+          provider: selected.provider,
+          model: selected.model,
+          apiKey: apiKey.trim(),
+          text: text,
+          targetLanguage: aiTranslationLanguageLabel(targetCode),
+          customInstructions: preferences.aiTranslationInstructions,
+        );
+      } else {
+        stream = ref.read(translationServiceProvider).translate(
+          engine: engine,
+          text: text,
+          targetCode: targetCode,
+          targetName: aiTranslationLanguageLabel(targetCode),
+          cancelToken: token,
+        );
+      }
+
+      final translated = StringBuffer();
+      final done = Completer<void>();
+      _inlineTranslationDone = done;
+      Object? streamError;
+      StackTrace? streamStack;
+      void complete() {
+        if (!done.isCompleted) done.complete();
+      }
+
+      _inlineTranslationSubscription = stream.listen(
+        (delta) {
+          if (generation == _inlineTranslationGeneration) translated.write(delta);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          streamError = error;
+          streamStack = stackTrace;
+          complete();
+        },
+        onDone: complete,
+        cancelOnError: true,
+      );
+      await done.future;
+      if (!mounted || generation != _inlineTranslationGeneration) return;
+      if (streamError != null) {
+        Error.throwWithStackTrace(streamError!, streamStack!);
+      }
+      if (translated.toString().trim().isEmpty) {
+        throw S.current.ai_translationFailed;
+      }
+      setState(() {
+        _inlineTranslation = translated.toString();
+        _showInlineTranslation = true;
+      });
+    } catch (error) {
+      if (!mounted || generation != _inlineTranslationGeneration) return;
+      setState(() {
+        _inlineTranslationError = switch (error) {
+          String message => message,
+          TranslationException(failure: TranslationFailure.rateLimited) =>
+            S.current.ai_translationRateLimited,
+          TranslationException(failure: TranslationFailure.incomplete) =>
+            S.current.ai_translationIncomplete,
+          _ => S.current.ai_translationFailed,
+        };
+      });
+    } finally {
+      if (mounted && generation == _inlineTranslationGeneration) {
+        setState(() {
+          _translatingInline = false;
+          _inlineTranslationToken = null;
+          _inlineTranslationSubscription = null;
+          _inlineTranslationDone = null;
+        });
+      }
+    }
+  }
+
+  Widget _buildInlineTranslationControls(
+    BuildContext context, {
+    required bool replacePostText,
+  }) {
+    final l10n = context.l10n;
+    final title = _translatingInline
+        ? l10n.post_translatingInPlace
+        : _inlineTranslationError != null
+        ? _inlineTranslationError!
+        : l10n.post_translationReady;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          Icon(
+            Symbols.translate_rounded,
+            size: 17,
+            color: context.emphasis.accent,
+          ),
+          const SizedBox(width: 8),
+          Expanded(child: Text(title, style: Theme.of(context).textTheme.bodySmall)),
+          if (_translatingInline)
+            TextButton(
+              onPressed: _stopInlineTranslation,
+              child: Text(l10n.common_cancel),
+            )
+          else if (_inlineTranslationError != null)
+            TextButton(
+              onPressed: () => unawaited(_startInlineTranslation()),
+              child: Text(l10n.post_translationRetry),
+            )
+          else if (_inlineTranslation != null)
+            TextButton(
+              onPressed: () => setState(
+                () => _showInlineTranslation = !_showInlineTranslation,
+              ),
+              child: Text(
+                _showInlineTranslation
+                    ? replacePostText
+                          ? l10n.post_showOriginal
+                          : l10n.post_hideTranslation
+                    : l10n.post_showTranslation,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _cancelInlineTranslation();
+    super.dispose();
   }
 
   _ShortPostNewEngineRenderData _newEngineDataFor(Post post) {
@@ -216,6 +427,9 @@ class _PostItemState extends ConsumerState<PostItem> {
       );
     }
 
+    final replacePostText = ref.watch(
+      preferencesProvider.select((p) => p.translationReplacePost),
+    );
     final danmakuPref = ref.watch(
       preferencesProvider.select((p) => p.boostDanmaku),
     );
@@ -315,80 +529,114 @@ class _PostItemState extends ConsumerState<PostItem> {
                         constraints: BoxConstraints(
                           minHeight: showDanmaku ? danmakuTrackHeight : 0,
                         ),
-                        child: Listener(
-                          behavior: HitTestBehavior.translucent,
-                          onPointerDown: (_) =>
-                              CodeSelectionContextTracker.instance.clear(),
-                          child: Builder(
-                            builder: (_) {
-                              final data = _newEngineDataFor(post);
-                              // 新引擎自带自研逻辑选区(SelectionScope + 手势层 +
-                              // toolbar)。引用:toolbar 点「引用」→ onQuoteRequest
-                              // (plainText) → QuoteSelectionHelper 在原始 cooked 匹配。
-                              return ImageReplyScope(
-                                post: post,
-                                fallbackHandler: widget.onQuoteImage,
-                                child: data.callbacks.render(
-                                  cookedHtml: data.preprocessedCooked,
-                                  parsedNodes: data.parsedNodes,
-                                  // 正文字号经 baseTextStyle 注入 contentFontScale
-                                  // (此前新引擎分支未接入,顺带修复)。
-                                  baseTextStyle: theme.textTheme.bodyMedium
-                                      ?.copyWith(
-                                        // 主题可放宽行高（如纸质的书页排版）
-                                        height:
-                                            context.themeStyle.bodyLineHeight ??
-                                            1.5,
-                                        fontSize:
-                                            (theme
-                                                    .textTheme
-                                                    .bodyMedium
-                                                    ?.fontSize ??
-                                                14) *
-                                            ref
-                                                .watch(preferencesProvider)
-                                                .contentFontScale,
-                                      ),
-                                  // 自研选区恒开(外层系统 SelectionArea 已拆):
-                                  // 未登录时 onQuoteRequest 为 null,toolbar 自动
-                                  // 降级只留「复制/复制引用」。
-                                  selectionEnabled: true,
-                                  onQuoteRequest:
-                                      widget.onQuoteSelection == null
-                                      ? null
-                                      : (plainText) => widget.onQuoteSelection!(
-                                          plainText,
-                                          post,
-                                        ),
-                                  onCopyQuoteRequest: (plainText) =>
-                                      QuoteSelectionHelper.copyQuoteToClipboard(
-                                        selectedText: plainText,
-                                        post: post,
-                                        topicId: widget.topicId,
-                                      ),
-                                  onCopyToast: () => ToastService.showSuccess(
-                                    context.l10n.common_copiedToClipboard,
-                                  ),
-                                  // 划词「解密」:选中文本命中密文特征时 toolbar 显示,
-                                  // 打开加解密工具箱解密面板(ENC1/OpenSSL/编码)。
-                                  onDecryptRequest: (plainText) =>
-                                      showCryptoDecryptSheet(
-                                        context: context,
-                                        initialCiphertext: plainText,
-                                        onQuoteReply:
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (_translatingInline ||
+                                _inlineTranslation != null ||
+                                _inlineTranslationError != null)
+                              _buildInlineTranslationControls(
+                                context,
+                                replacePostText: replacePostText,
+                              ),
+                            if (!replacePostText ||
+                                !_showInlineTranslation ||
+                                _inlineTranslation == null)
+                              Listener(
+                                behavior: HitTestBehavior.translucent,
+                                onPointerDown: (_) =>
+                                    CodeSelectionContextTracker.instance.clear(),
+                                child: Builder(
+                                  builder: (_) {
+                                    final data = _newEngineDataFor(post);
+                                    // 新引擎自带自研逻辑选区(SelectionScope + 手势层 +
+                                    // toolbar)。引用:toolbar 点「引用」→ onQuoteRequest
+                                    // (plainText) → QuoteSelectionHelper 在原始 cooked 匹配。
+                                    return ImageReplyScope(
+                                      post: post,
+                                      fallbackHandler: widget.onQuoteImage,
+                                      child: data.callbacks.render(
+                                        cookedHtml: data.preprocessedCooked,
+                                        parsedNodes: data.parsedNodes,
+                                        // 正文字号经 baseTextStyle 注入 contentFontScale
+                                        // (此前新引擎分支未接入,顺带修复)。
+                                        baseTextStyle: theme.textTheme.bodyMedium
+                                            ?.copyWith(
+                                              // 主题可放宽行高（如纸质的书页排版）
+                                              height:
+                                                  context.themeStyle.bodyLineHeight ??
+                                                  1.5,
+                                              fontSize:
+                                                  (theme
+                                                          .textTheme
+                                                          .bodyMedium
+                                                          ?.fontSize ??
+                                                      14) *
+                                                  ref
+                                                      .watch(preferencesProvider)
+                                                      .contentFontScale,
+                                            ),
+                                        // 自研选区恒开(外层系统 SelectionArea 已拆):
+                                        // 未登录时 onQuoteRequest 为 null,toolbar 自动
+                                        // 降级只留「复制/复制引用」。
+                                        selectionEnabled: true,
+                                        onQuoteRequest:
                                             widget.onQuoteSelection == null
                                             ? null
-                                            : (plaintext) =>
-                                                  widget.onQuoteSelection!(
-                                                    plaintext,
-                                                    post,
-                                                  ),
+                                            : (plainText) => widget.onQuoteSelection!(
+                                                plainText,
+                                                post,
+                                              ),
+                                        onCopyQuoteRequest: (plainText) =>
+                                            QuoteSelectionHelper.copyQuoteToClipboard(
+                                              selectedText: plainText,
+                                              post: post,
+                                              topicId: widget.topicId,
+                                            ),
+                                        onCopyToast: () => ToastService.showSuccess(
+                                          context.l10n.common_copiedToClipboard,
+                                        ),
+                                        // 划词「解密」:选中文本命中密文特征时 toolbar 显示,
+                                        // 打开加解密工具箱解密面板(ENC1/OpenSSL/编码)。
+                                        onDecryptRequest: (plainText) =>
+                                            showCryptoDecryptSheet(
+                                              context: context,
+                                              initialCiphertext: plainText,
+                                              onQuoteReply:
+                                                  widget.onQuoteSelection == null
+                                                  ? null
+                                                  : (plaintext) =>
+                                                        widget.onQuoteSelection!(
+                                                          plaintext,
+                                                          post,
+                                                        ),
+                                            ),
+                                        decryptTextDetector: isDecryptableText,
                                       ),
-                                  decryptTextDetector: isDecryptableText,
+                                    );
+                                  },
                                 ),
-                              );
-                            },
-                          ),
+                            ),
+                            if (_showInlineTranslation &&
+                                _inlineTranslation != null)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: SelectableText(
+                                  _inlineTranslation!,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    height:
+                                        context.themeStyle.bodyLineHeight ??
+                                        1.5,
+                                    fontSize:
+                                        (theme.textTheme.bodyMedium?.fontSize ??
+                                            14) *
+                                        ref
+                                            .watch(preferencesProvider)
+                                            .contentFontScale,
+                                  ),
+                                ),
+                              )
+                          ],
                         ),
                       ),
                       if (showDanmaku)
@@ -485,6 +733,7 @@ class _PostItemState extends ConsumerState<PostItem> {
                 isPrivateMessageTopic: widget.isPrivateMessageTopic,
                 isPmWithNonHumanUser: widget.isPmWithNonHumanUser,
                 onShowPostDetail: widget.onShowPostDetail,
+                onTranslateInPlace: _translatePostInPlace,
                 hideRepliesButton: widget.hideRepliesButton,
                 opTopSlot: widget.opTopSlot,
                 canAssignPost:

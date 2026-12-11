@@ -374,5 +374,13 @@
       }
     }
   },
-  "nested_collapseReplies": "收合"
+  "nested_collapseReplies": "收合",
+  "post_translateInPlace": "原位翻譯",
+  "post_translationReady": "譯文已就緒",
+  "post_translatingInPlace": "正在翻譯此帖…",
+  "post_showOriginal": "顯示原文",
+  "post_hideTranslation": "隱藏譯文",
+  "post_showTranslation": "顯示譯文",
+  "post_translationRetry": "重試翻譯",
+  "post_translateComment": "翻譯留言"
 }

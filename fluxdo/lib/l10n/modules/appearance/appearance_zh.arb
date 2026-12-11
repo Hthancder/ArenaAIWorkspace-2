@@ -377,5 +377,6 @@
   "topicCardStyle_previewExcerpt": "这里是话题摘要,展示话题的部分内容,帮助你预览卡片效果。",
   "topicCardStyle_previewUserName": "预览用户",
   "topicCardStyle_previewCategory": "开发调优",
-  "topicCardStyle_previewTag": "精华帖"
+  "topicCardStyle_previewTag": "精华帖",
+  "appearance_languageVi": "越南语"
 }

@@ -1,0 +1,146 @@
+{
+  "@@locale": "vi",
+  "myBrowser_addManually": "Thêm dấu trang",
+  "myBrowser_bookmarkCount": "{count} dấu trang",
+  "@myBrowser_bookmarkCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "myBrowser_bookmarks": "Dấu trang",
+  "myBrowser_clearCompleted": "Xóa mục đã hoàn tất",
+  "myBrowser_clearCompletedConfirm": "Bạn có chắc muốn xóa tất cả bản tải xuống đã hoàn tất?",
+  "myBrowser_clearHistory": "Xóa lịch sử",
+  "myBrowser_clearHistoryConfirm": "Bạn có chắc muốn xóa toàn bộ lịch sử duyệt?",
+  "myBrowser_confirmDelete": "Bạn có chắc muốn xóa dấu trang này?",
+  "myBrowser_delete": "Xóa",
+  "myBrowser_deleted": "Đã xóa dấu trang",
+  "myBrowser_downloadComplete": "Tải xuống hoàn tất",
+  "myBrowser_downloadEmpty": "Chưa có bản tải xuống",
+  "myBrowser_downloadFailed": "Tải xuống thất bại",
+  "myBrowser_downloadSize": "{size} MB",
+  "@myBrowser_downloadSize": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "myBrowser_downloadStarted": "Đã bắt đầu tải xuống",
+  "myBrowser_downloading": "Đang tải xuống",
+  "myBrowser_downloads": "Tệp tải xuống",
+  "myBrowser_downloadsDesc": "Xem các tệp đã tải",
+  "myBrowser_edit": "Sửa",
+  "myBrowser_editTitle": "Sửa tiêu đề",
+  "myBrowser_empty": "Chưa có trang được đánh dấu",
+  "myBrowser_fileNotFound": "Không tìm thấy tệp",
+  "myBrowser_history": "Lịch sử duyệt",
+  "myBrowser_historyCleared": "Đã xóa lịch sử duyệt",
+  "myBrowser_historyDesc": "Xem các trang đã truy cập",
+  "myBrowser_historyEmpty": "Chưa có lịch sử duyệt",
+  "myBrowser_inputTitle": "Tiêu đề (tùy chọn)",
+  "myBrowser_inputUrl": "Nhập URL",
+  "myBrowser_open": "Mở",
+  "myBrowser_title": "Trình duyệt web",
+  "myBrowser_undo": "Hoàn tác",
+  "myBrowser_viewDownload": "Xem",
+  "webviewLogin_clearSaved": "Xóa mật khẩu đã lưu",
+  "webviewLogin_clearSavedContent": "Xóa thông tin đăng nhập đã lưu? Lần sau bạn sẽ cần nhập thủ công.",
+  "webviewLogin_clearSavedTitle": "Xóa mật khẩu đã lưu",
+  "webviewLogin_emailLoginInvalidLink": "Liên kết đăng nhập không hợp lệ",
+  "webviewLogin_emailLoginPaste": "Dán liên kết đăng nhập",
+  "webviewLogin_lastLogin": "Đăng nhập gần nhất: @{username}",
+  "webviewLogin_loginSuccess": "Đăng nhập thành công!",
+  "webviewLogin_savedPassword": "Mật khẩu đã lưu",
+  "webviewLogin_title": "Đăng nhập Linux.do",
+  "webview_addressHint": "Tìm kiếm hoặc nhập địa chỉ",
+  "webview_editAddress": "Sửa địa chỉ hoặc tìm kiếm",
+  "webview_invalidAddress": "Nhập địa chỉ hoặc cụm từ tìm kiếm hợp lệ",
+  "webview_currentPage": "Trang hiện tại",
+  "webview_searchEngine": "Công cụ tìm kiếm",
+  "webview_searchWith": "Tìm bằng {engine}",
+  "webview_findInPage": "Tìm trong trang",
+  "webview_stopLoading": "Dừng tải",
+  "webview_googleUnavailable": "Không thể kết nối Google. Hãy thử Bing cho tìm kiếm này.",
+  "webview_googleSlow": "Google phản hồi chậm",
+  "webview_searchFailed": "Không khả dụng tìm kiếm",
+  "webview_defaultSearchEngine": "Công cụ tìm kiếm mặc định",
+  "webview_tryBing": "Thử tìm bằng Bing một lần",
+  "webview_loadFailed": "Không tải được trang này",
+  "webview_checkConnection": "Kiểm tra kết nối hoặc thử lại sau.",
+  "webview_findMatches": "{count} kết quả khớp",
+  "webview_previousMatch": "Kết quả trước",
+  "webview_nextMatch": "Kết quả tiếp",
+  "webview_shareFailed": "Không thể chia sẻ liên kết này",
+  "@webview_searchWith": {
+    "placeholders": {
+      "engine": {
+        "type": "String"
+      }
+    }
+  },
+  "@webview_findMatches": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webview_minimize": "Thu nhỏ",
+  "webview_minimizedPages": "Trang đã thu nhỏ",
+  "webview_minimizedCount": "{count} trang",
+  "@webview_minimizedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webview_closeAll": "Đóng tất cả",
+  "webview_addBookmark": "Đánh dấu trang này",
+  "webview_bookmarkAdded": "Đã thêm dấu trang",
+  "webview_bookmarkRemoved": "Đã xóa dấu trang",
+  "webview_browser": "Trình duyệt",
+  "webview_startPage": "Trang bắt đầu",
+  "webview_favorites": "Yêu thích",
+  "webview_favoritesEmpty": "Đánh dấu trang web yêu thích để mở nhanh tại đây.",
+  "webview_continueBrowsing": "Tiếp tục duyệt",
+  "webview_returnToApp": "Quay lại FluxDO",
+  "webview_returnToTopic": "Quay lại chủ đề",
+  "webview_returnToProfile": "Quay lại hồ sơ",
+  "webview_closeNamedPage": "Đóng {title}",
+  "webview_duplicateTab": "Nhân bản tab",
+  "webview_reopenTab": "Mở lại tab vừa đóng",
+  "webview_moveTabLeft": "Chuyển sang trái",
+  "webview_moveTabRight": "Chuyển sang phải",
+  "webview_openedInBackground": "Đã mở trong tab nền",
+  "webview_openNewTab": "Mở trong tab mới",
+  "webview_openBackgroundTab": "Mở tab nền",
+  "webview_recentPages": "Đã truy cập gần đây",
+  "webview_viewAll": "Xem tất cả",
+  "webview_tools": "Công cụ trình duyệt",
+  "webview_tabsLabel": "Tab",
+  "webview_menuLabel": "Trình đơn",
+  "webview_newPage": "Tab mới",
+  "webview_closePage": "Đóng tab hiện tại",
+  "webview_openPages": "Tab đang mở",
+  "webview_pageClosed": "Đã đóng tab",
+  "webview_closeAllConfirm": "Đóng tất cả tab trình duyệt?",
+  "webview_downloadEntry": "Trình quản lý tải xuống",
+  "webview_downloadActiveCount": "Đang tải · {count}",
+  "webview_cannotOpenBrowser": "Không thể mở trình duyệt ngoài",
+  "webview_go": "Đi đến",
+  "webview_goBack": "Quay lại",
+  "webview_goForward": "Tiến tới",
+  "webview_inputUrl": "Nhập hoặc sửa URL",
+  "webview_noAppForLink": "Không tìm thấy ứng dụng mở liên kết này",
+  "webview_openExternal": "Mở bằng trình duyệt ngoài",
+  "webview_openFailed": "Mở thất bại: {error}",
+  "webview_expandEditor": "Mở rộng ô nhập",
+  "webview_collapseEditor": "Thu nhỏ ô nhập",
+  "webview_findInPageShort": "Tìm",
+  "webview_openExternalShort": "Bên ngoài",
+  "webview_removeBookmark": "Bỏ dấu trang"
+}

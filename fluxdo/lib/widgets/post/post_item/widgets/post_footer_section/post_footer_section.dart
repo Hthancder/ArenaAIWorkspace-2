@@ -70,6 +70,9 @@ class PostFooterSection extends ConsumerStatefulWidget {
   /// 查看帖子详情回调（菜单中的"查看帖子详情"或"跳转"）
   final VoidCallback? onShowPostDetail;
 
+  /// 在当前帖子正文中切换译文/原文；null 时隐藏内联翻译入口。
+  final VoidCallback? onTranslateInPlace;
+
   /// 自定义帖子详情菜单项文本（默认"帖子详情"，弹框中可用"跳转"）
   final String? postDetailLabel;
 
@@ -127,6 +130,7 @@ class PostFooterSection extends ConsumerStatefulWidget {
     this.isPmWithNonHumanUser = false,
     this.hideRepliesButton = false,
     this.onShowPostDetail,
+    this.onTranslateInPlace,
     this.postDetailLabel,
     this.highlightBoostUsername,
     this.opTopSlot,

@@ -1,0 +1,20 @@
+{
+  "followingFeed_title": "Hoạt động",
+  "followingFeed_profileEntry": "Hoạt động của người đang theo dõi",
+  "followingFeed_following": "Đang theo dõi",
+  "followingFeed_login": "Đăng nhập để xem hoạt động của người đang theo dõi",
+  "followingFeed_empty": "Chưa có hoạt động",
+  "followingFeed_emptyHint": "Theo dõi mọi người để xem chủ đề và câu trả lời mới của họ tại đây.",
+  "followingFeed_posted": "đã tạo chủ đề",
+  "followingFeed_replied": "đã trả lời",
+  "followingFeed_migrationTitle": "Từ Seeking sang hoạt động theo dõi",
+  "followingFeed_migrationSummary": "Xem chủ đề và câu trả lời của những người bạn theo dõi trên trang web. Kéo để làm mới hoặc cuộn xem bài cũ hơn.",
+  "followingFeed_migrationChanges": "Tính năng theo dõi lượt thích, cảm xúc, Boost và thông báo nền của Seeking đã kết thúc.",
+  "followingFeed_migrationListHint": "Danh sách theo dõi cũ đã được lưu trong mục Đang theo dõi. Mở bất cứ lúc nào để xem hồ sơ và chọn người muốn theo dõi.",
+  "followingFeed_migrationContinue": "Bắt đầu xem",
+  "followingFeed_viewLegacyUsers": "Xem danh sách theo dõi cũ",
+  "followingFeed_legacyUsers": "Danh sách theo dõi cũ",
+  "followingFeed_copyLegacyUsers": "Sao chép danh sách để nhập vào plugin",
+  "followingFeed_legacyHint": "Danh sách này được lưu trên thiết bị và có thể gồm người được thêm khi dùng tài khoản khác. Mở hồ sơ từng người để chọn theo dõi.",
+  "@@locale": "vi"
+}

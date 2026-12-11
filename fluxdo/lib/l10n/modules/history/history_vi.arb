@@ -1,0 +1,11 @@
+{
+  "@@locale": "vi",
+  "browsingHistory_empty": "Chưa có lịch sử duyệt",
+  "browsingHistory_emptySearchHint": "Nhập từ khóa để tìm trong lịch sử",
+  "browsingHistory_searchHint": "Tìm lịch sử duyệt…",
+  "browsingHistory_title": "Lịch sử duyệt",
+  "myTopics_empty": "Chưa có chủ đề",
+  "myTopics_emptySearchHint": "Nhập từ khóa để tìm chủ đề của tôi",
+  "myTopics_searchHint": "Tìm chủ đề của tôi…",
+  "myTopics_title": "Chủ đề của tôi"
+}

@@ -6,6 +6,7 @@ import 'package:fluxdo/services/translation_memory_cache.dart';
 
 class _RecordingAiChatService extends AiChatService {
   final requests = <String>[];
+  final systemPrompts = <String?>[];
 
   @override
   Stream<AiChatChunk> sendChatStream({
@@ -22,6 +23,7 @@ class _RecordingAiChatService extends AiChatService {
   }) async* {
     final content = messages.single.content;
     requests.add(content);
+    systemPrompts.add(systemPrompt);
     yield TextDelta('T:$content');
   }
 }
@@ -137,6 +139,57 @@ void main() {
         '<img alt="&lt;hello&gt;"><script>bad()</script>',
       ),
       'First\nline\n\nSecond\n\nA\n\nB\n<hello>',
+    );
+  });
+
+  test('提取帖子正文时保留链接目标和代码边界', () {
+    final text = AiTranslationService.extractPlainText(
+      '<p>Open <a href="https://example.com/docs">the guide</a>.</p>'
+      '<p>Use <code>const answer = 42;</code>.</p>'
+      '<pre><code>npm run test</code></pre>',
+    );
+
+    expect(text, contains('the guide (https://example.com/docs)'));
+    expect(text, contains('`const answer = 42;`'));
+    expect(text, contains('```\nnpm run test\n```'));
+  });
+
+  test('自定义翻译偏好注入 AI 提示并隔离不同偏好的缓存', () async {
+    TranslationMemoryCache.clear();
+    final chat = _RecordingAiChatService();
+    final service = AiTranslationService(chatService: chat);
+    const provider = AiProvider(
+      id: 'instructions-provider',
+      name: 'Test',
+      type: AiProviderType.openai,
+      baseUrl: 'https://example.test/v1',
+    );
+    const model = AiModel(id: 'instructions-model');
+
+    Future<void> translate(String instructions) async {
+      await service
+          .translateStream(
+            provider: provider,
+            model: model,
+            apiKey: 'test-key',
+            text: 'A technical sentence.',
+            targetLanguage: 'Tiếng Việt',
+            customInstructions: instructions,
+          )
+          .join();
+    }
+
+    await translate('Giữ nguyên thuật ngữ kỹ thuật.');
+    await translate('Dùng giọng văn trang trọng.');
+
+    expect(chat.requests, hasLength(2));
+    expect(
+      chat.systemPrompts.first,
+      contains('Giữ nguyên thuật ngữ kỹ thuật.'),
+    );
+    expect(
+      chat.systemPrompts.last,
+      contains('Dùng giọng văn trang trọng.'),
     );
   });
 

@@ -1,0 +1,36 @@
+{
+  "@@locale": "vi",
+  "createTopic_postVoting": "Hỏi đáp",
+  "createTopic_confirmPublish": "Đăng",
+  "createTopic_contentHint": "Nội dung (hỗ trợ Markdown)…",
+  "createTopic_continueEditing": "Tiếp tục chỉnh sửa",
+  "createTopic_discardPost": "Hủy bài viết",
+  "createTopic_discardPostContent": "Hủy bài viết đang soạn?",
+  "createTopic_enterContent": "Vui lòng nhập nội dung",
+  "createTopic_enterTitle": "Vui lòng nhập tiêu đề",
+  "createTopic_loadCategoryFailed": "Không tải được danh mục: {error}",
+  "createTopic_minContentLength": "Nội dung cần ít nhất {min} ký tự",
+  "createTopic_minTags": "Danh mục này yêu cầu ít nhất {min} thẻ",
+  "createTopic_minTitleLength": "Tiêu đề cần ít nhất {min} ký tự",
+  "createTopic_maxTitleLength": "Tiêu đề không được dài quá {max} ký tự",
+  "@createTopic_maxTitleLength": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "createTopic_noContent": "(Không có nội dung)",
+  "createTopic_noTitle": "(Không có tiêu đề)",
+  "createTopic_pendingReview": "Bài viết đang chờ duyệt",
+  "createTopic_restoreDraft": "Khôi phục bản nháp",
+  "createTopic_restoreDraftContent": "Tìm thấy bản nháp chưa gửi. Khôi phục chứ?",
+  "createTopic_selectCategory": "Vui lòng chọn danh mục",
+  "createTopic_templateNotModified": "Bạn chưa chỉnh sửa mẫu. Vẫn đăng chứ?",
+  "createTopic_title": "Tạo chủ đề",
+  "createTopic_titleHint": "Nhập tiêu đề thu hút…",
+  "createTopic_titleOrLinkHint": "Nhập tiêu đề hoặc dán liên kết tại đây",
+  "editTopic_editPm": "Sửa tin nhắn riêng",
+  "editTopic_editTopic": "Sửa chủ đề",
+  "editTopic_loadContentFailed": "Không tải được nội dung: {error}"
+}

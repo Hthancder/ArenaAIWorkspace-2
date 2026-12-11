@@ -236,7 +236,13 @@ class AppPreferences {
   /// 翻译功能开关。关闭时帖子菜单不显示翻译入口。
   final bool aiTranslationEnabled;
 
+  /// 原位翻译时用译文替换原文；关闭则在原文下方追加译文。
+  final bool translationReplacePost;
+
   final TranslationEngine translationEngine;
+
+  /// AI 翻译的可选风格与术语要求，仅作用于 AI 引擎。
+  final String aiTranslationInstructions;
 
   /// AI 翻译目标语言。null 表示跟随应用语言。
   final String? aiTranslationTargetLanguage;
@@ -385,7 +391,9 @@ class AppPreferences {
     this.aiPostReviewEnabled = false,
     this.aiPostReviewModelKey,
     this.aiTranslationEnabled = false,
+    this.translationReplacePost = false,
     this.translationEngine = TranslationEngine.google,
+    this.aiTranslationInstructions = '',
     this.aiTranslationTargetLanguage,
     this.aiTranslationModelKey,
     this.hcaptchaCreateEndpoint,
@@ -458,7 +466,9 @@ class AppPreferences {
     bool? aiPostReviewEnabled,
     Object? aiPostReviewModelKey = _unset,
     bool? aiTranslationEnabled,
+    bool? translationReplacePost,
     TranslationEngine? translationEngine,
+    String? aiTranslationInstructions,
     Object? aiTranslationTargetLanguage = _unset,
     Object? aiTranslationModelKey = _unset,
     Object? hcaptchaCreateEndpoint = _unset,
@@ -535,7 +545,11 @@ class AppPreferences {
           ? this.aiPostReviewModelKey
           : aiPostReviewModelKey as String?,
       aiTranslationEnabled: aiTranslationEnabled ?? this.aiTranslationEnabled,
+      translationReplacePost:
+          translationReplacePost ?? this.translationReplacePost,
       translationEngine: translationEngine ?? this.translationEngine,
+      aiTranslationInstructions:
+          aiTranslationInstructions ?? this.aiTranslationInstructions,
       aiTranslationTargetLanguage:
           identical(aiTranslationTargetLanguage, _unset)
           ? this.aiTranslationTargetLanguage
@@ -638,7 +652,11 @@ class PreferencesNotifier extends StateNotifier<AppPreferences> {
   static const String _aiPostReviewEnabledKey = 'pref_ai_post_review_enabled';
   static const String _aiPostReviewModelPrefKey = 'pref_ai_post_review_model';
   static const String _aiTranslationEnabledKey = 'pref_ai_translation_enabled';
+  static const String _translationReplacePostKey =
+      'pref_translation_replace_post';
   static const String _translationEngineKey = 'pref_translation_engine';
+  static const String _aiTranslationInstructionsKey =
+      'pref_ai_translation_instructions';
   static const String _aiTranslationTargetLanguageKey =
       'pref_ai_translation_target_language';
   static const String _aiTranslationModelPrefKey = 'pref_ai_translation_model';
@@ -737,6 +755,8 @@ class PreferencesNotifier extends StateNotifier<AppPreferences> {
           aiPostReviewModelKey: _prefs.getString(_aiPostReviewModelPrefKey),
           aiTranslationEnabled:
               _prefs.getBool(_aiTranslationEnabledKey) ?? false,
+          translationReplacePost:
+              _prefs.getBool(_translationReplacePostKey) ?? false,
           translationEngine:
               TranslationEngine.tryParse(
                 _prefs.getString(_translationEngineKey),
@@ -745,6 +765,8 @@ class PreferencesNotifier extends StateNotifier<AppPreferences> {
                       _prefs.getString(_aiTranslationModelPrefKey) != null
                   ? TranslationEngine.ai
                   : TranslationEngine.google),
+          aiTranslationInstructions:
+              _prefs.getString(_aiTranslationInstructionsKey) ?? '',
           aiTranslationTargetLanguage: _prefs.getString(
             _aiTranslationTargetLanguageKey,
           ),
@@ -1068,9 +1090,26 @@ class PreferencesNotifier extends StateNotifier<AppPreferences> {
     await _prefs.setBool(_aiTranslationEnabledKey, enabled);
   }
 
+  Future<void> setTranslationReplacePost(bool enabled) async {
+    if (state.translationReplacePost == enabled) return;
+    state = state.copyWith(translationReplacePost: enabled);
+    await _prefs.setBool(_translationReplacePostKey, enabled);
+  }
+
   Future<void> setTranslationEngine(TranslationEngine engine) async {
     state = state.copyWith(translationEngine: engine);
     await _prefs.setString(_translationEngineKey, engine.name);
+  }
+
+  Future<void> setAiTranslationInstructions(String instructions) async {
+    final normalized = instructions.trim();
+    if (state.aiTranslationInstructions == normalized) return;
+    state = state.copyWith(aiTranslationInstructions: normalized);
+    if (normalized.isEmpty) {
+      await _prefs.remove(_aiTranslationInstructionsKey);
+    } else {
+      await _prefs.setString(_aiTranslationInstructionsKey, normalized);
+    }
   }
 
   Future<void> setAiTranslationTargetLanguage(String? language) async {

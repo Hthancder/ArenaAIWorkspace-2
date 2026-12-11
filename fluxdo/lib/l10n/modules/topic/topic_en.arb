@@ -316,5 +316,6 @@
   "reader_paperWarm": "Warm paper",
   "reader_paperGreen": "Soft green",
   "reader_paperDarkHint": "Follows the active dark theme in dark mode",
-  "reader_resetTypesetting": "Reset"
+  "reader_resetTypesetting": "Reset",
+  "topic_translateTitle": "Translate topic title"
 }

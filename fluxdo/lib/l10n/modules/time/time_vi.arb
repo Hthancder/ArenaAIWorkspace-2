@@ -1,0 +1,19 @@
+{
+  "@@locale": "vi",
+  "time_days": "{count} ngày",
+  "time_daysAgo": "{count} ngày trước",
+  "time_fullDate": "{day}/{month}/{year}",
+  "time_hours": "{count} giờ",
+  "time_hoursAgo": "{count} giờ trước",
+  "time_justNow": "Vừa xong",
+  "time_minutes": "{count} phút",
+  "time_minutesAgo": "{count} phút trước",
+  "time_monthsAgo": "{count} tháng trước",
+  "time_seconds": "{count} giây",
+  "time_shortDate": "{day}/{month}",
+  "time_today": "Hôm nay",
+  "time_tooltipTime": "{day}/{month}/{year} {hour}:{minute}:{second}",
+  "time_weeksAgo": "{count} tuần trước",
+  "time_yearsAgo": "{count} năm trước",
+  "time_yesterday": "Hôm qua"
+}

@@ -1,0 +1,12 @@
+{
+  "@@locale": "vi",
+  "replyCost_confirm": "Câu trả lời này sẽ tốn {cost} điểm. Tiếp tục?",
+  "@replyCost_confirm": {
+    "placeholders": {
+      "cost": {
+        "type": "int"
+      }
+    }
+  },
+  "charCount_noPaddingWarning": "Không dùng thủ thuật thêm ký tự đệm"
+}

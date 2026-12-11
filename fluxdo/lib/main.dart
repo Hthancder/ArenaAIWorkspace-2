@@ -539,6 +539,8 @@ Future<void> main(List<String> arguments) async {
     );
     await LocaleSettings.setLocaleRaw(savedLocale);
   } else {
+    final deviceLocale = WidgetsBinding.instance.platformDispatcher.locale;
+    AiL10n.configureLocale(deviceLocale);
     await LocaleSettings.useDeviceLocale();
   }
 
@@ -987,6 +989,9 @@ class MainApp extends ConsumerWidget {
 }
 
 Future<void> _syncSlangLocale(Locale? locale) async {
+  AiL10n.configureLocale(
+    locale ?? WidgetsBinding.instance.platformDispatcher.locale,
+  );
   if (locale == null) {
     await LocaleSettings.useDeviceLocale();
     return;

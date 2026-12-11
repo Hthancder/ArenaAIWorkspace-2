@@ -1,0 +1,290 @@
+{
+  "@@locale": "vi",
+  "ai_askSubtitle": "AI sẽ trả lời dựa trên nội dung chủ đề",
+  "ai_askTitle": "Hỏi trợ lý AI",
+  "ai_clearChat": "Xóa trò chuyện",
+  "ai_clearChatConfirm": "Xóa toàn bộ lịch sử trò chuyện?",
+  "ai_clearChatTitle": "Xóa trò chuyện",
+  "ai_clearLabel": "Xóa",
+  "ai_copiedToClipboard": "Đã sao chép vào bộ nhớ tạm",
+  "ai_copyLabel": "Sao chép",
+  "ai_exportImage": "Xuất ảnh",
+  "ai_generateFailed": "Tạo nội dung thất bại",
+  "ai_highlights": "Điểm đáng chú ý",
+  "ai_highlightsPrompt": "Thông tin hoặc điểm nổi bật nào đáng chú ý trong chủ đề này?",
+  "ai_inputHint": "Nhập tin nhắn…",
+  "ai_likeInDev": "Tính năng thích đang được phát triển…",
+  "ai_listViewpoints": "Liệt kê các quan điểm chính",
+  "ai_listViewpointsPrompt": "Vui lòng liệt kê các quan điểm và lập trường chính trong từng bài viết.",
+  "ai_moreTooltip": "Thêm",
+  "ai_multiSelectExport": "Xuất nhiều mục",
+  "ai_newSession": "Phiên mới",
+  "ai_retryLabel": "Thử lại",
+  "ai_selectContext": "Chọn phạm vi ngữ cảnh",
+  "ai_selectExportMessages": "Chọn tin nhắn để xuất",
+  "ai_selectModel": "Chọn mô hình",
+  "ai_selectedCount": "Đã chọn {count}",
+  "ai_sendTooltip": "Gửi",
+  "ai_sessionCount": "{count} phiên",
+  "ai_sessionHistory": "Lịch sử phiên",
+  "ai_sessionTitle": "Phiên {index}",
+  "ai_stopGenerate": "Dừng tạo",
+  "ai_summarizePrompt": "Vui lòng tóm tắt ngắn gọn nội dung chính và các điểm thảo luận quan trọng.",
+  "ai_summarizeTopic": "Tóm tắt chủ đề",
+  "ai_swipeHint": "Vuốt sang trái để mở Trợ lý AI",
+  "ai_title": "Trợ lý AI",
+  "ai_translatePost": "Dịch bài viết đầu tiên",
+  "ai_translatePrompt": "Vui lòng dịch nội dung bài viết đầu tiên sang tiếng Việt.",
+  "ai_typingIndicator": "Đang nhập",
+  "ai_thinkingLabel": "Đang suy nghĩ",
+  "ai_thinkingEnabled": "Suy nghĩ mở rộng",
+  "ai_attachImageTooltip": "Đính kèm ảnh",
+  "ai_removeAttachment": "Xóa tệp đính kèm",
+  "ai_imageGenerating": "Đang tạo ảnh",
+  "ai_optimizingPrompt": "Đang phân tích chủ đề",
+  "ai_optimizedPromptLabel": "Prompt đã tối ưu",
+  "ai_imageDraft": "Bản nháp",
+  "ai_copyImageLabel": "Sao chép ảnh",
+  "ai_imageSaveFailed": "Lưu thất bại",
+  "ai_imageCopied": "Đã sao chép ảnh",
+  "ai_imageCopyFailed": "Sao chép thất bại",
+  "ai_replyToTopicLabel": "Trả lời chủ đề",
+  "ai_replyToTopicUploading": "Đang tải ảnh lên…",
+  "ai_replyToTopicUploadFailed": "Tải ảnh lên thất bại",
+  "ai_replyToTopicSuccess": "Đã chèn ảnh vào câu trả lời",
+  "ai_modelGroupChat": "Mô hình trò chuyện",
+  "ai_modelGroupImage": "Mô hình tạo ảnh",
+  "ai_modeSwitchToImage": "Tạo ảnh",
+  "ai_modeBackToChat": "Quay lại trò chuyện",
+  "ai_imageModelMissingTooltip": "Thêm mô hình tạo ảnh",
+  "ai_imageModelMissingTitle": "Cần mô hình tạo ảnh",
+  "ai_imageModelMissingMessage": "Chưa cấu hình mô hình có thể tạo ảnh. Thêm gpt-image-1, gemini-3-image-preview hoặc mô hình tương tự trong cài đặt AI.",
+  "ai_imageModelMissingGoSettings": "Thêm ngay",
+  "ai_toolsCamera": "Máy ảnh",
+  "ai_toolsPhotos": "Ảnh",
+  "ai_toolsTooltip": "Thêm công cụ",
+  "ai_modelSearchHint": "Tìm mô hình hoặc nhà cung cấp",
+  "ai_modelSearchNoMatch": "Không tìm thấy mô hình phù hợp",
+  "ai_modelFavoritesSection": "Mô hình yêu thích",
+  "ai_modelFavoritesDock": "Yêu thích",
+  "ai_modelFavoriteAdd": "Thêm mô hình vào yêu thích",
+  "ai_modelFavoriteRemove": "Bỏ yêu thích",
+  "ai_modelFavoriteSortHint": "Nhấn giữ để sắp xếp",
+  "ai_imageGenTitle": "Tạo ảnh",
+  "ai_imageGenSubtitle": "Chọn kiểu có sẵn hoặc mô tả hình ảnh bạn muốn",
+  "ai_imageCoverLabel": "Ảnh bìa",
+  "ai_imageCoverPrompt": "Thiết kế áp phích bìa tối giản cho chủ đề “{title}”, bảng màu tiết chế, không khí gợi cảm xúc, phù hợp làm ảnh chủ đạo.",
+  "@ai_imageCoverPrompt": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "ai_imageIllustrationLabel": "Minh họa",
+  "ai_imageIllustrationPrompt": "Minh họa cảnh cốt lõi của chủ đề “{title}” bằng bố cục gọn gàng, truyền tải được sắc thái.",
+  "@ai_imageIllustrationPrompt": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "ai_imageComicLabel": "Truyện tranh",
+  "ai_imageComicPrompt": "Thể hiện nội dung thảo luận chính của chủ đề “{title}” theo phong cách truyện tranh phẳng — hài hước, giàu biểu cảm, bắt mắt.",
+  "@ai_imageComicPrompt": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "ai_imageCardLabel": "Thẻ chia sẻ",
+  "ai_imageCardPrompt": "Tạo thẻ hình ảnh chia sẻ mạng xã hội chỉn chu cho chủ đề “{title}”, có tiêu đề và họa tiết trang trí.",
+  "@ai_imageCardPrompt": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "ai_imageInfographicLabel": "Infographic vẽ tay",
+  "ai_imageInfographicPrompt": "Chuyển chủ đề “{title}” thành infographic hoạt hình vẽ tay ngang 16:9: nét phác thảo thô, chất liệu sáp/bút dạ, tiêu đề ở trên hoặc bên trái, 3–6 gạch đầu dòng ngắn (mỗi mục 1–6 từ), khoanh/tròn/tô sáng từ khóa bằng vòng tròn, mũi tên hoặc ngôi sao vẽ tay, biểu tượng và linh vật dễ thương, nhiều khoảng trắng, phong cách doodle thuần túy, không chân thực, không 3D.",
+  "@ai_imageInfographicPrompt": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "ai_imageMinimalLabel": "Tối giản",
+  "ai_imageMinimalPrompt": "Tạo hình ảnh tối giản cho chủ đề “{title}”: bố cục gọn, nhiều khoảng trắng, hình khối tiết chế.",
+  "@ai_imageMinimalPrompt": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "ai_imageWatercolorLabel": "Màu nước",
+  "ai_imageWatercolorPrompt": "Thể hiện chủ đề “{title}” theo phong cách màu nước: màu trong mềm, nét cọ tự nhiên, viền loang nước.",
+  "@ai_imageWatercolorPrompt": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "ai_imagePixelLabel": "Điểm ảnh",
+  "ai_imagePixelPrompt": "Thể hiện chủ đề “{title}” bằng nghệ thuật pixel 8-bit: lưới sắc nét, màu rực rỡ, không khí trò chơi cổ điển.",
+  "@ai_imagePixelPrompt": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "ai_image3dClayLabel": "Đất sét 3D",
+  "ai_image3dClayPrompt": "Tạo hình chủ đề “{title}” bằng đất sét 3D: hình khối bo tròn, bề mặt có dấu tay nặn, màu tươi và bão hòa.",
+  "@ai_image3dClayPrompt": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "ai_imageSketchNotesLabel": "Ghi chú phác họa",
+  "ai_imageSketchNotesPrompt": "Tạo ghi chú phác họa vẽ tay về chủ đề “{title}”: bút dạ đen trên giấy màu kem, tiêu đề viết tay rải rác, hình doodle, biểu tượng, mũi tên và đường nối — phong cách ghi chú học tập.",
+  "@ai_imageSketchNotesPrompt": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "ai_dimensionPaletteLabel": "Bảng màu",
+  "ai_dimensionRenderingLabel": "Cách thể hiện",
+  "ai_dimensionMoodLabel": "Sắc thái",
+  "ai_dimensionAspectLabel": "Tỷ lệ",
+  "ai_paletteWarmLabel": "Ấm",
+  "ai_paletteWarmFragment": "Dùng bảng màu ấm (đỏ cam, be, cà phê) làm tông chủ đạo.",
+  "ai_paletteCoolLabel": "Lạnh",
+  "ai_paletteCoolFragment": "Dùng bảng màu lạnh (xanh dương, xanh mòng két, tím) làm tông chủ đạo.",
+  "ai_palettePastelLabel": "Màu pastel",
+  "ai_palettePastelFragment": "Dùng màu pastel ít bão hòa (bạc hà, hồng sakura, vàng kem) làm tông chủ đạo.",
+  "ai_paletteMonoLabel": "Đơn sắc",
+  "ai_paletteMonoFragment": "Đơn sắc đen-trắng-xám với một màu nhấn duy nhất.",
+  "ai_paletteVividLabel": "Rực rỡ",
+  "ai_paletteVividFragment": "Dùng màu tương phản có độ bão hòa cao để tạo cảm giác tràn đầy năng lượng.",
+  "ai_paletteEarthLabel": "Màu đất",
+  "ai_paletteEarthFragment": "Dùng tông màu đất (vàng cát, ô liu, đất son, nâu xám) — tự nhiên và vững chãi.",
+  "ai_paletteRetroLabel": "Hoài cổ",
+  "ai_paletteRetroFragment": "Dùng màu in hoài cổ (vàng mù tạt, đỏ gạch, xanh lá đậm, xanh hải quân).",
+  "ai_renderingHandDrawnLabel": "Vẽ tay",
+  "ai_renderingHandDrawnFragment": "Nét phác thảo vẽ tay tự nhiên, không đều, chất liệu sáp hoặc bút dạ.",
+  "ai_renderingFlatVectorLabel": "Vector phẳng",
+  "ai_renderingFlatVectorFragment": "Minh họa vector phẳng: mảng màu rõ, cạnh sắc nét, không chuyển sắc.",
+  "ai_renderingWatercolorLabel": "Màu nước",
+  "ai_renderingWatercolorFragment": "Chất liệu màu nước: màu trong nhẹ với viền loang nước.",
+  "ai_renderingChalkLabel": "Phấn",
+  "ai_renderingChalkFragment": "Chất liệu phấn trên bảng đen: nét sần, cảm giác viết tay rõ.",
+  "ai_renderingPixelLabel": "Điểm ảnh",
+  "ai_renderingPixelFragment": "Phong cách pixel 8-bit: lưới sắc nét, không khí trò chơi cổ điển.",
+  "ai_rendering3dClayLabel": "Đất sét 3D",
+  "ai_rendering3dClayFragment": "Chất liệu đất sét 3D: vật thể bo tròn với dấu tay nặn.",
+  "ai_moodSubtleLabel": "Nhẹ nhàng",
+  "ai_moodSubtleFragment": "Sắc thái nhẹ nhàng, yên tĩnh, tương phản mềm và không khí gợi cảm xúc.",
+  "ai_moodBalancedLabel": "Cân bằng",
+  "ai_moodBalancedFragment": "Sắc thái cân bằng, màu sắc và bố cục không bị cường điệu.",
+  "ai_moodBoldLabel": "Mạnh mẽ",
+  "ai_moodBoldFragment": "Sắc thái mạnh mẽ, nổi bật, tương phản cao và bắt mắt.",
+  "ai_aspectSquareLabel": "1:1",
+  "ai_aspectWideLabel": "16:9",
+  "ai_aspectTallLabel": "9:16",
+  "ai_aspect4x3Label": "4:3",
+  "ai_aspect3x4Label": "3:4",
+  "ai_quickPromptsManage": "Quản lý prompt nhanh",
+  "ai_quickPromptsTitle": "Prompt nhanh AI",
+  "ai_quickPromptsImageTab": "Ảnh",
+  "ai_quickPromptsTextTab": "Văn bản",
+  "ai_quickPromptsBuiltInSection": "Tích hợp sẵn",
+  "ai_quickPromptsCustomSection": "Tùy chỉnh",
+  "ai_quickPromptsMore": "Thêm",
+  "ai_quickPromptsEmpty": "Chưa có prompt nhanh tùy chỉnh",
+  "ai_quickPromptsAddNew": "Tạo prompt nhanh",
+  "ai_quickPromptsEditTitle": "Sửa prompt nhanh",
+  "ai_quickPromptsCreateTitle": "Prompt nhanh mới",
+  "ai_quickPromptsName": "Tên",
+  "ai_quickPromptsNameHint": "Ví dụ: Infographic vẽ tay",
+  "ai_quickPromptsType": "Loại",
+  "ai_quickPromptsIcon": "Biểu tượng",
+  "ai_quickPromptsIconTab": "Biểu tượng",
+  "ai_quickPromptsEmojiTab": "Biểu tượng cảm xúc",
+  "ai_quickPromptsEmojiInputHint": "Nhập hoặc dán emoji",
+  "ai_quickPromptsTemplate": "Mẫu prompt",
+  "ai_quickPromptsTemplateHint": "Biến giữ chỗ: [title] = tiêu đề chủ đề, [context] = tóm tắt ngữ cảnh",
+  "ai_quickPromptsAspect": "Tỷ lệ mặc định",
+  "ai_quickPromptsTags": "Thẻ",
+  "ai_quickPromptsTagsHint": "Phân tách bằng dấu phẩy",
+  "ai_quickPromptsDimensions": "Kích thước (nâng cao)",
+  "ai_quickPromptsTestGenerate": "Tạo thử",
+  "ai_quickPromptsTesting": "Đang thử…",
+  "ai_quickPromptsTestSuccess": "Đã tạo ảnh thử",
+  "ai_quickPromptsTestFailed": "Thử nghiệm thất bại",
+  "ai_quickPromptsResetBuiltIns": "Đặt lại prompt tích hợp",
+  "ai_quickPromptsResetBuiltInsConfirm": "Đặt lại tất cả prompt nhanh tích hợp về mặc định? (Không ảnh hưởng prompt tùy chỉnh)",
+  "ai_quickPromptsHide": "Ẩn",
+  "ai_quickPromptsUnhide": "Hiện",
+  "ai_quickPromptsDuplicate": "Nhân bản",
+  "ai_quickPromptsDelete": "Xóa",
+  "ai_quickPromptsDeleteConfirm": "Xóa prompt nhanh “{name}”?",
+  "@ai_quickPromptsDeleteConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "ai_quickPromptsPin": "Ghim vào trò chuyện",
+  "ai_quickPromptsUnpin": "Bỏ ghim",
+  "ai_quickPromptsManageSubtitle": "Quản lý prompt nhanh ở cuối Trợ lý AI — thêm, sửa, ghim và sắp xếp",
+  "ai_quickPromptsValidateNameRequired": "Vui lòng nhập tên",
+  "ai_quickPromptsValidateTemplateRequired": "Vui lòng nhập mẫu prompt",
+  "ai_translationEngine": "Dịch bằng",
+  "ai_translationGoogle": "Google (miễn phí)",
+  "ai_translationBing": "Microsoft (miễn phí)",
+  "ai_translationBilibili": "Bilibili (miễn phí)",
+  "ai_translationAi": "Dịch bằng AI",
+  "ai_translationRateLimited": "Quá nhiều yêu cầu dịch. Vui lòng thử lại sau hoặc đổi dịch vụ",
+  "ai_translationIncomplete": "Bản dịch chưa hoàn chỉnh. Vui lòng thử lại hoặc đổi dịch vụ",
+  "ai_translationTitle": "Bản dịch",
+  "ai_translationMenuLabel": "Dịch",
+  "ai_translationNoModel": "Chưa có mô hình AI. Hãy cấu hình nhà cung cấp trong phần cài đặt AI",
+  "ai_translationNoApiKey": "Không đọc được khóa API của nhà cung cấp AI này. Vui lòng cấu hình lại",
+  "ai_translationEmptyContent": "Không có nội dung để dịch",
+  "ai_translationFailed": "Dịch thất bại. Vui lòng thử lại sau",
+  "ai_translationTargetLanguage": "Ngôn ngữ đích",
+  "ai_translationTargetLanguageFollowApp": "Theo ngôn ngữ ứng dụng",
+  "ai_translationModel": "Mô hình dịch AI",
+  "ai_translationModelNotSelected": "Chưa chọn (sẽ dùng mô hình văn bản mặc định)",
+  "ai_translationEnabled": "Dịch bài viết",
+  "ai_translationEnabledDesc": "Hiển thị mục Dịch trong menu bài viết với Google, Bilibili và AI",
+  "ai_translationReplacePost": "Thay nội dung bài viết bằng bản dịch",
+  "ai_translationReplacePostDesc": "Bật để bản dịch thay phần nội dung gốc; tắt để giữ nguyên và hiển thị bản dịch bên dưới.",
+  "ai_translationInstructions": "Tùy chỉnh bản dịch AI",
+  "ai_translationInstructionsDesc": "Đặt giọng văn và thuật ngữ cho bản dịch văn bản. Chỉ áp dụng với AI, không ảnh hưởng bản dịch phủ lên ảnh.",
+  "ai_translationInstructionsHint": "Ví dụ: Dùng tiếng Việt tự nhiên, giữ nguyên thuật ngữ kỹ thuật bằng tiếng Anh.",
+  "ai_translationTruncated": "Nội dung quá dài; chỉ phần đầu được dịch",
+  "ai_translationStopped": "Đã dừng dịch",
+  "ai_tokenUsage": "Đầu vào {prompt} · Đầu ra {response}",
+  "@ai_tokenUsage": {
+    "placeholders": {
+      "prompt": {
+        "type": "int"
+      },
+      "response": {
+        "type": "int"
+      }
+    }
+  }
+}

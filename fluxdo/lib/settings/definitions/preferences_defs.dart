@@ -455,6 +455,67 @@ List<SettingsGroup> buildPreferencesGroups(BuildContext context) {
             );
           },
         ),
+        SwitchModel(
+          id: 'translationReplacePost',
+          title: l10n.ai_translationReplacePost,
+          subtitle: l10n.ai_translationReplacePostDesc,
+          icon: Symbols.swap_horiz_rounded,
+          getValue: (ref) =>
+              ref.watch(preferencesProvider).translationReplacePost,
+          onChanged: (ref, enabled) => ref
+              .read(preferencesProvider.notifier)
+              .setTranslationReplacePost(enabled),
+        ),
+        ActionModel(
+          id: 'aiTranslationInstructions',
+          title: l10n.ai_translationInstructions,
+          subtitle: l10n.ai_translationInstructionsDesc,
+          wrapSubtitle: true,
+          icon: Symbols.edit_note_rounded,
+          onTap: (context, ref) async {
+            final controller = TextEditingController(
+              text: ref.read(preferencesProvider).aiTranslationInstructions,
+            );
+            final instructions = await showAppDialog<String>(
+              context: context,
+              builder: (dialogContext) => AlertDialog(
+                title: Text(l10n.ai_translationInstructions),
+                content: SizedBox(
+                  width: 440,
+                  child: TextField(
+                    controller: controller,
+                    minLines: 4,
+                    maxLines: 8,
+                    maxLength: 1200,
+                    decoration: InputDecoration(
+                      hintText: l10n.ai_translationInstructionsHint,
+                      helperText: l10n.ai_translationInstructionsDesc,
+                      alignLabelWithHint: true,
+                    ),
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: Text(l10n.common_cancel),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(
+                      dialogContext,
+                      controller.text.trim(),
+                    ),
+                    child: Text(l10n.common_save),
+                  ),
+                ],
+              ),
+            );
+            controller.dispose();
+            if (instructions == null || !context.mounted) return;
+            await ref
+                .read(preferencesProvider.notifier)
+                .setAiTranslationInstructions(instructions);
+          },
+        ),
         ActionModel(
           id: 'translationEngine',
           title: l10n.ai_translationEngine,

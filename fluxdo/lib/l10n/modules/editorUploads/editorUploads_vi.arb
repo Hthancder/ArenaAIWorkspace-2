@@ -1,0 +1,12 @@
+{
+  "@@locale": "vi",
+  "editorUploads_title": "Tệp tải lên",
+  "editorUploads_pendingSubmit": "Một số tệp đang chờ hoặc tải lên thất bại. Hãy đợi, thử lại hoặc xóa chúng trước khi đăng.",
+  "editorUploads_queued": "Đang chờ",
+  "editorUploads_preparing": "Đang chuẩn bị",
+  "editorUploads_uploading": "Đang tải lên",
+  "editorUploads_processing": "Đang xử lý",
+  "editorUploads_succeeded": "Đã tải lên",
+  "editorUploads_failed": "Tải lên thất bại. Thử lại hoặc xóa.",
+  "editorUploads_cancelled": "Đã hủy"
+}

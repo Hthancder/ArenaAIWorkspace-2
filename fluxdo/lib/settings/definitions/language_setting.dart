@@ -11,7 +11,7 @@ import '../settings_model.dart';
 
 SettingsModel buildLanguageSetting(BuildContext context) => CustomModel(
   id: 'language',
-  title: '${context.l10n.appearance_language} / Language',
+  title: context.l10n.appearance_language,
   builder: (context, ref) {
     final locale = ref.watch(localeProvider);
     return ListTile(
@@ -19,11 +19,7 @@ SettingsModel buildLanguageSetting(BuildContext context) => CustomModel(
         Symbols.translate_rounded,
         color: Theme.of(context).colorScheme.onSurfaceVariant,
       ),
-      title: Text(
-        context.l10n.appearance_language == 'Language'
-            ? 'Language'
-            : '${context.l10n.appearance_language} / Language',
-      ),
+      title: Text(context.l10n.appearance_language),
       subtitle: Text(_localeLabel(context.l10n, locale)),
       trailing: const Icon(Symbols.chevron_right_rounded),
       onTap: () => _showLanguagePicker(context, ref, locale),
@@ -43,6 +39,7 @@ void _showLanguagePicker(
     (l10n.appearance_languageZhTW, const Locale('zh', 'TW')),
     (l10n.appearance_languageZhHK, const Locale('zh', 'HK')),
     (l10n.appearance_languageEn, const Locale('en', 'US')),
+    (l10n.appearance_languageVi, const Locale('vi')),
   ];
 
   AppBottomSheet.show<void>(
@@ -86,6 +83,9 @@ String _localeLabel(AppLocalizations l10n, Locale? locale) {
       return l10n.appearance_languageZhHK;
     case 'en_US':
       return l10n.appearance_languageEn;
+    case 'vi_VN':
+    case 'vi_null':
+      return l10n.appearance_languageVi;
     default:
       return l10n.appearance_languageSystem;
   }

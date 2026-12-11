@@ -304,5 +304,6 @@
   "topicCardStyle_previewExcerpt": "這裡是話題摘要,展示話題的部分內容,幫助你預覽卡片效果。",
   "topicCardStyle_previewUserName": "預覽使用者",
   "topicCardStyle_previewCategory": "開發調校",
-  "topicCardStyle_previewTag": "精華文"
+  "topicCardStyle_previewTag": "精華文",
+  "appearance_languageVi": "越南語"
 }

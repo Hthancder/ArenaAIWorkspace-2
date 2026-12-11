@@ -1,0 +1,22 @@
+{
+  "@@locale": "vi",
+  "nav_bookmarks": "Dấu trang",
+  "nav_drafts": "Bản nháp",
+  "nav_history": "Lịch sử",
+  "nav_home": "Trang chủ",
+  "nav_messages": "Tin nhắn",
+  "nav_mine": "Cá nhân",
+  "nav_notifications": "Thông báo",
+  "toast_authorizationFailed": "Xác thực thất bại: {error}",
+  "toast_credentialCleared": "Đã xóa thông tin đăng nhập",
+  "toast_credentialIncomplete": "Vui lòng điền đầy đủ thông tin xác thực",
+  "toast_credentialSaved": "Đã lưu thông tin xác thực",
+  "toast_networkDisconnected": "Mất kết nối mạng",
+  "toast_networkRestored": "Đã khôi phục kết nối mạng",
+  "toast_operationFailedRetry": "Thao tác thất bại, vui lòng thử lại",
+  "toast_pressAgainToExit": "Nhấn quay lại lần nữa để thoát",
+  "toast_rewardError": "Gửi tặng thất bại: {error}",
+  "toast_rewardFailed": "Gửi tặng thất bại",
+  "toast_rewardNotConfigured": "Vui lòng cấu hình thông tin tặng thưởng trước",
+  "toast_rewardSuccess": "Đã gửi tặng thành công!"
+}

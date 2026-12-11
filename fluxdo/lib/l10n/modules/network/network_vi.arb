@@ -1,0 +1,155 @@
+{
+  "@@locale": "vi",
+  "engineStatus_reasonCore": "Đang gửi bằng dấu vân tay trình duyệt",
+  "engineStatus_reasonCoreWarmingUp": "Đang lấy mẫu dấu vân tay trình duyệt",
+  "engineStatus_reasonFallback": "Lõi mạng không khả dụng, đang dùng đường kết nối dự phòng",
+  "engineStatus_webviewSplit": "API trang chính, ảnh và truy vấn cấp độ tin cậy dùng WebView; yêu cầu khác dùng {engine}",
+  "@engineStatus_webviewSplit": {
+    "placeholders": {
+      "engine": {
+        "type": "String"
+      }
+    }
+  },
+  "networkAdapter_adapterType": "Loại bộ chuyển đổi",
+  "networkAdapter_autoFallbackDesc": "Lõi mạng không khả dụng; tạm dùng đường dự phòng Dart IO",
+  "networkAdapter_degradeReason": "Lý do chuyển dự phòng",
+  "networkAdapter_resetFallback": "Đặt lại chế độ dự phòng",
+  "networkAdapter_resetFallbackDesc": "Xóa bản ghi dự phòng và dùng lại lõi mạng",
+  "networkAdapter_resetSuccess": "Đã đặt lại",
+  "networkAdapter_viewReason": "Xem lý do",
+  "networkSettings_advanced": "Nâng cao",
+  "networkSettings_auxiliary": "Bổ trợ",
+  "networkSettings_debug": "Gỡ lỗi",
+  "networkSettings_maxConcurrent": "Số yêu cầu đồng thời",
+  "networkSettings_maxConcurrentDesc": "Số yêu cầu có thể chạy cùng lúc",
+  "networkSettings_maxPerWindow": "Giới hạn tốc độ",
+  "networkSettings_maxPerWindowDesc": "Số yêu cầu tối đa trong mỗi khoảng thời gian",
+  "networkSettings_proxy": "DNS và Proxy",
+  "networkSettings_status": "Trạng thái mạng",
+  "networkSettings_title": "Cài đặt mạng",
+  "networkSettings_windowSeconds": "Khoảng thời gian",
+  "networkSettings_windowSecondsDesc": "Độ dài khoảng giới hạn tốc độ",
+  "networkSettings_windowSecondsSuffix": "giây",
+  "networkSettings_rateLimitTitle": "Đồng thời và giới hạn tốc độ",
+  "networkSettings_rateLimitSubtitle": "Điều tiết yêu cầu gửi đi để tránh bị máy chủ giới hạn",
+  "networkSettings_rateLimitPresetGentle": "Nhẹ nhàng",
+  "networkSettings_rateLimitPresetGentleDesc": "Mạng yếu, ít có khả năng chạm giới hạn nhất",
+  "networkSettings_rateLimitPresetBalanced": "Cân bằng",
+  "networkSettings_rateLimitPresetBalancedDesc": "Đề xuất dùng hằng ngày",
+  "networkSettings_rateLimitPresetTurbo": "Tăng tốc",
+  "networkSettings_rateLimitPresetTurboDesc": "Tải nhanh hơn trên mạng ổn định",
+  "networkSettings_rateLimitPresetCustom": "Tùy chỉnh",
+  "networkSettings_rateLimitPresetCustomDesc": "Tự điều chỉnh tham số bên dưới",
+  "networkSettings_rateLimitAdvanced": "Tham số nâng cao",
+  "networkSettings_rateLimitReset": "Khôi phục mặc định",
+  "networkSettings_rateLimitResetDone": "Đã khôi phục mặc định",
+  "networkSettings_rateLimitSummary": "Tối đa {maxPerWindow} yêu cầu mỗi {windowSeconds} giây, {maxConcurrent} yêu cầu đồng thời",
+  "@networkSettings_rateLimitSummary": {
+    "placeholders": {
+      "windowSeconds": {
+        "type": "int"
+      },
+      "maxPerWindow": {
+        "type": "int"
+      },
+      "maxConcurrent": {
+        "type": "int"
+      }
+    }
+  },
+  "network_adapterCore": "Lõi mạng",
+  "network_adapterEmergency": "Đường dự phòng (Dart IO)",
+  "network_adapterWebView": "Bộ chuyển đổi WebView",
+  "networkStatus_applying": "Đang áp dụng cài đặt mạng…",
+  "networkStatus_restart": "Khởi động lại lõi mạng",
+  "networkStatus_startFailed": "Không khởi chạy được lõi mạng; yêu cầu dùng đường dự phòng",
+  "networkStatus_dnsSystem": "DNS hệ thống",
+  "networkStatus_proxyApp": "Proxy ứng dụng",
+  "networkStatus_proxySystem": "Proxy hệ thống",
+  "networkStatus_direct": "Trực tiếp",
+  "networkStatus_webViewViaCore": "WebView qua lõi mạng",
+  "network_badRequest": "Tham số yêu cầu không hợp lệ",
+  "network_forbidden": "Không có quyền thực hiện thao tác này",
+  "network_internalError": "Lỗi máy chủ nội bộ",
+  "network_notFound": "Không tìm thấy tài nguyên",
+  "network_postPendingReview": "Bài viết đang chờ duyệt",
+  "network_rateLimited": "Quá nhiều yêu cầu, vui lòng thử lại sau",
+  "network_rateLimitedWait": "Quá nhiều yêu cầu, vui lòng đợi {duration}",
+  "network_requestFailed": "Yêu cầu thất bại ({statusCode})",
+  "network_serverUnavailable": "Máy chủ tạm thời không khả dụng ({statusCode})",
+  "network_serverUnavailableRetry": "Máy chủ tạm thời không khả dụng, vui lòng thử lại",
+  "network_unauthorized": "Chưa đăng nhập hoặc phiên đã hết hạn",
+  "network_unprocessable": "Không thể xử lý yêu cầu",
+  "webviewAdapter_disabledDesc": "Dùng engine trình duyệt của thiết bị cho yêu cầu trang chính và truy vấn cấp độ tin cậy",
+  "webviewAdapter_enabledDesc": "API trang chính, ảnh và truy vấn cấp độ tin cậy dùng trình duyệt",
+  "webviewAdapter_hint": "Chuyển hướng đăng nhập cấp độ tin cậy vẫn ở trong trình duyệt. MessageBus, tên miền khác và yêu cầu không hỗ trợ vẫn dùng lõi mạng hoặc phương tiện dự phòng.",
+  "webviewAdapter_title": "Engine mạng WebView",
+  "networkSettings_upload": "Tải tệp lên",
+  "networkSettings_forceDisableMultipart": "Buộc tắt tải lên multipart",
+  "networkSettings_forceDisableMultipartDescription": "Dùng cách tải lên tiêu chuẩn cho mọi tệp bất kể cài đặt trang. Bật nếu multipart gặp lỗi. Áp dụng từ lần tải tiếp theo.",
+  "webviewAdapter_autoFallbackTitle": "Tự chuyển chế độ khi xác minh không hiệu quả",
+  "webviewAdapter_autoFallbackDesc": "Tự chuyển sang chế độ tương thích WebView cho phiên này khi xác minh thành công nhưng yêu cầu gốc vẫn bị chặn",
+  "webviewAdapter_siteTunnelTitle": "Đồng bộ giao thức truyền tải trang chính",
+  "webviewAdapter_siteTunnelDesc": "Chỉ định tuyến HTTPS trang chính qua đường hầm TCP cục bộ (không giải mã TLS) để WebView và lõi mạng cùng dùng HTTP/2, hỗ trợ khi một số node proxy vẫn lỗi sau xác minh",
+  "webviewAdapter_siteTunnelUnsupported": "Phiên bản WebView hệ thống không hỗ trợ quy tắc proxy theo tên miền",
+  "fingerprintPreset_title": "Mẫu dấu vân tay",
+  "fingerprintPreset_auto": "Tự động",
+  "fingerprintPreset_autoDescription": "Dùng mẫu trình duyệt của thiết bị; dùng mẫu tương ứng trong lúc chờ lấy mẫu.",
+  "fingerprintPreset_scope": "Áp dụng cho yêu cầu ứng dụng qua lõi mạng (TLS/HTTP/2). Không đổi User-Agent thiết bị hoặc dấu vân tay riêng của WebView.",
+  "fingerprintPreset_active": "Đang dùng: {name}",
+  "fingerprintPreset_sampled": "Mẫu trình duyệt trực tiếp",
+  "fingerprintPreset_cached": "Mẫu trình duyệt đã lưu",
+  "fingerprintPreset_standard": "TLS tiêu chuẩn",
+  "fingerprintPreset_saveFailed": "Không lưu được lựa chọn mẫu",
+  "@fingerprintPreset_active": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "networkStatus_running": "Lõi mạng đang chạy",
+  "networkStatus_warming": "Đang chuẩn bị lõi mạng",
+  "networkStatus_backup": "Đang dùng kết nối dự phòng",
+  "networkStatus_template": "Mẫu kết nối",
+  "networkStatus_systemNetwork": "Mạng hệ thống",
+  "networkStatus_systemRules": "Quy tắc proxy hệ thống",
+  "networkStatus_routeNote": "Đây là quy tắc định tuyến, không phải kiểm tra kết nối trực tiếp. VPN hệ thống vẫn có thể ảnh hưởng kết nối.",
+  "networkStatus_splitNote": "Chế độ tương thích xử lý yêu cầu diễn đàn được hỗ trợ và ảnh cùng nguồn. Long polling, tải xuống và endpoint xác minh vẫn dùng bộ chuyển đổi thông thường.",
+  "networkStatus_dnsScope": "DNS hiển thị cấu hình lõi mạng. WebView chỉ dùng cấu hình này khi được định tuyến qua lõi.",
+  "networkStatus_fallbackScope": "Kết nối dự phòng dùng mạng hệ thống. DoH, proxy và mẫu kết nối trong ứng dụng không áp dụng cho đường này.",
+  "networkStatus_updatingRoutes": "Đường đi được cập nhật sau khi áp dụng cài đặt",
+  "fingerprintPreset_manual": "Chọn thủ công",
+  "fingerprintPreset_scopeTitle": "Mẫu này thay đổi điều gì?",
+  "networkMap_bypassed": "Tắt",
+  "networkMap_outbound": "Kết nối đi ra",
+  "networkMap_tapToConfigure": "Chạm để cấu hình · Đường kẻ thể hiện mối liên hệ giữa cài đặt",
+  "networkMap_showList": "Chuyển sang danh sách",
+  "networkMap_showGraph": "Chuyển sang sơ đồ",
+  "networkMap_restarting": "Đang khởi động lại lõi mạng…",
+  "networkStatus_recentResponse": "Phản hồi gần đây từ {host}",
+  "@networkStatus_recentResponse": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "networkStatus_recentFailure": "{host}: {count} yêu cầu thất bại",
+  "@networkStatus_recentFailure": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "networkCore_forceHttp3Section": "Giao thức truyền tải",
+  "networkCore_forceHttp3Title": "Buộc dùng HTTP/3 khi không có mẫu H3",
+  "networkCore_forceHttp3Desc": "Cho phép lõi mạng thử HTTP/3 với tham số QUIC mặc định khi chưa lấy mẫu H3 (không dùng cùng lúc với đồng bộ giao thức trang chính; có thể ảnh hưởng cơ chế chống bot)",
+  "networkCore_forceHttp3MutualExclusiveTip": "Đã bật HTTP/3 bắt buộc; tự tắt đồng bộ giao thức trang chính",
+  "webviewAdapter_siteTunnelMutualExclusiveTip": "Đã bật đồng bộ giao thức trang chính; tự tắt HTTP/3 bắt buộc"
+}

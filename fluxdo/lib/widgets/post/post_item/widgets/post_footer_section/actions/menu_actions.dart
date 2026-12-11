@@ -112,7 +112,21 @@ extension _PostFooterMenuActions on _PostFooterSectionState {
                     widget.onEdit!();
                   },
                 ),
-              // 菜单点击后才构建，用 read 避免给楼层常驻树增加监听。
+              // 原位翻译的显示方式由翻译设置决定，译文只保存在当前页面状态。
+              if (ref.read(preferencesProvider).aiTranslationEnabled &&
+                  widget.onTranslateInPlace != null)
+                ListTile(
+                  leading: Icon(
+                    Symbols.translate_rounded,
+                    color: theme.colorScheme.onSurface,
+                  ),
+                  title: Text(context.l10n.post_translateInPlace),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    widget.onTranslateInPlace!();
+                  },
+                ),
+              // 保留独立翻译面板，适合复制/对照译文。
               if (ref.read(preferencesProvider).aiTranslationEnabled)
                 ListTile(
                   leading: Icon(

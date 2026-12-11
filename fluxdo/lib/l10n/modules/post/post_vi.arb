@@ -1,0 +1,419 @@
+{
+  "@@locale": "vi",
+  "boost_authorProfile": "Hồ sơ",
+  "boost_created": "Đã gửi Boost",
+  "boost_danmaku": "Bình luận chạy",
+  "boost_danmakuDismiss": "Ẩn bình luận chạy cho bài viết này",
+  "boost_danmakuShow": "Hiện bình luận chạy cho bài viết này",
+  "boost_deleteConfirm": "Bạn có chắc muốn xóa Boost này không?",
+  "boost_deleteFailed": "Không thể xóa Boost",
+  "boost_deleted": "Đã xóa Boost",
+  "boost_failed": "Không thể gửi Boost",
+  "boost_flagAlreadyReported": "Bạn đã báo cáo Boost này",
+  "boost_flagSubmitted": "Đã gửi báo cáo",
+  "boost_flagTitle": "Báo cáo Boost",
+  "boost_limitReached": "Đã đạt giới hạn Boost cho bài viết này",
+  "boost_placeholder": "Viết gì đó…",
+  "boost_send": "Gửi",
+  "boost_tooLong": "Nội dung quá dài, tối đa {count} ký tự",
+  "@boost_tooLong": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_flatView": "Chuyển sang chế độ xem phẳng",
+  "nested_loadMore": "Tải thêm",
+  "nested_loadMoreReplies": "Tải thêm câu trả lời",
+  "nested_repliesCount": "{count} câu trả lời",
+  "@nested_repliesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_sortNew": "Mới nhất",
+  "nested_sortOld": "Cũ nhất",
+  "nested_sortTop": "Nổi bật",
+  "nested_title": "Chế độ xem theo luồng",
+  "nested_continueThread": "Tiếp tục luồng này",
+  "nested_newReplies": "{count} câu trả lời mới",
+  "@nested_newReplies": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_defaultView": "Mặc định mở chế độ xem theo luồng",
+  "nested_defaultViewDesc": "Tự động chuyển sang chế độ xem theo luồng khi mở chủ đề",
+  "nested_contextBanner": "Đang xem ngữ cảnh của các câu trả lời đã chọn",
+  "nested_contextViewFullTopic": "Xem toàn bộ chủ đề",
+  "nested_contextViewParent": "Xem ngữ cảnh trước đó",
+  "nested_fallbackToFlat": "Không thể dùng chế độ cây, đã chuyển sang chế độ phẳng",
+  "nested_lineStyle": "Kiểu đường nối luồng",
+  "nested_lineStyleAuto": "Thích ứng",
+  "nested_lineStyleAutoDesc": "Dòng thời gian gọn trên điện thoại, thoáng hơn trên màn hình rộng",
+  "nested_lineStyleTimeline": "Dòng thời gian",
+  "nested_lineStyleTimelineDesc": "Avatar gốc nổi bật, kèm số thứ tự và đường nhánh cong",
+  "nested_lineStyleL": "Đường nối góc chữ L",
+  "nested_lineStyleLDesc": "Avatar đồng nhất với đường nối góc L cổ điển",
+  "nested_lineStyleStraight": "Đường dọc đơn giản",
+  "nested_lineStyleStraightDesc": "Avatar nằm cùng dòng với thanh dọc mảnh để tối đa chiều rộng",
+  "nested_replyHeaderCount": "{count} câu trả lời",
+  "@nested_replyHeaderCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_collapseReplies": "Thu gọn",
+  "poll_closed": "Đã đóng",
+  "poll_count": "Số lượng",
+  "poll_percentage": "Phần trăm",
+  "poll_undo": "Hoàn tác",
+  "poll_viewResults": "Xem kết quả",
+  "poll_vote": "Bỏ phiếu",
+  "poll_voters": "{count} người bỏ phiếu",
+  "post_acceptSolution": "Chấp nhận làm lời giải",
+  "post_collapseReplies": "Thu gọn câu trả lời",
+  "post_unfoldFullText": "Hiện toàn bộ bài viết",
+  "post_foldFullText": "Thu gọn",
+  "post_quoteExpand": "Mở rộng",
+  "post_quoteCollapse": "Thu gọn",
+  "post_quoteBlocked": "Đã ẩn trích dẫn từ người dùng bị chặn cục bộ.",
+  "post_quoteGoToFloor": "Đến bài viết gốc số {number}",
+  "post_contentRequired": "Vui lòng nhập nội dung",
+  "post_deleteReplyConfirm": "Xóa câu trả lời này? Bạn có thể hoàn tác.",
+  "post_deleteReplyTitle": "Xóa câu trả lời",
+  "post_deviceSource": "Từ {device}",
+  "@post_deviceSource": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "post_deviceSourceTitle": "Nguồn bài viết",
+  "post_detail": "Chi tiết bài viết",
+  "post_discardConfirm": "Hủy bài viết đang soạn?",
+  "post_discardTitle": "Hủy bài viết",
+  "post_editPostTitle": "Chỉnh sửa bài viết số {postNumber}",
+  "post_firstPostNotice": "Đây là bài viết đầu tiên của {username} — hãy chào mừng họ đến với cộng đồng!",
+  "post_flagDescriptionHint": "Mô tả vấn đề…",
+  "post_flagFailed": "Báo cáo thất bại, vui lòng thử lại",
+  "post_flagMessageUser": "Nhắn tin cho @{username}",
+  "post_flagNotifyModerators": "Báo riêng cho điều hành viên",
+  "post_flagSubmitted": "Đã gửi báo cáo",
+  "post_flagTitle": "Báo cáo bài viết",
+  "post_generateShareImage": "Tạo ảnh chia sẻ",
+  "post_lastReadHere": "Đã đọc đến đây",
+  "post_loadContentFailed": "Không tải được nội dung: {error}",
+  "post_loadMoreReplies": "Tải thêm câu trả lời",
+  "post_longTimeAgo": "Từ rất lâu trước",
+  "post_meBadge": "Tôi",
+  "post_moreLinks": "Thêm {count} liên kết",
+  "post_noReactions": "Chưa có cảm xúc",
+  "post_opBadge": "Chủ đề",
+  "post_pendingReview": "Bài viết của bạn đang chờ duyệt",
+  "post_reactions": "Cảm xúc",
+  "post_relatedLinks": "Liên kết liên quan",
+  "post_relatedRepliesCount": "{count} câu trả lời liên quan",
+  "@post_relatedRepliesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "post_replySent": "Đã gửi câu trả lời",
+  "post_replySentAction": "Xem",
+  "post_replyToTopic": "Trả lời chủ đề",
+  "post_replyToUser": "Trả lời @{username}",
+  "post_returningUserNotice": "Chào mừng {username} quay lại — bài gần nhất của họ là {timeText}.",
+  "pm_recipientHint": "Tìm người dùng hoặc nhóm",
+  "pm_newTitle": "Tin nhắn mới",
+  "pm_inviteParticipants": "Mời người tham gia",
+  "pm_conversationMembers": "Thành viên cuộc trò chuyện",
+  "pm_privateMessage": "Tin nhắn riêng",
+  "pm_memberSeparator": ", ",
+  "pm_alreadyJoined": "Đã tham gia",
+  "pm_leaveConversation": "Rời cuộc trò chuyện",
+  "pm_inviteCount": "Mời ({count})",
+  "pm_inviteFailedRetry": "Không thể mời {names}. Hãy thử lại lựa chọn.",
+  "pm_inviteParticipantsHint": "Tìm người dùng hoặc nhóm có thể nhận tin nhắn.",
+  "pm_inviteSucceeded": "Đã gửi lời mời",
+  "pm_invitePartiallyFailed": "Một số lời mời thất bại: {names}",
+  "@pm_invitePartiallyFailed": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "pm_noRecipient": "Thêm ít nhất một người nhận",
+  "post_sendPmTitle": "Gửi tin nhắn riêng cho @{username}",
+  "post_solutionAccepted": "Đã chấp nhận làm lời giải",
+  "post_solutionUnaccepted": "Đã bỏ chấp nhận lời giải",
+  "post_solved": "Đã giải quyết",
+  "post_submitFlag": "Gửi báo cáo",
+  "post_tipLdc": "Ủng hộ LDC",
+  "post_titleRequired": "Vui lòng nhập tiêu đề",
+  "post_todayIsBirthday": "Hôm nay là sinh nhật của tôi!",
+  "post_todayIsCakeday": "Hôm nay là kỷ niệm ngày bạn tham gia cộng đồng!",
+  "post_topicSolved": "Chủ đề này đã được giải quyết",
+  "post_unacceptSolution": "Bỏ chấp nhận lời giải",
+  "post_unsolved": "Chưa giải quyết",
+  "post_videoLoadFailed": "Không thể tải video. Chạm để mở bằng trình duyệt.",
+  "post_viewBestAnswer": "Xem câu trả lời hay nhất",
+  "post_solutionsCount": "{count} lời giải",
+  "@post_solutionsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "post_readMore": "Đọc thêm",
+  "post_viewHiddenInfo": "Xem thông tin bị ẩn",
+  "post_whisperIndicator": "Chỉ dành cho nhân viên",
+  "smallAction_archivedDisabled": "Đã bỏ lưu trữ chủ đề",
+  "smallAction_archivedEnabled": "Đã lưu trữ chủ đề",
+  "smallAction_autobumped": "Đã tự đẩy lên",
+  "smallAction_autoclosedDisabled": "Chủ đề tự động mở lại",
+  "smallAction_autoclosedEnabled": "Chủ đề tự động đóng",
+  "smallAction_bannerDisabled": "Đã gỡ chủ đề nổi bật",
+  "smallAction_bannerEnabled": "Đã đặt làm chủ đề nổi bật",
+  "smallAction_categoryChanged": "Đã cập nhật danh mục",
+  "smallAction_closedDisabled": "Đã mở chủ đề",
+  "smallAction_closedEnabled": "Đã đóng chủ đề",
+  "smallAction_forwarded": "Đã chuyển tiếp email",
+  "smallAction_invitedGroup": "Đã mời",
+  "smallAction_invitedUser": "Đã mời",
+  "smallAction_openTopic": "Đã chuyển thành chủ đề",
+  "smallAction_pinnedDisabled": "Đã bỏ ghim chủ đề",
+  "smallAction_pinnedEnabled": "Đã ghim chủ đề",
+  "smallAction_pinnedGloballyDisabled": "Đã bỏ ghim toàn cục",
+  "smallAction_pinnedGloballyEnabled": "Đã ghim toàn cục",
+  "smallAction_privateTopic": "Đã chuyển thành tin nhắn riêng",
+  "smallAction_publicTopic": "Đã chuyển thành chủ đề công khai",
+  "smallAction_removedGroup": "Đã xóa",
+  "smallAction_removedUser": "Đã xóa",
+  "smallAction_splitTopic": "Đã tách chủ đề",
+  "smallAction_tagsChanged": "Đã cập nhật thẻ",
+  "smallAction_userLeft": "Đã rời cuộc trò chuyện",
+  "smallAction_visibleDisabled": "Đã chuyển thành riêng tư",
+  "smallAction_visibleEnabled": "Đã chuyển thành công khai",
+  "vote_cancelled": "Đã hủy bình chọn",
+  "vote_closed": "Đã đóng",
+  "postVoting_answer": "Câu trả lời",
+  "postVoting_answerCount": "{count} câu trả lời",
+  "@postVoting_answerCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "postVoting_sortVotes": "Lượt bình chọn",
+  "postVoting_sortActivity": "Hoạt động",
+  "postVoting_commentAdd": "Thêm bình luận",
+  "postVoting_commentSheetTitle": "Bình luận về bài viết của @{username}",
+  "@postVoting_commentSheetTitle": {
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "postVoting_commentSubmit": "Đăng",
+  "postVoting_commentHint": "Viết bình luận…",
+  "postVoting_cannotVoteOwn": "Bạn không thể bình chọn cho bài viết của mình",
+  "postVoting_commentTooShort": "Cần ít nhất {count} ký tự",
+  "@postVoting_commentTooShort": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "postVoting_commentsMore": "Còn {count} bình luận",
+  "@postVoting_commentsMore": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "postVoting_noVoters": "Chưa có lượt bình chọn",
+  "postVoting_topicClosed": "Chủ đề đã đóng, không thể bình chọn",
+  "postVoting_votersDown": "Lượt phản đối",
+  "postVoting_votersMore": "Tổng cộng {count} người bình chọn, hiển thị 20 người mới nhất",
+  "@postVoting_votersMore": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "postVoting_votersTitle": "Người bình chọn",
+  "postVoting_votersUp": "Lượt ủng hộ",
+  "vote_label": "Bình chọn",
+  "vote_pleaseLogin": "Vui lòng đăng nhập trước",
+  "vote_success": "Bình chọn thành công",
+  "vote_successNoRemaining": "Bình chọn thành công, không còn lượt nào",
+  "vote_successRemaining": "Bình chọn thành công, còn {remaining} lượt",
+  "vote_topicClosed": "Chủ đề đã đóng, không thể bình chọn",
+  "vote_voted": "Đã bình chọn",
+  "sharedIssue_label": "Tôi cũng vậy",
+  "sharedIssue_title": "Tôi cũng gặp vấn đề này",
+  "sharedIssue_authorTitle": "Bạn đã bắt đầu chủ đề này",
+  "sharedIssue_marked": "Đã đánh dấu “Tôi cũng vậy”",
+  "sharedIssue_unmarked": "Đã bỏ đánh dấu “Tôi cũng vậy”",
+  "sharedIssue_rateLimited": "Thao tác quá nhiều, vui lòng thử lại sau",
+  "postRevision_indicatorTooltipFirst": "Được tạo lúc {time}",
+  "@postRevision_indicatorTooltipFirst": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "postRevision_indicatorTooltipEdited": "Sửa lần cuối lúc {time}",
+  "@postRevision_indicatorTooltipEdited": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "postRevision_wikiEditTooltip": "Wiki · sửa lần cuối lúc {time}",
+  "@postRevision_wikiEditTooltip": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "postRevision_wikiAbout": "Bài viết wiki, mọi người đều có thể sửa",
+  "postRevision_indicatorDisabled": "Không có quyền xem lịch sử chỉnh sửa",
+  "postRevision_modalTitle": "Lịch sử chỉnh sửa",
+  "postRevision_versionLabel": "v{current} / {total}",
+  "@postRevision_versionLabel": {
+    "placeholders": {
+      "current": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "postRevision_editedBy": "Được sửa bởi {user}",
+  "@postRevision_editedBy": {
+    "placeholders": {
+      "user": {
+        "type": "String"
+      }
+    }
+  },
+  "postRevision_editReason": "Lý do: {reason}",
+  "@postRevision_editReason": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "postRevision_editReasonEmpty": "Không nêu lý do chỉnh sửa",
+  "postRevision_diffInline": "Trong dòng",
+  "postRevision_diffSideBySide": "Đặt cạnh nhau",
+  "postRevision_diffSideBySideMarkdown": "Markdown đặt cạnh nhau",
+  "postRevision_diffError": "Không thể tính phần khác biệt",
+  "postRevision_emptyHistory": "Chưa có lịch sử chỉnh sửa",
+  "postRevision_titleChange": "Tiêu đề",
+  "postRevision_categoryChange": "Danh mục",
+  "postRevision_tagsChange": "Thẻ",
+  "postRevision_wikiChange": "Wiki",
+  "postRevision_postTypeChange": "Loại bài viết",
+  "postRevision_replyToChange": "Bài được trả lời",
+  "postRevision_userChange": "Tác giả",
+  "postRevision_localeChange": "Ngôn ngữ",
+  "postRevision_hide": "Ẩn phiên bản này",
+  "postRevision_show": "Hiện phiên bản này",
+  "postRevision_revert": "Khôi phục phiên bản này",
+  "postRevision_revertConfirmTitle": "Khôi phục phiên bản {revision}",
+  "@postRevision_revertConfirmTitle": {
+    "placeholders": {
+      "revision": {
+        "type": "int"
+      }
+    }
+  },
+  "postRevision_revertConfirmBody": "Khôi phục sẽ tạo một lần chỉnh sửa mới với nội dung của phiên bản đã chọn. Tiếp tục?",
+  "postRevision_revertSuccess": "Đã khôi phục phiên bản {revision}",
+  "@postRevision_revertSuccess": {
+    "placeholders": {
+      "revision": {
+        "type": "int"
+      }
+    }
+  },
+  "postRevision_permanentlyDelete": "Xóa vĩnh viễn mọi phiên bản",
+  "postRevision_permanentlyDeleteTitle": "Xóa vĩnh viễn lịch sử chỉnh sửa",
+  "postRevision_permanentlyDeleteBody": "Không thể hoàn tác. Toàn bộ phiên bản chỉnh sửa của bài viết này sẽ bị xóa vĩnh viễn. Tiếp tục?",
+  "postRevision_revisionHidden": "Phiên bản này đang bị ẩn",
+  "postRevision_first": "Đầu tiên",
+  "postRevision_previous": "Trước",
+  "postRevision_next": "Tiếp",
+  "postRevision_last": "Cuối cùng",
+  "postRevision_loadFailed": "Không tải được lịch sử chỉnh sửa",
+  "postRevision_retry": "Thử lại",
+  "postRevision_actionFailed": "Thao tác thất bại, vui lòng thử lại",
+  "postRevision_hideSuccess": "Đã ẩn phiên bản {revision}",
+  "@postRevision_hideSuccess": {
+    "placeholders": {
+      "revision": {
+        "type": "int"
+      }
+    }
+  },
+  "postRevision_showSuccess": "Đã hiện phiên bản {revision}",
+  "@postRevision_showSuccess": {
+    "placeholders": {
+      "revision": {
+        "type": "int"
+      }
+    }
+  },
+  "postRevision_deleteAllSuccess": "Đã xóa vĩnh viễn toàn bộ phiên bản chỉnh sửa",
+  "nested_resumeReading": "Tiếp tục đọc · bài viết số {postNumber}",
+  "@nested_resumeReading": {
+    "placeholders": {
+      "postNumber": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_nextRoot": "Câu trả lời cấp cao tiếp theo",
+  "nested_showMoreReplies": "Hiện thêm {count} câu trả lời",
+  "@nested_showMoreReplies": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "nested_restoreFailed": "Không thể khôi phục vị trí này. Vui lòng thử lại.",
+  "post_translateInPlace": "Dịch ngay trong bài viết",
+  "post_translationReady": "Đã có bản dịch",
+  "post_translatingInPlace": "Đang dịch bài viết…",
+  "post_showOriginal": "Hiện bản gốc",
+  "post_hideTranslation": "Ẩn bản dịch",
+  "post_showTranslation": "Hiện bản dịch",
+  "post_translationRetry": "Thử dịch lại",
+  "post_translateComment": "Dịch bình luận"
+}

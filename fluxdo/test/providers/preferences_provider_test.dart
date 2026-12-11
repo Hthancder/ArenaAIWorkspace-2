@@ -160,8 +160,11 @@ void main() {
     addTearDown(container.dispose);
 
     final notifier = container.read(preferencesProvider.notifier);
+    expect(container.read(preferencesProvider).translationReplacePost, isFalse);
     await notifier.setTranslationEngine(TranslationEngine.bilibili);
     await notifier.setAiTranslationEnabled(true);
+    await notifier.setTranslationReplacePost(true);
+    await notifier.setAiTranslationInstructions('Keep technical terms in English.');
     await notifier.setAiTranslationTargetLanguage('ja');
     await notifier.setAiTranslationModelKey('provider:model');
 
@@ -174,6 +177,8 @@ void main() {
     final state = reloaded.read(preferencesProvider);
     expect(state.translationEngine, TranslationEngine.bilibili);
     expect(state.aiTranslationEnabled, isTrue);
+    expect(state.translationReplacePost, isTrue);
+    expect(state.aiTranslationInstructions, 'Keep technical terms in English.');
     expect(state.aiTranslationTargetLanguage, 'ja');
     expect(state.aiTranslationModelKey, 'provider:model');
   });

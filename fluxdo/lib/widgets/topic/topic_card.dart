@@ -20,6 +20,7 @@ import '../common/smart_avatar.dart';
 import '../common/animated_avatar_overlay.dart';
 import '../common/perf_span_box.dart';
 import '../../services/discourse_cache_manager.dart';
+import '../ai/ai_translation_sheet.dart';
 import '../common/category_tags_line.dart';
 import '../common/icon_glyph_span.dart';
 import '../common/relative_time_text.dart';
@@ -43,6 +44,20 @@ Widget _clipCardIfNeeded({
 }) {
   if (!shouldClip) return child;
   return ClipRSuperellipse(borderRadius: borderRadius, child: child);
+}
+
+Widget _topicTitleTranslationAction(BuildContext context, String title) {
+  return Tooltip(
+    message: context.l10n.topic_translateTitle,
+    child: IconButton(
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+      iconSize: 18,
+      onPressed: () => showTextTranslationSheet(context, text: title),
+      icon: const Icon(Symbols.translate_rounded),
+    ),
+  );
 }
 
 /// 话题卡交互面(公共):桌面 = Material + InkWell(hover/水波纹/右键/
@@ -275,6 +290,9 @@ class TopicCard extends ConsumerWidget {
     // "无构建记录"盲区,补上话题卡片(监控关闭零开销)
     FrameJankMonitor.noteBuild('card#${topic.id}');
     final theme = Theme.of(context);
+    final canTranslateTitle = ref.watch(
+      preferencesProvider.select((p) => p.aiTranslationEnabled),
+    );
     // 新内容信号(蓝点/未读数/时间高亮):新话题或有未读回复
     final isUnread = topic.unseen || topic.unread > 0;
     // 全部读完：进入过话题且没有未读帖子
@@ -368,6 +386,7 @@ class TopicCard extends ConsumerWidget {
                             isFullyRead: isFullyRead,
                             metaColor: metaColor,
                             unreadIndicator: unreadIndicator,
+                            canTranslateTitle: canTranslateTitle,
                           )
                         : _buildNormalBody(
                             context,
@@ -379,6 +398,7 @@ class TopicCard extends ConsumerWidget {
                             isFullyRead: isFullyRead,
                             unreadIndicator: unreadIndicator,
                             category: category,
+                            canTranslateTitle: canTranslateTitle,
                           ),
                   ),
                 ],
@@ -411,6 +431,7 @@ class TopicCard extends ConsumerWidget {
     required bool isFullyRead,
     required Widget? unreadIndicator,
     required Category? category,
+    required bool canTranslateTitle,
   }) {
     // 第1行：标题满宽置顶(最多两行) + 右侧未读槽位。
     // 论坛列表以标题为主信息,置顶让视线沿左边缘直扫
@@ -425,6 +446,7 @@ class TopicCard extends ConsumerWidget {
             isFullyRead: isFullyRead,
           ),
         ),
+        if (canTranslateTitle) _topicTitleTranslationAction(context, topic.title),
         if (unreadIndicator != null) ...[
           const SizedBox(width: 6),
           Padding(
@@ -728,6 +750,7 @@ class TopicCard extends ConsumerWidget {
     required bool isFullyRead,
     required Color metaColor,
     required Widget? unreadIndicator,
+    required bool canTranslateTitle,
   }) {
     final theme = Theme.of(context);
     // 发件人:卡片里最大最粗的元素(Gmail 发件人行定位)
@@ -790,11 +813,20 @@ class TopicCard extends ConsumerWidget {
               ),
               const SizedBox(height: 2),
               // 第2行：会话主题(最多两行)
-              _buildTitleText(
-                context,
-                style: subjectStyle,
-                titleColor: subjectColor,
-                isFullyRead: isFullyRead,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _buildTitleText(
+                      context,
+                      style: subjectStyle,
+                      titleColor: subjectColor,
+                      isFullyRead: isFullyRead,
+                    ),
+                  ),
+                  if (canTranslateTitle)
+                    _topicTitleTranslationAction(context, topic.title),
+                ],
               ),
               if (middleWidget != null) ...[
                 const SizedBox(height: 2),
@@ -1031,6 +1063,9 @@ class CompactTopicCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     FrameJankMonitor.noteBuild('card#${topic.id}');
     final theme = Theme.of(context);
+    final canTranslateTitle = ref.watch(
+      preferencesProvider.select((p) => p.aiTranslationEnabled),
+    );
     final isUnread = topic.unseen || topic.unread > 0;
 
     // 获取分类信息
@@ -1177,7 +1212,8 @@ class CompactTopicCard extends ConsumerWidget {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                         ),
-
+                        if (canTranslateTitle)
+                          _topicTitleTranslationAction(context, topic.title),
                         const SizedBox(width: 8),
 
                         // 4. 未读数或简单状态

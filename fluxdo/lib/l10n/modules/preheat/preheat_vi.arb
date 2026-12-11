@@ -1,0 +1,22 @@
+{
+  "@@locale": "vi",
+  "preheat_cfVerifying": "Đang hoàn tất kiểm tra bảo mật…",
+  "preheat_statusBrowser": "Đang tải bằng trình duyệt tích hợp…",
+  "preheat_statusConnecting": "Đang kết nối cộng đồng…",
+  "preheat_statusFallback": "Kênh trình duyệt hết thời gian chờ, đang chuyển sang kết nối trực tiếp…",
+  "preheat_statusOffline": "Không có kết nối mạng. Sẽ tiếp tục khi mạng hoạt động trở lại.",
+  "preheat_statusSlow": "Mạng chậm, vẫn đang tải…",
+  "preheat_logoutConfirm": "Đăng xuất? Thao tác này sẽ xóa dữ liệu đăng nhập cục bộ.",
+  "preheat_logoutMessage": "Người dùng đã đăng xuất (trang lỗi tải trước)",
+  "preheat_networkSettings": "Cài đặt mạng",
+  "preheat_retryConnection": "Thử kết nối lại",
+  "preheat_userSkipped": "Người dùng đã bỏ qua tải trước",
+  "table_rowCount": "{count} hàng",
+  "@table_rowCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
+}
