@@ -11,6 +11,8 @@
 // below the bar is dropped instead of being shown as "the lyrics". Users can still pick any
 // candidate by hand in the lyrics search sheet.
 
+import { withSearchDeadline } from '../discovery/searchBroker';
+import { Platform } from 'react-native';
 import { LyricsData, Track } from '../../types/music';
 import { coreTitle } from '../trackMatcher';
 import { decodeText } from '../local/tagReader';
@@ -100,7 +102,7 @@ export interface LyricsCandidate {
   preview?: string;
   /** not a search hit: the source is simply asked for this song when opened (no match score) */
   probe?: boolean;
-  load: () => Promise<LyricsData | null>;
+  load: (signal?:AbortSignal) => Promise<LyricsData | null>;
 }
 
 const UA =
@@ -109,14 +111,16 @@ const UA =
 async function get(
   url: string,
   ms = 5000,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {}, signal?: AbortSignal
 ): Promise<Response> {
+  if(signal?.aborted)throw Error('cancelled');
   const c = new AbortController();
+  const abort=()=>c.abort(); signal?.addEventListener('abort',abort);
   const t = setTimeout(() => c.abort(), ms);
   try {
     return await fetch(url, { signal: c.signal, headers });
   } finally {
-    clearTimeout(t);
+    clearTimeout(t);signal?.removeEventListener('abort',abort);
   }
 }
 
@@ -240,7 +244,7 @@ function lrclibCandidate(item: any, q: LyricsQuery): LyricsCandidate | null {
   };
 }
 
-async function lrclibSearch(q: LyricsQuery, free?: string): Promise<LyricsCandidate[]> {
+async function lrclibSearch(q: LyricsQuery, free?: string, signal?: AbortSignal): Promise<LyricsCandidate[]> {
   const title = lyricsTitle(q.title);
   const artist = cleanLyricsArtist(q.artist);
   const queries: URLSearchParams[] = free
@@ -252,13 +256,17 @@ async function lrclibSearch(q: LyricsQuery, free?: string): Promise<LyricsCandid
         }),
         new URLSearchParams({ q: `${UNKNOWN_ARTIST.test(artist) ? '' : artist} ${title}`.trim() }),
       ];
+  let answered=false;
   const out: LyricsCandidate[] = [];
   const seen = new Set<string>();
   for (const p of queries) {
+    if(signal?.aborted)throw Error('cancelled');
     try {
-      const res = await get(`https://lrclib.net/api/search?${p.toString()}`, 5000);
+      const res = await get(`https://lrclib.net/api/search?${p.toString()}`, 5000, {}, signal);
       if (!res.ok) continue;
       const list: any[] = await res.json();
+      if(!Array.isArray(list))continue;
+      answered=true;
       for (const item of Array.isArray(list) ? list.slice(0, 20) : []) {
         const c = lrclibCandidate(item, q);
         if (c && !seen.has(c.key)) {
@@ -271,6 +279,7 @@ async function lrclibSearch(q: LyricsQuery, free?: string): Promise<LyricsCandid
       // next query
     }
   }
+  if(signal && !answered)throw Error('unavailable');
   return out;
 }
 
@@ -297,7 +306,7 @@ async function lrclibExact(q: LyricsQuery): Promise<LyricsData | null> {
 
 // ── NetEase Cloud Music ──
 
-async function neteaseSearch(q: LyricsQuery, free?: string): Promise<LyricsCandidate[]> {
+async function neteaseSearch(q: LyricsQuery, free?: string, signal?: AbortSignal): Promise<LyricsCandidate[]> {
   const s =
     free ||
     `${UNKNOWN_ARTIST.test(q.artist) ? '' : cleanLyricsArtist(q.artist)} ${lyricsTitle(q.title)}`.trim();
@@ -305,10 +314,11 @@ async function neteaseSearch(q: LyricsQuery, free?: string): Promise<LyricsCandi
     const res = await get(
       `https://music.163.com/api/search/get/web?csrf_token=&s=${encodeURIComponent(s)}&type=1&offset=0&total=true&limit=12`,
       5000,
-      { Referer: 'https://music.163.com/', 'User-Agent': UA }
+      { Referer: 'https://music.163.com/', 'User-Agent': UA }, signal
     );
-    if (!res.ok) return [];
+    if (!res.ok) throw Error('unavailable');
     const data = await res.json();
+    if(signal && !Array.isArray(data?.result?.songs) && data?.result?.songCount !== 0)throw Error('unavailable');
     const songs: any[] = data?.result?.songs || [];
     return songs.map((song) => {
       const c = {
@@ -329,7 +339,8 @@ async function neteaseSearch(q: LyricsQuery, free?: string): Promise<LyricsCandi
         load: () => neteaseLyrics(song.id, q.durationSec || c.durationSec || 200),
       };
     });
-  } catch {
+  } catch (error) {
+    if(signal)throw error;
     return [];
   }
 }
@@ -371,7 +382,7 @@ function base64Bytes(s: string): Uint8Array {
   return out.subarray(0, o);
 }
 
-async function kugouSearch(q: LyricsQuery, free?: string): Promise<LyricsCandidate[]> {
+async function kugouSearch(q: LyricsQuery, free?: string, signal?: AbortSignal): Promise<LyricsCandidate[]> {
   const keyword =
     free ||
     `${UNKNOWN_ARTIST.test(q.artist) ? '' : cleanLyricsArtist(q.artist)} - ${lyricsTitle(q.title)}`.replace(
@@ -389,9 +400,10 @@ async function kugouSearch(q: LyricsQuery, free?: string): Promise<LyricsCandida
     });
     const res = await get(`http://lyrics.kugou.com/search?${p.toString()}`, 5000, {
       'User-Agent': UA,
-    });
-    if (!res.ok) return [];
+    }, signal);
+    if (!res.ok) throw Error('unavailable');
     const data = await res.json();
+    if(signal && !Array.isArray(data?.candidates))throw Error('unavailable');
     const list: any[] = data?.candidates || [];
     return list.slice(0, 10).map((it) => {
       const c = {
@@ -409,7 +421,8 @@ async function kugouSearch(q: LyricsQuery, free?: string): Promise<LyricsCandida
         load: () => kugouLyrics(it.id, it.accesskey, q.durationSec || c.durationSec || 200),
       };
     });
-  } catch {
+  } catch (error) {
+    if(signal)throw error;
     return [];
   }
 }
@@ -480,11 +493,11 @@ async function zingLyrics(id: string, durationSec: number): Promise<LyricsData |
   return r.lrc ? fromLrc(r.lrc, durationSec, 'Zing MP3') : null;
 }
 
-async function zingSearch(q: LyricsQuery, free?: string): Promise<LyricsCandidate[]> {
+async function zingSearch(q: LyricsQuery, free?: string, signal?: AbortSignal): Promise<LyricsCandidate[]> {
   const s =
     free ||
     `${lyricsTitle(q.title)} ${UNKNOWN_ARTIST.test(q.artist) ? '' : cleanLyricsArtist(q.artist)}`.trim();
-  const songs = await searchZingSongs(s, 8).catch(() => []);
+  const songs = signal ? await searchZingSongs(s,8,signal) : await searchZingSongs(s, 8).catch(() => []);
   return songs.map((song) => {
     const c = { title: song.title, artist: song.artist, durationSec: song.durationSec };
     return {
@@ -564,18 +577,19 @@ export async function fetchOnlineLyrics(
  * Everything the sources have for a search (for "choose other lyrics"), best match first. `free`
  * searches the given text instead of the song's title / artist.
  */
-export async function searchLyricsCandidates(
+export async function searchLyricsReport(
   q: LyricsQuery,
   free?: string,
-  enabled: Partial<Record<LyricsSourceId, boolean>> = DEFAULT_LYRICS_SOURCES
-): Promise<LyricsCandidate[]> {
+  enabled: Partial<Record<LyricsSourceId, boolean>> = DEFAULT_LYRICS_SOURCES,
+  signal = new AbortController().signal
+) {
   const on = (id: LyricsSourceId) => enabled[id] !== false;
-  const lists = await Promise.all([
-    on('lrclib') ? lrclibSearch(q, free) : Promise.resolve([] as LyricsCandidate[]),
-    on('netease') ? neteaseSearch(q, free) : Promise.resolve([] as LyricsCandidate[]),
-    on('kugou') ? kugouSearch(q, free) : Promise.resolve([] as LyricsCandidate[]),
-    on('zing') ? zingSearch(q, free) : Promise.resolve([] as LyricsCandidate[]),
-  ]);
+  const lanes = [
+    ['lrclib', lrclibSearch], ['netease', neteaseSearch], ['kugou', kugouSearch], ['zing', zingSearch]
+  ] as const;
+  const lists=await Promise.allSettled(lanes.filter(([id])=>on(id)&&(id!=='zing'||Platform.OS!=='web')).map(([,run])=>withSearchDeadline(s=>run(q,free,s),signal,7500)));
+  if(signal.aborted)throw Error('cancelled');
+  const failed=lists.filter(x=>x.status==='rejected').length;
   const extra: LyricsCandidate[] = [];
   if (!free && on('youlyplus')) {
     extra.push({
@@ -587,12 +601,12 @@ export async function searchLyricsCandidates(
       durationSec: q.durationSec,
       synced: true,
       score: 0.7,
-      load: () =>
+      load: (signal) =>
         tryYouLyPlusLyrics(
           lyricsTitle(q.title),
           cleanLyricsArtist(q.artist),
           q.durationSec || 200,
-          q.album
+          q.album,signal
         ),
     });
   }
@@ -609,7 +623,7 @@ export async function searchLyricsCandidates(
     });
   }
   const seen = new Set<string>();
-  return [...lists.flat(), ...extra]
+  const candidates = [...lists.flatMap(x=>x.status==='fulfilled'?x.value:[]), ...extra]
     .filter((c) => {
       const k = `${c.source}|${c.title.toLowerCase()}|${c.artist.toLowerCase()}|${Math.round((c.durationSec || 0) / 3)}`;
       if (seen.has(k)) return false;
@@ -623,4 +637,10 @@ export async function searchLyricsCandidates(
         (free ? 0 : b.score - a.score) ||
         Number(b.synced) - Number(a.synced)
     );
+  const status:'ready'|'partial'|'unavailable'|'disabled'= failed ? (failed===lists.length?'unavailable':'partial') : (!lists.length&&!extra.length?'disabled':'ready');
+  return {candidates,status};
+}
+
+export async function searchLyricsCandidates(q:LyricsQuery,free?:string,enabled?:Partial<Record<LyricsSourceId,boolean>>) {
+  return (await searchLyricsReport(q,free,enabled)).candidates;
 }

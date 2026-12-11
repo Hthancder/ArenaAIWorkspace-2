@@ -15,6 +15,7 @@ import { getOrCreateSynthWavUri } from '../../data/curatedCatalog';
 import { DiagnosticStep, ModuleServerConfig, ResolvedStream, Track } from '../../types/music';
 import { TrackQueryInput } from '../trackMatcher';
 import { resolveInnerTubeStream } from './innertubeProvider';
+import {deviceMediaUri,privateDeviceTrack} from '../audio/devicePlayback';
 import { searchItunesTracks } from './itunesProvider';
 import { resolveJioSaavnStream } from './jiosaavnProvider';
 import { MONOCHROME_STREAM_HEADERS, resolveMonochromeStream } from './monochromeProvider';
@@ -73,7 +74,8 @@ export function createStreamCandidateQueue(
   track: Track,
   prefs: HolySicPreferences,
   monochromeServers: ModuleServerConfig[],
-  offlineUri?: string
+  offlineUri?: string,
+  offlineOnly = false
 ): StreamCandidateQueue {
   // Bit-perfect: lossless first — Monochrome FLAC leads and is never pushed behind
   // instant-start (lossy) sources
@@ -92,7 +94,7 @@ export function createStreamCandidateQueue(
   const producers: Promise<Candidate[]>[] = [];
 
   // 1. Offline downloaded file takes highest priority
-  if (offlineUri) {
+  if (deviceMediaUri(offlineUri)) {
     pushStep({
       module: 'Offline Storage',
       step: 'Local cache hit',
@@ -112,6 +114,13 @@ export function createStreamCandidateQueue(
         },
       ])
     );
+  }
+
+  // Never pass a local track's title/artist to a provider, even when bytes are missing.
+  // A restored download in offline mode likewise cannot fall through to a remote direct URL.
+  if(privateDeviceTrack(track)||(offlineOnly&&!(track.source==='synth'||track.synthPreset))){
+    if(!producers.length)pushStep({module:'Device storage',step:'Local file unavailable',ok:false,detail:'No playable device file; no network lookup was made.'});
+    return makeQueue(producers,diagnostics,prefs);
   }
 
   // 2. Built-in HolySic Sound Lab showcase track (synthesized locally, no network)
@@ -623,7 +632,8 @@ export async function resolvePlayableStream(
   track: Track,
   prefs: HolySicPreferences,
   monochromeServers: ModuleServerConfig[],
-  offlineUri?: string
+  offlineUri?: string,
+  offlineOnly = false
 ): Promise<ResolvedStream | null> {
-  return createStreamCandidateQueue(track, prefs, monochromeServers, offlineUri).next();
+  return createStreamCandidateQueue(track, prefs, monochromeServers, offlineUri, offlineOnly).next();
 }

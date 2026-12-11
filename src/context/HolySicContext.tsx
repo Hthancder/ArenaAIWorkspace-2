@@ -1,3 +1,15 @@
+import { withListeningSession } from '../services/playback/listeningSession';
+import {readStoredReplaySource,replaySourceAtCommit} from '../services/library/replaySource';
+import {projectLocalDayReplay,validateLocalDayReplay,type LocalDayReplay} from '../services/ai-dj/localDayReplay';
+import { matchesQueueReview, promoteUpcoming } from '../services/playback/promoteUpcoming';
+import { createQueueAppendOwner, sameQueueAppendSnapshot, type QueueAppendSnapshot, type QueueAppendStatus } from '../services/playback/queueAppendReceipt';
+import { projectQueue } from '../services/playback/projectQueue';
+import { deviceQueryMode } from '../services/search/deviceSearch';
+import { collectSearch, checkSearch, withSearchDeadline, SearchLane, SearchReport } from '../services/discovery/searchBroker';
+import {linkActions} from '../services/import/linkAction';
+import {editedPlaylist,uniqueAdditions,type PlaylistPatch} from '../services/library/playlistEditIntent';
+import {mergePlaylistIntent} from '../services/storage/playlistMutations';
+import {onPlaylistOwnerChange,playlistOwner} from '../services/storage/playlistOwner';
 // Global Reactive State & Playback Controller for HolySic iOS
 
 import {
@@ -46,6 +58,7 @@ import {
   fetchYouTubePlaylist,
   matchTextItems,
   parseMusicLink,
+  looksLikeLink,
   expandSpotifyShortLink,
   parseTextList,
   TextItem,
@@ -92,7 +105,7 @@ import { audioEngine } from '../services/audio/audioEngine';
 import { StreamFileCache } from '../services/audio/streamFileCache';
 import { sameFamily, MIDI_EXT } from '../services/audio/formatSniff';
 import { MidiRender, MidiRenderInfo, MidiRenderOptions } from '../services/audio/midiRender';
-import { loadLyrics } from '../services/lyrics/lyricsStore';
+import { loadLyrics, loadPlaybackLyrics } from '../services/lyrics/lyricsStore';
 import {
   fetchInnerTubeSuggestions,
   refreshRemoteStreamClients,
@@ -118,6 +131,7 @@ import {
   type AiDjCatalogSearchProgress,
   type AiDjCatalogSearchResult,
 } from '../services/ai-dj/catalogSearch';
+import {deviceArtwork, devicePlaybackOnly, privateDeviceTrack} from '../services/audio/devicePlayback';
 import { resolvePlayableStream } from '../services/providers/streamResolver';
 import { createStreamCandidateQueue } from '../services/providers/streamResolver';
 import { AudioOutput, sourceFacts } from '../services/audio/audioOutput';
@@ -212,7 +226,7 @@ interface HolySicExtras {
   /** Paste a link: YouTube video plays; YouTube / Spotify playlist or album becomes a playlist */
   openMusicLink: (
     text: string,
-    onProgress?: (done: number, total: number) => void
+    onProgress?: (done: number, total: number) => void, signal?:AbortSignal
   ) => Promise<LinkResult>;
   /** "Search a list" (Musike): best match per line, returns tracks for review */
   matchSongList: (
@@ -225,24 +239,19 @@ interface HolySicExtras {
     description?: string,
     coverUrl?: string
   ) => Playlist;
-  searchSuggestions: (q: string) => Promise<string[]>;
+  saveAiDjPlaylistChecked: (name: string, tracks: Track[], description: string) => Promise<boolean>;
+  searchSuggestions: (q: string, filter?: SearchFilter, signal?: AbortSignal) => Promise<string[]>;
   // multi-select bulk actions (Musike)
   addTracksToPlaylist: (playlistId: string, tracks: Track[]) => void;
   likeTracks: (tracks: Track[]) => void;
   queueTracks: (tracks: Track[], playNext?: boolean) => void;
+  appendReviewedQueue: (id:string, snapshot:QueueAppendSnapshot, tracks:Track[]) => Promise<QueueAppendStatus>;
+  readQueueAppendReceipt: (id:string) => QueueAppendStatus;
+  readListeningDayReplay:(day:string,authorized?:()=>boolean|Promise<boolean>)=>Promise<LocalDayReplay>;
+  appendDayReplaySelection:(preview:LocalDayReplay,keys:readonly string[],authorized?:()=>boolean|Promise<boolean>)=>Promise<boolean>;
   removeTracksFromPlaylist: (playlistId: string, trackIds: string[]) => void;
   /** rename / describe / re-cover a playlist (coverUrl null = back to the first song's cover) */
-  updatePlaylist: (
-    id: string,
-    patch: {
-      name?: string;
-      description?: string;
-      coverUrl?: string | null;
-      tracks?: Track[];
-      /** '' or null clears it */
-      creator?: string | null;
-    }
-  ) => void;
+  updatePlaylist: (id:string,patch:PlaylistPatch,base?:Playlist)=>Promise<boolean>;
   /** pin / unpin a playlist at the top of Library */
   togglePinPlaylist: (id: string) => void;
   /** move one song inside a playlist */
@@ -351,8 +360,8 @@ interface HolySicContextValue extends HolySicExtras {
   refreshHomeFeeds: () => Promise<void>;
   searchTracks: (
     query: string,
-    sourceFilter?: SearchFilter
-  ) => Promise<{ tracks: Track[]; albums: AlbumSummary[] }>;
+    sourceFilter?: SearchFilter, signal?: AbortSignal
+  ) => Promise<SearchReport>;
   /** AI DJ catalogue stage; source requests are narrowed against current app/platform capabilities. */
   searchAiDjCatalog: (
     queries: readonly string[],
@@ -382,7 +391,7 @@ interface HolySicContextValue extends HolySicExtras {
    * `failed` means no source would play; `superseded` means a newer play replaced this one; `blocked`
    * means it was not attempted (offline-only track, nothing playable in the list).
    */
-  playTrack: (track: Track, newQueue?: Track[], startAtSec?: number) => Promise<PlayTrackOutcome>;
+  playTrack: (track: Track, newQueue?: Track[], startAtSec?: number, signal?:AbortSignal) => Promise<PlayTrackOutcome>;
   togglePlay: () => void;
   playNext: () => void;
   playPrevious: () => void;
@@ -395,7 +404,10 @@ interface HolySicContextValue extends HolySicExtras {
   /** Reorder the queue (Spotube / Musike); the playing song keeps playing */
   moveInQueue: (from: number, to: number) => void;
   /** Remove every song after the current one */
-  clearUpcoming: () => void;
+  queuePlaybackToken: () => number;
+  queueListeningSession: (expected: Track[], index: number, token: number, tracks: Track[]) => Track[] | undefined;
+  promoteQueueSelection: (expected: readonly Track[], index:number, token:number, positions:readonly number[]) => boolean;
+  clearUpcoming: (expected: readonly Track[], index: number) => void;
   jumpToQueueIndex: (index: number) => void;
   shareTrack: (track: Track) => Promise<void>;
   exportDownload: (trackId: string) => Promise<void>;
@@ -509,8 +521,8 @@ async function webBlobIsMidi(url: string, id: string): Promise<boolean> {
 }
 
 /** MIDI play: tell the user when the song's instruments are being downloaded (first play only) */
-function midiPlayOptions(vi: boolean, isCurrent: () => boolean): MidiRenderOptions {
-  return {
+function midiPlayOptions(vi: boolean, isCurrent: () => boolean, deviceOnly:boolean): MidiRenderOptions {
+  return {deviceOnly,
     onDownload: (bytes) => {
       if (bytes > 0 && isCurrent())
         ToastStore.show(
@@ -576,13 +588,44 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [sleepEndOfTrack, setSleepEndOfTrack] = useState(false);
 
   const [likedTracks, setLikedTracks] = useState<Track[]>([]);
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [playlists, renderPlaylists] = useState<Playlist[]>([]);
+  // All playlist edits share one current snapshot. Two edits in the same event loop
+  // must compose before disk writes, not depend on a later (possibly replayed) render.
+  const livePlaylists = useRef<Playlist[]>([]);
+  const setPlaylists = useCallback((change: Playlist[] | ((prev: Playlist[]) => Playlist[])) => {
+    const next = typeof change === 'function' ? change(livePlaylists.current) : change;
+    livePlaylists.current = next; renderPlaylists(next);
+  }, []);
+  const libraryOpen=useRef(false),playlistGeneration=useRef(0),pendingPlaylistEdits=useRef(0);
+  const syncPlaylists=useCallback(async()=>{
+    if(!libraryOpen.current||pendingPlaylistEdits.current)return;
+    const version=++playlistGeneration.current;
+    try{const current=await StorageService.loadPlaylists(true);
+      if(version===playlistGeneration.current&&libraryOpen.current&&!pendingPlaylistEdits.current)setPlaylists(current);
+    }catch{/* a temporarily unreadable library is not an empty library */}
+  },[setPlaylists]);
+  useEffect(()=>onPlaylistOwnerChange(()=>void syncPlaylists()),[syncPlaylists]);
+  const commitPlaylistChange=useCallback(async(before:Playlist[],after:Playlist[])=>{
+    // Edits made during boot are merged/persisted below when the durable gate opens.
+    if(!libraryOpen.current)return false;
+    ++playlistGeneration.current;++pendingPlaylistEdits.current;
+    let ok=false;try{ok=await StorageService.savePlaylistsChecked(before,after);}
+    finally{
+      --pendingPlaylistEdits.current;
+      if(!ok)ToastStore.show(prefsRef.current.language==='vi'?'Không lưu được thay đổi playlist. Đã đọc lại Thư viện.':'Playlist change could not be saved. Library reloaded.');
+      if(!pendingPlaylistEdits.current)void syncPlaylists();
+    }
+    return ok;
+  },[syncPlaylists]);
   const [downloads, setDownloads] = useState<Record<string, DownloadedTrackMeta>>({});
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
   // State updates can batch (especially when a playlist contains duplicate IDs). Keep an
   // immediate gate so two callers cannot start writing the same offline file concurrently.
   const activeDownloadIds = useRef(new Set<string>());
   const [history, setHistory] = useState<ListeningEvent[]>([]);
+  const replayLiveHistory=useRef(history);replayLiveHistory.current=history;
+  const replayOwners=useRef(new WeakMap<LocalDayReplay,readonly ListeningEvent[]>());
+  const replayClaimed=useRef(new WeakSet<LocalDayReplay>());
   const [audioLab, setAudioLab] = useState<AudioLabSettings>(DEFAULT_AUDIO_LAB);
   const [monochromeServers, setMonochromeServers] = useState<ModuleServerConfig[]>([
     DEFAULT_MONOCHROME_SERVER,
@@ -649,7 +692,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             }
           : pl
       );
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
     setHistory((prev) => {
@@ -726,7 +769,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Real cover colours (ambient light + accent). Cached per artwork URL.
   const [artColors, setArtColors] = useState<ArtColors | null>(null);
   useEffect(() => {
-    const url = currentTrack?.artworkUrl;
+    const url = currentTrack && devicePlaybackOnly(currentTrack,isOnline)
+      ? deviceArtwork(currentTrack,downloadsRef.current[currentTrack.id]?.artworkLocalUri) : currentTrack?.artworkUrl;
     const hit = cachedArtworkColors(url);
     if (hit !== undefined) {
       setArtColors(hit);
@@ -739,7 +783,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       cancelled = true;
     };
-  }, [currentTrack?.artworkUrl]);
+  }, [currentTrack?.id,currentTrack?.artworkUrl,isOnline]);
 
   // the user's own Invidious instance (Settings › Sources) is asked before the public ones
   useEffect(() => {
@@ -906,13 +950,13 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // The library is in: let saves through again, then MERGE anything added while it loaded
       // (a like or a play in the first seconds) instead of letting either side overwrite the
       // other. Order matters: open first, so the merged lists below can be saved.
-      StorageService.openLibraryWrites();
+      StorageService.openLibraryWrites();libraryOpen.current=true;
       if (cleanLiked.length !== savedLiked.length) StorageService.saveLikedTracks(cleanLiked);
       if (
         cleanPlaylists.length !== savedPlaylists.length ||
         cleanPlaylists.some((playlist, i) => playlist !== savedPlaylists[i])
       )
-        StorageService.savePlaylists(cleanPlaylists);
+        void commitPlaylistChange(savedPlaylists,cleanPlaylists);
       if (cleanHistory.length !== savedHistory.length) StorageService.saveHistory(cleanHistory);
       if (Object.keys(cleanDownloads).length !== Object.keys(savedDownloads).length)
         StorageService.saveDownloads(cleanDownloads);
@@ -923,9 +967,10 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
       setPlaylists((cur) => {
         const next = mergeEarly(cleanPlaylists, cur, (pl) => pl.id);
-        if (next !== cleanPlaylists) StorageService.savePlaylists(next);
+        if (next !== cleanPlaylists) void commitPlaylistChange(cleanPlaylists,next);
         return next;
       });
+      void syncPlaylists();
       setHistory((cur) => {
         const next = mergeEarly(cleanHistory, cur, (e) => e.id);
         if (next !== cleanHistory) StorageService.saveHistory(next);
@@ -975,23 +1020,21 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (savedPrefs.resumeQueue) {
         const session = await StorageService.loadSession();
         if (session && session.queue.length > 0) {
-          const oldIndex = Math.max(0, Math.min(session.index, session.queue.length - 1));
-          const currentId = session.queue[oldIndex]?.id;
-          const restoredQueue = session.queue.filter((track) => !isLegacyShowcaseTrack(track));
+          const {queue:restoredQueue,index:idx,same}=projectQueue(session.queue,session.index,track=>!isLegacyShowcaseTrack(track));
+          const resumePosition=same ? session.positionSec || 0 : 0;
           if (restoredQueue.length) {
-            const idx = Math.max(0, restoredQueue.findIndex((track) => track.id === currentId));
             const t = restoredQueue[idx];
             setQueue(restoredQueue);
             setQueueIndex(idx);
-            setCurrentTrack(t);
+            setCurrentTrack(devicePlaybackOnly(t,isOnlineRef.current)?{...t,artworkUrl:deviceArtwork(t)}:t);
             setDurationSec(t.durationSec || 180);
-            setPositionSec(session.positionSec || 0);
+            setPositionSec(resumePosition);
             setShuffle(session.shuffle);
             setRepeatMode(session.repeat);
-            resumeAtRef.current = session.positionSec > 5 ? session.positionSec : 0;
+            resumeAtRef.current = resumePosition > 5 ? resumePosition : 0;
             sessionRestoredRef.current = true;
             if (restoredQueue.length !== session.queue.length)
-              StorageService.saveSession({ ...session, queue: restoredQueue, index: idx });
+              StorageService.saveSession({ ...session, queue: restoredQueue, index: idx, positionSec:resumePosition });
           } else {
             StorageService.saveSession({ ...session, queue: [], index: 0 });
           }
@@ -1059,7 +1102,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setIsLoadingLyrics(true);
     if (!refresh) setLyrics((cur) => (cur && cur.trackId === track.id ? cur : null));
     const p = prefsRef.current;
-    loadLyrics(track, {
+    loadPlaybackLyrics(track,isOnlineRef.current, {
       refresh,
       // on-device songs, and downloads that were saved with their lyrics
       keepOffline:
@@ -1068,7 +1111,6 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           downloadsRef.current[track.id].withLyrics !== false) ||
           isLocalTrack(track)),
       sources: p.lyricsSources,
-      offline: !isOnlineRef.current,
     })
       .then((res) => {
         if (!cancelled) {
@@ -1082,7 +1124,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       cancelled = true;
     };
-  }, [lyricsTrackId, lyricsAttempt]);
+  }, [lyricsTrackId, lyricsAttempt,isOnline]);
   // back online: songs that found no lyrics while offline try again by themselves
   const wasOnlineRef = useRef(isOnline);
   useEffect(() => {
@@ -1111,7 +1153,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Spotube's "skip non-music segments": only when the audio is the YouTube video itself
   useEffect(() => {
     skipSegsRef.current = { trackId: '', segs: [], skipped: -1 };
-    if (!prefs.skipNonMusic || !currentTrack || resolvedStream?.source !== 'innertube') return;
+    if (!prefs.skipNonMusic || !currentTrack || devicePlaybackOnly(currentTrack,isOnline) || resolvedStream?.source !== 'innertube') return;
     const vid = currentTrack.videoId || currentTrack.id;
     const trackId = currentTrack.id;
     let cancelled = false;
@@ -1121,7 +1163,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       cancelled = true;
     };
-  }, [currentTrack, resolvedStream?.source, prefs.skipNonMusic]);
+  }, [currentTrack, resolvedStream?.source, prefs.skipNonMusic,isOnline]);
 
   const playTokenRef = useRef(0);
   const playbackStartedTokenRef = useRef(-1);
@@ -1130,23 +1172,40 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const lyricsEndHoldTokenRef = useRef(-1);
 
   const internalStartTrack = useCallback(
-    async (track: Track, startAtSec = 0, keepOld = false, quietFailure = false): Promise<'started' | 'failed' | 'superseded'> => {
+    async (track: Track, startAtSec = 0, keepOld = false, quietFailure = false, signal?:AbortSignal): Promise<'started' | 'failed' | 'superseded'> => {
+      if(signal?.aborted)return 'superseded';
+      const previousTrack = signal ? currentTrackRef.current : null;
+      const previousPosition = previousTrack && !previousTrack.isLive ? PlaybackClock.get() : 0;
       const token = ++playTokenRef.current;
+      const releaseOutput = audioEngine.reservePrimaryOutput();
       playbackStartedTokenRef.current = -1;
+      const abortPending=()=>{
+        if(playTokenRef.current!==token||playbackStartedTokenRef.current===token)return;
+        releaseOutput();++playTokenRef.current;audioEngine.stop();
+        const restore = previousTrack && !isBlacklisted(previousTrack,prefsRef.current.blacklist) ? previousTrack : null;
+        resumeAtRef.current = restore ? previousPosition : 0;
+        setCurrentTrack(restore);setResolvedStream(null);
+        setIsPlaying(false);setIsBuffering(false);setPositionSec(resumeAtRef.current);
+        setDurationSec(restore && !restore.isLive ? restore.durationSec || 180 : 0);
+      };
+      signal?.addEventListener('abort',abortPending,{once:true});
+      try{
       // the old song stops now, not when (or if) the new one's stream has been found
       if (!keepOld) audioEngine.releaseForSwitch();
       // music video mode: a video found earlier (prefetched) lets the audio come from it at once
       // the user's own pick for the song wins over a video remembered on the queue entry
-      const pick = mvChoiceOf(track);
+      const deviceOnly=devicePlaybackOnly(track,isOnlineRef.current);
+      if(deviceOnly)track={...track,artworkUrl:deviceArtwork(track,downloadsRef.current[track.id]?.artworkLocalUri)};
+      const pick = deviceOnly?undefined:mvChoiceOf(track);
       if (pick && (track.mvId || null) !== pick.id)
         track = { ...track, mvId: pick.id || undefined };
-      if (prefsRef.current.musicVideo && prefsRef.current.videoAudio && !track.mvId) {
+      if (!deviceOnly && prefsRef.current.musicVideo && prefsRef.current.videoAudio && !track.mvId) {
         const mv = peekMusicVideo(track);
         if (mv) track = { ...track, mvId: mv };
       }
       flushListenTime();
       playLogRef.current = null;
-      const isCurrent = () => token === playTokenRef.current;
+      const isCurrent = () => token === playTokenRef.current && !signal?.aborted;
       const vi = prefsRef.current.language === 'vi';
 
       setCurrentTrack(track);
@@ -1164,7 +1223,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // Local Files: play straight from the app folder (follows the file if it was moved, even
       // before the first library scan has finished)
       const isLocal = isLocalTrack(track);
-      const located = isLocal ? await LocalLibrary.locate(track) : undefined;
+      const located = isLocal ? await LocalLibrary.locate(track).catch(()=>({uri:undefined,how:'missing',detail:vi?'Không đọc được tệp':'Could not read local file'})) : undefined;
       if (!isCurrent()) return 'superseded';
       const localUri = located?.uri;
       if (located) {
@@ -1185,12 +1244,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           detail: located.detail,
           latencyMs: 1,
         });
-        if (!located.uri)
-          showToast(
-            vi
-              ? 'Không tìm thấy tệp trên máy — đang thử tìm bài này trực tuyến'
-              : 'File not found on device — trying to find it online'
-          );
+
       }
       // Downloads: the file may have been moved into a folder of the on-device library
       if (offlineMeta && Platform.OS !== 'web' && /^file:/i.test(offlineMeta.localUri)) {
@@ -1218,13 +1272,14 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         track,
         prefsRef.current,
         serversRef.current,
-        offlineMeta?.localUri || localUri
+        localUri || offlineMeta?.localUri,
+        deviceOnly || !isOnlineRef.current
       );
       baseQueue.diagnostics.unshift(...preSteps);
       // A stream preloaded while the previous song played goes first (unless offline exists)
       const pre = preloadRef.current;
       let preloaded: ResolvedStream | null =
-        !offlineMeta && pre && pre.trackId === track.id && Date.now() - pre.at < 20 * 60 * 1000
+        !deviceOnly && isOnlineRef.current && !offlineMeta && pre && pre.trackId === track.id && Date.now() - pre.at < 20 * 60 * 1000
           ? pre.stream
           : null;
       if (preloaded) preloadRef.current = null;
@@ -1360,7 +1415,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
               });
               setResolvedStream({ ...cand, diagnostics: [...queue.diagnostics] });
               try {
-                const midi = await MidiRender.wavFor(playUrl, midiPlayOptions(vi, isCurrent));
+                const midi = await MidiRender.wavFor(playUrl, midiPlayOptions(vi, isCurrent,deviceOnly||!isOnlineRef.current));
                 if (!isCurrent()) return 'superseded';
                 midiMissingNotice(midi, vi);
                 queue.diagnostics.push({
@@ -1434,7 +1489,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ) {
             // web preview: local MIDI through the same synth (TypeScript version)
             try {
-              const midi = await MidiRender.wavFor(playUrl, midiPlayOptions(vi, isCurrent));
+              const midi = await MidiRender.wavFor(playUrl, midiPlayOptions(vi, isCurrent,deviceOnly||!isOnlineRef.current));
               if (!isCurrent()) return 'superseded';
               midiMissingNotice(midi, vi);
               queue.diagnostics.push({
@@ -1464,7 +1519,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           // Bit-perfect: ask the output to run at this song's sample rate (USB DACs follow)
           if (prefsRef.current.bitPerfect)
             await AudioOutput.matchSampleRate(sourceFacts(track, cand).rateHz);
-          await audioEngine.loadAndPlay(playUrl, track, volumeRef.current, playHeaders);
+          if(!isCurrent())return 'superseded';
+          await audioEngine.loadAndPlay(playUrl, track, volumeRef.current, playHeaders,isCurrent);
           if (!isCurrent()) return 'superseded';
 
           const local = cand.isOffline || cand.source === 'synth' || /^file:/i.test(playUrl);
@@ -1500,7 +1556,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             });
             setResolvedStream({ ...cand, diagnostics: [...queue.diagnostics] });
             if (copy) {
-              await audioEngine.loadAndPlay(copy, track, volumeRef.current);
+              await audioEngine.loadAndPlay(copy, track, volumeRef.current,undefined,isCurrent);
               if (!isCurrent()) return 'superseded';
               result = await audioEngine.waitUntilAudible(timeoutMs);
               if (!isCurrent() || result === 'superseded') return 'superseded';
@@ -1578,10 +1634,10 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           diagnostics: [...queue.diagnostics],
         });
         if (!quietFailure) showToast(
-          isLocal
-            ? vi
-              ? 'Không phát được tệp này trên máy. Mở “Chẩn đoán luồng” trong trình phát để xem lý do.'
-              : "This file couldn't be played. Open Stream Diagnostics in the player to see why."
+          deviceOnly
+            ? !localUri&&!offlineMeta
+              ? vi?'Không tìm thấy tệp. Hãy nhập hoặc tải lại rồi thử lại; không tìm trực tuyến.':'Device file missing. Re-import or download it again; no online search was made.'
+              : vi?'Không phát được tệp trên máy. Kiểm tra tệp rồi thử lại.':'The device file could not be played. Check the file and try again.'
             : vi
               ? 'Không tìm được bản đầy đủ phát được cho bài này. Xem “Chẩn đoán luồng” trong trình phát để biết lý do.'
               : 'No full-length source could play this track. Check Stream Diagnostics in the player.'
@@ -1605,12 +1661,12 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         startedAt: Date.now(),
         listened: 0,
         lastPos: startAtSec,
-        scrobbled: played.isPreview === true || track.isLive === true,
+        scrobbled: deviceOnly || played.isPreview === true || track.isLive === true,
         eventId,
         flushed: 0,
       };
-      if (track.isLive) registerStationClick(track.id);
-      else if (!played.isPreview) Scrobbler.nowPlaying(track).catch(() => undefined);
+      if (track.isLive && !deviceOnly && isOnlineRef.current) registerStationClick(track.id);
+      else if (!deviceOnly && isOnlineRef.current && !played.isPreview) Scrobbler.nowPlaying(track).catch(() => undefined);
 
       // Log listening event for HolySic Recap & History
       setHistory((prev) => {
@@ -1629,6 +1685,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return updated;
       });
       return 'started';
+      }finally{releaseOutput();signal?.removeEventListener('abort',abortPending);}
     },
     [showToast]
   );
@@ -1637,7 +1694,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const playableNow = useCallback(
     (t: Track) =>
       isOnlineRef.current ||
-      isLocalTrack(t) ||
+      privateDeviceTrack(t) ||
       !!downloadsRef.current[t.id] ||
       t.source === 'synth' ||
       !!t.synthPreset,
@@ -1662,13 +1719,14 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (pl.lastPlayedAt && now - pl.lastPlayedAt < 60_000) return prev;
       const next = [...prev];
       next[hit] = { ...pl, lastPlayedAt: now };
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
   }, []);
 
   const playTrack = useCallback(
-    async (track: Track, newQueue?: Track[], startAtSec = 0): Promise<PlayTrackOutcome> => {
+    async (track: Track, newQueue?: Track[], startAtSec = 0, signal?:AbortSignal): Promise<PlayTrackOutcome> => {
+      if(signal?.aborted)return 'superseded';
       triggerHaptic('light');
       const asked = track;
       // offline in a mixed list: an online-only song can't start — take the next one that can
@@ -1694,6 +1752,12 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         );
         track = alt;
       }
+      // A cancellable link is provisional until audio actually starts. Don't write a stale
+      // queue/recent-playlist record or open the player simply because lookup succeeded.
+      if(signal){
+        const result=await internalStartTrack(track,track===asked&&!track.isLive?startAtSec:0,false,false,signal);
+        if(result!=='started'||signal.aborted)return result==='started'?'superseded':result;
+      }
       if (newQueue && newQueue.length > 0) {
         const idx = newQueue.findIndex((t) => t.id === track.id);
         markPlaylistPlayed(newQueue);
@@ -1711,6 +1775,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       if (prefsRef.current.openPlayerOnPlay) setIsPlayerOpen(true);
       // a start position (Home's "Tiếp tục nghe") only for the song asked for, never a stand-in
+      if(signal)return 'started';
       return await internalStartTrack(track, track === asked && !track.isLive ? startAtSec : 0);
     },
     [internalStartTrack, markPlaylistPlayed, playableNow, showToast]
@@ -1791,7 +1856,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
         reportSkipped(failed, null);
         if (prefsRef.current.autoPlaySimilar && isOnlineRef.current && q.length > 0) {
-          continueWithSimilarRef.current?.(failed);
+          if(!privateDeviceTrack(failed))continueWithSimilarRef.current?.(failed);
         }
       }).catch(() => {
         if (playTokenRef.current === expectedToken) reportSkipped(firstFailure || q[index], null);
@@ -1812,7 +1877,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // Autoplay radio (Musike): keep the music going with songs like the last one.
       const seed = q[queueIndexRef.current] || q[q.length - 1];
       if (pendingFailure) reportSkipped(pendingFailure, null);
-      continueWithSimilarRef.current?.(seed);
+      if(!privateDeviceTrack(seed))continueWithSimilarRef.current?.(seed);
     } else {
       if (pendingFailure) reportSkipped(pendingFailure, null);
       audioEngine.pause();
@@ -1917,8 +1982,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (timingTrack && isLyricsEditorActive(timingTrack.id)) {
           const end = st.durationSec > 0 ? st.durationSec : timingTrack.durationSec || 0;
           audioEngine.pause();
-          audioEngine.seekTo(Math.max(0, end - 3));
-          setPositionSec(Math.max(0, end - 3));
+          // Retain the edited track at the real end. Rewinding/playing again is a user action.
+          setPositionSec(Math.max(0, end));
           setIsPlaying(false);
           if (lyricsEndHoldTokenRef.current !== playTokenRef.current) {
             lyricsEndHoldTokenRef.current = playTokenRef.current;
@@ -1968,7 +2033,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (playing && delta > 0 && delta < 3) log.listened += delta;
     if (log.listened - (log.flushed || 0) >= 15) flushListenTime();
     const total = dur > 0 ? dur : log.track.durationSec;
-    if (!log.scrobbled && Scrobbler.qualifies(total, log.listened)) {
+    if (!devicePlaybackOnly(log.track,isOnlineRef.current) && !log.scrobbled && Scrobbler.qualifies(total, log.listened)) {
       log.scrobbled = true;
       Scrobbler.scrobble({ ...log.track, durationSec: Math.round(total) }, log.startedAt).catch(
         () => undefined
@@ -1984,7 +2049,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (
         nextTrack &&
         !nextTrack.isLive &&
-        !isLocalTrack(nextTrack) &&
+        !devicePlaybackOnly(nextTrack,isOnlineRef.current) && !privateDeviceTrack(log.track) &&
         !log.track.isLive &&
         preloadingRef.current !== nextTrack.id &&
         !downloadsRef.current[nextTrack.id]
@@ -2172,9 +2237,42 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (next !== cur) setQueueIndex(next);
   }, []);
 
-  const clearUpcoming = useCallback(() => {
+  const queuePlaybackToken=useCallback(()=>playTokenRef.current,[]);
+  const [queueAppendOwner] = useState(createQueueAppendOwner);
+  useEffect(()=>queueAppendOwner.observe(queue),[queue,queueAppendOwner]);
+  const readQueueAppendReceipt=useCallback((id:string)=>queueAppendOwner.read(id),[queueAppendOwner]);
+  const appendReviewedQueue=useCallback((id:string,expected:QueueAppendSnapshot,tracks:Track[])=>{
+    const snapshot = (list:readonly Track[]):QueueAppendSnapshot =>
+      ({queue:list,index:queueIndexRef.current,token:playTokenRef.current});
+    const allowed = () => tracks.every(track=>!isBlacklisted(track,prefsRef.current.blacklist));
+    const next = queueAppendOwner.begin(id,expected,snapshot(queueRef.current),allowed()?tracks:[]);
+    if (!next) return Promise.resolve(queueAppendOwner.read(id));
+    setQueue(prev=>sameQueueAppendSnapshot(expected,snapshot(prev)) && allowed() ? next : prev);
+    return queueAppendOwner.wait(id);
+  },[queueAppendOwner]);
+  const promoteQueueSelection=useCallback((expected:readonly Track[],index:number,token:number,positions:readonly number[])=>{
+    const matches=(list:readonly Track[])=>matchesQueueReview(list,queueIndexRef.current,playTokenRef.current,shuffleRef.current,expected,index,token);
+    if(!matches(queueRef.current))return false;
+    const picks=[...positions];
+    setQueue(prev=>matches(prev)
+      ? promoteUpcoming(prev,index,picks) : prev);
+    return true;
+  },[]);
+
+  const queueListeningSession = useCallback((expected: Track[], index: number, token: number, tracks: Track[]) => {
+    const current = (list: Track[]) => matchesQueueReview(list, queueIndexRef.current, playTokenRef.current,
+      shuffleRef.current, expected, index, token) && repeatRef.current !== 'ONE';
+    if (!current(queueRef.current) || !expected[index] || !tracks.length ||
+        tracks.some(t => !playableNow(t) || isBlacklisted(t, prefsRef.current.blacklist))) return;
+    const next = withListeningSession(expected, index, tracks);
+    setQueue(prev => current(prev) ? next : prev);
+    return next;
+  }, [playableNow]);
+
+  const clearUpcoming = useCallback((expected: readonly Track[], index: number) => {
+    if (queueRef.current !== expected || queueIndexRef.current !== index) return;
     triggerHaptic('light');
-    setQueue((prev) => prev.slice(0, queueIndexRef.current + 1));
+    setQueue((prev) => prev===expected && queueIndexRef.current===index ? prev.slice(0,index+1) : prev);
   }, []);
 
   const jumpToQueueIndex = useCallback(
@@ -2234,79 +2332,37 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const searchTracks = useCallback(
-    async (
-      query: string,
-      sourceFilter: SearchFilter = 'all'
-    ): Promise<{ tracks: Track[]; albums: AlbumSummary[] }> => {
-      const q = query.trim();
-      if (!q) return { tracks: [], albums: [] };
-
-      const tasks: Promise<Track[]>[] = [];
-      if (sourceFilter === 'all' || sourceFilter === 'itunes') {
-        tasks.push(searchItunesTracks(q, 20, 'VN'));
-      }
-      if (
-        (sourceFilter === 'all' && prefs.enabledModules.jiosaavn) ||
-        sourceFilter === 'jiosaavn'
-      ) {
-        tasks.push(searchJioSaavnTracks(q, prefs.preferredJioSaavnQuality, 14));
-      }
-      if (
-        (sourceFilter === 'all' && prefs.enabledModules.monochrome) ||
-        sourceFilter === 'monochrome'
-      ) {
-        tasks.push(searchMonochromeCatalog(q, monochromeServers, 10));
-      }
-      if (
-        (sourceFilter === 'all' && prefs.enabledModules.innertube) ||
-        sourceFilter === 'innertube'
-      ) {
-        tasks.push(searchInnerTubeTracks(q, 10));
-      }
-      // Zing MP3: the Vietnamese catalogue (iPhone app only — no CORS in the browser)
-      if (
-        (sourceFilter === 'all' && prefs.enabledModules.zing && Platform.OS !== 'web') ||
-        sourceFilter === 'zing'
-      ) {
-        tasks.push(searchZingTracks(q, sourceFilter === 'zing' ? 30 : 8).catch(() => []));
-      }
-      // Catalog-only extras: Audius (artist uploads) and live radio stations
-      if (sourceFilter === 'audius') tasks.push(searchAudiusTracks(q, 25));
-      // SoundCloud (free streams) / Bandcamp (artist streams) / Deezer (catalog, plays elsewhere)
-      if (sourceFilter === 'soundcloud') tasks.push(searchSoundCloudTracks(q, 25));
-      if (sourceFilter === 'bandcamp') tasks.push(searchBandcampTracks(q, 25));
-      if (sourceFilter === 'deezer') tasks.push(searchDeezerTracks(q, 25));
-      if (sourceFilter === 'radio') tasks.push(searchStations({ name: q, limit: 30 }));
-      // music videos (YouTube): the picture plays in the player, the sound from the same video
-      if (sourceFilter === 'video')
-        tasks.push(searchYouTubeVideos(q, 24).then((hits) => hits.map(videoHitToTrack)));
-
-      const [albums, ...trackGroups] = await Promise.all([
-        sourceFilter === 'all' || sourceFilter === 'itunes'
-          ? searchItunesAlbums(q, 8, 'VN')
-          : Promise.resolve([]),
-        ...tasks,
-      ]);
-
-      // Interleave & deduplicate by normalized title+artist when 'all'
+    async (query: string, sourceFilter: SearchFilter = 'all', signal?: AbortSignal): Promise<SearchReport> => {
+      const q = query.trim(), current = prefsRef.current, native = Platform.OS !== 'web';
+      const lanes: SearchLane[] = [];
+      const add = (id: SearchFilter, enabled: boolean, run: (sig: AbortSignal) => Promise<Track[]>, all = false) => {
+        if (sourceFilter === id || (all && sourceFilter === 'all')) lanes.push({ id, enabled,
+          run: async sig => ({ tracks: await run(sig) }) });
+      };
+      if (!isOnlineRef.current || deviceQueryMode(query, looksLikeLink(query)) !== 'normal') return collectSearch([], signal);
+      const m = current.enabledModules;
+      add('itunes', m.itunes, s => searchItunesTracks(q, 20, 'VN', s), true);
+      if (sourceFilter === 'itunes' || sourceFilter === 'all') lanes.push({
+        id: 'itunes-albums', enabled: m.itunes, run: async s => ({albums: await searchItunesAlbums(q, 8, 'VN', s)}) });
+      add('jiosaavn', m.jiosaavn, s => searchJioSaavnTracks(q, current.preferredJioSaavnQuality, 14, s), true);
+      add('monochrome', m.monochrome, s => searchMonochromeCatalog(q, monochromeServers, 10, s), true);
+      add('innertube', m.innertube, s => searchInnerTubeTracks(q, 10, s), true);
+      add('zing', m.zing && native, s => searchZingTracks(q, sourceFilter === 'zing' ? 30 : 8, s), true);
+      add('audius', true, s => searchAudiusTracks(q, 25, s));
+      add('radio', true, s => searchStations({name:q, limit:30}, s));
+      add('soundcloud', native && m.soundcloud, s => searchSoundCloudTracks(q, 25, s));
+      add('bandcamp', native && m.bandcamp, s => searchBandcampTracks(q, 25, s));
+      add('deezer', native, s => searchDeezerTracks(q, 25, s));
+      add('video', m.innertube, async s => (await searchYouTubeVideos(q, 24, s)).map(videoHitToTrack));
+      const result = await collectSearch(lanes, signal);
       const seen = new Set<string>();
-      const merged: Track[] = [];
-      for (const group of trackGroups) {
-        for (const item of group) {
-          const sig =
-            sourceFilter === 'all'
-              ? `${item.title.toLowerCase().trim()}|${item.artist.toLowerCase().trim()}`
-              : item.id;
-          if (!seen.has(sig)) {
-            seen.add(sig);
-            merged.push(item);
-          }
-        }
-      }
-
-      return { tracks: filterBlacklisted(merged, prefsRef.current.blacklist), albums };
-    },
-    [monochromeServers, prefs.enabledModules, prefs.preferredJioSaavnQuality]
+      result.tracks = filterBlacklisted(result.tracks.filter(t => {
+        const key = sourceFilter === 'all' ? t.title.trim().toLowerCase() + '|' + t.artist.trim().toLowerCase() : t.id;
+        if (seen.has(key)) return false;
+        seen.add(key); return true;
+      }), prefsRef.current.blacklist);
+      return result;
+    }, [monochromeServers, prefs.enabledModules, prefs.preferredJioSaavnQuality]
   );
 
   const searchAiDjCatalog = useCallback(
@@ -2450,7 +2506,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       };
       setPlaylists((prev) => {
         const next = [pl, ...prev];
-        StorageService.savePlaylists(next);
+        void commitPlaylistChange(prev,next);
         return next;
       });
       showToast(prefs.language === 'vi' ? `Đã tạo "${pl.name}"` : `Created "${pl.name}"`);
@@ -2464,7 +2520,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setPlaylists((prev) => {
       LocalLibrary.forgetImage(prev.find((p) => p.id === id)?.coverUrl);
       const next = prev.filter((p) => p.id !== id);
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
   }, []);
@@ -2486,7 +2542,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             updatedAt: Date.now(),
           };
         });
-        StorageService.savePlaylists(next);
+        void commitPlaylistChange(prev,next);
         return next;
       });
       showToast(
@@ -2509,7 +2565,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           updatedAt: Date.now(),
         };
       });
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
   }, []);
@@ -2519,14 +2575,14 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const matchSongList = useCallback(
     async (
       raw: string | TextItem[],
-      onProgress?: (done: number, total: number) => void
+      onProgress?: (done: number, total: number) => void, signal?:AbortSignal
     ): Promise<Track[]> => {
       const items = typeof raw === 'string' ? parseTextList(raw) : raw;
       if (items.length === 0) return [];
       const found = await matchTextItems(
         items,
-        async (q) => (await searchTracksRef.current(q)).tracks.slice(0, 8),
-        onProgress
+        async (q) => signal?.aborted?[]:(await searchTracksRef.current(q,'all',signal)).tracks.slice(0, 8),
+        (done,total)=>{if(!signal?.aborted)onProgress?.(done,total);}, 4,signal
       );
       return filterBlacklisted(found, prefsRef.current.blacklist);
     },
@@ -2550,13 +2606,22 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       };
       setPlaylists((prev) => {
         const next = [pl, ...prev];
-        StorageService.savePlaylists(next);
+        void commitPlaylistChange(prev,next);
         return next;
       });
       return pl;
     },
     []
   );
+
+  const saveAiDjPlaylistChecked = useCallback(async (name:string,tracks:Track[],description:string)=>{
+    if(!libraryOpen.current)return false;
+    const now=Date.now(),item:Playlist={id:`pl-ai-${now}-${Math.random().toString(36).slice(2)}`,name,description,tracks,
+      trackIds:tracks.map(t=>t.id),coverUrl:tracks[0]?.artworkUrl,coverTint:'#10B981',createdAt:now,updatedAt:now};
+    const before=livePlaylists.current,next=[item,...before];
+    setPlaylists(next);
+    return commitPlaylistChange(before,next);
+  },[setPlaylists,commitPlaylistChange]);
 
   const importPlaylistText = useCallback(
     async (name: string, rawText: string): Promise<Playlist | null> => {
@@ -2836,7 +2901,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
       setPlaylists((prev) => {
         const next = [pl, ...prev];
-        StorageService.savePlaylists(next);
+        void commitPlaylistChange(prev,next);
         return next;
       });
       return pl;
@@ -2850,7 +2915,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const { chartSource: _drop, ...rest } = p;
         return { ...rest, updatedAt: Date.now() };
       });
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
   }, []);
@@ -2868,7 +2933,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const c = chartSourceOf(p);
         return c && sameChart(c, cc, genre) ? refreshChartPlaylist(p, tracks, now, vi) : p;
       });
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
   }, []);
@@ -2932,14 +2997,28 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     })().catch(() => undefined);
   };
 
+  const linkRequest=useRef(0);
   const openMusicLink = useCallback(
     async (
       text: string,
-      onProgress?: (done: number, total: number) => void
+      onProgress?: (done: number, total: number) => void, signal?:AbortSignal
     ): Promise<LinkResult> => {
       let link = parseMusicLink(text);
       const isVi = prefsRef.current.language === 'vi';
+      // An explicit newer link from either surface supersedes the outstanding resolver.
+      const request=++linkRequest.current;
+      const active=()=>request===linkRequest.current && !signal?.aborted && isOnlineRef.current;
+      const cancelled:LinkResult={kind:'none',message:isVi?'Yêu cầu đã dừng hoặc đang ngoại tuyến.':'Request stopped or offline.'};
+      if(!active())return cancelled;
+      const actions=linkActions(isVi,active,t=>!isBlacklisted(t,prefsRef.current.blacklist),t=>playTrack(t,[t],0,signal),()=>setIsPlayerOpen(true),
+        async(name,tracks,description,cover,check)=>{
+          if(!libraryOpen.current||!check())return null;
+          const now=Date.now(),item:Playlist={id:`pl-import-${now}-${Math.random().toString(36).slice(2)}`,name,tracks,trackIds:tracks.map(t=>t.id),description,coverUrl:cover||tracks[0]?.artworkUrl,coverTint:'#10B981',createdAt:now,updatedAt:now};
+          const ok=await playlistOwner.mutate(rows=>{if(!check())throw Error('stale_link');return [item,...rows];});return ok?item:null;
+        });
+
       if (link?.kind === 'spotify-short') link = await expandSpotifyShortLink(link.url);
+      if(!active())return cancelled;
       if (!link)
         return { kind: 'none', message: isVi ? 'Không nhận ra liên kết này' : 'Unrecognised link' };
       // SoundCloud / Bandcamp (played from there) and Deezer (catalog: plays through the other
@@ -2982,25 +3061,18 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           };
         }
         if (res.single) {
-          await playTrack(tracks[0], tracks);
-          setIsPlayerOpen(true);
-          return { kind: 'played', title: tracks[0].title };
+          return actions.play(tracks[0]);
         }
-        return {
-          kind: 'playlist',
-          playlist: savePlaylistFromTracks(
+        return actions.save(
             res.name,
             tracks,
             `${name} · ${tracks.length}`,
             res.coverUrl
-          ),
-        };
+          );
       }
       if (link.kind === 'youtube-video') {
         const t = await youtubeVideoTrack(link.id);
-        await playTrack(t, [t]);
-        setIsPlayerOpen(true);
-        return { kind: 'played', title: t.title };
+        return actions.play(t);
       }
       if (link.kind === 'youtube-playlist') {
         const pl = await fetchYouTubePlaylist(link.id);
@@ -3015,10 +3087,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           };
         }
         const tracks = filterBlacklisted(pl.tracks, prefsRef.current.blacklist);
-        return {
-          kind: 'playlist',
-          playlist: savePlaylistFromTracks(pl.name, tracks, `YouTube · ${tracks.length}`),
-        };
+        return actions.save(pl.name, tracks, `YouTube · ${tracks.length}`);
       }
       if (link.kind === 'spotify') {
         const ent = await fetchSpotifyEntity(link.type, link.id);
@@ -3032,48 +3101,39 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
               : 'Could not read this Spotify link (must be public)',
           };
         }
-        const tracks = await matchSongList(ent.items, onProgress);
+        if(!active())return cancelled;
+        const tracks = await matchSongList(ent.items, onProgress,signal);
         if (tracks.length === 0)
           return {
             kind: 'none',
             message: isVi ? 'Không tìm thấy bài nào khớp' : 'No matches found',
           };
         if (link.type === 'track') {
-          await playTrack(tracks[0], tracks);
-          setIsPlayerOpen(true);
-          return { kind: 'played', title: tracks[0].title };
+          return actions.play(tracks[0]);
         }
-        return {
-          kind: 'playlist',
-          playlist: savePlaylistFromTracks(
+        return actions.save(
             ent.name,
             tracks,
             `Spotify · ${tracks.length}/${ent.items.length} ${isVi ? 'bài khớp' : 'matched'}`,
             ent.coverUrl
-          ),
-        };
+          );
       }
       if (link.kind === 'apple') {
         if (link.type === 'song') {
           const album = await fetchAlbumDetails(link.id);
-          const t = album?.tracks?.find((x) => x.id.endsWith(link.id)) || album?.tracks?.[0];
+          const t = album?.tracks?.find((x) => x.id===`itunes-${link.id}`||x.id===link.id);
           if (t) {
-            await playTrack(t, [t]);
-            setIsPlayerOpen(true);
-            return { kind: 'played', title: t.title };
+            return actions.play(t);
           }
         } else if (link.type === 'album') {
           const album = await fetchAlbumDetails(link.id);
           if (album?.tracks?.length) {
-            return {
-              kind: 'playlist',
-              playlist: savePlaylistFromTracks(
+            return actions.save(
                 album.title,
                 album.tracks,
                 `Apple Music · ${album.artist}`,
                 album.artworkUrl
-              ),
-            };
+              );
           }
         }
         return {
@@ -3088,23 +3148,28 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           : 'Supported: YouTube / YouTube Music, Spotify, Apple Music, SoundCloud, Deezer, Bandcamp and Zing MP3 links',
       };
     },
-    [matchSongList, playTrack, savePlaylistFromTracks]
+    [matchSongList, playTrack]
   );
 
   const searchSuggestions = useCallback(
-    async (q: string): Promise<string[]> => {
+    async (q: string, filter: SearchFilter = 'all', signal?: AbortSignal): Promise<string[]> => {
+      checkSearch(signal);
       const term = q.trim().toLowerCase();
-      if (term.length < 2) return [];
+      if (term.length < 2 || deviceQueryMode(q, looksLikeLink(q)) !== 'normal') return [];
       const local = searchHistory.filter((s) => s.toLowerCase().startsWith(term)).slice(0, 3);
-      let remote: string[] = [];
-      if (prefsRef.current.searchSuggestions) {
-        remote = await fetchInnerTubeSuggestions(term).catch(() => []);
-        if (remote.length === 0) {
-          // browser preview: Apple catalog titles as hints (CORS-enabled)
-          const hits = await searchItunesTracks(term, 6, 'VN').catch(() => [] as Track[]);
-          remote = hits.map((t) => `${t.title} ${t.artist}`.trim());
+      const remote = await withSearchDeadline(async secureSignal => {
+        const canSuggest = () => !secureSignal.aborted && isOnlineRef.current && prefsRef.current.searchSuggestions;
+        if (canSuggest() && Platform.OS !== 'web' && (filter === 'all' || filter === 'innertube') && prefsRef.current.enabledModules.innertube) {
+          const hints = await fetchInnerTubeSuggestions(term, secureSignal).catch(() => []);
+          if (hints.length) return hints;
         }
-      }
+        if (canSuggest() && (filter === 'all' || filter === 'itunes') && prefsRef.current.enabledModules.itunes) {
+          const hits = await searchItunesTracks(term, 6, 'VN', secureSignal);
+          return hits.map(t => (t.title + ' ' + t.artist).trim());
+        }
+        return [];
+      }, signal, 3500).catch(() => []);
+      checkSearch(signal);
       const seen = new Set<string>();
       return [...local, ...remote]
         .filter((s) => {
@@ -3115,36 +3180,25 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         })
         .slice(0, 8);
     },
-    [searchHistory]
+    [searchHistory, prefs.enabledModules, prefs.searchSuggestions]
   );
 
-  const addTracksToPlaylist = useCallback(
-    (playlistId: string, tracks: Track[]) => {
-      chartEditNoticeRef.current(playlistId);
-      setPlaylists((prev) => {
-        const next = prev.map((pl) => {
-          if (pl.id !== playlistId) return pl;
-          const have = new Set(pl.trackIds);
-          const merged = [...pl.tracks, ...tracks.filter((t) => !have.has(t.id))];
-          return {
-            ...detachChart(pl),
-            tracks: merged,
-            trackIds: merged.map((t) => t.id),
-            coverUrl: pl.coverUrl || merged[0]?.artworkUrl,
-            updatedAt: Date.now(),
-          };
-        });
-        StorageService.savePlaylists(next);
-        return next;
-      });
-      showToast(
-        prefsRef.current.language === 'vi'
-          ? `Đã thêm ${tracks.length} bài vào playlist`
-          : `Added ${tracks.length} songs`
-      );
-    },
-    [showToast]
-  );
+  const addTracksToPlaylist = useCallback(async (id:string,tracks:Track[])=>{
+    const vi=prefsRef.current.language==='vi';let added=0,found=false,detached=false;
+    const ok=libraryOpen.current&&await playlistOwner.mutate(current=>{
+      const index=current.findIndex(p=>p.id===id);if(index<0)return current;
+      found=true;const old=current[index],newRows=uniqueAdditions(old.trackIds,tracks);added=newRows.length;
+      if(!added)return current;
+      detached=!!old.chartSource;const combined=[...old.tracks,...newRows];
+      return current.map((p,i)=>i!==index?p:{...detachChart(old),tracks:combined,trackIds:combined.map(t=>t.id),
+        coverUrl:old.coverUrl||combined[0]?.artworkUrl,updatedAt:Date.now()});
+    });
+    if(!ok){showToast(vi?'Không lưu được vào playlist. Hãy thử lại.':'Could not save to the playlist. Try again.');return;}
+    if(!found){showToast(vi?'Playlist không còn tồn tại.':'Playlist no longer exists.');return;}
+    if(!added){showToast(vi?'Các bài đã có trong playlist.':'These songs are already in the playlist.');return;}
+    if(detached)chartEditNoticeRef.current(id);
+    showToast(vi?`Đã thêm ${added} bài vào playlist`:`Added ${added} ${added===1?'song':'songs'}`);
+  },[showToast]);
 
   const removeTracksFromPlaylist = useCallback((playlistId: string, trackIds: string[]) => {
     const drop = new Set(trackIds);
@@ -3160,53 +3214,28 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           updatedAt: Date.now(),
         };
       });
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
   }, []);
 
-  const updatePlaylist = useCallback(
-    (
-      id: string,
-      patch: {
-        name?: string;
-        description?: string;
-        coverUrl?: string | null;
-        tracks?: Track[];
-        creator?: string | null;
-      }
-    ) => {
-      setPlaylists((prev) => {
-        const next = prev.map((pl) => {
-          if (pl.id !== id) return pl;
-          const out = { ...pl, updatedAt: Date.now() };
-          if (patch.name !== undefined) out.name = patch.name.trim() || pl.name;
-          if (patch.creator !== undefined) out.creator = patch.creator?.trim() || undefined;
-          if (patch.description !== undefined)
-            out.description = patch.description.trim() || undefined;
-          if (patch.coverUrl !== undefined && patch.coverUrl !== pl.coverUrl) {
-            LocalLibrary.forgetImage(pl.coverUrl);
-            out.coverUrl = patch.coverUrl || undefined;
-          }
-          if (patch.tracks) {
-            const same =
-              patch.tracks.length === pl.trackIds.length &&
-              patch.tracks.every((t, i) => t.id === pl.trackIds[i]);
-            out.tracks = patch.tracks;
-            out.trackIds = patch.tracks.map((t) => t.id);
-            if (!same && out.chartSource) {
-              chartEditNoticeRef.current(pl.id);
-              return detachChart(out);
-            }
-          }
-          return out;
-        });
-        StorageService.savePlaylists(next);
-        return next;
-      });
-    },
-    []
-  );
+  const updatePlaylist=useCallback(async(id:string,patch:PlaylistPatch,frozenBase?:Playlist)=>{
+    const base=frozenBase??livePlaylists.current.find(p=>p.id===id);if(!libraryOpen.current||!base||base.id!==id)return false;
+    if(!Object.keys(patch).length)return true;
+    let wanted=editedPlaylist(base,patch,Date.now());
+    const detach=!!base.chartSource&&!!patch.tracks&&JSON.stringify(wanted.trackIds)!==JSON.stringify(base.trackIds);
+    if(detach)wanted=detachChart(wanted);
+    let oldCover:string|undefined;
+    const ok=await playlistOwner.mutate(current=>{
+      const old=current.find(p=>p.id===id);if(!old)throw Error('playlist_removed');
+      const next=mergePlaylistIntent([base],[wanted],current);
+      if(patch.coverUrl!==undefined && old.coverUrl!==wanted.coverUrl && old.coverUrl &&
+          !next.some(p=>p.coverUrl===old.coverUrl))oldCover=old.coverUrl;
+      return next;
+    });
+    if(ok){if(oldCover)LocalLibrary.forgetImage(oldCover);if(detach)chartEditNoticeRef.current(id);}
+    return ok;
+  },[]);
 
   const togglePinPlaylist = useCallback(
     (id: string) => {
@@ -3220,7 +3249,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           name = pl.name;
           return { ...pl, pinnedAt: pl.pinnedAt ? undefined : Date.now() };
         });
-        StorageService.savePlaylists(next);
+        void commitPlaylistChange(prev,next);
         return next;
       });
       const vi = prefsRef.current.language === 'vi';
@@ -3256,7 +3285,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           updatedAt: Date.now(),
         };
       });
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
   }, []);
@@ -3385,6 +3414,36 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [showToast]
   );
 
+  const readListeningDayReplay=useCallback(async(day:string,authorized?:()=>boolean|Promise<boolean>)=>{
+    const unavailable=()=>projectLocalDayReplay(day,null,()=>true);
+    try{
+      if(!libraryOpen.current||authorized&&!await authorized())return unavailable();
+      const source=await readStoredReplaySource();
+      if(!libraryOpen.current||authorized&&!await authorized())return unavailable();
+      const latest=replaySourceAtCommit(source);
+      const preview=projectLocalDayReplay(day,latest.history,t=>latest.blocked(t)||isBlacklisted(t,prefsRef.current.blacklist));
+      replayOwners.current.set(preview,replayLiveHistory.current);return preview;
+    }catch{return unavailable();}
+  },[]);
+  const appendDayReplaySelection=useCallback(async(preview:LocalDayReplay,keys:readonly string[],authorized?:()=>boolean|Promise<boolean>)=>{
+    // The receipt is attached to this locally displayed preview only; no durable extra diary,
+    // identifier or account transfer. A second click on the same preview cannot append twice.
+    if(!libraryOpen.current||!replayOwners.current.has(preview)||replayClaimed.current.has(preview))return false;
+    replayClaimed.current.add(preview);let committed=false;
+    try{
+      if(authorized&&!await authorized())return false;
+      const source=await readStoredReplaySource();
+      if(!libraryOpen.current||authorized&&!await authorized())return false;
+      const latest=replaySourceAtCommit(source);
+      const blocked=(t:Track)=>latest.blocked(t)||isBlacklisted(t,prefsRef.current.blacklist);
+      const result=validateLocalDayReplay(preview,keys,latest.history,blocked);
+      if(!result.ok)return false;
+      if(replayOwners.current.get(preview)!==replayLiveHistory.current&&!validateLocalDayReplay(preview,keys,replayLiveHistory.current,blocked).ok)return false;
+      // Append to the current queue, preserving unrelated edits, duplicate occurrences and playhead.
+      // No player start, stream resolution, seek or playlist write occurs here.
+      setQueue(prev=>[...prev,...result.tracks]);committed=true;return true;
+    }catch{return false;}finally{if(!committed)replayClaimed.current.delete(preview);}
+  },[]);
   const isBlocked = useCallback(
     (track: Track) => isBlacklisted(track, prefs.blacklist),
     [prefs.blacklist]
@@ -3563,7 +3622,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setLikedTracks(merged.likedTracks);
       StorageService.saveLikedTracks(merged.likedTracks);
       setPlaylists(merged.playlists);
-      StorageService.savePlaylists(merged.playlists);
+      void commitPlaylistChange(playlists,merged.playlists);
       setHistory(merged.history);
       StorageService.saveHistory(merged.history);
       setSearchHistory(merged.searchHistory);
@@ -3821,11 +3880,11 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       syncFollowedChart,
       openMusicLink,
       matchSongList,
-      savePlaylistFromTracks,
+      savePlaylistFromTracks, saveAiDjPlaylistChecked,
       searchSuggestions,
       addTracksToPlaylist,
       likeTracks,
-      queueTracks,
+      queueTracks,appendReviewedQueue,readQueueAppendReceipt,readListeningDayReplay,appendDayReplaySelection,
       removeTracksFromPlaylist,
       updatePlaylist,
       togglePinPlaylist,
@@ -3875,11 +3934,11 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       syncFollowedChart,
       openMusicLink,
       matchSongList,
-      savePlaylistFromTracks,
+      savePlaylistFromTracks, saveAiDjPlaylistChecked,
       searchSuggestions,
       addTracksToPlaylist,
       likeTracks,
-      queueTracks,
+      queueTracks,appendReviewedQueue,readQueueAppendReceipt,readListeningDayReplay,appendDayReplaySelection,
       removeTracksFromPlaylist,
       updatePlaylist,
       togglePinPlaylist,
@@ -3973,6 +4032,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       removeFromQueue,
       moveInQueue,
       clearUpcoming,
+      queuePlaybackToken,
+      promoteQueueSelection, queueListeningSession,
       shareTrack,
       exportDownload,
       jumpToQueueIndex,
@@ -4062,6 +4123,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       removeFromQueue,
       moveInQueue,
       clearUpcoming,
+      queuePlaybackToken,
+      promoteQueueSelection, queueListeningSession,
       shareTrack,
       exportDownload,
       jumpToQueueIndex,

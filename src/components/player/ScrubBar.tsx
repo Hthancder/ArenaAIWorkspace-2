@@ -138,6 +138,7 @@ export const ScrubBar: React.FC<{
   const thumbScale = grow.interpolate({ inputRange: [0, 1], outputRange: [1, 1.45] });
 
   const onA11y = (e: AccessibilityActionEvent) => {
+    if(disabledRef.current||!['increment','decrement'].includes(e.nativeEvent.actionName))return;
     const v = live.current.value;
     const next =
       e.nativeEvent.actionName === 'increment'
@@ -158,8 +159,9 @@ export const ScrubBar: React.FC<{
       accessibilityRole="adjustable"
       accessibilityLabel={accessibilityLabel}
       accessibilityValue={{ text: accessibilityValueText ?? `${Math.round(shown * 100)}%` }}
-      accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-      onAccessibilityAction={onA11y}
+      accessibilityState={{disabled}}
+      accessibilityActions={disabled ? [] : [{ name: 'increment' }, { name: 'decrement' }]}
+      onAccessibilityAction={disabled ? undefined : onA11y}
       style={[
         {
           // 44 pt touch target (Apple HIG) around a thin bar

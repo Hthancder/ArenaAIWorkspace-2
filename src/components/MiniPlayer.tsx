@@ -142,6 +142,7 @@ export const MiniPlayer: React.FC = () => {
 
   return (
     <Animated.View
+      testID="mini-player"
       {...pan.panHandlers}
       accessibilityHint="Swipe left or right to change song, swipe up to open the player"
       style={{
@@ -188,6 +189,8 @@ export const MiniPlayer: React.FC = () => {
           }
           delayLongPress={420}
           style={styles.outer}
+          accessibilityRole="button"
+          accessibilityLabel={prefs.language === 'vi' ? 'Mở trình phát' : 'Open player'}
           accessibilityHint={
             prefs.language === 'vi'
               ? 'Chạm để mở trình phát, giữ để xem tuỳ chọn bài hát'
@@ -253,7 +256,7 @@ export const MiniPlayer: React.FC = () => {
                 style={styles.ctrlBtn}
                 accessibilityRole="button"
                 accessibilityState={{ selected: liked }}
-                accessibilityLabel={prefs.language === 'vi' ? 'Thích' : 'Love'}
+                accessibilityLabel={prefs.language === 'vi' ? (liked ? 'Bỏ thích' : 'Thích') : (liked ? 'Unlike' : 'Like')}
               >
                 <LikeHeart
                   key={currentTrack.id}

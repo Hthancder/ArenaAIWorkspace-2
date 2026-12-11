@@ -8,6 +8,8 @@
 // choice survives when a download is moved to "On this iPhone" and its id changes.
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { lyricsLock } from './lyricsLock';
+import { devicePlaybackOnly } from '../audio/devicePlayback';
 import { useSyncExternalStore } from 'react';
 import { LyricsData, Track } from '../../types/music';
 import { isLocalTrack, LocalLibrary } from '../local/localLibrary';
@@ -28,13 +30,14 @@ export interface StoredLyricsInfo {
   lines: number;
   fp: string;
   savedAt: number;
+  bodyId?: string;
 }
 
 let index: Record<string, StoredLyricsInfo> = {};
 let loaded: Promise<void> | null = null;
 let version = 0;
 const subs = new Set<() => void>();
-const memory = new Map<string, LyricsData>();
+const memory = new Map<string, {revision:string;data:LyricsData}>();
 
 const emit = () => {
   version++;
@@ -54,8 +57,21 @@ function ensure(): Promise<void> {
   return loaded;
 }
 
-const persistIndex = () => AsyncStorage.setItem(INDEX_KEY, JSON.stringify(index)).catch(() => {});
-
+async function readIndex():Promise<Record<string, StoredLyricsInfo>> {
+  const raw = await AsyncStorage.getItem(INDEX_KEY);
+  if (raw === null) return {};
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+      Object.values(parsed).some((x:any)=>!x || !['none','saved','override'].includes(x.kind) || typeof x.fp !== 'string'))
+    throw Error('lyrics_unreadable');
+  return parsed;
+}
+const stamp = (row?:StoredLyricsInfo) => row ? JSON.stringify([row.kind,row.savedAt,row.bodyId??'']) : '';
+export async function lyricsRevision(t: Track):Promise<string> {
+  const rows = await readIndex();
+  const id = keyFor(t,rows);
+  return stamp(id ? rows[id] : undefined);
+}
 const norm = (s: string) =>
   s
     .toLowerCase()
@@ -65,10 +81,12 @@ const norm = (s: string) =>
 export const fingerprint = (t: Track) =>
   `${norm(t.title)}|${norm(t.artist || '')}|${Math.round((t.durationSec || 0) / 4)}`;
 
-function keyFor(t: Track): string | null {
-  if (index[t.id]) return t.id;
+function keyFor(t: Track, indexRows = index): string | null {
+  if (indexRows[t.id]) return t.id;
   const fp = fingerprint(t);
-  for (const id in index) if (index[id].fp === fp) return id;
+  // Two separately imported files can have identical tags and duration (mixes/versions).
+  const matches=Object.keys(indexRows).filter(id=>indexRows[id].fp===fp && !(isLocalTrack(t)&&id.startsWith('lf:')));
+  if(matches.length===1)return matches[0];
   return null;
 }
 
@@ -112,82 +130,60 @@ async function readData(id: string): Promise<LyricsData | null> {
   }
 }
 
-async function write(t: Track, kind: StoredKind, data: LyricsData | null, from?: string) {
-  await ensure();
-  const old = keyFor(t);
-  if (old && old !== t.id) {
-    delete index[old];
-    AsyncStorage.removeItem(DATA_KEY(old)).catch(() => {});
-  }
-  const lines = data?.lines.length ?? 0;
-  index[t.id] = {
-    kind,
-    provider: data?.provider ?? 'None',
-    from,
-    synced: !!data?.synced,
-    lines,
-    fp: fingerprint(t),
-    savedAt: Date.now(),
-  };
-  if (data && lines) {
-    const slim: LyricsData = { ...data, trackId: t.id, origin: undefined };
-    await AsyncStorage.setItem(DATA_KEY(t.id), JSON.stringify(slim)).catch(() => {});
-  } else {
-    await AsyncStorage.removeItem(DATA_KEY(t.id)).catch(() => {});
-  }
-  memory.delete(t.id);
-  await persistIndex();
-  emit();
+// A new immutable body is staged first; the shared index is the single publication point.
+// Old bodies still back the old index if quota/IO fails. Web Locks prevent stale whole-index writes.
+const mutation = <T,>(f: (rows:Record<string,StoredLyricsInfo>)=>Promise<T>) =>
+  lyricsLock(INDEX_KEY,async()=>{await ensure();return f(await readIndex());});
+async function publish(rows:Record<string,StoredLyricsInfo>) {
+  await AsyncStorage.setItem(INDEX_KEY, JSON.stringify(rows));
+  index = rows; memory.clear(); emit();
 }
-
-/** the user's lyrics for this song from now on (a picked candidate or their own text) */
-export function setLyricsOverride(t: Track, data: LyricsData, from?: string) {
-  return write(t, 'override', { ...data, provider: data.provider }, from);
+function checkRevision(row:StoredLyricsInfo|undefined,expected?:string) {
+  if (expected !== undefined && expected !== stamp(row)) throw Error('lyrics_conflict');
 }
-
-/** "this song has no lyrics" (instrumentals, wrong matches you just want gone) */
-export function markNoLyrics(t: Track) {
-  return write(t, 'none', null);
-}
-
-/** forget the user's choice / offline copy → automatic lyrics again */
-export async function clearStoredLyrics(t: Track) {
-  await ensure();
-  const k = keyFor(t);
-  if (!k) return;
-  delete index[k];
-  memory.delete(t.id);
-  await AsyncStorage.removeItem(DATA_KEY(k)).catch(() => {});
-  await persistIndex();
-  emit();
-}
-
-/** drop offline copies (not the user's own choices) */
-export async function clearSavedLyrics(ids?: string[]) {
-  await ensure();
-  const drop = Object.keys(index).filter(
-    (id) => index[id].kind === 'saved' && (!ids || ids.includes(id))
-  );
-  if (!drop.length) return 0;
-  drop.forEach((id) => {
-    delete index[id];
-    memory.delete(id);
+async function write(t: Track, kind: StoredKind, data: LyricsData | null, from?: string, expected?:string) {
+  return mutation(async rows=>{
+    const old = keyFor(t,rows), previous = old ? rows[old] : undefined;
+    checkRevision(previous,expected);
+    if (kind==='saved' && previous && previous.kind!=='saved') return false;
+    const lines = data?.lines.length ?? 0;
+    const bodyId = data && lines ? t.id + '/rev-' + Date.now().toString(36) + Math.random().toString(36).slice(2) : undefined;
+    if(bodyId) await AsyncStorage.setItem(DATA_KEY(bodyId), JSON.stringify({...data,trackId:t.id,origin:undefined}));
+    // A fingerprint is a read fallback only: writing song B never erases an independent song A.
+    const priorExact = rows[t.id];
+    rows[t.id] = {kind,provider:data?.provider??'None',from,synced:!!data?.synced,lines,fp:fingerprint(t),savedAt:Math.max(Date.now(),(previous?.savedAt??0)+1),bodyId};
+    try { await publish(rows); }
+    catch(e){if(bodyId) await AsyncStorage.removeItem(DATA_KEY(bodyId)).catch(()=>{});throw e;}
+    if(priorExact && priorExact.kind!=='none') await AsyncStorage.removeItem(DATA_KEY(priorExact.bodyId??t.id)).catch(()=>{});
+    return stamp(rows[t.id]);
   });
-  await AsyncStorage.multiRemove(drop.map(DATA_KEY)).catch(() => {});
-  await persistIndex();
-  emit();
-  return drop.length;
 }
-
-/** keep an offline copy unless the user already chose something for this song */
-export async function saveLyricsOffline(t: Track, data: LyricsData) {
-  await ensure();
-  const k = keyFor(t);
-  if (k && index[k].kind !== 'saved') return;
-  if (!data.lines.length || data.provider === 'Built-in' || data.provider === 'Local') return;
-  await write(t, 'saved', data);
+export function setLyricsOverride(t:Track,data:LyricsData,from?:string,expected?:string) {
+  return write(t,'override',data,from,expected);
 }
-
+export function markNoLyrics(t:Track, expected?:string) {return write(t,'none',null,undefined,expected);}
+export async function clearStoredLyrics(t:Track, expected?:string) {
+  return mutation(async rows=>{
+    const id=keyFor(t,rows);checkRevision(id?rows[id]:undefined,expected);
+    if(!id)return;
+    if(id!==t.id)throw Error('lyrics_shared_copy');
+    const old=rows[id];delete rows[id];await publish(rows);
+    if(old.kind!=='none')await AsyncStorage.removeItem(DATA_KEY(old.bodyId??id));
+  });
+}
+export async function clearSavedLyrics(ids?:string[]) {
+  return mutation(async rows=>{
+    const drop=Object.entries(rows).filter(([id,x])=>x.kind==='saved' && (!ids||ids.includes(id)));
+    if(!drop.length)return 0;
+    drop.forEach(([id])=>{delete rows[id];});await publish(rows);
+    await AsyncStorage.multiRemove(drop.map(([id,x])=>DATA_KEY(x.bodyId??id)));
+    return drop.length;
+  });
+}
+export async function saveLyricsOffline(t:Track,data:LyricsData,expected?:string) {
+  if(!data.lines.length||data.provider==='Built-in'||data.provider==='Local')return false;
+  return write(t,'saved',data,undefined,expected);
+}
 const NONE = (id: string, origin?: LyricsData['origin']): LyricsData => ({
   trackId: id,
   provider: 'None',
@@ -198,15 +194,30 @@ const NONE = (id: string, origin?: LyricsData['origin']): LyricsData => ({
 });
 
 /** the song's own lyrics: built-in catalogue, or the .lrc / tags of an on-device file */
-export async function ownLyrics(t: Track): Promise<LyricsData | null> {
+export async function ownLyrics(t: Track, requireComplete=false): Promise<LyricsData | null> {
   if (isLocalTrack(t)) {
-    const own = await LocalLibrary.lyricsFor(t).catch(() => null);
+    const own = await LocalLibrary.lyricsFor(t,requireComplete).catch(error=>{if(requireComplete)throw error;return null;});
     const d = own ? lyricsFromText(own.text, t.durationSec) : null;
-    if (d) return { ...d, trackId: t.id };
+    if (d && own) return { ...d, trackId: t.id, editText:own.text };
   }
   return null;
 }
 
+/** Editor always opens device-only. Revision and displayed authored bytes come from the same snapshot. */
+export async function editorLyricsSnapshot(t:Track,playing?:LyricsData|null) {
+  await ensure();
+  const rows = await readIndex(), id=keyFor(t,rows), row=id?rows[id]:undefined;
+  const revision=stamp(row);
+  if(row?.kind==='none')return {revision,data:NONE(t.id,'override')};
+  if(row && id) {
+    const stored=await readData(row.bodyId??id);
+    if(!stored)throw Error('lyrics_unreadable');
+    if(row.kind==='override')return {revision,data:{...stored,trackId:t.id,origin:'override' as const}};
+    const own=await ownLyrics(t,true);
+    return {revision,data:own??{...stored,trackId:t.id,origin:'saved' as const}};
+  }
+  return {revision,data:(await ownLyrics(t,true))??(playing?.trackId===t.id?playing:null)??NONE(t.id)};
+}
 export interface LoadOptions {
   /** skip the in-memory cache and ask the sources again (still honours overrides) */
   refresh?: boolean;
@@ -217,52 +228,62 @@ export interface LoadOptions {
   offline?: boolean;
 }
 
-/** Lyrics for a song, honouring the user's choices and offline copies. Never throws. */
+/** Ordinary playback is not permission to disclose imported file tags. Explicit remote lyrics
+ * search in the editor remains a separate action; embedded/override/saved copies still work. */
+export function loadPlaybackLyrics(track:Track,online:boolean,options:Omit<LoadOptions,'offline'>={}):Promise<LyricsData>{
+  return loadLyrics(track,{...options,offline:devicePlaybackOnly(track,online)});
+}
+
+/** A persisted choice, never a process cache, is the authority for each playback/refresh. */
 export async function loadLyrics(t: Track, opts: LoadOptions = {}): Promise<LyricsData> {
-  await ensure();
-  const k = keyFor(t);
-  const info = k ? index[k] : null;
-
-  if (info?.kind === 'none') return NONE(t.id, 'override');
-  if (info?.kind === 'override' && k) {
-    const d = await readData(k);
-    if (d) return { ...d, trackId: t.id, origin: 'override' };
-  }
-
-  const own = await ownLyrics(t);
-  if (own) return own;
-
-  if (info?.kind === 'saved' && k && !opts.refresh) {
-    const d = await readData(k);
-    if (d) return { ...d, trackId: t.id, origin: 'saved' };
-  }
-
-  if (!opts.refresh) {
-    const m = memory.get(t.id);
-    if (m) {
-      if (opts.keepOffline && m.lines.length && !info) saveLyricsOffline(t, m);
-      return m;
+  const choice = async () => {
+    const rows=await readIndex(), id=keyFor(t,rows), row=id?rows[id]:undefined;
+    return {id,row,revision:stamp(row)};
+  };
+  type Choice=Awaited<ReturnType<typeof choice>>;
+  const stored=async (c:Choice):Promise<LyricsData>=>{
+    const origin = c.row?.kind==='saved' ? 'saved' : 'override';
+    if (!c.row || c.row.kind==='none' || !c.id) return NONE(t.id,origin);
+    const body=await readData(c.row.bodyId??c.id);
+    // Published user choices never authorize a network fallback on missing/unreadable bytes.
+    return body ? {...body,trackId:t.id,origin} : NONE(t.id,origin);
+  };
+  try {
+    const first=await choice();
+    const cached=memory.get(t.id);
+    if(cached && cached.revision!==first.revision)memory.delete(t.id);
+    if(first.row && first.row.kind!=='saved')return await stored(first);
+    const own=await ownLyrics(t);
+    if(own)return own;
+    if(first.row && !opts.refresh)return await stored(first);
+    if(!opts.refresh && cached?.revision===first.revision){
+      if(opts.keepOffline && cached.data.lines.length && !first.row){
+        const receipt=await saveLyricsOffline(t,cached.data,first.revision).catch(()=>false);
+        if(receipt)return {...cached.data,origin:'saved'};
+        const latest=await choice();
+        if(latest.revision!==first.revision)return await stored(latest);
+      }
+      return cached.data;
     }
-  }
-
-  const online = opts.offline
-    ? null
-    : await fetchOnlineLyrics(queryOf(t), opts.sources).catch(() => null);
-  if (online && online.lines.length) {
-    const d = { ...online, trackId: t.id };
-    memory.set(t.id, d);
-    if (opts.keepOffline) {
-      saveLyricsOffline(t, d);
-      return { ...d, origin: 'saved' };
+    if(opts.offline || devicePlaybackOnly(t,true))return first.row?await stored(first):NONE(t.id);
+    // Reading tags may take time. Revalidate before discovery and don't accept a response
+    // obtained while a different tab was setting an override or explicitly choosing no lyrics.
+    const before=await choice();
+    if(before.revision!==first.revision)return await stored(before);
+    const online=await fetchOnlineLyrics(queryOf(t),opts.sources).catch(()=>null);
+    const after=await choice();
+    if(after.revision!==before.revision)return await stored(after);
+    if(!online?.lines.length)return after.row?await stored(after):NONE(t.id);
+    const data={...online,trackId:t.id};
+    memory.set(t.id,{revision:after.revision,data});
+    if(opts.keepOffline) {
+      const receipt=await saveLyricsOffline(t,data,after.revision).catch(()=>false);
+      if(receipt)return {...data,origin:'saved'};
+      const latest=await choice();
+      if(latest.revision!==after.revision)return await stored(latest);
     }
-    return d;
-  }
-  // offline with an old copy that a refresh could not replace
-  if (info?.kind === 'saved' && k) {
-    const d = await readData(k);
-    if (d) return { ...d, trackId: t.id, origin: 'saved' };
-  }
-  return NONE(t.id);
+    return data;
+  }catch{return NONE(t.id);}
 }
 
 /**
@@ -294,9 +315,9 @@ export async function downloadLyricsFor(
         } else {
           const d = await fetchOnlineLyrics(queryOf(t), opts.sources);
           if (d && d.lines.length) {
-            await write(t, 'saved', { ...d, trackId: t.id });
-            memory.set(t.id, { ...d, trackId: t.id });
-            saved++;
+            if (!opts.isCancelled?.() && await write(t, 'saved', { ...d, trackId: t.id })) {
+              saved++;
+            }
           } else missing++;
         }
       } catch {

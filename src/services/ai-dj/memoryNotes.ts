@@ -18,7 +18,11 @@
 export interface AiDjMemoryNote {
   readonly id: string;
   readonly text: string;
+  /** Epoch milliseconds when this note was saved locally, not when music was played. Zero = unknown legacy date. */
   readonly createdAt: number;
+  readonly updatedAt?: number;
+  /** Local mutation identity, not sent to the provider. Legacy rows need no migration. */
+  readonly revision?: string;
   /** How many times the note has been included in a prompt, for the "was it useful" question. */
   readonly usedCount: number;
 }
@@ -28,6 +32,7 @@ export const AI_DJ_MEMORY_MAX_NOTE_LENGTH = 160;
 /** Total length of the memory block. Beyond this it stops helping and starts crowding. */
 export const AI_DJ_MEMORY_BLOCK_MAX_CHARS = 900;
 
+const validDate = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x > 0 && x <= 8.64e15;
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
 
 export function normalizeMemoryNote(value: unknown): AiDjMemoryNote | undefined {
@@ -36,9 +41,11 @@ export function normalizeMemoryNote(value: unknown): AiDjMemoryNote | undefined 
   const id = typeof raw.id === 'string' && ID_PATTERN.test(raw.id) ? raw.id : undefined;
   const text = typeof raw.text === 'string' ? raw.text.trim().replace(/\s+/g, ' ') : '';
   if (!id || !text || text.length > AI_DJ_MEMORY_MAX_NOTE_LENGTH) return undefined;
-  const createdAt = Number.isFinite(raw.createdAt) ? Number(raw.createdAt) : 0;
+  const createdAt = validDate(raw.createdAt) ? raw.createdAt : 0;
+  const updatedAt = validDate(raw.updatedAt) && raw.updatedAt >= createdAt ? raw.updatedAt : undefined;
   const usedCount = Number.isFinite(raw.usedCount) ? Math.max(0, Math.floor(Number(raw.usedCount))) : 0;
-  return Object.freeze({ id, text, createdAt, usedCount });
+  const revision = typeof raw.revision === 'string' && /^[a-z0-9-]{1,80}$/.test(raw.revision) ? raw.revision : undefined;
+  return Object.freeze({ id, text, createdAt, ...(revision ? {revision} : {}), ...(updatedAt !== undefined ? {updatedAt} : {}), usedCount });
 }
 
 /** Newest first, deduplicated by text, capped. Duplicate memory is worse than no memory. */
@@ -58,11 +65,42 @@ export function normalizeMemoryNotes(value: unknown): readonly AiDjMemoryNote[] 
   return Object.freeze(notes);
 }
 
+export const newAiDjNoteRevision = () => globalThis.crypto?.randomUUID?.() ??
+  Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + '-' + Math.random().toString(36).slice(2);
+
+/** Check content as well as revision: legacy or external writers may keep the same ID/stamp. */
+export function sameAiDjMemoryNote(a: AiDjMemoryNote | undefined, b: AiDjMemoryNote | undefined) {
+  return !!a && !!b && a.id === b.id && a.text === b.text && a.createdAt === b.createdAt &&
+    a.updatedAt === b.updatedAt && a.usedCount === b.usedCount && a.revision === b.revision;
+}
+
 export function createMemoryNote(text: string, now = Date.now()): AiDjMemoryNote | undefined {
   const cleaned = text.trim().replace(/\s+/g, ' ');
   if (!cleaned || cleaned.length > AI_DJ_MEMORY_MAX_NOTE_LENGTH) return undefined;
-  const id = `n${now.toString(36)}${Math.floor(Math.random() * 1_296).toString(36)}`;
+  const id = 'n' + newAiDjNoteRevision().replace(/-/g, '').slice(0, 40);
   return Object.freeze({ id, text: cleaned, createdAt: now, usedCount: 0 });
+}
+
+/** Change the content of the same note. An unchanged edit does not rewrite its history. */
+export function editAiDjMemoryNote(note: AiDjMemoryNote, value: string, now = Date.now()): AiDjMemoryNote | undefined {
+  const existing = normalizeMemoryNote(note);
+  const text = value.trim().replace(/\s+/g, ' ');
+  if (!existing || !text || text.length > AI_DJ_MEMORY_MAX_NOTE_LENGTH || !validDate(now)) return undefined;
+  if (text === existing.text) return existing;
+  return Object.freeze({ ...existing, text, updatedAt: Math.max(existing.createdAt, existing.updatedAt ?? 0, now) });
+}
+
+/** For local display only. Never attach dates or use counts to the provider's note block. */
+export function describeAiDjMemoryDate(note: AiDjMemoryNote, language: 'vi' | 'en'): string | undefined {
+  const when = (ms: number) => {
+    const d = new Date(ms);
+    try { return d.toLocaleDateString(language === 'vi' ? 'vi-VN' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' }); }
+    catch { return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
+  };
+  const parts: string[] = [];
+  if (validDate(note.createdAt)) parts.push((language === 'vi' ? 'Đã lưu ' : 'Saved ') + when(note.createdAt));
+  if (validDate(note.updatedAt) && note.updatedAt >= note.createdAt) parts.push((language === 'vi' ? 'đã sửa ' : 'edited ') + when(note.updatedAt));
+  return parts.length ? parts.join(' · ') : undefined;
 }
 
 /** The label that keeps the model from reading a note as part of the request. */
@@ -99,13 +137,27 @@ export function buildMemoryBlock(notes: readonly AiDjMemoryNote[], options: { sh
 export function selectMemoryNotes(
   notes: readonly AiDjMemoryNote[],
   maxChars: number,
-  language: 'vi' | 'en' = 'en'
+  language: 'vi' | 'en' = 'en',
+  query = ''
 ): readonly AiDjMemoryNote[] {
   const selected: AiDjMemoryNote[] = [];
   let length = memoryBlockHeader(language).length;
-  for (const note of notes) {
+  // Prefer an explicitly saved note that mentions this request. Unmatched notes preserve their
+  // order (including dislikes), rather than pretending an absent word means an absent preference.
+  const generic = new Set('a an the for and or to i my me like prefer really music song songs listen listening want please find play nhac bai hat nghe thich toi minh cho tim hay giup mot voi cua cac nhe'.split(' '));
+  const words = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase().replace(/đ/g, 'd')
+    // Equivalent musical terms only, not guesses about someone's personality or mood.
+    .replace(/\bkhong loi\b/g, 'instrumental').replace(/\bco dien\b/g, 'classical')
+    .replace(/\bdien tu\b/g, 'electronic').replace(/\bghi ta\b/g, 'guitar').replace(/\binstrumentals\b/g, 'instrumental')
+    .split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !generic.has(w));
+  const terms = new Set(words(query));
+  const ranked = terms.size ? notes.map((note, index) => ({
+    note, index, score: [...new Set(words(note.text))].filter((word) => terms.has(word)).length,
+  })).sort((a, b) => b.score - a.score || a.index - b.index).map((row) => row.note) : notes;
+  for (const note of ranked) {
     const cost = note.text.length + 3; // "- " and the newline
-    if (length + cost > maxChars) break;
+    if (length + cost > maxChars) continue;
     selected.push(note);
     length += cost;
   }
