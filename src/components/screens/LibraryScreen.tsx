@@ -21,6 +21,7 @@ import { HISTORY_SHOWN } from '../../constants/limits';
 import { TrackRow } from '../TrackRow';
 import { LocalLibrary } from '../../services/local/localLibrary';
 import { DownloadsManager } from '../library/DownloadsManager';
+import { ListeningDayReplay,StartQueuedPlayback } from '../library/ListeningDayReplay';
 import { LibraryAll, LibSection } from '../library/LibraryAll';
 import { PlaylistShelf } from '../library/PlaylistShelf';
 import { TagShelf } from '../library/TagShelf';
@@ -65,8 +66,10 @@ export const LibraryScreen: React.FC = () => {
   }, [history]);
 
   const [tab, setTab] = useState<LibFilter>(() => LibraryNav.take() || 'all');
+  const [dayReplay,setDayReplay]=useState(false);
   const [query, setQuery] = useState('');
   const searching = query.trim().length > 0;
+  useEffect(()=>{if(tab!=='history'||searching)setDayReplay(false);},[tab,searching]);
   // Settings › Storage › "Mở trong Thư viện" switches the section while the screen is mounted
   useEffect(
     () =>
@@ -282,6 +285,8 @@ export const LibraryScreen: React.FC = () => {
           return (
             <Tap
               key={item.id}
+              accessibilityRole="button"
+              accessibilityState={{selected: active && !searching}}
               onPress={() => {
                 setQuery('');
                 setTab(item.id);
@@ -385,7 +390,11 @@ export const LibraryScreen: React.FC = () => {
 
         {!searching && tab === 'history' && (
           <>
-            {history.length === 0 ? (
+            {dayReplay?<ListeningDayReplay onClose={()=>setDayReplay(false)}/>:<Tap testID="library-day-replay" accessibilityRole="button" style={styles.tabChip} onPress={()=>setDayReplay(true)}>
+              <Text style={styles.tabChipText}>{vi?'Nghe lại theo ngày':'Replay a listening day'}</Text>
+            </Tap>}
+            {!dayReplay&&<StartQueuedPlayback/>}
+            {!dayReplay&&(history.length === 0 ? (
               <EmptyState
                 icon="time-outline"
                 accent={palette.accent}
@@ -403,7 +412,7 @@ export const LibraryScreen: React.FC = () => {
               history
                 .slice(0, historyShown)
                 .map((ev) => <TrackRow key={ev.id} track={ev.track} queueContext={historyTracks} />)
-            )}
+            ))}
           </>
         )}
       </Animated.ScrollView>

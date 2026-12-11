@@ -1,0 +1,114 @@
+import { strict as assert } from 'node:assert';
+import { scheduleHistoryHits, scheduleHistoryRequest, SCHEDULE_HISTORY_LIMIT } from '../../src/services/ai-dj/scheduleHistory';
+import { nextMusicOccurrence, newMusicPlan, musicCalendarDate, requestedDraftGoal, runDueMusicSchedules, validMusicPlan, withinMusicSchedule, musicScheduleRequest,
+  scheduleReminderEntries, claimReadyAlerts, scheduleReadyAlert, type MusicSchedulePlan, type MusicSchedule } from '../../src/services/ai-dj/musicSchedule';
+
+const at = (text:string) => Date.parse(text);
+const plan: MusicSchedulePlan = { timing:'daily', time:'02:30', date:'2026-03-07',
+  zone:'America/New_York', interval:60, goal:15, limit:5 };
+assert(validMusicPlan(plan));
+assert(!validMusicPlan({...plan,date:'2026-02-30'}));
+assert(validMusicPlan({...plan,timing:'interval',time:''}));
+assert.equal(nextMusicOccurrence(plan,0,at('2026-03-07T07:30:00Z')),at('2026-03-09T06:30:00Z'));
+const autumn = {...plan,time:'01:30',date:'2026-11-01'};
+assert.equal(nextMusicOccurrence(autumn,0,at('2026-11-01T00:00:00Z')),at('2026-11-01T05:30:00Z'));
+assert.equal(nextMusicOccurrence(autumn,0,at('2026-11-01T05:30:00Z')),at('2026-11-02T06:30:00Z'));
+const one = {...plan,timing:'once' as const};
+assert.equal(nextMusicOccurrence(one,0,at('2026-03-07T07:30:00Z')),null);
+const weekly = {...plan,timing:'weekly' as const};
+assert.equal(nextMusicOccurrence(weekly,0,at('2026-03-07T07:30:00Z')),at('2026-03-14T06:30:00Z'));
+const weekdays = {...weekly, weekdays:[1,3], endDate:'2026-03-11'};
+assert(validMusicPlan(weekdays));
+assert(!validMusicPlan({...weekdays, weekdays:[1,1]}));
+assert(!validMusicPlan({...weekdays, endDate:'2026-02-30'}));
+assert.equal(nextMusicOccurrence(weekdays,0,at('2026-03-07T07:30:00Z')),at('2026-03-09T06:30:00Z'));
+assert.equal(nextMusicOccurrence(weekdays,0,at('2026-03-09T06:30:00Z')),at('2026-03-11T06:30:00Z'));
+assert(withinMusicSchedule(weekdays,Infinity,at('2026-03-12T03:59:59Z')));
+assert(!withinMusicSchedule(weekdays,Infinity,at('2026-03-12T04:00:00Z')));
+const anchor = at('2026-12-11T00:00:00Z');
+const row: MusicSchedule = {...plan, id:'schedule', rev:1, timing:'interval', anchor,
+  nextAt:anchor+3600000, expires:anchor+86400000, runs:0, paused:false};
+const delayed = anchor+3*3600000+120000;
+let builds = 0;
+const done = runDueMusicSchedules([row],delayed,()=>{builds++;return ['song'];});
+assert.equal(builds,1);
+assert.equal(done[0].receipt?.at,anchor+3*3600000);
+assert.deepEqual(done[0].history,[
+  {at:anchor+3600000,checkedAt:delayed,state:'missed'},
+  {at:anchor+3*3600000,checkedAt:delayed,state:'ready'},
+]);
+assert.equal(done[0].nextAt,anchor+4*3600000);
+assert.equal(runDueMusicSchedules(done,delayed,()=>{throw new Error('Duplicate run');}),done);
+assert.equal(runDueMusicSchedules([{...row,limit:1}],delayed,()=>[])[0].nextAt,null);
+assert.equal(runDueMusicSchedules([row],anchor+5550000,()=>[])[0].receipt?.state,'missed');
+assert.equal(runDueMusicSchedules([{...row,paused:true}],delayed,()=>[])[0].runs,0);
+assert.equal(newMusicPlan(anchor,'Lên lịch soạn 15 phút nhạc mỗi ngày 18:30').goal,15);
+assert(musicScheduleRequest('Hẹn soạn nhạc mỗi 2 giờ'));
+assert(musicScheduleRequest('18:30 mỗi tuần soạn nhạc'));
+assert.equal(newMusicPlan(anchor,'Hẹn soạn nhạc mỗi 2 giờ').interval,120);
+assert.equal(newMusicPlan(anchor,'Schedule a draft every 20 minutes').timing,'interval');
+assert.equal(newMusicPlan(anchor,'18:30 mỗi tuần soạn nhạc').timing,'weekly');
+assert(!validMusicPlan(newMusicPlan(anchor,'Hẹn soạn nhạc mỗi 2 phút')));
+const zonePlan = {...row, zone:'Asia/Ho_Chi_Minh', endDate:'2026-12-11', interval:60,
+  nextAt:at('2026-12-11T16:00:00Z'), expires:anchor+2*86400000};
+const end = runDueMusicSchedules([zonePlan],zonePlan.nextAt,()=>['song']);
+assert.equal(end[0].nextAt,null);
+assert.equal(end[0].receipt?.state,'ready');
+const pruned = runDueMusicSchedules(end,zonePlan.nextAt+86400000,()=>{throw new Error('Retention is not a run');});
+assert.deepEqual(pruned[0].receipt?.trackIds,[]);
+assert.equal(pruned[0].history?.length,1);
+assert.equal(runDueMusicSchedules(pruned,zonePlan.nextAt+31*86400000,()=>[])[0].history?.length,0);
+const missingSource = runDueMusicSchedules([{...row,source:{playlistId:'gone',updatedAt:1}}],delayed,()=>undefined)[0];
+assert.equal(missingSource.paused,true);
+assert.equal(missingSource.runs,0);
+assert.equal(missingSource.receipt?.state,'source_changed');
+assert.deepEqual(scheduleHistoryRequest('Lịch DJ hôm qua đã soạn gì?'),
+  {range:'yesterday',state:'ready',timing:undefined,date:undefined});
+assert.equal(scheduleHistoryRequest('Xem lịch sử chạy hằng tuần 2026-12-11')?.timing,'weekly');
+assert.equal(scheduleHistoryRequest('Lên lịch DJ soạn 15 phút mỗi ngày'),undefined);
+assert.equal(scheduleHistoryRequest('Xem lịch sử nghe nhạc'),undefined);
+const checkedAt = new Date(2026,11,11,12).getTime();
+const historyRows = Array.from({length:10},(_,i)=>({...row,id:'history-'+i,
+  history:[{at:checkedAt-(i+1)*60_000,checkedAt,state:'ready' as const}]}));
+assert.equal(scheduleHistoryHits(historyRows,{range:'today'},checkedAt).length,SCHEDULE_HISTORY_LIMIT);
+assert.equal(scheduleHistoryHits(historyRows,{range:'yesterday'},checkedAt).length,0);
+assert.equal(scheduleHistoryHits(historyRows,{range:'month',state:'missed'},checkedAt).length,0);
+assert.equal(scheduleHistoryHits(historyRows,{range:'week',date:'2026-12-11'},checkedAt)[0].ref.id,'history-0');
+assert.equal(scheduleHistoryHits(historyRows,{range:'week',date:'2026-12-11'},checkedAt+31*86400000).length,0);
+const reminders: MusicSchedule = {...row, reminderLanguage:'vi'};
+assert.equal(scheduleReminderEntries([row],anchor).length,0);
+assert.equal(scheduleReminderEntries([{...reminders,paused:true}],anchor).length,0);
+assert.deepEqual(scheduleReminderEntries([{...reminders,limit:3,runs:1}],anchor),[1,2].map(hour=>({
+  id:'holysic.dj-reminder.schedule.'+(anchor+hour*3600000), at:anchor+hour*3600000, vi:true,
+})));
+assert.equal(scheduleReminderEntries([reminders,{...reminders,id:'second'}],anchor).length,row.limit);
+assert.equal(scheduleReminderEntries([{...reminders,timing:'once',nextAt:null}],anchor).length,0);
+assert.equal(scheduleReminderEntries([{...reminders,expires:row.nextAt!-1}],anchor).length,0);
+assert.equal(scheduleReminderEntries([{...reminders,timing:'once',date:'2026-03-07'}],anchor+2*86400000).length,0);
+assert.equal(scheduleReminderEntries([{...reminders,limit:14},{...reminders,id:'more',limit:14,
+  anchor:anchor+1800000,nextAt:anchor+5400000}],anchor).length,14);
+assert.equal(scheduleReminderEntries([{...zonePlan,reminderLanguage:'en'}],anchor).length,1);
+const alertPlan: MusicSchedule = {...row,readyAlertLanguage:'vi'};
+const readyInBackground = runDueMusicSchedules([alertPlan],row.nextAt!,()=>['song']);
+assert.equal(scheduleReadyAlert(readyInBackground[0],row.nextAt!),undefined);
+const claimed = claimReadyAlerts([alertPlan],readyInBackground)[0];
+assert.deepEqual(scheduleReadyAlert(claimed,row.nextAt!),{id:`holysic.dj-ready.schedule.${anchor}.${row.nextAt}`,vi:true});
+assert.equal(scheduleReadyAlert({...claimed,paused:true},row.nextAt!),undefined);
+assert.equal(scheduleReadyAlert({...claimed,readyAlertLanguage:undefined},row.nextAt!),undefined);
+assert.equal(scheduleReadyAlert(claimed,row.nextAt!+86400000),undefined);
+assert.equal(claimReadyAlerts(readyInBackground,readyInBackground)[0].receipt?.readyNotice,undefined);
+assert.equal(claimReadyAlerts([row],runDueMusicSchedules([row],row.nextAt!,()=>['song']))[0].receipt?.readyNotice,undefined);
+for (const build of [()=>[],()=>undefined]) {
+  const result = runDueMusicSchedules([alertPlan],row.nextAt!,build);
+  assert.equal(claimReadyAlerts([alertPlan],result)[0].receipt?.readyNotice,undefined);
+}
+console.log('PASS date, weekly, interval, DST, repeat cap, catch-up, missed and pause');
+
+assert.equal(musicCalendarDate(at('2026-12-31T18:00:00Z'),'Asia/Ho_Chi_Minh',1),'2027-01-02');
+assert.equal(musicCalendarDate(at('2026-03-08T04:00:00Z'),'America/New_York',1),'2026-03-08');
+assert.equal(newMusicPlan(anchor,'Hẹn sáng mai 07h30 soạn 15 phút nhạc').time,'07:30');
+assert.equal(newMusicPlan(anchor,'Schedule 5 songs tomorrow at 18:00').date,musicCalendarDate(anchor,Intl.DateTimeFormat().resolvedOptions().timeZone,1));
+assert.equal(requestedDraftGoal('Soạn 30 phút nhạc mỗi 15 phút'),30);
+assert.equal(requestedDraftGoal('Schedule music every 15 minutes'),undefined);
+assert.equal(requestedDraftGoal('A 15-minute mix'),15);
+assert.equal(requestedDraftGoal('Tạo bản nháp 5 bài hôm nay'),'five');

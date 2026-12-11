@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState, useRef } from 'react';
 import { ActivityIndicator, Modal, Platform, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { AI_DJ_DEFAULT_SYSTEM_PROMPT } from '../../services/ai-dj/intent';
 import {
@@ -8,17 +8,19 @@ import {
   AI_DJ_MIN_TIMEOUT_SECONDS,
   AI_DJ_TIMEOUT_CHOICES,
   loadAiDjPreferences,
-  saveAiDjPreferences,
+  saveAiDjPreferences, effectiveChatTimeoutSeconds,
 } from '../../services/ai-dj/preferences';
 import {
   AI_DJ_POLICY_VERSION,
   aiSettingsRepository,
   clearAllAiData,
+  discoverAiDjModels,
   grantAiDjPromptConsent,
   loadAiPlatformSettings,
   revokeAiDjPromptConsent,
   saveAiDjProviderConfig,
   setAiDjEnabled,
+  setAiDjMemorySharing,
   setAiMasterEnabled,
 } from '../../services/ai/appRuntime';
 import { AI_DATA_PART_LABELS, type AiDataPartId } from '../../services/ai/dataParts';
@@ -29,17 +31,20 @@ import { aiApiKeyStore } from '../../services/ai/providers/secureApiKeyStore';
 import { isSafeCustomHeaderName, type CustomProviderSecretHeader } from '../../services/ai/providers/apiKeyStoreCore';
 import {
   AI_CONTEXT_SIZE_PRESETS,
-  CONTEXT_WINDOW_CHOICES,
+  CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX, parseAiInteger, parseContextFields,
   DEFAULT_CONTEXT_BUDGET,
   contextSizeOf,
-  type AiContextSize,
+  type AiContextSize, type AiContextBudget,
 } from '../../services/ai-dj/contextPlan';
-import type { AiDjMemoryNote } from '../../services/ai-dj/memoryNotes';
-import { loadAiDjMemoryNotes, saveAiDjMemoryNotes } from '../../services/ai-dj/memoryStore';
-import { clearAiDjSessions, loadAiDjSessions, saveAiDjSessions } from '../../services/ai-dj/sessionStore';
-import { AI_DJ_SESSION_MAX_AGE_DAYS, pruneSessions, sessionAgeDays } from '../../services/ai-dj/sessions';
+import { useAiDjEntries, withAiDjEntry } from '../../services/ai-dj/entryVisibility';
+import { aiDjStorageVersion } from '../../services/ai-dj/erasure';
+import { aiDjLocalMemoryMode, type AiDjLocalMemoryMode } from '../../services/ai/settings/settingsRepository';
+import { aiDjCanShareNotes, aiDjFamilyConsent, aiDjConversationRequirements, checkAiDjReadiness, aiDjBlockMessage } from '../../services/ai-dj/readiness';
+import { createMemoryNote, AI_DJ_MEMORY_MAX_NOTE_LENGTH, describeAiDjMemoryDate, type AiDjMemoryNote } from '../../services/ai-dj/memoryNotes';
+import { loadAiDjMemoryNotes, mutateAiDjMemoryNote, AiDjMemoryConflict } from '../../services/ai-dj/memoryStore';
+import { clearAiDjSessions, loadAiDjSessions } from '../../services/ai-dj/sessionStore';
+import { AI_DJ_SESSION_MAX_AGE_DAYS, sessionAgeDays } from '../../services/ai-dj/sessions';
 import {
-  fetchCustomProviderModels,
   normalizeCustomProviderConfig,
   validateCustomEndpoint,
   type CustomProviderApiFormat,
@@ -50,6 +55,12 @@ import { customProviderConfigRepository } from '../../services/ai/providers/cust
 import { useHolySic } from '../../context/HolySicContext';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { Tap } from '../ui/Tap';
+import { SheetModal } from '../ui/SheetModal';
+import { MusicSchedulePanel } from '../screens/MusicSchedulePanel';
+import { MusicScheduleHistory } from '../screens/MusicScheduleHistory';
+
+import type {AiSettingsDoor} from '../../services/ai-dj/readiness';
+const doorSearchKey = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/đ/g, 'd');
 
 type ModelMode = 'manual' | 'auto';
 type HeaderDraft = { id: string; name: string; value: string };
@@ -105,9 +116,42 @@ const messageFor = (code: string | undefined, vi: boolean, providerStatus?: numb
   return vi ? 'Không thể hoàn tất thao tác. Cấu hình có thể đã được lưu; kiểm tra trạng thái bên dưới rồi thử lại.' : 'Could not complete the operation. The config may already be saved; check the status below and retry.';
 };
 
-export const AiPrivacySettings: React.FC = () => {
+/** Current, persisted permissions only. Never pre-check options from a previous provider or stale grant. */
+function savedDoorSettings(settings: Awaited<ReturnType<typeof loadAiPlatformSettings>>) {
+  const allowed = (feature: string, category: (typeof settings.remoteDataCategories)[number]) =>
+    settings.providerProfileId === 'custom-openai-compatible' && settings.remoteDataCategories.includes(category) &&
+    settings.consents.some(r => r.providerId === settings.providerProfileId && r.featureId === feature &&
+      r.policyVersion === AI_DJ_POLICY_VERSION && r.categories.includes(category));
+  return {
+    masterEnabled: settings.masterEnabled, featureEnabled: settings.enabledFeatureIds.includes('ai-dj'),
+    consented: aiDjFamilyConsent(settings, AI_DJ_POLICY_VERSION), chatConsented: allowed('ai-dj-agent','prompt'),
+    shareLocalTime: allowed('ai-dj','local_preference'), sharePlayback: allowed('ai-dj-agent','playback_context'),
+    shareLibrary: allowed('ai-dj-agent','library'), shareRecall: allowed('ai-dj-agent','listening_history'),
+    shareListeningTaste: allowed('ai-dj','listening_history'),
+  };
+}
+
+export const AiPrivacySettings: React.FC<{routeRequest?:{door:AiSettingsDoor|null;seq:number};returnSource?:'chat'|'composer'|'workbench';onReturn?:()=>void}> = ({routeRequest,returnSource,onReturn}) => {
   const { prefs } = useHolySic();
   const vi = prefs.language === 'vi';
+  const djEntries = useAiDjEntries();
+  const [door, setDoor] = useState<AiSettingsDoor | null>(routeRequest?.door??null);
+  useEffect(()=>{if(routeRequest)setDoor(routeRequest.door);},[routeRequest]);
+  const [doorSearch, setDoorSearch] = useState('');
+  const [schedulePage,setSchedulePage] = useState<'list'|'history'|null>(null);
+  useEffect(()=>{if (!djEntries) setSchedulePage(null);},[djEntries]);
+  const showScheduleDoor = djEntries && doorSearchKey('Lịch nghe hẹn lịch soạn mix thông báo listening schedule notifications reminders').includes(doorSearchKey(doorSearch.trim()));
+  const [searchOpen, setSearchOpen] = useState(false);
+  const scrollRef = useRef<ScrollView>(null);
+  const navigate = (next: AiSettingsDoor | null) => {
+    setDoor(next); setNoteDraft(null); setNoteMessage('');
+    if (next === 'memory' || next === null) void loadAiDjMemoryNotes().then(setMemoryNotes);
+    setClearState('idle'); setResetState({ status: 'idle' });
+    requestAnimationFrame(() => scrollRef.current?.scrollTo({ y: 0, animated: false }));
+  };
+  // A monotone owner token invalidates even A→B→A. Never fingerprint, persist or log secrets.
+  const checkEpoch=useRef(0), checkingConnection=useRef<AbortController|null>(null), savingConnection=useRef(false),manualSelection=useRef(false);
+  useEffect(()=>()=>{++checkEpoch.current;checkingConnection.current?.abort();},[]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [endpoint, setEndpoint] = useState('');
@@ -116,19 +160,28 @@ export const AiPrivacySettings: React.FC = () => {
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
   const [clearKey, setClearKey] = useState(false);
+  // A same-recipient catalogue is reusable; authority to select a model is not.
+  const modelChoiceEpoch=useRef(0);
   const [modelId, setModelId] = useState('');
   const [modelMode, setModelMode] = useState<ModelMode>('manual');
+  const [requestSummary,setRequestSummary]=useState(false);
+  const [responseOptionsOpen,setResponseOptionsOpen]=useState(false);
   const [apiFormat, setApiFormat] = useState<CustomProviderApiFormat>('chat_completions');
   const [headerDrafts, setHeaderDrafts] = useState<HeaderDraft[]>([]);
   const [storedHeaderSecrets, setStoredHeaderSecrets] = useState<readonly CustomProviderSecretHeader[]>([]);
   const [models, setModels] = useState<readonly CustomProviderModel[]>([]);
   const [allowInsecureHttp, setAllowInsecureHttp] = useState(false);
-  const [settings, setSettings] = useState({ masterEnabled: false, featureEnabled: false, consented: false, shareLocalTime: false, shareListeningTaste: false });
+  const [settings, setSettings] = useState({ masterEnabled: false, featureEnabled: false, consented: false, chatConsented: false, shareLocalTime: false, sharePlayback: false, shareLibrary:false, shareRecall:false, shareListeningTaste: false });
   const [consentDialog, setConsentDialog] = useState(false);
   const [shareLocalTimeDraft, setShareLocalTimeDraft] = useState(false);
+  const [shareRecallDraft, setShareRecallDraft] = useState(false);
+  const [shareLibraryDraft, setShareLibraryDraft] = useState(false);
+  const [sharePlaybackDraft, setSharePlaybackDraft] = useState(false);
   const [shareTasteDraft, setShareTasteDraft] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState(AI_DJ_DEFAULT_SYSTEM_PROMPT);
   const [timeoutDraft, setTimeoutDraft] = useState(String(AI_DJ_DEFAULT_TIMEOUT_SECONDS));
+  const [exactChatTimeout, setExactChatTimeout] = useState(false);
+  const [timeoutEdited, setTimeoutEdited] = useState(false);
   const [appliedTimeoutSeconds, setAppliedTimeoutSeconds] = useState(AI_DJ_DEFAULT_TIMEOUT_SECONDS);
   const [temperature, setTemperature] = useState(0.2);
   // Behaviour still has a Save button, so it has to say whether there is anything to save — the old
@@ -136,43 +189,55 @@ export const AiPrivacySettings: React.FC = () => {
   const [behaviorDirty, setBehaviorDirty] = useState(false);
   const [behaviorAdvancedOpen, setBehaviorAdvancedOpen] = useState(false);
   const TIMEOUT_CHOICES = AI_DJ_TIMEOUT_CHOICES;
-  /**
-   * The real numbers, kept as state so the advanced panel is exact — but the card only shows two
-   * presets. `contextSize` is derived from the stored numbers, so the pill always matches what the
-   * chat will actually send.
-   */
-  const [contextWindowTokens, setContextWindowTokens] = useState(DEFAULT_CONTEXT_BUDGET.contextWindowTokens);
-  const [contextSize, setContextSize] = useState<AiContextSize>('standard');
+  const [savedContext, setSavedContext] = useState<AiContextBudget>(DEFAULT_CONTEXT_BUDGET);
+  const [windowDraft, setWindowDraft] = useState(String(DEFAULT_CONTEXT_BUDGET.contextWindowTokens));
+  const [reserveDraft, setReserveDraft] = useState(String(DEFAULT_CONTEXT_BUDGET.reserveForOutputTokens));
+  const [turnsDraft, setTurnsDraft] = useState(String(DEFAULT_CONTEXT_BUDGET.maxHistoryTurns));
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [contextReserve, setContextReserve] = useState(1_024);
-  const [contextRatio, setContextRatio] = useState(3);
-  const [contextTurns, setContextTurns] = useState(12);
   const [contextStatus, setContextStatus] = useState('');
+  const [savingContext, setSavingContext] = useState(false);
+  const contextSavingRef = useRef(false);
+  const syncContext = (budget: AiContextBudget) => {
+    setSavedContext(budget); setWindowDraft(String(budget.contextWindowTokens));
+    setReserveDraft(String(budget.reserveForOutputTokens)); setTurnsDraft(String(budget.maxHistoryTurns));
+  };
+  const contextSize = contextSizeOf(savedContext);
+  const contextFields = parseContextFields(windowDraft, reserveDraft, turnsDraft, savedContext.charsPerToken);
+  const contextUnsaved = !contextFields.value || contextFields.value.contextWindowTokens !== savedContext.contextWindowTokens
+    || contextFields.value.reserveForOutputTokens !== savedContext.reserveForOutputTokens
+    || contextFields.value.maxHistoryTurns !== savedContext.maxHistoryTurns;
   const [checkResult, setCheckResult] = useState<
     | { ok: true; latencyMs: number; modelCount: number; note: string }
     | { ok: false; latencyMs: number; code: string; status?: number }
     | null
   >(null);
-  // The values as stored, so an unsaved edit can be named instead of silently lost on close.
-  const [savedContext, setSavedContext] = useState({ window: 8_192, reserve: 1_024, ratio: 3, turns: 12 });
+  const [localMode,setLocalMode]=useState<AiDjLocalMemoryMode>('off');
+  const modeVersion=useRef(0),writingMode=useRef(false);
+  const [modeUndo,setModeUndo]=useState<{mode:AiDjLocalMemoryMode;version:number}|null>(null);
+  const [modeHint,setModeHint]=useState('');
+  const syncLocalMode=(saved:Awaited<ReturnType<typeof loadAiPlatformSettings>>)=>{
+    setLocalMode(aiDjLocalMemoryMode(saved));modeVersion.current=saved.memory.reviewRevision??0;
+    setModeUndo(old=>old?.version===modeVersion.current?old:null);
+  };
+  const [reviewBusy, setReviewBusy] = useState(false);
   const [memorySharing, setMemorySharing] = useState(false);
   // The notes themselves, so "visible and deletable at any time" is true from this screen too and
   // not only from inside a conversation.
+  const [noteDraft, setNoteDraft] = useState<{base?:AiDjMemoryNote;baseNotes?:readonly AiDjMemoryNote[];text:string}|null>(null);
+  const [noteMessage,setNoteMessage] = useState('');
+  const noteWriting = useRef(false);
+  const [noteBusy,setNoteBusy] = useState(false);
   const [memoryNotes, setMemoryNotes] = useState<readonly AiDjMemoryNote[]>([]);
   const [behaviorStatus, setBehaviorStatus] = useState('');
   const [behaviorError, setBehaviorError] = useState('');
   const [status, setStatus] = useState('');
   const [errorCode, setErrorCode] = useState<string>();
   const [errorStatus, setErrorStatus] = useState<number>();
-  const parsedTimeout = timeoutDraft.trim() ? Number(timeoutDraft) : AI_DJ_DEFAULT_TIMEOUT_SECONDS;
-  const timeoutSeconds = Number.isInteger(parsedTimeout) ? parsedTimeout : AI_DJ_DEFAULT_TIMEOUT_SECONDS;
-  const validTimeout = !timeoutDraft.trim() || (Number.isInteger(parsedTimeout) && parsedTimeout >= AI_DJ_MIN_TIMEOUT_SECONDS && parsedTimeout <= AI_DJ_MAX_TIMEOUT_SECONDS);
-  // What would be lost if this screen closed right now. Named per setting, because "unsaved changes"
-  // makes a person re-read the whole page to find out which one.
-  const contextUnsaved = contextWindowTokens !== savedContext.window
-    || Math.min(contextReserve, Math.floor(contextWindowTokens / 2)) !== savedContext.reserve
-    || contextRatio !== savedContext.ratio
-    || contextTurns !== savedContext.turns;
+  const parsedTimeout = timeoutDraft.trim()
+    ? parseAiInteger(timeoutDraft, AI_DJ_MIN_TIMEOUT_SECONDS, AI_DJ_MAX_TIMEOUT_SECONDS) : AI_DJ_DEFAULT_TIMEOUT_SECONDS;
+  const validTimeout = parsedTimeout !== undefined;
+  const timeoutSeconds = parsedTimeout ?? AI_DJ_DEFAULT_TIMEOUT_SECONDS;
+  const effectiveDraftSeconds = effectiveChatTimeoutSeconds({ timeoutSeconds, ...(exactChatTimeout || timeoutEdited ? {exactChatTimeout: true} : {}) });
 
   useEffect(() => {
     let current = true;
@@ -196,9 +261,10 @@ export const AiPrivacySettings: React.FC = () => {
         setEndpoint(config.baseUrl);
         setSavedEndpoint(config.baseUrl);
         setProviderLabel(config.label);
+        manualSelection.current=config.modelMode==='manual';
         setModelId(config.modelId || '');
         setModelMode(config.modelMode);
-        setApiFormat(config.apiFormat || 'chat_completions');
+        setApiFormat(config.apiFormat || 'chat_completions');setRequestSummary(config.requestPublicSummary===true);
         setAllowInsecureHttp(config.allowInsecureHttp);
         setModels(config.models);
         setHeaderDrafts(config.customHeaderNames.map((name) => makeHeaderDraftFromStored(name)));
@@ -206,41 +272,43 @@ export const AiPrivacySettings: React.FC = () => {
       setStoredHeaderSecrets(headerSecrets);
       setSystemPrompt(behavior.systemPrompt);
       setTimeoutDraft(String(behavior.timeoutSeconds));
-      setAppliedTimeoutSeconds(behavior.timeoutSeconds);
+      setAppliedTimeoutSeconds(effectiveChatTimeoutSeconds(behavior));
+      setExactChatTimeout(behavior.exactChatTimeout === true); setTimeoutEdited(false);
       setTemperature(behavior.temperature);
-      setContextWindowTokens(storedSettings.context.contextWindowTokens);
-      setContextSize(contextSizeOf(storedSettings.context));
-      setSavedContext({
-        window: storedSettings.context.contextWindowTokens,
-        reserve: storedSettings.context.reserveForOutputTokens,
-        ratio: storedSettings.context.charsPerToken,
-        turns: storedSettings.context.maxHistoryTurns,
-      });
-      setContextReserve(storedSettings.context.reserveForOutputTokens);
-      setContextRatio(storedSettings.context.charsPerToken);
-      setContextTurns(storedSettings.context.maxHistoryTurns);
-      setMemorySharing(storedSettings.memory.useLocally && storedSettings.memory.shareWithProvider);
+      syncContext(storedSettings.context);
+      syncLocalMode(storedSettings);
+      setMemorySharing(aiDjCanShareNotes(storedSettings,AI_DJ_POLICY_VERSION,'ai-dj-agent') || aiDjCanShareNotes(storedSettings,AI_DJ_POLICY_VERSION,'ai-dj'));
       setMemoryNotes(savedNotes);
       setApiKeyConfigured(!!secret);
-      const consentReceipt = storedSettings.consents.find((receipt) => receipt.providerId === 'custom-openai-compatible' && receipt.featureId === 'ai-dj' && receipt.policyVersion === AI_DJ_POLICY_VERSION);
-      setSettings({
-        masterEnabled: storedSettings.masterEnabled,
-        featureEnabled: storedSettings.enabledFeatureIds.includes('ai-dj'),
-        consented: !!consentReceipt?.categories.includes('prompt'),
-        shareLocalTime: !!consentReceipt?.categories.includes('local_preference'),
-        shareListeningTaste: !!consentReceipt?.categories.includes('listening_history'),
-      });
+      setSettings(savedDoorSettings(storedSettings));
       if (secureError) setErrorCode('secure_storage_unavailable');
       setLoading(false);
     })().catch(() => { if (current) { setErrorCode('storage_error'); setLoading(false); } });
     return () => { current = false; };
   }, []);
 
-  const headerResolution = resolveHeaderDrafts(headerDrafts, storedHeaderSecrets);
+  // The settings page can remain mounted while chat, import, or another control updates the grant.
+  useEffect(() => {
+    let revision = 0;
+    const unsubscribe = aiSettingsRepository.subscribe(() => {
+      const own = ++revision;
+      void loadAiPlatformSettings().then((saved) => {
+        if (own !== revision) return;
+        syncLocalMode(saved);
+        setMemorySharing(aiDjCanShareNotes(saved,AI_DJ_POLICY_VERSION,'ai-dj-agent') || aiDjCanShareNotes(saved,AI_DJ_POLICY_VERSION,'ai-dj'));
+        setSettings(savedDoorSettings(saved));
+      }).catch(() => { if (own === revision) setSettings((old) => ({ ...old, consented: false, chatConsented: false })); });
+    });
+    return () => { ++revision; unsubscribe(); };
+  }, []);
+
+  const recipientChanged = validateCustomEndpoint(endpoint, allowInsecureHttp) !== (savedEndpoint || undefined);
+  const headerResolution = resolveHeaderDrafts(headerDrafts, recipientChanged ? [] : storedHeaderSecrets);
   const draftConfig = (overrides: Partial<CustomProviderConfig> = {}) => ({
     label: providerLabel.trim() || 'Custom provider',
     baseUrl: endpoint.trim(),
     apiFormat,
+    ...(apiFormat==='responses'&&requestSummary?{requestPublicSummary:true as const}:{}),
     customHeaderNames: headerDrafts.map((header) => header.name.trim()).filter(Boolean),
     ...(modelId.trim() ? { modelId: modelId.trim() } : {}),
     modelMode,
@@ -250,22 +318,38 @@ export const AiPrivacySettings: React.FC = () => {
   });
   const validEndpoint = !!validateCustomEndpoint(endpoint, allowInsecureHttp);
   const readyToSave = !!providerLabel.trim() && validEndpoint && (modelMode === 'auto' || !!modelId.trim()) && !headerResolution.error;
-  const recipientChanged = validateCustomEndpoint(endpoint, allowInsecureHttp) !== (savedEndpoint || undefined);
-  const aiDjReady = settings.masterEnabled && settings.featureEnabled && settings.consented && validEndpoint && !!modelId.trim() && !recipientChanged;
+  const aiDjReady = settings.masterEnabled && settings.featureEnabled && settings.chatConsented && validEndpoint && !!modelId.trim() && !recipientChanged;
 
+  // Editing is independent of testing. Results and discovered IDs belong to the form
+  // which requested them; an explicit manual model ID is not a discovery result.
+  const editConnection=(change:()=>void)=>{
+    if(savingConnection.current)return;
+    ++checkEpoch.current;
+    if(checkingConnection.current){
+      checkingConnection.current.abort();checkingConnection.current=null;setBusy(false);
+    }
+    setCheckResult(null);setStatus('');setErrorCode(undefined);setErrorStatus(undefined);
+    setModels([]);if(!manualSelection.current)setModelId('');
+    change();
+  };
   const fetchModels = async (configInput = draftConfig(), key = apiKeyDraft.trim()) => {
     const config = normalizeCustomProviderConfig(configInput);
     if (!config) { setErrorCode('unsupported'); return; }
     if (headerResolution.error || !headerResolution.value) { setErrorCode(headerResolution.error || 'invalid_custom_headers'); return; }
+    if(checkingConnection.current || savingConnection.current)return;
+    const controller=new AbortController();checkingConnection.current=controller;
+    let expired=false;const timeout=setTimeout(()=>{expired=true;controller.abort();},15000);
     setBusy(true); setErrorCode(undefined); setErrorStatus(undefined); setStatus(''); setCheckResult(null);
     // One request answers both questions ("does it work?" and "what models are there?"), so there is
     // one button. Two buttons that hit the same URL made people choose between them for no reason.
+    const own=++checkEpoch.current, choice=modelChoiceEpoch.current;
     const startedAt = Date.now();
     try {
-      const apiKey = key || (clearKey ? undefined : await aiApiKeyStore.get());
-      const list = await fetchCustomProviderModels(config, apiKey, {}, headerResolution.value);
+      const typed = headerDrafts.filter((h) => h.value.trim()).map((h) => ({ name: h.name.trim(), value: h.value.trim() }));
+      const list = await discoverAiDjModels(config, savedEndpoint, key || undefined, typed, clearKey,controller.signal);
+      if(own!==checkEpoch.current)return;
       setModels(list);
-      if (modelMode === 'auto' && (!modelId || !list.some((item) => item.id === modelId))) setModelId(list[0].id);
+      if (choice===modelChoiceEpoch.current && modelMode === 'auto' && (!modelId || !list.some((item) => item.id === modelId))) {manualSelection.current=false;setModelId(list[0].id);}
       setCheckResult({
         ok: true,
         latencyMs: Date.now() - startedAt,
@@ -276,34 +360,41 @@ export const AiPrivacySettings: React.FC = () => {
       });
       setStatus(vi ? `Đã tải ${list.length} model từ endpoint.` : `Fetched ${list.length} models from the endpoint.`);
     } catch (error: any) {
+      if(own!==checkEpoch.current)return;
+      const code=expired?'timeout':(error?.code||'provider_error');
       setCheckResult({
         ok: false,
         latencyMs: Date.now() - startedAt,
-        code: error?.code || 'provider_error',
+        code,
         status: error?.providerStatus,
       });
-      setErrorCode(error?.code || 'provider_error');
+      setErrorCode(code);
       setErrorStatus(error?.providerStatus);
-    } finally { setBusy(false); }
+    } finally { clearTimeout(timeout);if(checkingConnection.current===controller){checkingConnection.current=null;setBusy(false);} }
   };
 
   const save = async () => {
     if (headerResolution.error || !headerResolution.value) { setErrorCode(headerResolution.error || 'invalid_custom_headers'); return; }
     const config = normalizeCustomProviderConfig(draftConfig({ customHeaderNames: headerResolution.value.map((header) => header.name) }));
     if (!config || (modelMode === 'manual' && !modelId.trim())) { setErrorCode('unsupported'); return; }
+    if(savingConnection.current||checkingConnection.current)return;
+    savingConnection.current=true;++checkEpoch.current;
     setBusy(true); setErrorCode(undefined); setErrorStatus(undefined); setStatus('');
     let stage: 'save_config' | 'save_key' | 'save_headers' | 'fetch_models' | 'save_models' = 'save_config';
     let configSaved = false;
     try {
       const previous = await customProviderConfigRepository.load();
       const endpointChanged = previous?.baseUrl !== config.baseUrl;
+      if (endpointChanged && !recipientChanged && headerDrafts.some((h) => h.name && !h.value)) {
+        setErrorCode('missing_header_value'); return;
+      }
       if (endpointChanged) {
-        // Revoke before changing the recipient; if persistence fails, the safer state is no consent.
-        await revokeAiDjPromptConsent();
-        setSettings((current) => ({ ...current, consented: false }));
+        // The runtime invalidates both prompt receipts and secrets before replacing the endpoint.
+        setSettings((current) => ({ ...current, consented: false, chatConsented: false }));
       }
       const saved = await saveAiDjProviderConfig(config);
       configSaved = true;
+      if (endpointChanged) { setApiKeyConfigured(false); setStoredHeaderSecrets([]); }
       setSavedEndpoint(saved.baseUrl);
       setStatus(vi ? 'Đã lưu endpoint. Đang hoàn tất key/model…' : 'Endpoint saved. Finishing key/model setup…');
       if (apiKeyDraft.trim()) {
@@ -324,12 +415,12 @@ export const AiPrivacySettings: React.FC = () => {
       setHeaderDrafts((rows) => rows.map((row) => ({ ...row, value: '' })));
       if (saved.modelMode === 'auto') {
         stage = 'fetch_models';
-        const fetched = await fetchCustomProviderModels(saved, apiKeyDraft.trim() || (clearKey ? undefined : await aiApiKeyStore.get()), {}, headerResolution.value);
+        const fetched = await discoverAiDjModels(saved, saved.baseUrl, undefined, [], clearKey && !apiKeyDraft.trim());
         const chosen = saved.modelId && fetched.some((model) => model.id === saved.modelId) ? saved.modelId : fetched[0].id;
         stage = 'save_models';
         const updated = await saveAiDjProviderConfig({ ...saved, models: fetched, modelId: chosen });
         setModels(updated.models);
-        setModelId(chosen);
+        manualSelection.current=false;setModelId(chosen);
       }
       setStatus(vi ? 'Đã lưu endpoint và lựa chọn model. API key không nằm trong cài đặt thường.' : 'Endpoint and model settings saved. The API key is not in regular app settings.');
     } catch (error: any) {
@@ -343,7 +434,7 @@ export const AiPrivacySettings: React.FC = () => {
       const fallbackCode = stage === 'save_key' ? 'api_key_storage_error' : stage === 'save_headers' ? 'custom_header_storage_error' : stage === 'fetch_models' ? 'provider_error' : 'storage_error';
       setErrorCode(error?.code || fallbackCode);
       setErrorStatus(error?.providerStatus);
-    } finally { setBusy(false); }
+    } finally { savingConnection.current=false;setBusy(false); }
   };
 
   const toggleMaster = async (value: boolean) => {
@@ -364,10 +455,16 @@ export const AiPrivacySettings: React.FC = () => {
     finally { setBusy(false); }
   };
 
-  const openConsentDialog = () => {
-    setShareLocalTimeDraft(settings.shareLocalTime);
-    setShareTasteDraft(settings.shareListeningTaste);
-    setConsentDialog(true);
+  const openConsentDialog = async () => {
+    try {
+      const [current, recipient] = await Promise.all([loadAiPlatformSettings(), customProviderConfigRepository.load()]);
+      if (!savedEndpoint || recipient?.baseUrl !== savedEndpoint) { navigate('connection'); setErrorCode('invalid_endpoint'); return; }
+      const actual = savedDoorSettings(current);
+      setSettings(actual);
+      setShareLocalTimeDraft(actual.shareLocalTime); setShareTasteDraft(actual.shareListeningTaste);
+      setSharePlaybackDraft(actual.sharePlayback); setShareLibraryDraft(actual.shareLibrary); setShareRecallDraft(actual.shareRecall);
+      setConsentDialog(true);
+    } catch { setErrorCode('storage_error'); }
   };
 
   const saveConsentChoices = async () => {
@@ -376,15 +473,17 @@ export const AiPrivacySettings: React.FC = () => {
     if (recipientChanged || !validEndpoint) { setErrorCode(!endpoint.trim() ? 'endpoint_missing' : 'invalid_endpoint'); return; }
     setBusy(true); setErrorCode(undefined);
     try {
-      const saved = await grantAiDjPromptConsent({ shareLocalTime: shareLocalTimeDraft, shareListeningTaste: shareTasteDraft });
-      setSettings((current) => ({ ...current, consented: true, shareLocalTime: shareLocalTimeDraft, shareListeningTaste: shareTasteDraft }));
+      await grantAiDjPromptConsent({ expectedBaseUrl: savedEndpoint, shareLocalTime: shareLocalTimeDraft, sharePlayback: sharePlaybackDraft, shareLibrary:shareLibraryDraft, shareRecall:shareRecallDraft, shareListeningTaste: shareTasteDraft });
+      const [saved, config] = await Promise.all([loadAiPlatformSettings(), customProviderConfigRepository.load()]);
+      const consented = aiDjFamilyConsent(saved, AI_DJ_POLICY_VERSION);
+      setSettings((current) => ({ ...current, consented, chatConsented:savedDoorSettings(saved).chatConsented, shareLocalTime: shareLocalTimeDraft, sharePlayback: sharePlaybackDraft, shareLibrary:shareLibraryDraft, shareRecall:shareRecallDraft, shareListeningTaste: shareTasteDraft }));
+      if (!consented || config?.baseUrl !== savedEndpoint) { setErrorCode('consent_required'); return; }
       setConsentDialog(false);
-      // Say it from the settings that were written, not from what we asked for. The chat reads the
-      // same object, so what this line reports is exactly what the next message will meet.
-      const written = saved.consents.filter((receipt) => receipt.featureId === 'ai-dj' && receipt.policyVersion === AI_DJ_POLICY_VERSION).length;
-      setStatus(written === 0
-        ? (vi ? 'Đã đồng ý nhưng chưa ghi được vào bộ lưu trữ. Thử lại.' : 'Consent was accepted but could not be stored. Try again.')
-        : (vi ? 'Đã lưu sự đồng ý. AI DJ đã sẵn sàng trong khung chat.' : 'Consent saved. AI DJ is ready in the chat.'));
+      const ready = checkAiDjReadiness({ settings: saved, config, policyVersion: AI_DJ_POLICY_VERSION,
+        ...aiDjConversationRequirements('ai-dj-agent', 'ai-dj-search', { sharesMemory: aiDjCanShareNotes(saved,AI_DJ_POLICY_VERSION,'ai-dj-agent') }) });
+      setStatus(ready.ready
+        ? (vi ? 'Đã lưu sự đồng ý. AI DJ đã sẵn sàng trong khung chat.' : 'Consent saved. AI DJ is ready in the chat.')
+        : (vi ? 'Đã lưu sự đồng ý. ' : 'Consent saved. ') + aiDjBlockMessage(ready.blockedBy!, vi));
     } catch (error: any) { setErrorCode(error?.code || 'storage_error'); }
     finally { setBusy(false); }
   };
@@ -393,7 +492,7 @@ export const AiPrivacySettings: React.FC = () => {
     setBusy(true); setErrorCode(undefined);
     try {
       await revokeAiDjPromptConsent();
-      setSettings((current) => ({ ...current, consented: false, shareLocalTime: false, shareListeningTaste: false }));
+      setSettings((current) => ({ ...current, consented: false, chatConsented: false, shareLocalTime: false, sharePlayback: false, shareLibrary:false, shareRecall:false, shareListeningTaste: false }));
       setConsentDialog(false);
     } catch (error: any) { setErrorCode(error?.code || 'storage_error'); }
     finally { setBusy(false); }
@@ -414,7 +513,6 @@ export const AiPrivacySettings: React.FC = () => {
   const [stored, setStored] = useState<{ sessions: number; lastTouched: number } | null>(null);
   const [clearState, setClearState] = useState<'idle' | 'confirm' | 'done' | 'failed'>('idle');
   // A second, narrower delete: conversations nobody will reopen. `empty` is a real answer.
-  const [oldClear, setOldClear] = useState<'idle' | 'done' | 'empty' | 'failed'>('idle');
   const [oldestDaysAgo, setOldestDaysAgo] = useState<number | null>(null);
   /**
    * "Delete all AI data" (AI-SETTINGS-SPEC §4G).
@@ -436,22 +534,6 @@ export const AiPrivacySettings: React.FC = () => {
     }
   }, []);
 
-  // "Delete all conversations" deletes all of them. That is too much for someone who only wants the
-  // old ones gone, and the retention rule already exists — so offer it explicitly rather than
-  // leaving the count and the 30 days as two facts the person has to connect themselves.
-  const deleteOldConversations = async () => {
-    setClearState('idle');
-    try {
-      const sessions = await loadAiDjSessions();
-      const { kept, dropped } = pruneSessions(sessions, Date.now(), 0);
-      if (dropped > 0) await saveAiDjSessions(kept);
-      setOldClear(dropped > 0 ? 'done' : 'empty');
-      await refreshStored();
-    } catch {
-      setOldClear('failed');
-    }
-  };
-
   useEffect(() => { void refreshStored(); }, [refreshStored]);
 
   const deleteAllConversations = async () => {
@@ -470,13 +552,9 @@ export const AiPrivacySettings: React.FC = () => {
     // Re-read the screen from storage rather than assuming: whatever was not removed must still be
     // shown, so the person sees the real state instead of an optimistic one.
     const [storedSettings, savedNotes] = await Promise.all([loadAiPlatformSettings(), loadAiDjMemoryNotes()]);
-    setSettings({
-      masterEnabled: storedSettings.masterEnabled,
-      featureEnabled: storedSettings.enabledFeatureIds.includes('ai-dj'),
-      consented: false,
-      shareLocalTime: false,
-      shareListeningTaste: false,
-    });
+    setSettings(savedDoorSettings(storedSettings));
+    setMemorySharing(aiDjCanShareNotes(storedSettings,AI_DJ_POLICY_VERSION,'ai-dj-agent') || aiDjCanShareNotes(storedSettings,AI_DJ_POLICY_VERSION,'ai-dj'));
+    syncLocalMode(storedSettings);
     setMemoryNotes(savedNotes);
     setClearState('idle');
     await refreshStored();
@@ -530,98 +608,72 @@ export const AiPrivacySettings: React.FC = () => {
     }
   };
 
-  const removeMemoryNote = async (id: string) => {
-    const next = memoryNotes.filter((note) => note.id !== id);
-    setMemoryNotes(next);
-    await saveAiDjMemoryNotes(next);
+  const applyLocalNote = async (action: Parameters<typeof mutateAiDjMemoryNote>[0]) => {
+    if(noteWriting.current)return;
+    noteWriting.current=true; setNoteBusy(true); setNoteMessage('');
+    try {
+      setMemoryNotes(await mutateAiDjMemoryNote(action,aiDjStorageVersion('notes')));
+      setNoteDraft(null);
+      setNoteMessage(action.kind==='remove' ? (vi?'Đã xoá trên máy.':'Deleted on this device.') : (vi?'Đã lưu trên máy.':'Saved on this device.'));
+    } catch (e) {
+      if(e instanceof AiDjMemoryConflict){
+        setMemoryNotes(e.notes);
+        // Preserve the text typed by the person; never rebase an edit onto a changed note implicitly.
+        if(e.reason==='changed')setNoteMessage(vi?'Ghi chú đã thay đổi. Chưa áp dụng; hãy xem lại ghi chú mới nhất.':'This note changed. Nothing was applied; review the latest note.');
+        else if(e.reason==='duplicate')setNoteMessage(vi?'Đã có ghi chú này.':'This note already exists.');
+        else if(e.reason==='full')setNoteMessage(vi?'Không còn chỗ cho ghi chú mới.':'No room for another note.');
+        else setNoteMessage(vi?'Kiểm tra lại nội dung ghi chú.':'Check the note text.');
+      }else setNoteMessage(vi?'Chưa lưu được thay đổi trên máy. Hãy thử lại.':'Could not save the change on this device. Try again.');
+    } finally { noteWriting.current=false; setNoteBusy(false); }
+  };
+  const saveLocalNote = () => {
+    if(!noteDraft)return;
+    if(noteDraft.base){void applyLocalNote({kind:'edit',base:noteDraft.base,text:noteDraft.text});return;}
+    const note=createMemoryNote(noteDraft.text); if(note) void applyLocalNote({kind:'add',note,baseNotes:noteDraft.baseNotes});
+  };
+
+  const chooseMemoryMode=async(mode:AiDjLocalMemoryMode,undo=false)=>{
+    if(writingMode.current||mode===localMode)return;
+    writingMode.current=true;setReviewBusy(true);setModeHint('');
+    const prior=localMode,expected=undo?modeUndo?.version:modeVersion.current;
+    try{
+      const saved=await aiSettingsRepository.setLocalMemoryMode(mode,expected);
+      syncLocalMode(saved);setModeUndo(undo?null:{mode:prior,version:saved.memory.reviewRevision??0});
+      setModeHint(undo?(vi?'Đã hoàn tác.':'Change undone.'):(vi?'Đã đổi trên máy.':'Changed on this device.'));
+    }catch{try{syncLocalMode(await loadAiPlatformSettings());}catch{}setModeUndo(null);setModeHint(vi?'Chưa đổi. Hãy kiểm tra lựa chọn đang lưu.':'Not changed. Check the saved choice.');}
+    finally{writingMode.current=false;setReviewBusy(false);}
   };
 
   const toggleMemorySharing = async (value: boolean) => {
     setMemorySharing(value);
     try {
-      const current = await loadAiPlatformSettings();
-      await aiSettingsRepository.save({
-        ...current,
-        // Local use and provider sharing are separate switches by design; this one turns on both,
-        // because a note the DJ cannot send is a note it cannot act on.
-        localPersonalization: value ? 'allowed' : current.localPersonalization,
-        remoteDataCategories: value
-          ? [...new Set([...current.remoteDataCategories, 'memory' as const])]
-          : current.remoteDataCategories.filter((category) => category !== 'memory'),
-        memory: {
-          ...current.memory,
-          useLocally: value ? true : current.memory.useLocally,
-          shareWithProvider: value,
-        },
-      });
+      await setAiDjMemorySharing(value);
+      const now=await loadAiPlatformSettings();
+      const allowed=aiDjCanShareNotes(now,AI_DJ_POLICY_VERSION,'ai-dj-agent') || aiDjCanShareNotes(now,AI_DJ_POLICY_VERSION,'ai-dj');
+      setMemorySharing(allowed);
+      if(value&&!allowed)setErrorCode('consent_required');
     } catch {
       setMemorySharing(!value);
     }
   };
 
-  /**
-   * Pick a preset and save it immediately.
-   *
-   * No Save button on this card on purpose: two choices with an obvious meaning should apply when
-   * tapped, and a failure puts the pill back and says so. A setting that looks changed but is not
-   * is worse than one that refused.
-   */
-  const chooseContextSize = async (size: AiContextSize) => {
-    const preset = AI_CONTEXT_SIZE_PRESETS[size];
-    const previous = contextSize;
-    setContextSize(size);
-    setContextWindowTokens(preset.contextWindowTokens);
-    setContextReserve(preset.reserveForOutputTokens);
-    setContextTurns(preset.maxHistoryTurns);
+  // Commit only context, using the current canonical record, never old receipt data from this view.
+  // Failed custom saves leave the draft editable; a selected preset changes only after persistence.
+  const persistContext = async (budget: AiContextBudget) => {
+    if (contextSavingRef.current) return;
+    contextSavingRef.current = true; setSavingContext(true); setContextStatus('');
     try {
-      const current = await loadAiPlatformSettings();
-      const next = await aiSettingsRepository.save({ ...current, context: preset });
-      setContextSize(contextSizeOf(next.context));
-      setContextWindowTokens(next.context.contextWindowTokens);
-      setSavedContext({
-        window: next.context.contextWindowTokens,
-        reserve: next.context.reserveForOutputTokens,
-        ratio: next.context.charsPerToken,
-        turns: next.context.maxHistoryTurns,
-      });
-      setContextStatus(vi ? 'Đã lưu.' : 'Saved.');
+      const next = await aiSettingsRepository.setContextBudget(budget);
+      syncContext(next.context);
+      setContextStatus(vi ? 'Đã lưu ngữ cảnh cho lượt Chat kế tiếp.' : 'Context saved for the next Chat turn.');
     } catch {
-      setContextSize(previous);
-      setContextWindowTokens(savedContext.window);
-      setContextStatus(vi ? 'Không lưu được — vẫn dùng lựa chọn cũ.' : 'Could not save — still using the previous choice.');
-    }
+      setContextStatus(vi ? 'Không lưu được. Vẫn dùng giá trị trước đó.' : 'Could not save. Previous settings are still active.');
+    } finally { contextSavingRef.current = false; setSavingContext(false); }
   };
-
-  const saveContext = async () => {
-    setContextStatus('');
-    try {
-      const current = await loadAiPlatformSettings();
-      const next = await aiSettingsRepository.save({
-        ...current,
-        context: {
-          contextWindowTokens,
-          reserveForOutputTokens: Math.min(contextReserve, Math.floor(contextWindowTokens / 2)),
-          charsPerToken: contextRatio,
-          maxHistoryTurns: contextTurns,
-        },
-      });
-      setContextWindowTokens(next.context.contextWindowTokens);
-      setContextSize(contextSizeOf(next.context));
-      setContextReserve(next.context.reserveForOutputTokens);
-      setSavedContext({
-        window: next.context.contextWindowTokens,
-        reserve: next.context.reserveForOutputTokens,
-        ratio: next.context.charsPerToken,
-        turns: next.context.maxHistoryTurns,
-      });
-      setContextStatus(vi ? 'Đã lưu ngân sách ngữ cảnh.' : 'Context budget saved.');
-    } catch {
-      setContextStatus(vi ? 'Không lưu được.' : 'Could not save.');
-    }
-  };
+  const chooseContextSize = (size: AiContextSize) => persistContext(AI_CONTEXT_SIZE_PRESETS[size]);
 
   const applyTimeoutChoice = (seconds: number) => {
-    setTimeoutDraft(String(seconds));
+    setTimeoutDraft(String(seconds)); setTimeoutEdited(true);
     setBehaviorDirty(true);
     setBehaviorError('');
     setBehaviorStatus('');
@@ -641,10 +693,11 @@ export const AiPrivacySettings: React.FC = () => {
     }
     setBusy(true); setBehaviorError(''); setBehaviorStatus('');
     try {
-      const saved = await saveAiDjPreferences({ systemPrompt: cleanedPrompt, timeoutSeconds, temperature });
+      const saved = await saveAiDjPreferences({ systemPrompt: cleanedPrompt, timeoutSeconds, temperature, ...(timeoutEdited || exactChatTimeout ? {exactChatTimeout:true} : {}) });
       setSystemPrompt(saved.systemPrompt);
       setTimeoutDraft(String(saved.timeoutSeconds));
-      setAppliedTimeoutSeconds(saved.timeoutSeconds);
+      setAppliedTimeoutSeconds(effectiveChatTimeoutSeconds(saved));
+      setExactChatTimeout(saved.exactChatTimeout === true); setTimeoutEdited(false);
       setBehaviorDirty(false);
       setBehaviorStatus(vi ? 'Đã lưu.' : 'Saved.');
     } catch (error: any) {
@@ -652,66 +705,163 @@ export const AiPrivacySettings: React.FC = () => {
     } finally { setBusy(false); }
   };
 
+  const doors: readonly { id: AiSettingsDoor; icon: keyof typeof Ionicons.glyphMap; title: string; detail: string; tags: string }[] = [
+    { id: 'memory', icon: 'bookmark-outline', title: vi ? 'Cá nhân hóa & ký ức' : 'Personalization & memory',
+      detail: vi ? `${memoryNotes.length} ghi chú · ${memorySharing ? 'cho phép chia sẻ' : 'chỉ trên máy'}` : `${memoryNotes.length} notes · ${memorySharing ? 'sharing enabled' : 'device only'}`,
+      tags: 'ghi nhớ trí nhớ token cửa sổ giới hạn context window thời gian mốc thời gian lịch sử ngày tháng ngữ cảnh context dates listening recall notes' },
+    { id: 'privacy', icon: 'shield-checkmark-outline', title: vi ? 'Quyền & dữ liệu' : 'Permissions & data',
+      detail: settings.consented ? (vi ? 'Đã xác nhận phạm vi chia sẻ' : 'Sharing permissions confirmed') : settings.chatConsented?(vi?'Đã cho phép Chat':'Chat allowed'):(vi ? 'Chưa xác nhận chia sẻ' : 'Sharing not confirmed'),
+      tags: 'bật tắt cho phép xác nhận quyền riêng tư thu hồi thư viện phát consent library playback revoke' },
+    { id: 'connection', icon: 'link-outline', title: vi ? 'Kết nối & mô hình' : 'Connection & model',
+      detail: savedEndpoint ? (vi ? 'Đã cấu hình endpoint' : 'Endpoint configured') : (vi ? 'Chưa có endpoint' : 'No endpoint yet'),
+      tags: 'api khoá key headers gateway model mô hình provider' },
+    { id: 'behavior', icon: 'options-outline', title: vi ? 'Cách DJ trả lời' : 'How the DJ responds',
+      detail: vi ? `Cá tính · chờ tối đa ${appliedTimeoutSeconds} giây` : `Style · up to ${appliedTimeoutSeconds}s`,
+      tags: 'phong cách cá tính thời hạn prompt nhiệt độ timeout temperature style instructions' },
+    { id: 'data', icon: 'folder-outline', title: vi ? 'Quản lý dữ liệu' : 'Manage local data',
+      detail: vi ? 'Xuất, kiểm tra hoặc xoá dữ liệu AI' : 'Export, inspect or erase AI data',
+      tags: 'xoá xuất lưu trữ xóa dữ liệu hội thoại delete erase export reset' },
+  ];
+  const currentDoor = doors.find((item) => item.id === door);
+  const matchingDoors = doors.filter(item => doorSearchKey(item.title + ' ' + item.detail + ' ' + item.tags).includes(doorSearchKey(doorSearch.trim())));
+  const reviewLabel = settings.consented ? (vi ? 'Xem quyền chia sẻ' : 'Review sharing') : settings.chatConsented?(vi?'Tuỳ chỉnh chia sẻ':'Customize sharing'):(vi ? 'Xem và xác nhận' : 'Review and allow');
+  const reviewOrConfigure = () => {
+    if (!validEndpoint || recipientChanged) {
+      navigate('connection');
+      setStatus(vi ? 'Lưu địa chỉ endpoint hợp lệ trước khi xác nhận người nhận.' : 'Save a valid endpoint before confirming its recipient.'); return;
+    }
+    void openConsentDialog();
+  };
+  const localNotes = <View testID="settings-local-notes" style={styles.card}>
+    <Text style={styles.cardTitle}>{vi?'Ghi chú trên máy':'Notes on this device'}</Text>
+    <Text style={styles.helper}>{vi?'Bạn có thể sửa ghi chú ngay cả khi AI tắt. Quản lý ở đây không gửi dữ liệu cho nhà cung cấp.':'Manage your notes even when AI is off. Editing them here sends nothing to a provider.'}</Text>
+    {memoryNotes.length === 0 ? <Text style={styles.helper}>{vi?'Chưa có ghi chú nào.':'No notes yet.'}</Text> : memoryNotes.map(note=>(
+      <View key={note.id} style={styles.noteRow}>
+        <Tap accessibilityRole="button" accessibilityLabel={(vi?'Sửa ghi chú: ':'Edit note: ')+note.text} disabled={noteBusy}
+          onPress={()=>{setNoteDraft({base:note,text:note.text});setNoteMessage('');}} style={styles.heroCopy}>
+          <Text style={styles.noteBody}>{note.text}</Text>
+          <Text style={styles.helper}>{note.autoLocalOnly?(vi?'Tự ghi · chỉ trên máy · ':'Auto-saved · device only · '):''}{describeAiDjMemoryDate(note,vi?'vi':'en')}</Text>
+        </Tap>
+        <Tap accessibilityRole="button" accessibilityLabel={(vi?'Xoá ghi chú: ':'Delete note: ')+note.text}
+          disabled={noteBusy} onPress={()=>void applyLocalNote({kind:'remove',base:note})} style={styles.noteRemove}><Ionicons name="close" size={15} color={UI.text3}/></Tap>
+      </View>
+    ))}
+    {noteDraft ? <>
+      <TextInput testID="settings-local-note-text" accessibilityLabel={vi?'Nội dung ghi chú':'Note text'}
+        style={styles.field} multiline maxLength={AI_DJ_MEMORY_MAX_NOTE_LENGTH} editable={!noteBusy}
+        value={noteDraft.text} onChangeText={text=>setNoteDraft({...noteDraft,text})}/>
+      <View style={styles.buttonRow}><ActionButton primary disabled={noteBusy || !noteDraft.text.trim() || (!!noteDraft.base && noteDraft.text===noteDraft.base.text)}
+        onPress={saveLocalNote} label={vi?'Lưu ghi chú':'Save note'}/>
+        <ActionButton disabled={noteBusy} onPress={()=>{setNoteDraft(null);setNoteMessage('');}} label={vi?'Huỷ':'Cancel'}/></View>
+    </> : <ActionButton disabled={noteBusy} onPress={()=>{setNoteDraft({text:'',baseNotes:memoryNotes});setNoteMessage('');}} label={vi?'Thêm ghi chú':'Add note'}/>}
+    {!!noteMessage && <Text accessibilityLiveRegion="polite" style={styles.helper}>{noteMessage}</Text>}
+  </View>;
   if (loading) return <ActivityIndicator style={{ margin: 28 }} color={UI.gold} />;
   return (
     <>
-    <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      <View style={styles.hero}>
-        <View style={styles.heroTop}>
-          <View style={styles.heroIcon}><Ionicons name="sparkles" size={22} color={UI.gold} /></View>
-          <View style={styles.heroCopy}>
-            <Text style={styles.heroEyebrow}>{vi ? 'TRUNG TÂM AI' : 'AI CONTROL CENTER'}</Text>
-            <Text style={styles.heroTitle}>{vi ? 'AI & Quyền riêng tư' : 'AI & Privacy'}</Text>
+    <ScrollView ref={scrollRef} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      {djEntries&&returnSource&&onReturn?<Tap testID="dj-settings-return" onPress={onReturn} accessibilityRole="button" style={styles.returnSource}>
+        <Ionicons name="arrow-back" size={16} color={UI.gold}/><Text style={{color:UI.gold,fontWeight:'700',flexShrink:1}}>{returnSource==='chat'?(vi?'Quay lại hội thoại':'Return to chat'):returnSource==='composer'?(vi?'Quay lại trình tạo mix':'Return to mix composer'):(vi?'Quay lại bản mix':'Return to mix workspace')}</Text>
+      </Tap>:null}
+      {!currentDoor ? <View testID="ai-settings-hub"  style={styles.hub}>
+        <View style={styles.hero}>
+          <View style={styles.heroTop}>
+            <View style={styles.heroIcon}><Ionicons name="sparkles-outline" size={22} color={UI.gold} /></View>
+            <View style={styles.heroCopy}>
+              <Text style={styles.heroTitle}>{vi ? 'AI & Quyền riêng tư' : 'AI & Privacy'}</Text>
+              <Text style={styles.heroDescription}>{!djEntries ? (vi?'AI đang tắt':'AI is off') : aiDjReady ? (vi ? 'DJ đã sẵn sàng' : 'DJ ready') : (vi ? 'DJ chưa sẵn sàng' : 'DJ needs setup')}</Text>
+            </View>
           </View>
-          <View style={[styles.statusPill, aiDjReady ? styles.statusPillReady : null]}>
-            <View style={[styles.statusDot, aiDjReady ? styles.statusDotReady : null]} />
-            <Text style={[styles.statusText, aiDjReady ? styles.statusTextReady : null]}>{aiDjReady ? (vi ? 'Sẵn sàng' : 'Ready') : (vi ? 'Chưa thiết lập' : 'Setup needed')}</Text>
-          </View>
+          <Text style={styles.bodyShort}>{!djEntries ? (vi?'Không hiện DJ trong app. Bạn vẫn nghe nhạc và quản lý ghi chú trên máy như thường.':'DJ is hidden. Music and your local notes are still available.') : settings.chatConsented && !recipientChanged
+            ? (vi ? 'Đã cho phép yêu cầu. Bạn có thể đổi quyền bất cứ lúc nào.' : 'Requests allowed. You can change permissions at any time.')
+            : (vi ? 'Chọn endpoint và kiểm tra dữ liệu trước khi chia sẻ.' : 'Choose your endpoint and review what is shared.')}</Text>
+          <ActionButton disabled={busy} label={djEntries ? reviewLabel : (vi?'Tuỳ chỉnh bật AI':'AI enablement settings')} onPress={djEntries ? reviewOrConfigure : ()=>navigate('privacy')} primary />
         </View>
-        <Text style={styles.heroDescription}>{vi ? 'Kết nối endpoint của bạn, kiểm soát dữ liệu được gửi và xác nhận người nhận trước khi dùng AI DJ.' : 'Connect your endpoint, control what leaves this device, and confirm the recipient before using AI DJ.'}</Text>
-        <View style={styles.heroMeta}><Ionicons name="timer-outline" size={14} color={UI.text3} /><Text style={styles.heroMetaText}>{vi ? `AI DJ chờ tối đa ${appliedTimeoutSeconds} giây · có thể huỷ` : `AI DJ waits up to ${appliedTimeoutSeconds} seconds · cancellable`}</Text></View>
-      </View>
-      <View style={styles.disclosure}>
-        <Ionicons name="shield-checkmark-outline" size={20} color={UI.gold} />
-        <Text style={styles.body}>
-          {vi ? 'Sau khi bật AI và đồng ý, AI DJ gửi yêu cầu của bạn tới endpoint bạn chọn — ở chế độ mô tả mix: yêu cầu (tối đa 500 ký tự); ở chế độ trò chuyện: tin nhắn (tối đa 2000 ký tự) cùng tối đa 12 lượt gần nhất, và cụm từ tìm kiếm. Kết quả catalogue, track ID và stream URL ở lại trên thiết bị; model chỉ thấy tên bài khi nó tự tìm ra.' : 'After AI is enabled and you consent, AI DJ sends your request to your chosen endpoint — describing a mix sends the request (up to 500 characters); the conversation sends your message (up to 2000 characters) with up to 12 recent turns, plus search terms. Catalogue results, track IDs and stream URLs stay on this device; the model only sees a song title if it searched for it itself.'}
-        </Text>
-      </View>
+        <View style={styles.doorHeading}>
+          <Text style={styles.headingText}>{vi ? 'Tuỳ chỉnh AI DJ' : 'Customize AI DJ'}</Text>
+          <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Tìm cài đặt AI' : 'Search AI settings'} accessibilityState={{ expanded: searchOpen }}
+            style={styles.searchButton} onPress={() => { setSearchOpen(!searchOpen); setDoorSearch(''); }}>
+            <Ionicons name={searchOpen ? 'close' : 'search-outline'} size={19} color={UI.gold} />
+          </Tap>
+        </View>
+        {searchOpen ? <TextInput value={doorSearch} onChangeText={setDoorSearch} autoFocus style={styles.field}
+          accessibilityLabel={vi ? 'Từ khoá cài đặt AI' : 'AI settings search terms'} placeholder={vi ? 'Tìm ghi nhớ, mốc thời gian…' : 'Find notes, dates…'} placeholderTextColor={UI.text3} /> : null}
+        <View style={styles.doorList}>{matchingDoors.map((item) => (
+          <Tap key={item.id} testID={'ai-settings-door-' + item.id} accessibilityRole="button" accessibilityLabel={item.title}
+            accessibilityHint={item.detail} style={styles.doorRow} onPress={() => navigate(item.id)}>
+            <View style={styles.doorIcon}><Ionicons name={item.icon} size={19} color={UI.gold} /></View>
+            <View style={styles.heroCopy}><Text style={styles.doorTitle}>{item.title}</Text><Text style={styles.helper}>{item.detail}</Text></View>
+            <Ionicons name="chevron-forward" size={17} color={UI.text3} />
+          </Tap>
+        ))}{showScheduleDoor && <Tap accessibilityRole="button" testID="ai-settings-schedule-door"
+          accessibilityLabel={vi?'Lịch nghe':'Listening schedules'} style={styles.doorRow} onPress={()=>void withAiDjEntry(()=>setSchedulePage('list'))}>
+          <View style={styles.doorIcon}><Ionicons name="calendar-outline" size={19} color={UI.gold}/></View>
+          <View style={styles.heroCopy}><Text style={styles.doorTitle}>{vi?'Lịch nghe':'Listening schedules'}</Text>
+            <Text style={styles.helper}>{vi?'Hẹn soạn nhạc, xem nháp và quản lý lời nhắc':'Schedule music, review drafts and manage reminders'}</Text></View>
+          <Ionicons name="chevron-forward" size={17} color={UI.text3}/></Tap>}</View>
+        {!matchingDoors.length && !showScheduleDoor ? <Text style={styles.helper}>{vi ? 'Không có mục phù hợp.' : 'No matching settings.'}</Text> : null}
+      </View> : <View testID={'ai-settings-detail-' + currentDoor.id} style={styles.detailHeader}>
+        <Tap testID="ai-settings-detail-back" accessibilityRole="button" accessibilityLabel={vi ? 'Quay lại các cài đặt AI' : 'Back to AI settings'}
+          style={styles.detailBack} onPress={() => navigate(null)}><Ionicons name="chevron-back" size={18} color={UI.gold} /><Text style={styles.link}>{vi ? 'Cài đặt AI' : 'AI settings'}</Text></Tap>
+        <Text accessibilityRole="header" style={styles.heroTitle}>{currentDoor.title}</Text>
+        {door !== 'privacy' && !settings.chatConsented ? <ActionButton label={reviewLabel} onPress={reviewOrConfigure} disabled={busy} /> : null}
+      </View>}
+      {status ? <Text accessibilityLiveRegion="polite" style={styles.success}>{status}</Text> : null}
+      {errorCode ? <Text accessibilityLiveRegion="polite" style={styles.error}>{messageFor(errorCode, vi, errorStatus)}</Text> : null}
 
+      {door === 'connection' ? (
       <View style={styles.card}>
       <Text style={styles.cardTitle}>{vi ? 'Kết nối AI' : 'AI connection'}</Text>
       <Text style={styles.heading}>{vi ? 'Provider tương thích OpenAI' : 'OpenAI-compatible provider'}</Text>
       <Text style={styles.helper}>{vi ? 'Chọn Responses API hoặc Chat Completions; tải danh sách model dùng /models theo kiểu OpenAI-compatible.' : 'Choose the Responses API or Chat Completions; model discovery uses the OpenAI-compatible /models endpoint.'}</Text>
-      <Field label={vi ? 'Tên hiển thị' : 'Display name'} value={providerLabel} onChangeText={setProviderLabel} placeholder="My AI" />
-      <Field label={vi ? 'API base URL' : 'API base URL'} value={endpoint} onChangeText={setEndpoint} placeholder="https://api.example.com/v1" autoCapitalize="none" keyboardType="url" />
+      <Field label={vi ? 'Tên hiển thị' : 'Display name'} value={providerLabel} onChangeText={v=>editConnection(()=>setProviderLabel(v))} placeholder="My AI" />
+      <Field label={vi ? 'API base URL' : 'API base URL'} value={endpoint} onChangeText={(value) => {
+        if(value===endpoint)return;
+        editConnection(()=>{
+          if(validateCustomEndpoint(value,allowInsecureHttp)!==validateCustomEndpoint(endpoint,allowInsecureHttp)){
+            setApiKeyDraft('');setClearKey(false);setRequestSummary(false);
+            setHeaderDrafts(rows=>rows.map(h=>({...h,value:''})));
+          }
+          setEndpoint(value);
+        });
+      }} placeholder="https://api.example.com/v1" autoCapitalize="none" keyboardType="url" />
+      {recipientChanged && savedEndpoint ? <Text style={styles.warning}>{vi ? 'Endpoint mới không được dùng khoá hoặc giá trị header cũ. Nhập lại nếu cần; lưu endpoint sẽ xoá thông tin xác thực cũ.' : 'The new endpoint cannot use the previous key or secret headers. Enter new values if needed; saving clears the old credentials.'}</Text> : null}
       {endpoint.trim() && !validEndpoint ? <Text style={styles.error}>{vi ? 'URL không hợp lệ. Dùng HTTPS; không nhập query, fragment hay username/password.' : 'Invalid URL. Use HTTPS; do not include query, fragment, username, or password.'}</Text> : null}
       <Text style={styles.heading}>{vi ? 'Định dạng API tạo nội dung' : 'Generation API format'}</Text>
       <View style={styles.modeRow}>
-        <ModePill selected={apiFormat === 'chat_completions'} label="Chat Completions" onPress={() => setApiFormat('chat_completions')} />
-        <ModePill selected={apiFormat === 'responses'} label="Responses" onPress={() => setApiFormat('responses')} />
+        <ModePill selected={apiFormat === 'chat_completions'} label="Chat Completions" onPress={() => editConnection(()=>setApiFormat('chat_completions'))} />
+        <ModePill selected={apiFormat === 'responses'} label="Responses" onPress={() => editConnection(()=>setApiFormat('responses'))} />
       </View>
+      {apiFormat==='responses'&&<View>
+        <Tap accessibilityRole="button" accessibilityState={{expanded:responseOptionsOpen}} aria-expanded={responseOptionsOpen}
+          onPress={()=>setResponseOptionsOpen(v=>!v)}><Text style={styles.link}>{vi?'Tùy chọn Responses':'Responses options'} {responseOptionsOpen?'▴':'▾'}</Text></Tap>
+        {responseOptionsOpen&&<View style={styles.advancedBox}>
+          <ToggleRow testID="ai-provider-public-summary" label={vi?'Yêu cầu tóm tắt trong Chat':'Request summaries in Chat'} value={requestSummary} disabled={busy} onChange={v=>{if(!savingConnection.current)setRequestSummary(v);}}/>
+          <Text style={styles.helper}>{vi?'Chỉ hiển thị tóm tắt do model cung cấp, không phải lời đáp hay hành động đã làm. Nếu endpoint không hỗ trợ, hãy tắt rồi gửi lại.':'Shows model-provided summaries, not answers or completed actions. If unsupported, turn this off before sending again.'}</Text>
+        </View>}
+      </View>}
       <Text style={styles.helper}>{vi ? `Yêu cầu gọi ${apiFormat === 'responses' ? '/responses' : '/chat/completions'} trên API base URL đã nhập; tải model gọi /models.` : `Generation uses ${apiFormat === 'responses' ? '/responses' : '/chat/completions'} on the configured API base URL; model discovery uses /models.`}</Text>
       <View style={styles.toggleRow}>
         <View style={{ flex: 1 }}>
           <Text style={styles.rowTitle}>{vi ? 'Cho phép HTTP không mã hoá' : 'Allow unencrypted HTTP'}</Text>
           <Text style={styles.helper}>{vi ? 'Chỉ bật cho endpoint tin cậy trong mạng riêng. API key có thể bị đọc trên đường truyền.' : 'Only for a trusted private-network endpoint. The API key may be readable in transit.'}</Text>
         </View>
-        <Switch value={allowInsecureHttp} onValueChange={setAllowInsecureHttp} trackColor={{ false: UI.fg(0.16), true: UI.gold }} />
+        <Switch value={allowInsecureHttp} onValueChange={v=>editConnection(()=>setAllowInsecureHttp(v))} trackColor={{ false: UI.fg(0.16), true: UI.gold }} />
       </View>
       <Field
         label={vi ? 'API key (lưu riêng, không xuất cùng cài đặt)' : 'API key (stored separately; excluded from settings export)'}
         value={apiKeyDraft}
-        onChangeText={setApiKeyDraft}
-        placeholder={apiKeyConfigured ? (vi ? 'Đã lưu khoá · nhập để thay thế' : 'Key saved · enter to replace') : (vi ? 'Tuỳ chọn với endpoint không yêu cầu khoá' : 'Optional for endpoints without authentication')}
+        onChangeText={v=>editConnection(()=>setApiKeyDraft(v))}
+        placeholder={apiKeyConfigured && !recipientChanged ? (vi ? 'Đã lưu khoá · nhập để thay thế' : 'Key saved · enter to replace') : (vi ? 'Tuỳ chọn với endpoint không yêu cầu khoá' : 'Optional for endpoints without authentication')}
         secureTextEntry
         autoCapitalize="none"
         autoCorrect={false}
       />
       {!aiApiKeyStore.persistentSecurely ? <Text style={styles.warning}>{vi ? 'Trên web, API key và giá trị header chỉ giữ trong bộ nhớ đến khi tải lại trang; không lưu vào localStorage.' : 'On web, API keys and header values stay in memory until reload; they are never stored in localStorage.'}</Text> : null}
-      {apiKeyConfigured ? (
+      {apiKeyConfigured && !recipientChanged ? (
         <View style={styles.keyActions}>
           <Text style={styles.helper}>{vi ? 'Đã có API key trong kho bảo mật.' : 'An API key is present in secure storage.'}</Text>
-          <Tap onPress={() => setClearKey((value) => !value)} accessibilityRole="button" accessibilityState={{ selected: clearKey }}>
+          <Tap onPress={() => editConnection(()=>setClearKey(value=>!value))} accessibilityRole="button" accessibilityState={{ selected: clearKey }}>
             <Text style={[styles.link, clearKey && styles.error]}>{clearKey ? vi ? 'Huỷ xoá khoá' : 'Keep key' : vi ? 'Xoá khoá đã lưu' : 'Remove saved key'}</Text>
           </Tap>
         </View>
@@ -720,32 +870,32 @@ export const AiPrivacySettings: React.FC = () => {
       <Text style={styles.heading}>{vi ? 'Header yêu cầu tuỳ chỉnh' : 'Custom request headers'}</Text>
       <Text style={styles.helper}>{vi ? 'Header name/value sẽ gửi tới endpoint cả khi tải model lẫn tạo intent. Giá trị được lưu riêng trong kho bảo mật, không xuất cùng cài đặt. Nếu thêm Authorization, header này sẽ thay Bearer token từ trường API key.' : 'Header names and values are sent to this endpoint for model discovery and generation. Values stay in secure storage and are excluded from settings export. A custom Authorization header takes precedence over the API-key Bearer header.'}</Text>
       {headerDrafts.map((header) => {
-        const saved = storedHeaderSecrets.some((entry) => entry.name.toLowerCase() === header.name.trim().toLowerCase());
+        const saved = !recipientChanged && storedHeaderSecrets.some((entry) => entry.name.toLowerCase() === header.name.trim().toLowerCase());
         return <View key={header.id} style={styles.headerLine}>
           <View style={styles.headerField}>
             <Text style={styles.fieldLabel}>{vi ? 'Tên header' : 'Header name'}</Text>
-            <TextInput value={header.name} onChangeText={(name) => setHeaderDrafts((rows) => rows.map((row) => row.id === header.id ? { ...row, name } : row))} placeholder="x-api-key" autoCapitalize="none" autoCorrect={false} style={styles.field} accessibilityLabel={vi ? 'Tên header tuỳ chỉnh' : 'Custom header name'} />
+            <TextInput value={header.name} onChangeText={name=>editConnection(()=>setHeaderDrafts(rows=>rows.map(row=>row.id===header.id?{...row,name}:row)))} placeholder="x-api-key" autoCapitalize="none" autoCorrect={false} style={styles.field} accessibilityLabel={vi ? 'Tên header tuỳ chỉnh' : 'Custom header name'} />
           </View>
           <View style={styles.headerField}>
             <Text style={styles.fieldLabel}>{vi ? 'Giá trị bí mật' : 'Secret value'}</Text>
-            <TextInput value={header.value} onChangeText={(value) => setHeaderDrafts((rows) => rows.map((row) => row.id === header.id ? { ...row, value } : row))} placeholder={saved ? (vi ? 'Đã lưu · nhập để thay' : 'Saved · enter to replace') : 'value'} secureTextEntry autoCapitalize="none" autoCorrect={false} style={styles.field} accessibilityLabel={vi ? 'Giá trị bí mật của header' : 'Custom header secret value'} />
+            <TextInput value={header.value} onChangeText={value=>editConnection(()=>setHeaderDrafts(rows=>rows.map(row=>row.id===header.id?{...row,value}:row)))} placeholder={saved ? (vi ? 'Đã lưu · nhập để thay' : 'Saved · enter to replace') : 'value'} secureTextEntry autoCapitalize="none" autoCorrect={false} style={styles.field} accessibilityLabel={vi ? 'Giá trị bí mật của header' : 'Custom header secret value'} />
           </View>
-          <Tap onPress={() => setHeaderDrafts((rows) => rows.filter((row) => row.id !== header.id))} style={styles.headerRemove} accessibilityRole="button" accessibilityLabel={vi ? 'Xoá header' : 'Remove header'}><Ionicons name="close" size={18} color={UI.text2} /></Tap>
+          <Tap onPress={()=>editConnection(()=>setHeaderDrafts(rows=>rows.filter(row=>row.id!==header.id)))} style={styles.headerRemove} accessibilityRole="button" accessibilityLabel={vi ? 'Xoá header' : 'Remove header'}><Ionicons name="close" size={18} color={UI.text2} /></Tap>
         </View>;
       })}
       {headerResolution.error ? <Text style={styles.error}>{messageFor(headerResolution.error, vi)}</Text> : null}
-      <View style={styles.buttonRow}><ActionButton disabled={headerDrafts.length >= 10} label={vi ? 'Thêm header' : 'Add header'} onPress={() => setHeaderDrafts((rows) => [...rows, makeHeaderDraft()])} /></View>
+      <View style={styles.buttonRow}><ActionButton disabled={headerDrafts.length >= 10} label={vi ? 'Thêm header' : 'Add header'} onPress={()=>editConnection(()=>setHeaderDrafts(rows=>[...rows,makeHeaderDraft()]))} /></View>
 
       <Text style={styles.heading}>{vi ? 'Chọn model' : 'Select a model'}</Text>
       <View style={styles.modeRow}>
-        <ModePill selected={modelMode === 'manual'} label={vi ? 'Nhập thủ công' : 'Manual'} onPress={() => setModelMode('manual')} />
-        <ModePill selected={modelMode === 'auto'} label={vi ? 'Tải tự động' : 'Auto-fetch'} onPress={() => setModelMode('auto')} />
+        <ModePill selected={modelMode === 'manual'} label={vi ? 'Nhập thủ công' : 'Manual'} onPress={()=>{if(!savingConnection.current){++modelChoiceEpoch.current;setModelMode('manual');}}} />
+        <ModePill selected={modelMode === 'auto'} label={vi ? 'Tải tự động' : 'Auto-fetch'} onPress={()=>{if(!savingConnection.current){++modelChoiceEpoch.current;setModelMode('auto');}}} />
       </View>
-      <Field label={modelMode === 'auto' ? (vi ? 'Model đã chọn' : 'Selected model') : (vi ? 'Model ID' : 'Model ID')} value={modelId} onChangeText={setModelId} placeholder={vi ? 'vd. gpt-4o-mini hoặc qwen3:8b' : 'e.g. gpt-4o-mini or qwen3:8b'} autoCapitalize="none" />
+      <Field label={modelMode === 'auto' ? (vi ? 'Model đã chọn' : 'Selected model') : (vi ? 'Model ID' : 'Model ID')} value={modelId} onChangeText={v=>{if(!savingConnection.current){++modelChoiceEpoch.current;manualSelection.current=true;setModelId(v);}}} placeholder={vi ? 'vd. gpt-4o-mini hoặc qwen3:8b' : 'e.g. gpt-4o-mini or qwen3:8b'} autoCapitalize="none" />
       {modelMode === 'auto' && models.length > 0 ? (
         <View style={styles.modelList}>
           {models.slice(0, 30).map((model) => (
-            <Tap key={model.id} onPress={() => setModelId(model.id)} style={[styles.modelChip, modelId === model.id && styles.selectedChip]} accessibilityRole="radio" accessibilityState={{ selected: modelId === model.id }}>
+            <Tap key={model.id} onPress={()=>{if(!savingConnection.current){++modelChoiceEpoch.current;manualSelection.current=false;setModelId(model.id);}}} style={[styles.modelChip, modelId === model.id && styles.selectedChip]} accessibilityRole="radio" aria-checked={modelId===model.id} accessibilityState={{checked:modelId===model.id,selected:modelId===model.id}}>
               <Text numberOfLines={1} style={[styles.modelText, modelId === model.id && { color: UI.gold }]}>{model.label} · {model.id}</Text>
             </Tap>
           ))}
@@ -780,12 +930,25 @@ export const AiPrivacySettings: React.FC = () => {
         </View>
       ) : null}
       {busy ? <ActivityIndicator style={{ margin: 8 }} color={UI.gold} /> : null}
-      {status ? <Text style={styles.success}>{status}</Text> : null}
-      {errorCode ? <Text style={styles.error}>{messageFor(errorCode, vi, errorStatus)}</Text> : null}
-      </View>
+      </View>) : null}
 
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>{vi ? 'Trí nhớ hội thoại' : 'Conversation memory'}</Text>
+      {door==='memory' && <View style={styles.card} testID="dj-local-memory-modes">
+        <Text style={styles.cardTitle}>{vi?'DJ ghi nhớ thế nào?':'How should the DJ remember?'}</Text>
+        <View accessibilityRole="radiogroup" accessibilityLabel={vi?'Ghi nhớ trên máy':'On-device memory'} style={styles.modeRow}>
+          {(['off','review','direct'] as const).map((mode,i)=><Tap key={mode} testID={'dj-memory-mode-'+mode}
+            accessibilityRole="radio" aria-checked={localMode===mode} accessibilityState={{checked:localMode===mode,disabled:reviewBusy}}
+            disabled={reviewBusy} onPress={()=>void chooseMemoryMode(mode)} style={[styles.modePill,{minHeight:44,justifyContent:'center'},localMode===mode&&styles.selectedChip]}>
+            <Text style={[styles.modeText,localMode===mode&&{color:UI.gold}]}>{(vi?['Tắt','Duyệt trước','Tự ghi nhớ']:['Off','Review first','Auto-remember'])[i]}</Text>
+          </Tap>)}
+        </View>
+        <Text style={styles.helper}>{localMode==='direct'?(vi?'DJ tự lưu điều hữu ích trên máy, như sở thích lâu dài bạn chia sẻ, không cần nói “hãy nhớ”. Bạn có thể hoàn tác trong Chat hoặc sửa, xoá ghi chú bên dưới.':'The DJ can save lasting preferences you share without waiting for “remember this.” Undo in Chat, or edit and delete saved notes below.'):localMode==='review'?(vi?'DJ có thể đề nghị một ghi chú. Chỉ lưu khi bạn chọn Lưu.':'The DJ may offer a note. Nothing is saved until you choose Save.'):(vi?'DJ không tự đề nghị hoặc lưu ghi chú. Bạn vẫn có thể tự viết ở bên dưới.':'The DJ will not offer or save notes on its own. You can still write your own below.')}</Text>
+        <Text style={styles.helper}>{vi?'Ghi chú nằm trên máy. Đổi cách ghi nhớ không bật chia sẻ.':'Notes are stored on this device. Changing this option never turns on sharing.'}</Text>
+        {!!modeHint&&<View style={styles.buttonRow}><Text accessibilityLiveRegion="polite" style={styles.helper}>{modeHint}</Text>
+          {modeUndo&&<ActionButton disabled={reviewBusy} label={vi?'Hoàn tác thay đổi':'Undo change'} onPress={()=>void chooseMemoryMode(modeUndo.mode,true)}/>}</View>}
+      </View>}
+      {door === 'memory' ? localNotes : null}
+      {door === 'memory' ? <View style={styles.card}>
+        <Text style={styles.cardTitle}>{vi ? 'Ngữ cảnh gửi cho Chat' : 'Context sent to Chat'}</Text>
         {/*
           One question, two answers. This card used to be five numbers — window, reserved tokens,
           characters per token, maximum turns, plus a save button — for a decision that is really
@@ -796,30 +959,24 @@ export const AiPrivacySettings: React.FC = () => {
         <View style={styles.modeRow}>
           <ModePill
             selected={contextSize === 'standard'}
-            label={vi ? 'Vừa phải' : 'Standard'}
+            label={vi ? 'Vừa phải · mặc định' : 'Standard · default'}
             onPress={() => void chooseContextSize('standard')}
           />
           <ModePill
             selected={contextSize === 'big'}
-            label={vi ? 'Nhớ lâu hơn' : 'Longer memory'}
+            label={vi ? 'Ngữ cảnh dài' : 'Long context'}
             onPress={() => void chooseContextSize('big')}
           />
         </View>
         <Text style={styles.helper}>
-          {contextSize === 'big'
-            ? vi
-              ? 'Gửi tới 40 lượt gần nhất. Chọn mục này nếu endpoint của bạn là model cửa sổ lớn; nếu không, endpoint có thể từ chối yêu cầu dài.'
-              : 'Sends up to 40 recent turns. Choose this if your endpoint has a large window; otherwise it may reject long requests.'
-            : vi
-              ? 'Gửi tới 12 lượt gần nhất — an toàn với hầu hết endpoint, kể cả model nhỏ tự chạy.'
-              : 'Sends up to 12 recent turns — safe with almost every endpoint, including small self-hosted models.'}
-        </Text>
-        <Text style={styles.helper}>
           {vi
-            ? 'Khi cuộc trò chuyện dài hơn, phần đầu được lược bớt và DJ nói rõ đã bỏ bao nhiêu lượt. Không cần chỉnh token.'
-            : 'When a conversation gets longer, the beginning is left out and the DJ says how many turns it dropped. No token settings to get right.'}
+            ? `${contextSize === 'custom' ? 'Tùy chỉnh · ' : ''}${savedContext.contextWindowTokens} token ước tính · tối đa ${savedContext.maxHistoryTurns} lượt đã được phép gửi.`
+            : `${contextSize === 'custom' ? 'Custom · ' : ''}${savedContext.contextWindowTokens} estimated tokens · up to ${savedContext.maxHistoryTurns} eligible messages.`}
         </Text>
-        {contextStatus ? <Text style={styles.helper}>{contextStatus}</Text> : null}
+        <Text style={styles.helper}>{vi
+          ? 'Áp dụng khi gửi Chat, không xóa lịch sử trên máy và không tăng giới hạn thật của model.'
+          : 'Applies when you send a Chat message. It neither erases local history nor increases the model’s own limit.'}</Text>
+        {contextStatus ? <Text accessibilityLiveRegion="polite" style={styles.helper}>{contextStatus}</Text> : null}
 
         <Tap
           onPress={() => setAdvancedOpen((open) => !open)}
@@ -831,114 +988,40 @@ export const AiPrivacySettings: React.FC = () => {
         </Tap>
         {advancedOpen ? (
           <View style={styles.advancedBox}>
-            <Text style={styles.helper}>
-              {vi
-                ? 'Chỉ dành cho người biết rõ model của mình. Đặt sai ở đây có thể làm endpoint từ chối yêu cầu.'
-                : 'For people who know their model. A wrong value here can make the endpoint reject requests.'}
-            </Text>
-            <Text style={styles.fieldLabel}>{vi ? 'Cửa sổ ngữ cảnh (token)' : 'Context window (tokens)'}</Text>
-            <View style={styles.chipRow}>
-              {CONTEXT_WINDOW_CHOICES.map((choice) => (
-                <Tap
-                  key={choice}
-                  onPress={() => setContextWindowTokens(choice)}
-                  style={[styles.chip, contextWindowTokens === choice && styles.chipActive]}
-                  accessibilityRole="button"
-                >
-                  <Text style={[styles.chipText, contextWindowTokens === choice && styles.chipTextActive]}>
-                    {choice >= 1_000 ? `${Math.round(choice / 1_000)}k` : String(choice)}
-                  </Text>
-                </Tap>
-              ))}
-            </View>
+            <Text style={styles.fieldLabel}>{vi ? 'Cửa sổ ngữ cảnh (token ước tính)' : 'Context window (estimated tokens)'}</Text>
+            <TextInput testID="ai-chat-context-window" accessibilityLabel={vi ? 'Cửa sổ ngữ cảnh (token)' : 'Context window (tokens)'}
+              keyboardType="number-pad" editable={!savingContext} style={[styles.field, contextFields.error === 'window' && styles.invalidField]}
+              value={windowDraft} onChangeText={t => { setWindowDraft(t); setContextStatus(''); }} />
+            <Text style={styles.helper}>{vi
+              ? `Nhập ${CONTEXT_WINDOW_MIN}–${CONTEXT_WINDOW_MAX} theo thông số model. Lượt cũ nhất được lược trước.`
+              : `Enter ${CONTEXT_WINDOW_MIN}–${CONTEXT_WINDOW_MAX} based on your model. Older messages are omitted first.`}</Text>
             <View style={styles.twoCol}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.fieldLabel}>{vi ? 'Chừa cho câu trả lời' : 'Reserved for the answer'}</Text>
-                <TextInput
-                  value={String(contextReserve)}
-                  onChangeText={(text) => setContextReserve(Number(text.replace(/[^0-9]/g, '')) || 0)}
-                  keyboardType="number-pad"
-                  style={styles.field}
-                  accessibilityLabel={vi ? 'Token chừa cho câu trả lời' : 'Tokens reserved for the answer'}
-                />
+                <Text style={styles.fieldLabel}>{vi ? 'Chừa cho câu trả lời' : 'Reserve for reply'}</Text>
+                <TextInput testID="ai-chat-context-reserve" value={reserveDraft} onChangeText={t => { setReserveDraft(t); setContextStatus(''); }}
+                  keyboardType="number-pad" editable={!savingContext} style={[styles.field, contextFields.error === 'reserve' && styles.invalidField]}
+                  accessibilityLabel={vi ? 'Token chừa cho câu trả lời' : 'Tokens reserved for the answer'} />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.fieldLabel}>{vi ? 'Số lượt tối đa' : 'Turns sent at most'}</Text>
-                <TextInput
-                  value={String(contextTurns)}
-                  onChangeText={(text) => setContextTurns(Number(text.replace(/[^0-9]/g, '')) || 0)}
-                  keyboardType="number-pad"
-                  style={styles.field}
-                  accessibilityLabel={vi ? 'Số lượt hội thoại tối đa' : 'Maximum conversation turns'}
-                />
+                <Text style={styles.fieldLabel}>{vi ? 'Lượt cũ tối đa' : 'Prior messages'}</Text>
+                <TextInput testID="ai-chat-context-turns" value={turnsDraft} onChangeText={t => { setTurnsDraft(t); setContextStatus(''); }}
+                  keyboardType="number-pad" editable={!savingContext} style={[styles.field, contextFields.error === 'turns' && styles.invalidField]}
+                  accessibilityLabel={vi ? 'Số lượt hội thoại tối đa' : 'Maximum conversation turns'} />
               </View>
             </View>
-            <Text style={styles.helper}>
-              {vi
-                ? `Ước lượng: ${contextWindowTokens - Math.min(contextReserve, Math.floor(contextWindowTokens / 2))} token cho hội thoại, ${Math.min(contextReserve, Math.floor(contextWindowTokens / 2))} cho câu trả lời. Lượt cũ nhất bị bỏ trước.`
-                : `Estimate: ${contextWindowTokens - Math.min(contextReserve, Math.floor(contextWindowTokens / 2))} tokens for the conversation, ${Math.min(contextReserve, Math.floor(contextWindowTokens / 2))} for the answer. Oldest turns are dropped first.`}
-            </Text>
-            <Text style={styles.helper}>
-              {vi ? `Ước lượng ký tự/token: ${contextRatio} (tiếng Việt tốn token hơn tiếng Anh).` : `Characters per token used for the estimate: ${contextRatio} (Vietnamese costs more tokens than English).`}
-            </Text>
+            {contextFields.error ? <Text accessibilityLiveRegion="polite" style={styles.error}>{contextFields.error === 'window'
+              ? (vi ? 'Nhập số token nguyên từ 1024 đến 2000000.' : 'Enter a whole token count from 1024 to 2000000.')
+              : contextFields.error === 'reserve'
+              ? (vi ? 'Chừa ít nhất 16 token và không quá nửa cửa sổ.' : 'Reserve at least 16 tokens and no more than half the window.')
+              : (vi ? 'Nhập từ 0 đến 40 lượt cũ; 0 là không gửi lịch sử.' : 'Enter 0 to 40 prior messages; 0 sends no history.')}</Text>
+              : <Text style={styles.helper}>{vi
+                ? `Còn khoảng ${contextFields.value.contextWindowTokens - contextFields.value.reserveForOutputTokens} token cho yêu cầu. 0 lượt cũ = không gửi lịch sử.`
+                : `About ${contextFields.value.contextWindowTokens - contextFields.value.reserveForOutputTokens} tokens remain for the request. 0 prior messages sends no history.`}</Text>}
             <View style={styles.buttonRow}>
-              <ActionButton label={vi ? 'Lưu' : 'Save'} onPress={() => void saveContext()} primary />
+              <ActionButton disabled={savingContext || !contextFields.value || !contextUnsaved} label={vi ? 'Lưu ngữ cảnh' : 'Save context'}
+                onPress={() => { if (contextFields.value) void persistContext(contextFields.value); }} primary />
             </View>
           </View>
-        ) : null}
-
-        <View style={styles.divider} />
-        <Text style={styles.fieldLabel}>{vi ? 'Đang lưu trên máy này' : 'Stored on this device'}</Text>
-        <Text style={styles.helper}>
-          {stored === null
-            ? (vi ? 'Không đọc được bộ lưu trữ. Không có gì bị xoá.' : 'Storage could not be read. Nothing was deleted.')
-            : stored.sessions === 0
-              ? (vi ? 'Không có cuộc trò chuyện nào được lưu.' : 'No conversations are stored.')
-              : (vi
-                  ? `${stored.sessions} cuộc trò chuyện, tự xoá sau ${AI_DJ_SESSION_MAX_AGE_DAYS} ngày không mở lại${oldestDaysAgo === null ? '' : ` — lâu nhất ${oldestDaysAgo} ngày trước`}.`
-                  : `${stored.sessions} conversation${stored.sessions === 1 ? '' : 's'}, removed automatically after ${AI_DJ_SESSION_MAX_AGE_DAYS} days untouched${oldestDaysAgo === null ? '' : ` — oldest ${oldestDaysAgo} days ago`}.`)}
-        </Text>
-        {stored !== null && stored.sessions > 0 ? (
-          clearState === 'confirm' ? (
-            <View style={styles.buttonRow}>
-              <ActionButton
-                label={vi ? 'Xoá tất cả cuộc trò chuyện' : 'Delete all conversations'}
-                onPress={() => void deleteAllConversations()}
-                primary
-              />
-              <ActionButton label={vi ? 'Giữ lại' : 'Keep them'} onPress={() => setClearState('idle')} />
-            </View>
-          ) : (
-            <View style={styles.buttonRow}>
-              <ActionButton
-                label={vi ? 'Xoá tất cả cuộc trò chuyện' : 'Delete all conversations'}
-                onPress={() => setClearState('confirm')}
-              />
-            </View>
-          )
-        ) : null}
-        {stored !== null && stored.sessions > 0 ? (
-          <View style={styles.buttonRow}>
-            <ActionButton
-              label={vi ? `Xoá những cuộc cũ hơn ${AI_DJ_SESSION_MAX_AGE_DAYS} ngày` : `Delete ones older than ${AI_DJ_SESSION_MAX_AGE_DAYS} days`}
-              onPress={() => void deleteOldConversations()}
-            />
-          </View>
-        ) : null}
-        {oldClear !== 'idle' ? (
-          <Text style={styles.helper}>
-            {oldClear === 'done'
-              ? (vi ? 'Đã xoá các cuộc trò chuyện cũ.' : 'Older conversations were deleted.')
-              : oldClear === 'empty'
-                ? (vi ? `Không có cuộc nào cũ hơn ${AI_DJ_SESSION_MAX_AGE_DAYS} ngày — không xoá gì.` : `Nothing is older than ${AI_DJ_SESSION_MAX_AGE_DAYS} days — nothing was deleted.`)
-                : (vi ? 'Không xoá được. Thử lại sau.' : 'Could not delete them. Try again.')}
-          </Text>
-        ) : null}
-        {clearState === 'done' ? (
-          <Text style={styles.helper}>{vi ? 'Đã xoá các cuộc trò chuyện khỏi máy này.' : 'Conversations were deleted from this device.'}</Text>
-        ) : null}
-        {clearState === 'failed' ? (
-          <Text style={styles.warning}>{vi ? 'Không xoá được — bộ lưu trữ từ chối thao tác. Thử lại sau.' : 'Could not delete — storage refused the operation. Try again later.'}</Text>
         ) : null}
 
         <View style={styles.divider} />
@@ -950,34 +1033,18 @@ export const AiPrivacySettings: React.FC = () => {
         />
         <Text style={styles.helper}>
           {vi
-            ? 'Ghi chú do chính bạn thêm trong khung chat hoặc ngay dưới đây. Khi tắt, chúng chỉ nằm trên máy. Không có gì được suy đoán từ lịch sử nghe để tạo ghi chú.'
-            : 'Notes you add yourself in the chat or right here. When this is off they stay on device. Nothing is inferred from listening history to create a note.'}
+            ? 'Chỉ chia sẻ các ghi chú bạn viết hoặc duyệt. Ghi chú DJ tự ghi luôn ở trên máy.'
+            : 'Only notes you write or review are eligible for sharing. Auto-saved notes stay on this device.'}
         </Text>
-        {memoryNotes.length === 0 ? (
-          <Text style={styles.helper}>{vi ? 'Chưa có ghi chú nào.' : 'No notes yet.'}</Text>
-        ) : (
-          memoryNotes.map((note) => (
-            <View key={note.id} style={styles.noteRow}>
-              <Text style={styles.noteBody} numberOfLines={3}>{note.text}</Text>
-              <Tap
-                onPress={() => void removeMemoryNote(note.id)}
-                accessibilityRole="button"
-                accessibilityLabel={`${vi ? 'Xoá ghi chú' : 'Delete note'}: ${note.text}`}
-                style={styles.noteRemove}
-              >
-                <Ionicons name="close" size={15} color={UI.text3} />
-              </Tap>
-            </View>
-          ))
-        )}
-        {memoryNotes.length ? (
-          <Text style={styles.helper}>
-            {vi
-              ? `${memoryNotes.length} ghi chú · chỉ gửi đi khi công tắc trên đang bật.`
-              : `${memoryNotes.length} notes · only sent while the switch above is on.`}
-          </Text>
-        ) : null}
+        <View style={styles.divider} />
+        <Text style={styles.fieldLabel}>{vi ? 'Nhớ lại theo ngày' : 'Recall by date'}</Text>
+        <Text style={styles.helper}>{vi
+          ? `Ngày lưu ghi chú không phải ngày bạn nghe nhạc. Tra lịch nghe một ngày cụ thể: ${settings.shareRecall && settings.chatConsented ? 'đã cho phép' : 'chưa cho phép'}. Chỉ trả về mục có trên máy.`
+          : `A note’s save date is not a listening date. Looking up music on a particular day is ${settings.shareRecall && settings.chatConsented ? 'allowed' : 'not allowed'}. Only on-device records count.`}</Text>
+        <ActionButton label={vi ? 'Quản lý quyền nhớ lại theo ngày' : 'Manage dated-recall permission'} onPress={reviewOrConfigure} />
+      </View> : null}
 
+      {door === 'behavior' ? <View style={styles.card}>
         <Text style={styles.cardTitle}>{vi ? 'DJ trả lời thế nào' : 'How the DJ answers'}</Text>
         {/*
           This card used to open with a 4,000-character system prompt and 30 seconds of timeout as
@@ -991,7 +1058,7 @@ export const AiPrivacySettings: React.FC = () => {
           {TIMEOUT_CHOICES.map((choice) => (
             <ModePill
               key={choice.seconds}
-              selected={timeoutSeconds === choice.seconds}
+              selected={validTimeout && timeoutSeconds === choice.seconds}
               label={vi ? choice.vi : choice.en}
               onPress={() => { applyTimeoutChoice(choice.seconds); }}
             />
@@ -999,8 +1066,8 @@ export const AiPrivacySettings: React.FC = () => {
         </View>
         <Text style={styles.helper}>
           {vi
-            ? `Chậm hơn mức này thì yêu cầu bị huỷ và bạn có thể thử lại. Mặc định ${AI_DJ_DEFAULT_TIMEOUT_SECONDS} giây.`
-            : `Slower than this and the request is cancelled so you can try again. Default ${AI_DJ_DEFAULT_TIMEOUT_SECONDS} seconds.`}
+            ? `Chat: ${effectiveDraftSeconds} giây cho toàn lượt, kể cả gọi công cụ. Trình mô tả mix: theo từng bước AI.`
+            : `Chat: ${effectiveDraftSeconds}s for the entire turn, including tools. Mix Composer: per AI step.`}
         </Text>
 
         <Text style={styles.fieldLabel}>{vi ? 'Cách diễn đạt' : 'Wording'}</Text>
@@ -1031,7 +1098,7 @@ export const AiPrivacySettings: React.FC = () => {
           onPress={() => setBehaviorAdvancedOpen((open) => !open)}
           style={styles.secondaryLink}
           accessibilityRole="button"
-          accessibilityState={{ expanded: behaviorAdvancedOpen }}
+          aria-expanded={behaviorAdvancedOpen} accessibilityState={{ expanded: behaviorAdvancedOpen }}
         >
           <Text style={styles.link}>
             {behaviorAdvancedOpen
@@ -1062,7 +1129,7 @@ export const AiPrivacySettings: React.FC = () => {
             <View style={styles.timeoutInputRow}>
               <TextInput
                 value={timeoutDraft}
-                onChangeText={(value) => { setTimeoutDraft(value.replace(/[^0-9]/g, '').slice(0, 4)); setBehaviorDirty(true); setBehaviorError(''); setBehaviorStatus(''); }}
+                onChangeText={(value) => { setTimeoutDraft(value); setTimeoutEdited(true); setBehaviorDirty(true); setBehaviorError(''); setBehaviorStatus(''); }}
                 keyboardType="number-pad"
                 placeholder={String(AI_DJ_DEFAULT_TIMEOUT_SECONDS)}
                 placeholderTextColor={UI.text3}
@@ -1076,6 +1143,9 @@ export const AiPrivacySettings: React.FC = () => {
                 ? `${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} giây. Để trống = ${AI_DJ_DEFAULT_TIMEOUT_SECONDS} giây. Có thể huỷ bất cứ lúc nào.`
                 : `${AI_DJ_MIN_TIMEOUT_SECONDS}–${AI_DJ_MAX_TIMEOUT_SECONDS} seconds. Blank = ${AI_DJ_DEFAULT_TIMEOUT_SECONDS} seconds. Requests stay cancellable.`}
             </Text>
+            {validTimeout && effectiveDraftSeconds < timeoutSeconds ? <Text style={styles.helper}>{vi
+              ? 'Đang giữ giới hạn Chat cũ 120 giây. Để dùng số đã nhập cho cả Chat, chỉnh lại ô và bấm Lưu.'
+              : 'Your previous 120s Chat cap is preserved. Edit the field and Save to use the entered value for Chat too.'}</Text> : null}
             {!validTimeout ? <Text style={styles.error}>{vi ? `Nhập số giây từ ${AI_DJ_MIN_TIMEOUT_SECONDS} đến ${AI_DJ_MAX_TIMEOUT_SECONDS}.` : `Enter a timeout from ${AI_DJ_MIN_TIMEOUT_SECONDS} to ${AI_DJ_MAX_TIMEOUT_SECONDS} seconds.`}</Text> : null}
             <View style={styles.buttonRow}>
               <ActionButton
@@ -1102,12 +1172,12 @@ export const AiPrivacySettings: React.FC = () => {
         </Text>
         {behaviorStatus ? <Text style={styles.success}>{behaviorStatus}</Text> : null}
         {behaviorError ? <Text style={styles.error}>{behaviorError}</Text> : null}
-      </View>
+      </View> : null}
 
-      <View style={styles.card}>
+      {door === 'privacy' ? <View style={styles.card}>
       <Text style={styles.cardTitle}>{vi ? 'Quyền riêng tư & bật AI' : 'Privacy & AI enablement'}</Text>
-      <ToggleRow label={vi ? 'Cho phép tính năng AI' : 'Enable AI features'} value={settings.masterEnabled} onChange={(value) => void toggleMaster(value)} />
-      <ToggleRow label={vi ? 'Bật AI DJ' : 'Enable AI DJ'} value={settings.featureEnabled} onChange={(value) => void toggleFeature(value)} disabled={!settings.masterEnabled && !settings.featureEnabled} />
+      <ToggleRow label={vi ? 'Cho phép tính năng AI' : 'Enable AI features'} testID="ai-settings-master" value={djEntries} onChange={(value) => void toggleMaster(value)} disabled={busy} />
+      <ToggleRow label={vi ? 'Bật AI DJ' : 'Enable AI DJ'} value={settings.featureEnabled} onChange={(value) => void withAiDjEntry(()=>void toggleFeature(value))} disabled={!djEntries || busy} />
       <Text style={styles.helper}>
         {vi
           ? 'Một tính năng, hai cửa: mô tả một mix để duyệt từng bài, hoặc trò chuyện để DJ tự tìm. Cả hai dùng chung endpoint, đồng ý và giới hạn ở trên.'
@@ -1119,32 +1189,69 @@ export const AiPrivacySettings: React.FC = () => {
         <Text style={styles.helper}>{vi ? `Chính sách ${AI_DJ_POLICY_VERSION}. Thay endpoint sẽ yêu cầu xác nhận lại.` : `Policy ${AI_DJ_POLICY_VERSION}. Changing the endpoint requires fresh confirmation.`}</Text>
         {recipientChanged ? <Text style={styles.warning}>{vi ? 'Endpoint đang sửa chưa lưu; lưu trước rồi xác nhận người nhận và dữ liệu chia sẻ.' : 'The endpoint edit is unsaved; save it before confirming the recipient and shared data.'}</Text> : null}
         <View style={styles.consentSummary}>
-          <View style={[styles.statusDot, settings.consented && !recipientChanged ? styles.statusDotReady : null]} />
+          <View style={[styles.statusDot, settings.chatConsented && !recipientChanged ? styles.statusDotReady : null]} />
           <Text style={styles.helper}>{settings.consented && !recipientChanged
             ? (vi ? `Đã cho phép yêu cầu${settings.shareLocalTime ? ' · giờ địa phương' : ''}${settings.shareListeningTaste ? ' · gu nghe' : ''}.` : `Request allowed${settings.shareLocalTime ? ' · local time' : ''}${settings.shareListeningTaste ? ' · listening taste' : ''}.`)
-            : (vi ? 'Chưa xác nhận dữ liệu gửi tới endpoint.' : 'Sharing has not been confirmed for this endpoint.')}</Text>
+            : settings.chatConsented && !recipientChanged ? (vi?'Đã cho phép gửi nội dung Chat. Tra cứu danh mục và chia sẻ nguồn khác là lựa chọn riêng.':'Chat messages are allowed. Catalogue lookup and other shared sources are separate choices.') : (vi ? 'Chưa xác nhận dữ liệu gửi tới endpoint.' : 'Sharing has not been confirmed for this endpoint.')}</Text>
         </View>
         {!validEndpoint && !recipientChanged ? (
           <Text style={styles.warning}>{vi
-            ? 'Chưa có API base URL hợp lệ, nên chưa thể xác nhận người nhận. Điền URL ở thẻ phía trên trước.'
-            : 'There is no valid API base URL yet, so a recipient cannot be confirmed. Fill in the URL in the card above first.'}</Text>
+            ? 'Chưa có API base URL hợp lệ, nên chưa thể xác nhận người nhận. Điền URL trong Kết nối & mô hình trước.'
+            : 'There is no valid API base URL yet, so a recipient cannot be confirmed. Enter the URL in Connection & model first.'}</Text>
         ) : null}
         <View style={styles.buttonRow}>
-          <ActionButton disabled={busy || recipientChanged} label={settings.consented ? (vi ? 'Xem quyền chia sẻ' : 'Review sharing') : (vi ? 'Xem và xác nhận' : 'Review and allow')} onPress={openConsentDialog} primary={!settings.consented} />
-          {settings.consented ? <ActionButton disabled={busy} label={vi ? 'Thu hồi' : 'Revoke'} onPress={() => void revokeConsent()} /> : null}
+          <ActionButton disabled={busy} label={reviewLabel} onPress={reviewOrConfigure} primary={!settings.consented} />
+          {settings.chatConsented || settings.consented ? <ActionButton disabled={busy} label={vi ? 'Thu hồi' : 'Revoke'} onPress={() => void revokeConsent()} /> : null}
         </View>
       </View>
       <Text style={styles.footer}>
         {vi ? 'Bấm “Tạo mix” một lần để AI phân tích yêu cầu rồi tự tìm trong nguồn bạn đã chọn. AI không tự phát, thêm vào hàng chờ hoặc lưu playlist; các thao tác đó vẫn cần bạn chọn.' : 'Press “Build my mix” once and AI will interpret the request and search your selected catalogues automatically. It will not play, queue, or save anything without your choice.'}
       </Text>
-      </View>
+      </View> : null}
 
-      <View style={styles.card}>
+      {door === 'data' ? <View style={styles.card}>
+        <View style={styles.divider} />
+        <Text style={styles.fieldLabel}>{vi ? 'Đang lưu trên máy này' : 'Stored on this device'}</Text>
+        <Text style={styles.helper}>
+          {stored === null
+            ? (vi ? 'Không đọc được bộ lưu trữ. Không có gì bị xoá.' : 'Storage could not be read. Nothing was deleted.')
+            : stored.sessions === 0
+              ? (vi ? 'Không có cuộc trò chuyện nào được lưu.' : 'No conversations are stored.')
+              : (vi
+                  ? `${stored.sessions} cuộc trò chuyện, tự xoá sau ${AI_DJ_SESSION_MAX_AGE_DAYS} ngày không mở lại${oldestDaysAgo === null ? '' : ` — lâu nhất ${oldestDaysAgo} ngày trước`}.`
+                  : `${stored.sessions} conversation${stored.sessions === 1 ? '' : 's'}, removed automatically after ${AI_DJ_SESSION_MAX_AGE_DAYS} days untouched${oldestDaysAgo === null ? '' : ` — oldest ${oldestDaysAgo} days ago`}.`)}
+        </Text>
+        {stored !== null && stored.sessions > 0 ? (
+          clearState === 'confirm' ? (
+            <View style={styles.buttonRow}>
+              <ActionButton
+                label={vi ? 'Xoá tất cả cuộc trò chuyện' : 'Delete all conversations'}
+                onPress={() => void deleteAllConversations()}
+                primary
+              />
+              <ActionButton label={vi ? 'Giữ lại' : 'Keep them'} onPress={() => setClearState('idle')} />
+            </View>
+          ) : (
+            <View style={styles.buttonRow}>
+              <ActionButton
+                label={vi ? 'Xoá tất cả cuộc trò chuyện' : 'Delete all conversations'}
+                onPress={() => setClearState('confirm')}
+              />
+            </View>
+          )
+        ) : null}
+        {clearState === 'done' ? (
+          <Text style={styles.helper}>{vi ? 'Đã xoá các cuộc trò chuyện khỏi máy này.' : 'Conversations were deleted from this device.'}</Text>
+        ) : null}
+        {clearState === 'failed' ? (
+          <Text style={styles.warning}>{vi ? 'Không xoá được — bộ lưu trữ từ chối thao tác. Thử lại sau.' : 'Could not delete — storage refused the operation. Try again later.'}</Text>
+        ) : null}
+
         <Text style={styles.cardTitle}>{vi ? 'Xoá dữ liệu AI' : 'Delete AI data'}</Text>
         <Text style={styles.helper}>
           {vi
-            ? 'Xoá cấu hình endpoint, API key, đồng ý, ghi chú DJ, các cuộc trò chuyện và hướng dẫn AI DJ khỏi thiết bị này. Lịch sử nghe, bài đã thích, playlist, bản tải xuống và thư viện của bạn không bị đụng tới.'
-            : 'Removes the endpoint config, API key, consent, the DJ\'s notes, its conversations and its instructions from this device. Your listening history, liked songs, playlists, downloads and library are not touched.'}
+            ? 'Xoá cấu hình endpoint, API key, đồng ý, ghi chú DJ, các cuộc trò chuyện, công thức, bản mix nháp và hướng dẫn AI DJ khỏi thiết bị này. Lịch sử nghe, bài đã thích, playlist, bản tải xuống và thư viện của bạn không bị đụng tới.'
+            : 'Removes the endpoint config, API key, consent, the DJ\'s notes, its conversations, mix recipes, drafts and instructions from this device. Your listening history, liked songs, playlists, downloads and library are not touched.'}
         </Text>
         {resetState.status === 'confirm' ? (
           <>
@@ -1189,7 +1296,7 @@ export const AiPrivacySettings: React.FC = () => {
             </Text>
           )
         ) : null}
-      </View>
+      </View> : null}
     </ScrollView>
 
     <Modal visible={consentDialog} transparent animationType="fade" onRequestClose={() => setConsentDialog(false)}>
@@ -1221,7 +1328,24 @@ export const AiPrivacySettings: React.FC = () => {
             checked={shareTasteDraft}
             onPress={() => setShareTasteDraft((value) => !value)}
           />
-          <Text style={styles.dialogFootnote}>{vi ? 'Kết quả catalogue và lịch sử nghe thô không gửi tới model. Có thể đổi lựa chọn hoặc thu hồi quyền bất kỳ lúc nào.' : 'Raw listening history and catalogue results are not sent to the model. You can change these choices or revoke consent at any time.'}</Text>
+          <ConsentChoiceRow
+            label={vi ? 'Nhớ lại nhạc đã nghe theo ngày' : 'Recall listening on a specific day'}
+            detail={vi ? 'Chỉ khi bạn hỏi về một ngày: gửi ngày theo giờ trên máy, số lượt nghe và tối đa 12 bài đã nghe (tên và nghệ sĩ) tới endpoint AI. Không gửi giờ phát, ID, URL hay toàn bộ lịch sử.' : 'Only when you ask about a specific day: share the device-local date, play count, and up to 12 song/artist names with your AI endpoint. No play times, IDs, URLs or whole history.'}
+            checked={shareRecallDraft} onPress={() => setShareRecallDraft(v => !v)}
+          />
+          <ConsentChoiceRow
+            checked={shareLibraryDraft}
+            onPress={() => setShareLibraryDraft(v => !v)}
+            label={vi ? 'Tra bài đã thích hoặc playlist được nêu tên' : 'Look up liked songs or a named playlist'}
+            detail={vi ? 'Mỗi lần tra chỉ gửi tối đa 12 tiêu đề, nghệ sĩ, thời lượng và mã tạm tới endpoint AI. Không gửi danh sách playlist, mã thật hay URL. Sau khi đọc dữ liệu riêng, DJ chỉ tìm công khai bằng cụm từ trong tin nhắn của bạn.' : 'Each lookup sends at most 12 titles, artists, durations and temporary handles to your AI endpoint. Never playlist lists, real IDs or URLs. After private context is read, public searches only use phrases from your message.'}
+          />
+          <ConsentChoiceRow
+            label={vi ? 'Bài đang phát và hàng chờ' : 'Current track and queue'}
+            detail={vi ? 'Cho phép DJ tra tên bài, nghệ sĩ và tối đa 8 bài sắp phát khi cần. Không gửi URL.' : 'Let the DJ look up the title, artist and up to 8 upcoming tracks when needed. No URLs.'}
+            checked={sharePlaybackDraft}
+            onPress={() => setSharePlaybackDraft((value) => !value)}
+          />
+          <Text style={styles.dialogFootnote}>{vi ? 'Trong chat, endpoint nhận một phần hội thoại và kết quả tra cứu rút gọn (mã bài, tên, nghệ sĩ, thời lượng). Không gửi URL phát, ảnh bìa hay lịch sử nghe thô. Có thể thu hồi bất cứ lúc nào.' : 'In chat your endpoint receives recent conversation and compact lookup results (track ID, title, artist, duration). No playback URLs, artwork or raw listening history. Revoke at any time.'}</Text>
           {errorCode ? <Text style={styles.error}>{messageFor(errorCode, vi, errorStatus)}</Text> : null}
           </ScrollView>
           <View style={styles.dialogActions}>
@@ -1232,6 +1356,9 @@ export const AiPrivacySettings: React.FC = () => {
         </View>
       </View>
     </Modal>
+    {djEntries && !!schedulePage && <SheetModal visible title={vi?'Cài đặt AI':'AI settings'} closeLabel={vi?'Đóng':'Close'} onClose={()=>setSchedulePage(null)}>
+      {schedulePage==='list'?<MusicSchedulePanel vi={vi} request="" onBrowseHistory={()=>setSchedulePage('history')}/>:<MusicScheduleHistory vi={vi} initial={{range:'week'}} backToSchedules onClose={()=>setSchedulePage('list')}/>}
+    </SheetModal>}
     </>
   );
 };
@@ -1247,15 +1374,15 @@ const Field: React.FC<{
   </View>
 );
 
-const ToggleRow: React.FC<{ label: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean }> = ({ label, value, onChange, disabled }) => (
+const ToggleRow: React.FC<{ label: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean; testID?: string }> = ({ label, value, onChange, disabled, testID }) => (
   <View style={[styles.toggleRow, disabled && { opacity: 0.45 }]}>
     <Text style={styles.rowTitle}>{label}</Text>
-    <Switch value={value} onValueChange={onChange} disabled={disabled} trackColor={{ false: UI.fg(0.16), true: UI.gold }} />
+    <Switch testID={testID} accessibilityLabel={label} accessibilityState={{checked:value,disabled:!!disabled}} aria-checked={value} value={value} onValueChange={onChange} disabled={disabled} trackColor={{ false: UI.fg(0.16), true: UI.gold }} />
   </View>
 );
 
 const ModePill: React.FC<{ selected: boolean; label: string; onPress: () => void }> = ({ selected, label, onPress }) => (
-  <Tap onPress={onPress} style={[styles.modePill, selected && styles.selectedChip]} accessibilityRole="radio" accessibilityState={{ selected }}>
+  <Tap onPress={onPress} style={[styles.modePill, selected && styles.selectedChip]} accessibilityRole="radio" aria-checked={selected} accessibilityState={{ checked:selected,selected }}>
     <Text style={[styles.modeText, selected && { color: UI.gold }]}>{label}</Text>
   </Tap>
 );
@@ -1267,13 +1394,24 @@ const ActionButton: React.FC<{ disabled?: boolean; label: string; onPress: () =>
 );
 
 const ConsentChoiceRow: React.FC<{ label: string; detail: string; checked: boolean; onPress: () => void }> = ({ label, detail, checked, onPress }) => (
-  <Tap onPress={onPress} style={styles.choiceRow} accessibilityRole="checkbox" accessibilityState={{ checked }}>
+  <Tap onPress={onPress} style={styles.choiceRow} accessibilityRole="checkbox" accessibilityLabel={label} accessibilityHint={detail} accessibilityState={{ checked }} aria-checked={checked}>
     <Ionicons name={checked ? 'checkbox' : 'square-outline'} size={21} color={checked ? UI.gold : UI.text3} />
     <View style={styles.choiceCopy}><Text style={styles.choiceTitle}>{label}</Text><Text style={styles.choiceDetail}>{detail}</Text></View>
   </Tap>
 );
 
 const styles = themedSheet(() => ({
+  hub: { gap: 7 },
+  bodyShort: { color: UI.text2, fontSize: 12.5, lineHeight: 18 },
+  doorHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  headingText: { color: UI.text, fontSize: 15, fontWeight: '700' },
+  searchButton: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  doorList: { borderRadius: 16, overflow:'hidden', backgroundColor: UI.fg(0.035) },
+  doorRow: { minHeight: 60, paddingHorizontal: 12, paddingVertical: 9, gap: 10, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: UI.fg(0.09) },
+  doorIcon: { minWidth: 32, minHeight: 32, alignItems: 'center', justifyContent: 'center' },
+  doorTitle: { color: UI.text, fontWeight: '700', fontSize: 14 },
+  detailHeader: { gap: 4 },
+  detailBack: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 4 },
   content: { paddingHorizontal: 16, paddingTop: 5, paddingBottom: 48, gap: 12 },
   card: { padding: 14, borderRadius: 18, borderWidth: 1, borderColor: UI.fg(0.1), backgroundColor: UI.fg(0.025), gap: 9 },
   cardTitle: { color: UI.text, fontSize: 15, fontWeight: '800', marginBottom: 2 },
@@ -1309,7 +1447,7 @@ const styles = themedSheet(() => ({
   warning: { color: '#E9B861', fontSize: 11.5, lineHeight: 17 },
   noteRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingVertical: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: UI.fg(0.08) },
   noteBody: { flex: 1, color: UI.text2, fontSize: 12, lineHeight: 17 },
-  noteRemove: { paddingHorizontal: 6, paddingVertical: 2 },
+  noteRemove: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   checkOk: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, paddingVertical: 8 },
   checkFail: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, paddingVertical: 8 },
   checkText: { flex: 1, color: UI.text2, fontSize: 11.5, lineHeight: 17 },
@@ -1320,15 +1458,16 @@ const styles = themedSheet(() => ({
   link: { color: UI.gold, fontSize: 12, fontWeight: '700', paddingVertical: 6 },
   error: { color: '#E68181', fontSize: 12, lineHeight: 17 },
   success: { color: '#62C697', fontSize: 12, lineHeight: 17 },
-  modeRow: { flexDirection: 'row', gap: 8 },
-  modePill: { minHeight: 36, paddingHorizontal: 14, borderRadius: 18, borderWidth: 1, borderColor: UI.fg(0.14), alignItems: 'center', justifyContent: 'center' },
+  returnSource:{minHeight:44,alignSelf:'flex-start',flexDirection:'row',alignItems:'center',gap:8,maxWidth:'100%'},
+  modeRow: { flexDirection: 'row', flexWrap:'wrap', gap: 8 },
+  modePill: { minHeight:44,maxWidth:'100%', paddingHorizontal: 14, borderRadius: 18, borderWidth: 1, borderColor: UI.fg(0.14), alignItems: 'center', justifyContent: 'center' },
   selectedChip: { borderColor: UI.gold + 'AA', backgroundColor: UI.gold + '14' },
   modeText: { color: UI.text2, fontSize: 12, fontWeight: '700' },
   modelList: { gap: 5 },
   modelChip: { minHeight: 36, borderWidth: 1, borderColor: UI.fg(0.1), borderRadius: 10, paddingHorizontal: 10, justifyContent: 'center' },
   modelText: { color: UI.text2, fontSize: 11.5 },
   buttonRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 9, marginTop: 6 },
-  actionButton: { minHeight: 40, paddingHorizontal: 14, borderRadius: 12, borderWidth: 1, borderColor: UI.fg(0.14), justifyContent: 'center', alignItems: 'center' },
+  actionButton: { minHeight: 44, paddingHorizontal: 14, borderRadius: 12, borderWidth: 1, borderColor: UI.fg(0.14), justifyContent: 'center', alignItems: 'center' },
   primaryButton: { backgroundColor: UI.gold, borderColor: UI.gold },
   actionText: { color: UI.text, fontSize: 12, fontWeight: '800' },
   consentBox: { gap: 8, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: UI.gold + '44', backgroundColor: UI.gold + '08' },

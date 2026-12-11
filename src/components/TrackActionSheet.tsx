@@ -1,3 +1,5 @@
+import { useAiDjEntries, withAiDjEntry, aiDjEntryTicket } from '../services/ai-dj/entryVisibility';
+import { askAiDjAboutTrack } from '../services/ai-dj/itemPickerActions';
 // iOS Action Sheet for Track Context Menu (Play Next, Queue, Add to Playlist, Offline, Artist/Album, Share, Save to Files, Radio, Block)
 
 import { Ionicons } from '@expo/vector-icons';
@@ -36,6 +38,7 @@ import { ToastHere } from './overlay/ToastPill';
 export const sheetIntent = { pickPlaylist: false };
 
 export const TrackActionSheet: React.FC = () => {
+  const djEntries = useAiDjEntries();
   const {
     actionTrack,
     setActionTrack,
@@ -413,6 +416,8 @@ export const TrackActionSheet: React.FC = () => {
                           }}
                         />
                       )}
+                      {djEntries && <SheetRow icon="chatbubble-outline" label={vi?'Hỏi DJ về bài này':'Ask DJ about this track'}
+                        onPress={()=>{const ticket=aiDjEntryTicket();closeThen(()=>void withAiDjEntry(()=>askAiDjAboutTrack(sheetTrack),ticket));}} />}
                       <SheetRow
                         icon="radio-outline"
                         label={vi ? 'Radio từ bài này' : 'Start song radio'}

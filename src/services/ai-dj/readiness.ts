@@ -16,7 +16,11 @@ import {
 import type { AiSettingsV1 } from '../ai/settings/settingsRepository';
 
 /** Non-negotiable: the app never sends a prompt without a consent receipt on this version. */
+export type AiSettingsDoor='memory'|'privacy'|'connection'|'behavior'|'data';
+export function aiDjSetupDoor(block?:AiDjBlockCode):AiSettingsDoor {return block==='model_missing'||block==='endpoint_missing'?'connection':'privacy';}
+
 export type AiDjBlockCode =
+  | 'read_unavailable'
   | 'master_off'
   | 'feature_off'
   | 'endpoint_missing'
@@ -33,6 +37,8 @@ export interface AiDjReadinessInput {
   readonly requiredCategories: readonly string[];
   /** Feature IDs whose consent receipt must cover `requiredCategories`. */
   readonly consentFeatureIds: readonly string[];
+  /** The sibling catalogue receives queries only, never optional data for inference. */
+  readonly catalogueFeatureId?: string;
   readonly preferences?: Pick<AiDjPreferences, 'timeoutSeconds'>;
 }
 
@@ -45,6 +51,46 @@ export interface AiDjReadiness {
 }
 
 const isOn = (settings: AiDjReadinessInput['settings'], id: string) => settings.enabledFeatureIds.includes(id);
+
+/** Check the actual recipient, feature receipts, policy revision and global categories, independently
+ * of whether AI is presently enabled. Settings and both entry points must never guess differently. */
+export function aiDjConsentCovers(
+  settings: AiDjReadinessInput['settings'], policyVersion: string,
+  input: Pick<AiDjReadinessInput, 'consentFeatureIds' | 'catalogueFeatureId' | 'requiredCategories'>,
+): boolean {
+  if (settings.providerProfileId !== CUSTOM_PROVIDER_ID) return false;
+  // A receipt must exist for each feature and cover every category we intend to send.
+  const covered = input.consentFeatureIds.every((featureId) => {
+    const receipt = settings.consents.find(
+      (entry) => entry.providerId === CUSTOM_PROVIDER_ID && entry.featureId === featureId && entry.policyVersion === policyVersion
+    );
+    const required = input.catalogueFeatureId && featureId === input.catalogueFeatureId
+      ? ['prompt', 'catalogue_query']
+      : input.requiredCategories.filter((category) => category !== 'catalogue_query' || featureId !== 'ai-dj');
+    return !!receipt && required.every((category) => receipt.categories.includes(category as never));
+  });
+  const remoteAllowed = input.requiredCategories.every((category) =>
+    settings.remoteDataCategories.includes(category as never)
+  );
+  return covered && remoteAllowed;
+}
+
+/**
+ * A local review is separate from permission to send saved notes. In migrated or
+ * partially granted settings never block an otherwise granted ordinary chat on an
+ * optional category: simply keep its notes (and note-derived history) on this device.
+ */
+export function aiDjCanShareNotes(settings: AiSettingsV1, policyVersion: string, featureId: string): boolean {
+  return settings.memory.useLocally && settings.memory.shareWithProvider &&
+    aiDjConsentCovers(settings, policyVersion, {consentFeatureIds:[featureId],requiredCategories:['prompt','memory']});
+}
+
+export function aiDjFamilyConsent(settings: AiSettingsV1, policyVersion: string): boolean {
+  // Optional note sharing has separate recipient + category consent. No note is
+  // transmitted on either route without that grant. It is not a base prompt gate.
+  return aiDjConsentCovers(settings, policyVersion, aiDjComposerRequirements('ai-dj-search')) &&
+    aiDjConsentCovers(settings, policyVersion, aiDjConversationRequirements('ai-dj-agent', 'ai-dj-search',{needsCatalogue:true}));
+}
 
 export function checkAiDjReadiness(input: AiDjReadinessInput): AiDjReadiness {
   const { settings, config, policyVersion } = input;
@@ -65,20 +111,10 @@ export function checkAiDjReadiness(input: AiDjReadinessInput): AiDjReadiness {
   // Settings is the authority on the model: `saveAiDjProviderConfig` writes it there, and the
   // runtime policy refuses a request when `settings.modelId` is empty. Falling back to the config
   // would tell the person they are ready and then fail at the first call.
-  if (!settings.modelId) {
+  if (!settings.modelId || (config?.modelId && config.modelId !== settings.modelId)) {
     return { ready: false, blockedBy: 'model_missing', action: 'open_provider' };
   }
-  // A receipt must exist for each feature and cover every category we intend to send.
-  const covered = input.consentFeatureIds.every((featureId) => {
-    const receipt = settings.consents.find(
-      (entry) => entry.providerId === CUSTOM_PROVIDER_ID && entry.featureId === featureId && entry.policyVersion === policyVersion
-    );
-    return !!receipt && input.requiredCategories.every((category) => receipt.categories.includes(category as never));
-  });
-  const remoteAllowed = input.requiredCategories.every((category) =>
-    settings.remoteDataCategories.includes(category as never)
-  );
-  if (!covered || !remoteAllowed) {
+  if (!aiDjConsentCovers(settings, policyVersion, input)) {
     return { ready: false, blockedBy: 'consent_required', action: 'grant_consent' };
   }
   return { ready: true, blockedBy: undefined, action: undefined };
@@ -93,37 +129,37 @@ export function aiDjComposerRequirements(searchFeatureId: string) {
     requiredFeatureIds: ['ai-dj', searchFeatureId],
     requiredCategories: ['prompt', 'catalogue_query'],
     consentFeatureIds: ['ai-dj', searchFeatureId],
+    catalogueFeatureId: searchFeatureId,
   } as const;
 }
 
-/**
- * What the conversation needs. Deliberately the same list as the composer: a person who can
- * describe a mix must be able to talk to the DJ, or the two doors disagree about the same feature.
- */
+/** A conversation is a transfer of a prompt to the configured model. Public search is
+ * a second destination, not a prerequisite to ask a question or save a device-only note. */
 export function aiDjConversationRequirements(
-  agentFeatureId: string,
-  searchFeatureId: string,
-  options: { readonly sharesMemory?: boolean; readonly sharesTaste?: boolean; readonly sharesLocalTime?: boolean } = {}
+  agentFeatureId:string, _searchFeatureId:string,
+  options:{readonly sharesMemory?:boolean;readonly sharesTaste?:boolean;readonly sharesLocalTime?:boolean;readonly needsCatalogue?:boolean}={}
 ) {
   return {
-    requiredFeatureIds: [agentFeatureId, searchFeatureId],
-    // Whatever actually goes into the prompt has to be consented. Memory notes and the taste summary
-    // are sent only when their switches are on, so they are only required then — but when they are
-    // on, the gate must include them, or the app would send data it was never allowed to send.
-    requiredCategories: [
-      'prompt',
-      'catalogue_query',
-      ...(options.sharesMemory ? (['memory'] as const) : []),
-      ...(options.sharesTaste ? (['listening_history'] as const) : []),
-      ...(options.sharesLocalTime ? (['local_preference'] as const) : []),
-    ],
-    consentFeatureIds: [agentFeatureId, searchFeatureId],
+    requiredFeatureIds:[agentFeatureId],
+    requiredCategories:['prompt',...(options.needsCatalogue?(['catalogue_query','catalogue_result'] as const):[]),
+      ...(options.sharesMemory?(['memory'] as const):[]),...(options.sharesTaste?(['listening_history'] as const):[]),
+      ...(options.sharesLocalTime?(['local_preference'] as const):[])],
+    consentFeatureIds:[agentFeatureId],
   } as const;
+}
+
+/** Effective capability for the actual agent's two transfers: a public term to the
+ * catalogue, then public results to the model. A sibling workflow's receipt is neither
+ * sufficient nor required. Failing this check disables search, never plain conversation. */
+export function aiDjCanSearchFromChat(settings:AiDjReadinessInput['settings'],policyVersion:string) {
+  return settings.masterEnabled && settings.enabledFeatureIds.includes('ai-dj-agent') &&
+    aiDjConsentCovers(settings,policyVersion,aiDjConversationRequirements('ai-dj-agent','ai-dj-search',{needsCatalogue:true}));
 }
 
 /** Copy for the block, in the person's language. One line: what is wrong. */
 export function aiDjBlockMessage(code: AiDjBlockCode, vi: boolean): string {
   switch (code) {
+    case 'read_unavailable': return vi?'Chưa đọc được cài đặt trên máy. Bản nháp vẫn ở đây, chưa có gì được gửi.':'Could not read device settings. Your draft is here; nothing was sent.';
     case 'master_off':
       return vi ? 'AI đang tắt. Bật trong AI & Quyền riêng tư.' : 'AI is off. Turn it on in AI & Privacy.';
     case 'feature_off':

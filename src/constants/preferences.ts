@@ -265,6 +265,8 @@ export interface HolySicPreferences {
   /** iOS: prefer sources that start instantly; Monochrome FLAC (needs a one-time download) goes after them */
   preferInstantStart: boolean;
   enabledModules: Record<ModuleId, boolean>;
+  /** Invalidates a local public DJ draft even after a blocked source is enabled again. */
+  djCatalogueRevision?:string;
 
   // ── Background & effects (behind the tabs) ──
   appBackdrop: AppBackdrop;

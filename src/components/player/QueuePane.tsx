@@ -1,9 +1,11 @@
+import type {useQueueDj} from '../../hooks/useQueueDj';
+import { canCountUpcoming, upcomingTiming, queueTimingLabel } from '../../services/playback/queueTiming';
 // Up Next — HolySic's queue with the editing tools of Spotube & Musike:
 // tap to jump, drag the grip to reorder (lifts, neighbours slide aside — like Music's Up Next),
 // remove, clear everything after the current song, save as playlist.
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   PanResponder,
@@ -11,6 +13,8 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { HOLYSIC_COLORS, resolveFontFamily, SWIPE_COLORS } from '../../constants/theme';
@@ -20,18 +24,24 @@ import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
 import { swipedRecently, SwipeRow } from '../ui/SwipeRow';
 
+import { foldDeviceText } from '../../services/search/deviceSearch';
+import type { QueueFocus } from '../../services/ui/playerPaneBus';
+
 const ROW_H = 60;
 
-export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
+export const QueuePane: React.FC<{ dj:ReturnType<typeof useQueueDj>; focus?: QueueFocus; onDone: () => void; onSession: () => void }> = ({ dj,focus,onDone, onSession }) => {
   const {
     queue,
+    isBlocked,
     queueIndex,
     isPlaying,
     jumpToQueueIndex,
     removeFromQueue,
     moveInQueue,
     clearUpcoming,
-    savePlaylistFromTracks,
+    queuePlaybackToken,
+    promoteQueueSelection,
+    saveAiDjPlaylistChecked,
     showToast,
     darkPalette: palette,
     prefs,
@@ -44,16 +54,69 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
     cycleRepeat,
   } = useHolySic();
   const vi = prefs.language === 'vi';
+  const {height}=useWindowDimensions();
+  const [setup,setSetup]=useState(false);
+  const [showFind, setShowFind] = useState(false);
+  const [findText, setFindText] = useState('');
+  const [matchCursor, setMatchCursor] = useState(0);
+  const [brief,setBrief]=useState('');
+  const [minutes,setMinutes]=useState(45);
+  const [sharePlayback,setSharePlayback]=useState(false);
+  const [unique,setUnique]=useState(true);
   const fontFamily = resolveFontFamily(prefs.fontStyle);
   const scrollRef = useRef<ScrollView | null>(null);
   const upcoming = Math.max(0, queue.length - queueIndex - 1);
+  const timing = useMemo(() => upcomingTiming(queue, queueIndex, track =>
+    !isBlocked(track) && canCountUpcoming(track, isOnline, downloads)
+  ), [queue, queueIndex, isBlocked, isOnline, downloads]);
 
-  // keep the playing song in view when the pane opens / the song changes
+  const [bulk,setBulk]=useState<{queue:typeof queue;index:number;token:number;picks:readonly number[]}|null>(null);
+  const currentBulk=!!bulk && bulk.queue===queue && bulk.index===queueIndex && bulk.token===queuePlaybackToken() && !shuffle;
+  const staleMessage=vi?'Hàng chờ đã đổi. Hãy chọn lại.':'Queue changed. Select songs again.';
+  useEffect(()=>{if(bulk&&!currentBulk){setBulk(null);showToast(staleMessage);}},[bulk,currentBulk,showToast,staleMessage]);
+  const selectOccurrence=(idx:number)=>setBulk(old=>!old||idx<=old.index?old:{...old,picks:old.picks.includes(idx)?old.picks.filter(i=>i!==idx):[...old.picks,idx]});
+  const applyBulk=()=>{
+    if(!bulk)return;
+    if(!currentBulk||!promoteQueueSelection(bulk.queue,bulk.index,bulk.token,bulk.picks))showToast(staleMessage);
+    setBulk(null);
+  };
+  const [review,setReview]=useState<{queue:typeof queue;index:number}|null>(null);
+  const reviewing=review?.queue===queue && review.index===queueIndex;
+  useEffect(()=>{if(review && !reviewing)setReview(null);},[review,reviewing]);
+  const requestClear=()=>{if(upcoming>0)setReview({queue,index:queueIndex});};
+  const confirmClear=()=>{if(reviewing && review)clearUpcoming(review.queue,review.index);setReview(null);};
+  const query = foldDeviceText(findText);
+  const {indexed, repeated} = useMemo(() => {
+    const seen = new Set<string>();
+    const repeated = new Set<string>();
+    const indexed = queue.map(track => {
+      const title = foldDeviceText(track.title);
+      if (seen.has(title)) repeated.add(title);
+      seen.add(title);
+      return { title, text: foldDeviceText([track.title, track.artist, track.album].join(' ')) };
+    });
+    return {indexed, repeated};
+  }, [queue]);
+  const matches = useMemo(() => {
+    if (!showFind || !query) return [];
+    const words = query.split(' ');
+    return indexed.flatMap(({text}, index) => words.every(word => text.includes(word)) ? [index] : []);
+  }, [indexed, query, showFind]);
+  const matchIndex = matches.length ? matchCursor % matches.length : 0;
+  const djFocus = focus && focus.queue === queue && focus.currentIndex === queueIndex &&
+    focus.token === queuePlaybackToken() && !isBlocked(queue[focus.index]) ? focus.index : undefined;
+  const focused = showFind ? matches[matchIndex] : djFocus;
   useEffect(() => {
-    const y = Math.max(0, queueIndex * ROW_H - ROW_H);
-    const t = setTimeout(() => scrollRef.current?.scrollTo({ y, animated: false }), 30);
-    return () => clearTimeout(t);
-  }, [queueIndex]);
+    if (showFind && focused === undefined) return;
+    const list = scrollRef.current;
+    const y = Math.max(0, (focused ?? Math.max(0, queueIndex - 1)) * ROW_H);
+    const timer = setTimeout(() => list?.scrollTo({ y, animated: false }), 30);
+    return () => clearTimeout(timer);
+  }, [focused, queueIndex, showFind]);
+
+  const stepMatch = (step: number) => {
+    if (matches.length) setMatchCursor((matchIndex + step + matches.length) % matches.length);
+  };
 
   // ── drag to reorder ──
   const [dragFrom, setDragFrom] = useState<number | null>(null);
@@ -134,15 +197,29 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
     });
   };
 
-  const saveQueue = () => {
-    if (queue.length === 0) return;
+  const savingQueue = useRef(false);
+  const [isSavingQueue, setIsSavingQueue] = useState(false);
+  const saveQueue = async () => {
+    if (!queue.length || savingQueue.current) return;
+    savingQueue.current = true;
+    setIsSavingQueue(true);
     const d = new Date();
     const name = `${vi ? 'Hàng chờ' : 'Queue'} ${d.getDate()}/${d.getMonth() + 1} ${d
       .getHours()
       .toString()
       .padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
-    savePlaylistFromTracks(name, queue);
-    showToast(vi ? `Đã lưu "${name}" vào Thư viện` : `Saved "${name}" to Library`);
+    try {
+      if (await saveAiDjPlaylistChecked(name, queue, '')) {
+        showToast(vi ? `Đã lưu "${name}" vào Thư viện` : `Saved "${name}" to Library`);
+      } else {
+        showToast(vi ? 'Chưa lưu được hàng chờ.' : 'Could not save the queue.');
+      }
+    } catch {
+      showToast(vi ? 'Chưa lưu được hàng chờ.' : 'Could not save the queue.');
+    } finally {
+      savingQueue.current = false;
+      setIsSavingQueue(false);
+    }
   };
 
   return (
@@ -150,11 +227,13 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
       <View style={styles.header}>
         <View style={{ flex: 1 }}>
           <Text style={[styles.title, { fontFamily }]}>{vi ? 'Hàng chờ phát' : 'Up Next'}</Text>
+          <Tap accessibilityRole="button" onPress={onSession} style={{alignSelf:'flex-start', paddingVertical:3}}><Text style={{color:palette.accent,fontWeight:'700'}}>{vi?'Soạn phiên nghe':'Build a listening session'} ›</Text></Tap>
           <Text style={styles.sub}>
             {vi
               ? `${queueIndex + 1}/${queue.length} · còn ${upcoming} bài`
               : `${queueIndex + 1}/${queue.length} · ${upcoming} left`}
           </Text>
+          {upcoming > 0 && <Text testID="queue-upcoming-duration" style={styles.sub}>{queueTimingLabel(timing, vi)}</Text>}
         </View>
         {/* the order of play lives with the list (like Music) — the minimal player hides these two
             beside the controls, so they are always here */}
@@ -209,15 +288,86 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
         </Tap>
       </View>
 
-      <View style={styles.tools}>
-        <Tap onPress={saveQueue} style={styles.tool}>
+      {!showFind && <View style={{paddingHorizontal:12,gap:4}}>
+        <Tap accessibilityRole="button" testID="queue-dj-toggle" style={styles.tool} onPress={()=>dj.end?dj.stop():setSetup(!setup)}>
+          <Text style={styles.toolText}>{dj.end?(vi?'Dừng DJ':'Stop DJ'):(vi?'DJ canh hàng chờ':'Queue DJ')}</Text>
+        </Tap>
+        {!!dj.end && <Text accessibilityLiveRegion="polite" style={styles.sub}>{(dj.state==='choosing'?(vi?'DJ đang chọn bài':'DJ is choosing'):(vi?'DJ canh hàng chờ':'Queue DJ'))+
+          ' · '+(vi?'đã thêm ':'added ')+dj.count+' · '+(vi?'đến ':'until ')+new Date(dj.end).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</Text>}
+        {!dj.end && ['empty','failed','limit','expired'].includes(dj.state) && <Text style={styles.sub}>{dj.state==='empty'?(vi?'Đã dừng: chưa tìm đủ bài phù hợp.':'Stopped: no suitable tracks.') :
+          dj.state==='failed'?(vi?'DJ đã dừng. Kiểm tra kết nối và quyền AI.':'DJ stopped. Check connectivity and AI permissions.'):(vi?'Phiên DJ đã kết thúc.':'DJ session ended.')}</Text>}
+        {setup && !dj.end && <ScrollView keyboardShouldPersistTaps="handled" style={{maxHeight:Math.max(100,height*0.4)}}>
+          <Text style={styles.sub}>{vi?'Khi app đang mở và phát tuần tự, DJ được nối tối đa 3 bài mỗi lượt vào cuối hàng chờ. Gửi yêu cầu nhạc cho AI và tra catalogue.':'While the app is open and playing in order, DJ may append up to 3 songs per refill. Your brief goes to AI for catalogue discovery.'}</Text>
+          <TextInput value={brief} maxLength={400} onChangeText={setBrief} accessibilityLabel={vi?'Yêu cầu nhạc':'Music brief'} placeholder={vi?'Ví dụ: jazz nhẹ, piano là chính':'e.g. mellow jazz with piano'} placeholderTextColor="#aaa" style={{color:'white',padding:8}}/>
+          <View style={{flexDirection:'row',flexWrap:'wrap'}}>{[15,30,45,60].map(n=><Tap key={n} accessibilityRole="button" accessibilityState={{selected:minutes===n}} style={styles.tool} onPress={()=>setMinutes(n)}><Text style={[styles.toolText,minutes===n&&{color:palette.accent}]}>{n} {vi?'phút':'min'}</Text></Tap>)}</View>
+          <Tap accessibilityRole="checkbox" accessibilityState={{checked:unique}} style={styles.tool} onPress={()=>setUnique(!unique)}><Text style={styles.toolText}>{unique?'☑ ':'☐ '}{vi?'Mỗi nghệ sĩ một bài':'One song per artist'}</Text></Tap>
+          <Tap accessibilityRole="checkbox" accessibilityState={{checked:sharePlayback}} style={styles.tool} onPress={()=>setSharePlayback(!sharePlayback)}><Text style={styles.toolText}>{sharePlayback?'☑ ':'☐ '}{vi?'Cho DJ đọc bài đang phát và hàng chờ (cần quyền Player)':'Let DJ read current song and queue (requires playback consent)'}</Text></Tap>
+          <Tap accessibilityRole="button" disabled={!brief.trim()} style={styles.tool} onPress={()=>{dj.start(brief,minutes,unique,sharePlayback);setSetup(false);}}><Text style={{color:palette.accent}}>{vi?'Bắt đầu phiên DJ':'Start DJ session'}</Text></Tap>
+        </ScrollView>}
+      </View>}
+      {!showFind && !currentBulk && !reviewing && queue.length > 1 && (
+        <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Tìm trong hàng chờ' : 'Find in queue'} style={[styles.tool, styles.findToggle]} onPress={() => setShowFind(true)}>
+          <Ionicons name="search" size={15} color={palette.accent} />
+          <Text style={styles.toolText}>{vi ? 'Tìm trong hàng chờ' : 'Find in queue'}</Text>
+        </Tap>
+      )}
+      {showFind && (
+        <View style={styles.findPanel}>
+          <View style={styles.findBar}>
+            <Ionicons name="search" size={16} color={palette.accent} />
+            <TextInput
+              autoFocus
+              value={findText}
+              onChangeText={text => { setFindText(text); setMatchCursor(0); }}
+              onSubmitEditing={() => stepMatch(1)}
+              accessibilityLabel={vi ? 'Tìm bài trong hàng chờ' : 'Search tracks in queue'}
+              placeholder={vi ? 'Tên bài, nghệ sĩ, album' : 'Track, artist, album'}
+              placeholderTextColor={HOLYSIC_COLORS.textMuted}
+              style={styles.findField}
+              maxLength={120}
+            />
+            <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Đóng tìm trong hàng chờ' : 'Close queue search'}
+              style={styles.findButton} onPress={() => { setShowFind(false); setFindText(''); setMatchCursor(0); }}>
+              <Ionicons name="close" size={19} color="#FFF" />
+            </Tap>
+          </View>
+          {!!query && (
+            <View style={styles.findBar}>
+              <Text testID="queue-find-status" accessibilityLiveRegion="polite" style={[styles.sub, { flex: 1 }]}>
+                {matches.length ? (vi ? `Kết quả ${matchIndex + 1}/${matches.length}` : `Match ${matchIndex + 1}/${matches.length}`) :
+                  (vi ? 'Không có bài khớp' : 'No matching tracks')}
+              </Text>
+              <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Kết quả trước' : 'Previous match'}
+                disabled={matches.length<2} style={[styles.findButton,matches.length<2&&styles.mutedButton]} onPress={() => stepMatch(-1)}>
+                <Ionicons name="chevron-up" size={19} color={palette.accent} />
+              </Tap>
+              <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Kết quả tiếp theo' : 'Next match'}
+                disabled={matches.length<2} style={[styles.findButton,matches.length<2&&styles.mutedButton]} onPress={() => stepMatch(1)}>
+                <Ionicons name="chevron-down" size={19} color={palette.accent} />
+              </Tap>
+            </View>
+          )}
+        </View>
+      )}
+      {!showFind && (currentBulk && bulk ? <View style={styles.tools}>
+        <Tap accessibilityRole="button" onPress={()=>setBulk(null)} style={styles.tool}><Text style={styles.toolText}>{vi?'Huỷ':'Cancel'}</Text></Tap>
+        <Tap testID="queue-selection-apply" accessibilityRole="button" disabled={!bulk.picks.length} onPress={applyBulk} style={[styles.tool,!bulk.picks.length&&{opacity:0.45}]}>
+          <Text style={styles.toolText}>{vi?`Phát tiếp (${bulk.picks.length})`:`Play next (${bulk.picks.length})`}</Text>
+        </Tap>
+      </View>:<View style={styles.tools}>
+        {upcoming>1&&!shuffle&&<Tap testID="queue-select-upcoming" accessibilityRole="button" onPress={()=>{setReview(null);setBulk({queue,index:queueIndex,token:queuePlaybackToken(),picks:[]});}} style={styles.tool}>
+          <Text style={styles.toolText}>{vi?'Chọn bài sau':'Select upcoming'}</Text>
+        </Tap>}
+        <Tap onPress={() => void saveQueue()} disabled={!queue.length || isSavingQueue} accessibilityRole="button" accessibilityState={{busy:isSavingQueue}} style={styles.tool}>
           <Ionicons name="bookmark-outline" size={14} color="#FFF" />
           <Text numberOfLines={1} style={styles.toolText}>
-            {vi ? 'Lưu playlist' : 'Save playlist'}
+            {isSavingQueue ? (vi ? 'Đang lưu…' : 'Saving…') : (vi ? 'Lưu playlist' : 'Save playlist')}
           </Text>
         </Tap>
         <Tap
-          onPress={clearUpcoming}
+          onPress={requestClear}
+          accessibilityRole="button"
+          accessibilityLabel={vi ? `Xem trước xoá ${upcoming} bài sau` : `Review clearing ${upcoming} upcoming tracks`}
           disabled={upcoming === 0}
           style={[styles.tool, upcoming === 0 && { opacity: 0.4 }]}
         >
@@ -226,17 +376,26 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
             {vi ? 'Xoá bài sau' : 'Clear upcoming'}
           </Text>
         </Tap>
-      </View>
+      </View>)}
 
+      {reviewing && <View style={styles.tools}>
+        <Text style={[styles.toolText,{flex:1}]}>{vi ? `Xoá ${upcoming} bài sau? Giữ bài hiện tại và các bài trước.` : `Clear ${upcoming} upcoming tracks? Keep the current and earlier tracks.`}</Text>
+        <Tap accessibilityRole="button" onPress={()=>setReview(null)} style={styles.tool}><Text style={styles.toolText}>{vi?'Huỷ':'Cancel'}</Text></Tap>
+        <Tap accessibilityRole="button" accessibilityLabel={vi?`Xác nhận xoá ${upcoming} bài sau`:`Confirm clearing ${upcoming} upcoming tracks`} onPress={confirmClear} style={styles.tool}><Text style={styles.toolText}>{vi?'Xác nhận':'Confirm'}</Text></Tap>
+      </View>}
       <ScrollView
         ref={scrollRef}
         showsVerticalScrollIndicator={false}
         scrollEnabled={dragFrom === null}
+        keyboardShouldPersistTaps="handled"
       >
         {queue.map((item, idx) => {
           const current = idx === queueIndex;
           const past = idx < queueIndex;
           const lifted = dragFrom === idx;
+          const metadata = repeated.has(indexed[idx].title) || focused === idx
+            ? [item.artist, item.album].filter(Boolean).join(' · ')
+            : item.artist;
           const local = isLocalTrack(item);
           const saved = local || !!downloads[item.id];
           // offline: songs that need the network are skipped — show them greyed out
@@ -257,7 +416,7 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
             >
               {/* iOS list swipe: ← remove · → play this one next */}
               <SwipeRow
-                disabled={dragFrom !== null || current}
+                disabled={currentBulk || dragFrom !== null || current}
                 haptic={haptic}
                 radius={12}
                 inset={0}
@@ -287,10 +446,17 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
                 ]}
               >
                 <Tap
-                  onPress={() => !current && !swipedRecently() && jumpToQueueIndex(idx)}
-                  disabled={dragFrom !== null}
+                  onPress={() => currentBulk?selectOccurrence(idx):!current && !swipedRecently() && jumpToQueueIndex(idx)}
+                  testID={focused===idx ? "queue-focused-match" : currentBulk&&idx>queueIndex?`queue-pick-${idx}`:undefined}
+                  accessibilityRole={currentBulk&&idx>queueIndex?'checkbox':undefined}
+                  aria-checked={currentBulk&&idx>queueIndex?bulk?.picks.includes(idx):undefined}
+                  accessibilityState={currentBulk&&idx>queueIndex?{checked:bulk?.picks.includes(idx)}:undefined}
+                  accessibilityLabel={focused===idx ? [item.title,item.artist,item.album].filter(Boolean).join(' · '):
+                    currentBulk&&idx>queueIndex?`${idx+1}. ${item.title} · ${item.artist}`:undefined}
+                  disabled={dragFrom !== null || (currentBulk && idx<=queueIndex)}
                   style={[
                     styles.row,
+                    focused===idx && { borderColor: palette.accent, borderWidth: 1 },
                     current && { backgroundColor: palette.container + '66' },
                     lifted && { backgroundColor: '#24242F' },
                     past && !lifted && { opacity: 0.5 },
@@ -341,18 +507,19 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
                         />
                       ) : null}
                       <Text numberOfLines={1} style={[styles.rowArtist, { flexShrink: 1 }]}>
-                        {item.artist}
+                        {metadata}
                       </Text>
                     </View>
                   </View>
 
+                  {currentBulk ? (idx>queueIndex && <Ionicons name={bulk?.picks.includes(idx)?'checkbox':'square-outline'} size={22} color={palette.accent}/>) : <>
                   <Tap
                     feedback="opacity"
                     hitSlop={6}
                     disabled={current}
                     onPress={() => removeFromQueue(idx)}
                     style={[styles.iconBtn, current && { opacity: 0.25 }]}
-                    accessibilityLabel={vi ? 'Xoá khỏi hàng chờ' : 'Remove'}
+                    accessibilityLabel={vi ? `Xoá ${item.title} khỏi hàng chờ, vị trí ${idx+1}` : `Remove ${item.title} from queue, position ${idx+1}`}
                   >
                     <Ionicons name="close" size={17} color={HOLYSIC_COLORS.textSecondary} />
                   </Tap>
@@ -376,6 +543,7 @@ export const QueuePane: React.FC<{ onDone: () => void }> = ({ onDone }) => {
                       color={lifted ? palette.accent : HOLYSIC_COLORS.textMuted}
                     />
                   </View>
+                  </>}
                 </Tap>
               </SwipeRow>
             </Animated.View>
@@ -391,7 +559,7 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
   title: { color: '#FFFFFF', fontSize: 18, fontWeight: '800' },
   sub: { color: HOLYSIC_COLORS.textMuted, fontSize: 12, marginTop: 2 },
-  tools: { flexDirection: 'row', gap: 8, marginBottom: 10 },
+  tools: { flexDirection: 'row', flexWrap:'wrap', gap: 8, marginBottom: 10 },
   headBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -414,6 +582,12 @@ const styles = StyleSheet.create({
     borderRadius: 99,
     backgroundColor: 'rgba(255,255,255,0.07)',
   },
+  findToggle: { alignSelf: 'flex-start', marginBottom: 8 },
+  findPanel: { borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.08)', paddingHorizontal: 10, marginBottom: 8 },
+  findBar: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  findField: { flex: 1, minWidth: 0, minHeight: 44, color: '#FFF', paddingVertical: 7, fontSize: 15 },
+  findButton: { height: 40, minWidth: 40, alignItems: 'center', justifyContent: 'center' },
+  mutedButton: { opacity: 0.35 },
   toolText: { flexShrink: 1, color: '#FFF', fontSize: 12.5, fontWeight: '700' },
   row: {
     height: ROW_H,

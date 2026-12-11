@@ -40,6 +40,8 @@ export interface ReadOptions<T> {
   fallback: T;
   /** shape check; a value that fails it is treated like a corrupt one */
   validate?: (v: unknown) => boolean;
+  /** Read only the current key: no quarantine, backup, or recovery side effects. */
+  primaryOnly?: boolean;
   /** keep a rolling known-good copy of this key */
   backup?: boolean;
 }
@@ -193,7 +195,7 @@ export function createDurable(
       }
       if (raw == null) {
         // the key vanished but a backup survived (e.g. a half-finished write): bring it back
-        if (o.backup) {
+        if (o.backup && !o.primaryOnly) {
           const b = await fromBackup(key, o);
           if (b !== undefined) return { value: b, source: 'backup' };
         }
@@ -201,9 +203,10 @@ export function createDurable(
       }
       const p = parse(raw, o.validate);
       if (p.ok) {
-        if (o.backup) backupRaw(key, raw, false);
+        if (o.backup && !o.primaryOnly) backupRaw(key, raw, false);
         return { value: p.value as T, source: 'stored' };
       }
+      if (o.primaryOnly) return { value: o.fallback, source: 'fallback' };
       // corrupt: keep the bytes for a later rescue, then try the last good copy
       try {
         await kv.setItem(CORRUPT(key), raw);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { enabledAiDjCatalogSources, searchAiDjCatalog, type AiDjCatalogSource } from '../../src/services/ai-dj/catalogSearch';
+import { aiDjCatalogueToolStatus, enabledAiDjCatalogSources, searchAiDjCatalog, type AiDjCatalogSource } from '../../src/services/ai-dj/catalogSearch';
 import type { Track } from '../../src/types/music';
 
 const track = (id: string, title: string, artist = 'Artist', source: Track['source'] = 'itunes'): Track => ({
@@ -9,6 +9,7 @@ const track = (id: string, title: string, artist = 'Artist', source: Track['sour
 async function main() {
   const tests: Array<[string, () => Promise<void>]> = [
     ['app source capability respects disabled modules and hides Zing on web', async () => {
+      assert.deepEqual(enabledAiDjCatalogSources({itunes:false,jiosaavn:true},'web'),['jiosaavn']);
       assert.deepEqual(enabledAiDjCatalogSources({ jiosaavn: true, monochrome: false, innertube: true, zing: true }, 'web'), ['itunes', 'jiosaavn', 'innertube']);
       assert.deepEqual(enabledAiDjCatalogSources({ jiosaavn: false, monochrome: true, innertube: false, zing: true }, 'ios'), ['itunes', 'monochrome', 'zing']);
     }],
@@ -109,6 +110,26 @@ async function main() {
       assert.equal(result.timedOut, true);
       assert.equal(result.sources[0].status, 'timed_out');
       assert.deepEqual(result.candidates, []);
+    }],
+    ['a cancelled job cannot publish a later success or change its terminal outcome', async()=>{
+      let finish!:(rows:Track[])=>void;
+      const controller=new AbortController(),events:string[]=[];
+      const promise=searchAiDjCatalog({queries:['late'],allowedSources:['itunes'],signal:controller.signal,
+        searchers:{itunes:(_q,signal)=>{assert.ok(signal);return new Promise(resolve=>{finish=resolve;});}},
+        onProgress:e=>events.push(e.status)});
+      controller.abort();const result=await promise;finish([track('late','Late')]);await Promise.resolve();
+      assert.deepEqual(events,['searching','cancelled']);assert.deepEqual(result.candidates,[]);
+      assert.throws(()=>aiDjCatalogueToolStatus(result,0),/cancelled/i);
+    }],
+    ['catalogue receipt separates true empty, failure and usable partial candidates', async()=>{
+      for(const [q,expected] of [['empty','empty'],['fail','unavailable'],['mixed','partial'],['ok','ok']] as const){
+        const r=await searchAiDjCatalog({queries:[q],allowedSources:['itunes','jiosaavn'],searchers:{
+          itunes:async()=>q==='ok'||q==='mixed'?[track('A','A')]:[],
+          jiosaavn:async()=>{if(q==='mixed'||q==='fail')throw Error('HTTP 503');return [];}
+        }});
+        assert.equal(aiDjCatalogueToolStatus(r,r.candidates.length),expected,q);
+      }
+      assert.equal(aiDjCatalogueToolStatus(undefined,0),'unavailable');
     }],
     ['invalid terms and zero allowed sources do not start any search', async () => {
       let calls = 0;

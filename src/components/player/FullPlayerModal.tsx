@@ -1,8 +1,10 @@
+import {useQueueDj} from '../../hooks/useQueueDj';
+import type { SessionGoal } from '../../services/playback/listeningSession';
 // Full-Screen HolySic Player Modal — Flagship, Turntable, iPod, Poster & Bedside Presets + Queue, Lyrics, Sleep Timer & Diagnostics
 
 import { SignalPathList } from '../audio/SignalPathList';
 import { useSignalPath } from '../audio/useSignalPath';
-import { PlayerPaneBus } from '../../services/ui/playerPaneBus';
+import { PlayerPaneBus, type QueueFocus } from '../../services/ui/playerPaneBus';
 import { usePositionSecWhile } from '../../services/audio/playbackClock';
 import { useOnScreen } from '../../services/appActivity';
 import { formatSleepLeft, SleepClock, useSleepRemaining } from '../../services/audio/sleepClock';
@@ -50,6 +52,7 @@ import { HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
 import { formatTimeSec } from '../HolySicIcons';
 import { useHoldSeek } from '../../hooks/useHoldSeek';
+import { ListeningSessionPane } from './ListeningSessionPane';
 import { QueuePane } from './QueuePane';
 import { SpectrumBars } from './SpectrumBars';
 import { BedsideClockView } from './BedsidePlayer';
@@ -82,7 +85,7 @@ import { PipButton } from './PipButton';
 import { GlassFill } from '../ui/GlassFill';
 
 // 'tools': the minimal player's ⋯ where there is no native menu (web) — the hidden buttons
-type SubPane = 'artwork' | 'lyrics' | 'queue' | 'sleep' | 'diagnostics' | 'styles' | 'tools';
+type SubPane = 'session' | 'artwork' | 'lyrics' | 'queue' | 'sleep' | 'diagnostics' | 'styles' | 'tools';
 
 /** gap between the two landscape columns */
 const LAND_GAP = 20;
@@ -131,8 +134,9 @@ export const FullPlayerModal: React.FC = () => {
     ambient,
     haptic,
   } = useHolySic();
+  const queueDj=useQueueDj();
   const bitPath = useSignalPath();
-  const playerVisible = usePresentGate(isPlayerOpen, 'player');
+  const playerVisible = usePresentGate(isPlayerOpen && !!currentTrack, 'player');
   useModalLayer('player', playerVisible);
   const ambientColors = useAmbientColors();
   // Hooks must run before the early return below
@@ -144,6 +148,10 @@ export const FullPlayerModal: React.FC = () => {
   const [nudge, setNudge] = useState({ back: 0, fwd: 0 });
 
   const [pane, setPane] = useState<SubPane>('artwork');
+  const [queueFocus, setQueueFocus] = useState<QueueFocus>();
+  const [sessionGoal, setSessionGoal] = useState<SessionGoal>('five');
+  const [sessionReview,setSessionReview] = useState(false);
+  const openListeningSession = () => { setSessionGoal('five'); setSessionReview(false); setPane('session'); };
   // sleep pane: the custom hours/minutes picker replaces the presets while open
   const [sleepCustom, setSleepCustom] = useState(false);
   useEffect(() => {
@@ -168,7 +176,7 @@ export const FullPlayerModal: React.FC = () => {
   // a full-screen editor or the video full screen covers the player: its parts rest
   const onScreen = useOnScreen();
   useEffect(() => {
-    if (!isPlayerOpen) setMvFull(false);
+    if (!isPlayerOpen) { setQueueFocus(undefined); setMvFull(false); setPane(p => p === 'session' ? 'artwork' : p); }
   }, [isPlayerOpen]);
   // the player may turn with the phone while it is open; the rest of the app stays portrait
   const rotate = isPlayerOpen && prefs.playerRotate !== false;
@@ -179,7 +187,10 @@ export const FullPlayerModal: React.FC = () => {
   useEffect(
     () =>
       PlayerPaneBus.subscribe((p) => {
-        setPane(p);
+        setQueueFocus(typeof p !== 'string' && p.kind === 'queue' ? p.focus : undefined);
+        if (typeof p === 'string') setPane(p);
+        else if (p.kind === 'queue') setPane('queue');
+        else { setSessionGoal(p.goal); setSessionReview(!!p.review); setPane('session'); }
         PlayerPaneBus.consume();
       }),
     []
@@ -194,10 +205,14 @@ export const FullPlayerModal: React.FC = () => {
   const { height: screenH } = useWindowDimensions();
   // shared with App.tsx: the app behind recedes / returns as the sheet is dragged (card stack)
   const dragY = PlayerStack.drag;
+  const closePlayer = () => {
+    PlayerCover.set(false);
+    setIsPlayerOpen(false);
+  };
   // the sheet only becomes a moving (transformed, rounded) layer while it's being dragged
   const [dragging, setDragging] = useState(false);
   const swipeRef = useRef({
-    close: () => setIsPlayerOpen(false),
+    close: closePlayer,
     h: screenH,
     next: playNext,
     prev: playPrevious,
@@ -206,7 +221,7 @@ export const FullPlayerModal: React.FC = () => {
     skip: prefs.swipeToSkip !== false,
   });
   swipeRef.current = {
-    close: () => setIsPlayerOpen(false),
+    close: closePlayer,
     h: screenH,
     next: playNext,
     prev: playPrevious,
@@ -215,9 +230,13 @@ export const FullPlayerModal: React.FC = () => {
     skip: prefs.swipeToSkip !== false,
   };
   useEffect(() => {
-    if (isPlayerOpen) dragY.setValue(0);
-    PlayerStack.setOpen(isPlayerOpen);
-  }, [isPlayerOpen, dragY]);
+    PlayerStack.setOpen(playerVisible);
+    if (playerVisible) {
+      dragY.stopAnimation();
+      dragY.setValue(0);
+      setDragging(false);
+    }
+  }, [playerVisible, dragY]);
   // presented, slid in and resting: nothing of the app behind can be seen
   const restingOpen = playerVisible && isPlayerOpen && !dragging;
   useEffect(() => {
@@ -288,9 +307,9 @@ export const FullPlayerModal: React.FC = () => {
             toValue: swipeRef.current.h,
             duration: 220,
             useNativeDriver: true,
-          }).start(() => {
-            swipeRef.current.close();
-            setDragging(false);
+          }).start(({finished}) => {
+            if (finished) swipeRef.current.close();
+            else setDragging(false);
           });
         } else {
           Animated.spring(dragY, { toValue: 0, useNativeDriver: true, bounciness: 4 }).start(() =>
@@ -884,6 +903,13 @@ export const FullPlayerModal: React.FC = () => {
     systemVol != null ? AudioOutput.setSystemVolume(v) : setVolume(v);
 
   // ── the four parts of the player; portrait stacks them, landscape puts them in two columns ──
+  const sessionDoor = pane === 'artwork' && !mvFull && (
+    <Tap testID="open-listening-session" accessibilityRole="button" onPress={openListeningSession} style={styles.sessionDoor}>
+      <Ionicons name="albums-outline" size={17} color="#ffdc9f" />
+      <Text style={styles.sessionLabel}>{vi ? 'Soạn phiên nghe' : 'Build a listening session'}</Text>
+      <Ionicons name="chevron-forward" size={14} color="#ffdc9f" />
+    </Tap>
+  );
   const topBarEl = (
     <>
       {/* Top Bar — also the grab area for swipe-down-to-close */}
@@ -896,7 +922,7 @@ export const FullPlayerModal: React.FC = () => {
         )}
         <Tap
           hitSlop={10}
-          onPress={() => setIsPlayerOpen(false)}
+          onPress={closePlayer}
           style={[styles.topIconBtn, minimal && styles.quietBtn]}
           accessibilityLabel={vi ? 'Thu nhỏ trình phát' : 'Close the player'}
         >
@@ -1071,7 +1097,7 @@ export const FullPlayerModal: React.FC = () => {
         {pane === 'lyrics' ? (
           <LyricsView />
         ) : pane === 'queue' ? (
-          <QueuePane onDone={() => setPane('artwork')} />
+          <QueuePane focus={queueFocus} dj={queueDj} onDone={() => setPane('artwork')} onSession={openListeningSession} />
         ) : pane === 'tools' ? (
           // minimal ⋯ without a native menu (web): the hidden buttons as one card of tiles
           <View style={styles.centerStage}>
@@ -2160,7 +2186,7 @@ export const FullPlayerModal: React.FC = () => {
       statusBarTranslucent
       // iOS: a modal only turns to orientations listed here (Orientation decides when it may)
       supportedOrientations={PLAYER_ORIENTATIONS}
-      onRequestClose={() => (mvFull ? setMvFull(false) : setIsPlayerOpen(false))}
+      onRequestClose={() => (mvFull ? setMvFull(false) : pane === 'session' ? setPane('artwork') : closePlayer())}
     >
       {/* while swiping down, the app shows through (dimmed) behind the player */}
       <Animated.View
@@ -2195,7 +2221,12 @@ export const FullPlayerModal: React.FC = () => {
               }
             : null),
           // web preview: drags must not turn into text selection
-          ...(Platform.OS === 'web' ? ({ userSelect: 'none' } as object) : null),
+          ...(Platform.OS === 'web' ? ({
+            userSelect: 'none',
+            // The web modal can retain a scroll offset from the previous player's
+            // animated backdrop. Only the session's song list should scroll.
+            ...(pane === 'session' ? {overflow: 'clip'} : {}),
+          } as object) : null),
         }}
       >
         <LinearGradient
@@ -2212,7 +2243,7 @@ export const FullPlayerModal: React.FC = () => {
             },
           ]}
         >
-          {ambientBackdrop && (
+          {ambientBackdrop && pane !== 'session' && (
             <AmbientBackdrop
               artworkUrl={currentTrack.artworkUrl}
               colors={ambientColors}
@@ -2226,15 +2257,18 @@ export const FullPlayerModal: React.FC = () => {
           {/* the music video's scenes light the player (moves with the picture — also with Reduce
               Motion and while the camera button hides the picture: the video is content, not a
               decorative animation) */}
-          {videoAmbientOn && !mvFull && <VideoAmbient live level={prefs.videoAmbientLevel} />}
+          {videoAmbientOn && !mvFull && pane !== 'session' && <VideoAmbient live level={prefs.videoAmbientLevel} />}
           {/* minimal: half the specks (quieter, still alive) */}
           <DustField
-            on={dustTilt.on && !mvFull}
+            on={dustTilt.on && !mvFull && pane !== 'session'}
             colors={ambientColors.corners}
             energy={energy}
             sparse={minimal}
           />
-          {twoCol ? (
+          {pane === 'session' ? (
+            isPlayerOpen && <ListeningSessionPane key={sessionGoal+':'+sessionReview} initialGoal={sessionGoal}
+              review={sessionReview} back={() => {setSessionReview(false);setPane('artwork');}} openQueue={() => setPane('queue')}/>
+          ) : twoCol ? (
             // landscape: the picture (or the open pane) on the left, everything you press on the
             // right — top bar at the top, deck at the bottom, the controls centred between
             <View style={styles.landRow}>
@@ -2242,6 +2276,7 @@ export const FullPlayerModal: React.FC = () => {
               <View style={[styles.landRight, { width: rightW }]}>
                 {topBarEl}
                 <View style={styles.landControls}>{controlsEl}</View>
+                {sessionDoor}
                 {deckEl}
               </View>
             </View>
@@ -2250,6 +2285,7 @@ export const FullPlayerModal: React.FC = () => {
               {topBarEl}
               {stageEl}
               {controlsEl}
+              {sessionDoor}
               {deckEl}
             </>
           )}
@@ -2364,6 +2400,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     justifyContent: 'space-between',
   },
+  sessionDoor: {alignSelf:'center',minHeight:38,paddingHorizontal:14,alignItems:'center',flexDirection:'row',gap:7,borderRadius:20,backgroundColor:'rgba(48,38,30,.93)'},
+  sessionLabel: {color:'#ffdc9f',fontSize:13,fontWeight:'700'},
   topBar: {
     zIndex: 2,
     flexDirection: 'row',

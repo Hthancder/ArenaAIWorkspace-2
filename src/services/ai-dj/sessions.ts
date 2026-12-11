@@ -1,3 +1,8 @@
+import {decodeDjGoalCheckpoint,type DjGoalCheckpoint} from './goalCheckpoint';
+import {readChatPlaylistReceipt,type ChatPlaylistReceipt} from './chatPlaylistReceipt';
+import {publicTurnReceipt,type SavedDjActivity} from './localActivityReceipt';
+import { validConversationMode, type ConversationMode } from './conversationMode';
+import type { QueueAppendReceipt } from '../playback/queueAppendReceipt';
 // Conversations with the DJ: more than one, with names, and a way to get back to them.
 //
 // A single rolling transcript is enough to prove the feature works and not enough to live with:
@@ -12,11 +17,32 @@
 export type AiDjSessionRole = 'user' | 'assistant';
 
 export interface AiDjSessionTurn {
+  /** Factual public tool metadata on this device. Explicitly absent from the provider history projection. */
+  readonly localActivity?:SavedDjActivity;
+  readonly playlistReceipt?: ChatPlaylistReceipt;
+  readonly queueReceipt?: QueueAppendReceipt;
+  readonly delivery?: 'unconfirmed';
+  readonly interrupted?: true;
+  readonly interruptedRecipient?: string;
+  /** Keep the exchange locally readable, never replay it as later model context. */
+  readonly messageOnly?: true;
+  /** Set only by the app after a new answer was evaluated for private-scope provenance. */
+  readonly scopeVersion?: 1;
+  readonly privateScopes?: readonly ('library'|'memory'|'playback_context'|'listening_history')[];
+  readonly privateRecipient?: string;
   readonly role: AiDjSessionRole;
   readonly text: string;
 }
 
 export interface AiDjSession {
+  /** One app-verified unfinished public music goal. Not a transcript turn or queued command. */
+  readonly goalCheckpoint?:DjGoalCheckpoint;
+  readonly goalExhausted?:true;
+  readonly responseMode?: ConversationMode;
+  /** Retain an intentionally empty, rewound session instead of reopening an older one. */
+  readonly rewound?: true;
+  readonly localMessageCap?:100;
+  readonly revision?: string; // changes on every committed edit (including an empty rewind)
   readonly id: string;
   /** Always set: an untitled conversation is unfindable. Derived from the first turn, then editable. */
   readonly title: string;
@@ -27,6 +53,11 @@ export interface AiDjSession {
 
 export const AI_DJ_SESSION_MAX_TURNS = 40;
 export const AI_DJ_SESSION_MAX_COUNT = 30;
+/** Reserve both messages before any normal provider request, or just the answer for a continuation. */
+export function aiDjLocalMessageCap(session?:Pick<AiDjSession,'localMessageCap'>):40|100{return session?.localMessageCap===100?100:40;}
+export function aiDjThreadHasRoom(messages:number, continuation=false,cap:40|100=40):boolean {
+  return Number.isSafeInteger(messages) && messages>=0 && messages+(continuation?1:2)<=cap;
+}
 export const AI_DJ_SESSION_MAX_TITLE = 60;
 export const AI_DJ_SESSION_TURN_MAX_CHARS = 4_000;
 /**
@@ -46,7 +77,25 @@ function normalizeTurn(value: unknown): AiDjSessionTurn | undefined {
   const role = raw.role === 'user' || raw.role === 'assistant' ? raw.role : undefined;
   const text = typeof raw.text === 'string' ? raw.text : '';
   if (!role || !text.trim() || text.length > AI_DJ_SESSION_TURN_MAX_CHARS) return undefined;
-  return Object.freeze({ role, text });
+  const scopes = Array.isArray(raw.privateScopes) ? [...new Set(raw.privateScopes.filter((x): x is 'library'|'memory'|'playback_context'|'listening_history' =>
+    x === 'library' || x === 'memory' || x === 'playback_context' || x === 'listening_history'))] : [];
+  const trusted = raw.scopeVersion === 1 && (raw.privateScopes===undefined || (Array.isArray(raw.privateScopes) &&
+    raw.privateScopes.every(x=>scopes.includes(x)))) && (scopes.length ? (typeof raw.privateRecipient==='string' && raw.privateRecipient.length>0 && raw.privateRecipient.length<=500) : raw.privateRecipient===undefined);
+  const receipt = raw.queueReceipt as Partial<QueueAppendReceipt> | undefined;
+  const queueReceipt = role==='assistant' && receipt && typeof receipt.id==='string' && /^[a-z0-9-]{1,72}$/.test(receipt.id) &&
+    typeof receipt.count==='number' && Number.isSafeInteger(receipt.count) && receipt.count>0 && receipt.count<=50 &&
+    (receipt.status==='unknown'||receipt.status==='applied'||receipt.status==='not_applied')
+    ? {id:receipt.id,count:receipt.count,status:receipt.status} : undefined;
+  const playlistReceipt=role==='assistant'&&trusted&&scopes.every(x=>x==='library')&&raw.messageOnly===true&&text==='Saved playlist receipt'?readChatPlaylistReceipt(raw.playlistReceipt):undefined;
+  if(playlistReceipt?.publicCopyV1&&scopes.length)return undefined; // A public copy capability cannot be attached to a private receipt.
+  if(raw.playlistReceipt!==undefined&&!playlistReceipt)return undefined; // Reject a malformed local receipt, do not strip its privacy tags.
+  const localActivity=role==='assistant'&&trusted&&!scopes.length&&!raw.interrupted&&!raw.delivery&&!raw.messageOnly?publicTurnReceipt(raw.localActivity??raw.trace):undefined;
+  return Object.freeze({role,text,...(playlistReceipt?{playlistReceipt}:{}),...(localActivity?{localActivity}:{}),...(queueReceipt?{queueReceipt}:{}),...(role==='user' && raw.delivery==='unconfirmed'?{delivery:'unconfirmed' as const}:{}),
+    ...(role==='assistant' && raw.interrupted===true?{interrupted:true as const,
+    ...(typeof raw.interruptedRecipient==='string' && raw.interruptedRecipient.length<=500
+      ? {interruptedRecipient:raw.interruptedRecipient} : {})}:{}),
+    ...(raw.messageOnly!==undefined?{messageOnly:true as const}:{}),...(trusted ? {scopeVersion:1 as const}:{}),...(scopes.length ? {privateScopes:scopes,
+    ...(typeof raw.privateRecipient === 'string' && raw.privateRecipient.length <= 500 ? {privateRecipient:raw.privateRecipient} : {})} : {})});
 }
 
 export function normalizeSessionTitle(value: string): string {
@@ -59,6 +108,32 @@ export function normalizeSessionTitle(value: string): string {
  * Deliberately mechanical: no model call to name a conversation, because that would spend a request
  * and send text to a provider for something a substring already does.
  */
+/** Old conversations stay readable; a pre-provenance assistant reply may contain a playing
+ * track or a private note. Never upgrade it to shareable just because the person opened or rewound it. */
+export function aiDjShareableHistory(turns:readonly AiDjSessionTurn[], recipient:string|undefined, interruptedRoute?:string) {
+  // Legacy scope tags identify the category, not the particular notes used. A later
+  // edit or deletion must not be undone by replaying the assistant's paraphrase.
+  return turns.filter(t => !t.messageOnly && !t.playlistReceipt && !t.queueReceipt && t.delivery!=='unconfirmed' &&
+    (!t.interrupted || (!!interruptedRoute && t.interruptedRecipient===interruptedRoute)) &&
+    (t.role==='user' || (t.scopeVersion===1 && !t.privateScopes?.includes('memory') && (!t.privateScopes?.length ||
+    (!!recipient && t.privateRecipient===recipient))))).map(t=>({role:t.role,
+      content:t.interrupted ? '[Interrupted reply; incomplete and unverified]\n' + t.text : t.text,
+      ...(t.privateScopes?.length ? {privateScopes:t.privateScopes}: {})}));
+}
+
+/** A list of public recordings can still encode a private recommendation.
+ * Only library-origin cards have a live owner able to recheck their referenced rows. */
+export function reusableAiDjCard(
+  turn: AiDjSessionTurn,
+  library: { readonly authorized: boolean; readonly recipient?: string; readonly originRecipient?: string; readonly hasOrigins: boolean },
+): boolean {
+  if (turn.role !== 'assistant' || turn.scopeVersion !== 1 || turn.messageOnly || turn.interrupted || turn.delivery) return false;
+  const scopes = turn.privateScopes ?? [];
+  if (scopes.some(scope => scope !== 'library')) return false;
+  if (scopes.length && (!library.hasOrigins || turn.privateRecipient !== library.recipient)) return false;
+  return !library.hasOrigins || (library.authorized && !!library.recipient && library.originRecipient === library.recipient);
+}
+
 export function deriveSessionTitle(turns: readonly AiDjSessionTurn[], vi: boolean): string {
   const first = turns.find((turn) => turn.role === 'user');
   if (!first) return vi ? 'Cuộc trò chuyện mới' : 'New conversation';
@@ -82,13 +157,18 @@ export function normalizeSession(value: unknown): AiDjSession | undefined {
       if (turn) turns.push(turn);
     }
   }
-  const bounded = turns.slice(-AI_DJ_SESSION_MAX_TURNS);
+  const cap=raw.localMessageCap===100?100:40;
+  const bounded = turns.slice(-cap);
   const createdAt = Number.isFinite(raw.createdAt) ? Number(raw.createdAt) : 0;
   const updatedAt = Number.isFinite(raw.updatedAt) ? Number(raw.updatedAt) : createdAt;
   const title = typeof raw.title === 'string' && normalizeSessionTitle(raw.title)
     ? normalizeSessionTitle(raw.title)
     : deriveSessionTitle(bounded, true);
-  return Object.freeze({ id, title, createdAt, updatedAt, turns: Object.freeze(bounded) });
+  const candidate=decodeDjGoalCheckpoint(raw.goalCheckpoint);
+  const anchor=candidate&&bounded[candidate.requestIndex];
+  // A clipped transcript cannot carry an index from the old prefix. Legacy sessions do not gain authority.
+  const checkpoint=turns.length===bounded.length&&anchor?.role==='user'&&!anchor.messageOnly?candidate:undefined;
+  return Object.freeze({ id, title, createdAt, updatedAt,...(checkpoint?{goalCheckpoint:checkpoint,...(raw.goalExhausted===true?{goalExhausted:true as const}:{})}:{}), ...(validConversationMode(raw.responseMode)&&raw.responseMode!=='standard'?{responseMode:raw.responseMode}:{}), ...(cap===100?{localMessageCap:100 as const}:{}), turns: Object.freeze(bounded), ...(typeof raw.revision === 'string' && /^[a-zA-Z0-9-]{1,96}$/.test(raw.revision) ? {revision:raw.revision} : {}), ...(raw.rewound === true ? {rewound:true as const} : {}) });
 }
 
 /** Most recently used first — that is the order a person looks for a conversation in. */
@@ -183,7 +263,7 @@ export function adoptLegacyConversation(value: unknown, now = Date.now()): AiDjS
   const bounded = turns.slice(-AI_DJ_SESSION_MAX_TURNS);
   // A fixed id, so folding the old transcript in twice (the removal failed, or the app was killed
   // between the two writes) is a no-op instead of a duplicate conversation. `normalizeSessions`
-  // drops repeated ids and this one is placed first, so the adopted copy always wins.
+  // drops repeated ids, and any existing primary session takes precedence over a migration.
   const seed = { ...createSession(now), id: 'legacy-transcript', turns: Object.freeze(bounded) };
   return Object.freeze({ ...seed, title: deriveSessionTitle(bounded, true) });
 }
@@ -203,7 +283,7 @@ export function appendTurn(
   options: { now?: number; vi?: boolean; renameTitle?: boolean } = {}
 ): AiDjSession {
   const now = options.now ?? Date.now();
-  const turns = Object.freeze([...session.turns, turn].slice(-AI_DJ_SESSION_MAX_TURNS));
+  const turns = Object.freeze([...session.turns, turn].slice(-aiDjLocalMessageCap(session)));
   const title = options.renameTitle !== false && turn.role === 'user' && !session.turns.some((t) => t.role === 'user')
     ? deriveSessionTitle(turns, options.vi ?? true)
     : session.title;
@@ -217,5 +297,5 @@ export function renameSession(session: AiDjSession, title: string): AiDjSession 
 
 /** Sessions with nothing said are not worth showing in the list. */
 export function listSessions(sessions: readonly AiDjSession[]): readonly AiDjSession[] {
-  return Object.freeze(normalizeSessions(sessions).filter((session) => session.turns.length > 0));
+  return Object.freeze(normalizeSessions(sessions).filter((session) => session.turns.length > 0 || !!session.rewound || !!session.responseMode));
 }
