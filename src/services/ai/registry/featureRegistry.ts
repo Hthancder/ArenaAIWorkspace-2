@@ -11,7 +11,7 @@ const DATA_CATEGORIES = new Set<AiDataCategory>([
   'local_preference',
   'memory',
   'catalogue_query',
-  'catalogue_result',
+  'playback_context', 'catalogue_result',
   'library',
   'listening_history',
   'diagnostics',

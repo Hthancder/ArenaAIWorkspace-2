@@ -1,4 +1,5 @@
 import type { Track } from '../../types/music';
+import { verifiedPrimaryArtist } from './queueGoal';
 
 export const AI_DJ_CATALOG_SOURCES = ['itunes', 'jiosaavn', 'monochrome', 'innertube', 'zing'] as const;
 export type AiDjCatalogSource = (typeof AI_DJ_CATALOG_SOURCES)[number];
@@ -205,7 +206,11 @@ export async function searchAiDjCatalog(options: AiDjCatalogSearchOptions): Prom
           return;
         }
       }
-      const identity = identityOf(track);
+      let identity = identityOf(track);
+      // Preserve canonical homonyms even when both the track and the display artist have the same name.
+      const earlier=byIdentity.get(identity)?.track, artist=verifiedPrimaryArtist(track);
+      const priorArtist=earlier && verifiedPrimaryArtist(earlier);
+      if(artist && priorArtist && artist!==priorArtist)identity+='|'+artist;
       const existing = byIdentity.get(identity);
       const match = Object.freeze({ sourceId: result.sourceId, query: result.query, rank: rank + 1 });
       if (existing) existing.matches.push(match);

@@ -15,6 +15,8 @@ import {
   TextStyle,
   View,
 } from 'react-native';
+import { privateDeviceTrack } from '../../services/audio/devicePlayback';
+import { lyricsAvailability } from './lyricsAvailability';
 import { t } from '../../constants/i18n';
 import {
   liveLyricsEffect,
@@ -279,7 +281,7 @@ export const LyricsView: React.FC = () => {
       <View style={styles.centerBox}>
         <ActivityIndicator size="large" color={palette.accent} />
         <Text style={[styles.helperText, { fontFamily }]}>
-          {t(prefs.language, 'searchingLyrics')}
+          {privateDeviceTrack(currentTrack)||!isOnline ? (vi?'Đang đọc lời trên máy…':'Checking lyrics on this device…') : t(prefs.language, 'searchingLyrics')}
         </Text>
       </View>
     );
@@ -288,30 +290,23 @@ export const LyricsView: React.FC = () => {
   if (!lyrics || lyrics.lines.length === 0) {
     const live = !!currentTrack?.isLive;
     return (
-      <View style={styles.centerBox}>
+      <ScrollView
+        testID="player-empty-lyrics-scroll"
+        style={styles.emptyViewport}
+        contentContainerStyle={styles.emptyContent}
+        keyboardShouldPersistTaps="handled"
+      >
         <Ionicons
           name={live ? 'radio-outline' : 'musical-notes-outline'}
           size={44}
           color={HOLYSIC_COLORS.textMuted}
         />
         <Text style={[styles.helperText, { fontFamily }]}>
-          {live
-            ? vi
-              ? 'Radio trực tiếp không có lời bài hát'
-              : 'Live radio has no lyrics'
-            : stored?.kind === 'none'
-              ? vi
-                ? 'Bạn đã tắt lời cho bài này'
-                : 'You turned lyrics off for this song'
-              : !isOnline
-                ? vi
-                  ? 'Đang offline — bài này chưa có lời lưu trên máy. Lời sẽ tự tải khi có mạng.'
-                  : 'Offline — no saved lyrics for this song yet. They’ll load when you’re back online.'
-                : t(prefs.language, 'noLyrics')}
+          {lyricsAvailability({live,disabled:stored?.kind==='none',device:privateDeviceTrack(currentTrack),online:isOnline},vi)}
         </Text>
         {!live && currentTrack && (
           <View style={styles.emptyActions}>
-            {stored?.kind !== 'none' && (
+            {stored?.kind !== 'none' && isOnline && !privateDeviceTrack(currentTrack) && (
               <Tap
                 onPress={() => {
                   haptic('light');
@@ -327,7 +322,7 @@ export const LyricsView: React.FC = () => {
               </Tap>
             )}
             <Tap
-              onPress={() => openEditor()}
+              onPress={() => openEditor(privateDeviceTrack(currentTrack)||!isOnline ? 'write' : undefined)}
               style={[
                 styles.retryBtn,
                 { borderColor: palette.accent, backgroundColor: palette.accent + '22' },
@@ -336,7 +331,7 @@ export const LyricsView: React.FC = () => {
             >
               <Ionicons name="create-outline" size={15} color={palette.accent} />
               <Text style={[styles.retryText, { color: palette.accent }]}>
-                {stored?.kind === 'none'
+                {privateDeviceTrack(currentTrack)||!isOnline ? (vi?'Soạn hoặc nhập lời':'Write or import lyrics') : stored?.kind === 'none'
                   ? vi
                     ? 'Chọn lời'
                     : 'Choose lyrics'
@@ -347,7 +342,7 @@ export const LyricsView: React.FC = () => {
             </Tap>
           </View>
         )}
-      </View>
+      </ScrollView>
     );
   }
 
@@ -802,8 +797,10 @@ export const LyricsStrip: React.FC<{
     prefs,
     lyricsOffsetSec,
     isPlaying,
-    currentTrack,
+    currentTrack, isOnline,
   } = useHolySic();
+  useStoredLyrics();
+  const stored=storedLyricsInfo(currentTrack);
   const clockIndex = useActiveLyricIndex();
   const vi = prefs.language === 'vi';
   const effect = effectOf(prefs.lyricsEffect);
@@ -842,21 +839,10 @@ export const LyricsStrip: React.FC<{
 
   let note = '';
   if (!timed) {
-    note = currentTrack?.isLive
-      ? vi
-        ? 'Radio trực tiếp không có lời'
-        : 'Live radio has no lyrics'
-      : isLoadingLyrics
-        ? vi
-          ? 'Đang tìm lời bài hát…'
-          : 'Finding the lyrics…'
-        : lines.length > 0
-          ? vi
-            ? 'Lời chưa có thời gian · chạm để xem'
-            : 'Lyrics aren’t timed · tap to read'
-          : vi
-            ? 'Chưa có lời cho bài này'
-            : 'No lyrics for this song yet';
+    if (!currentTrack?.isLive && isLoadingLyrics) note=privateDeviceTrack(currentTrack)||!isOnline
+      ? (vi?'Đang đọc lời trên máy…':'Checking lyrics on this device…') : (vi?'Đang tìm lời bài hát…':'Finding the lyrics…');
+    else if(!currentTrack?.isLive && lines.length>0) note=vi?'Lời chưa có thời gian · chạm để xem':'Lyrics aren’t timed · tap to read';
+    else note=lyricsAvailability({live:!!currentTrack?.isLive,disabled:stored?.kind==='none',device:privateDeviceTrack(currentTrack),online:isOnline},vi,true);
   }
   const nextLook = lineLook(effect, palette.accent, false, false, 1);
   // a long sung line shrinks a little, then takes the next line's room — never cut off
@@ -2592,6 +2578,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 32,
     gap: 14,
   },
+  // Keep the action inside the player stage. Grow to center short copy, but let long
+  // translated or scaled text retain its natural height and scroll above playback controls.
+  emptyViewport: { flex: 1, minHeight: 0, alignSelf: 'stretch' },
+  emptyContent: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 32, gap: 14 },
   helperText: {
     color: HOLYSIC_COLORS.textSecondary,
     fontSize: 14.5,

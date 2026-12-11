@@ -1,6 +1,8 @@
 // Ask the full player to open a pane from outside it (widget deep links: holysic://widget/lyrics).
 
-export type RequestedPane = 'lyrics' | 'queue';
+import type { SessionGoal } from '../playback/listeningSession';
+
+export type RequestedPane = 'lyrics' | 'queue' | { kind: 'session'; goal: SessionGoal; review?: true };
 
 let pending: RequestedPane | null = null;
 const subs = new Set<(p: RequestedPane) => void>();

@@ -155,7 +155,7 @@ async function requestJson(
 ): Promise<{ response: Response; body: unknown }> {
   if (options.signal?.aborted) throw makeAiServiceError('cancelled');
   try {
-    const response = await (options.fetchImpl ?? fetch)(url, { ...init, signal: options.signal });
+    const response = await (options.fetchImpl ?? fetch)(url, { ...init, redirect: 'error', signal: options.signal });
     if (!response.ok) throw makeAiServiceError(
       safeErrorCode(response.status),
       undefined,
@@ -296,7 +296,8 @@ function notifyStream(callback: ((event: AiStreamEvent) => void) | undefined, ev
 
 function createSseParser(
   apiFormat: CustomProviderApiFormat,
-  onStreamEvent?: (event: AiStreamEvent) => void
+  onStreamEvent?: (event: AiStreamEvent) => void,
+  onResponseCreated?: (id:string) => void,
 ): { push(block: string): void; finish(): NormalizedGenerationResponse } {
   let content = '';
   let finishReason = '';
@@ -305,7 +306,7 @@ function createSseParser(
   const calls = new Map<number, StreamedCall>();
   const responseCalls = new Map<string, StreamedCall>();
   /** Did the provider tell us the response was finished, or did the socket just go quiet? */
-  let sawTerminalEvent = false;
+  let responseId: string | undefined;
 
   const push = (block: string) => {
     const lines = block.split(/\r?\n/);
@@ -317,7 +318,10 @@ function createSseParser(
     if (value?.error || eventName === 'response.failed') throw makeAiServiceError('provider_error');
 
     if (apiFormat === 'chat_completions') {
-      const choice = value?.choices?.[0];
+      // Use the first requested choice consistently even if a gateway sends other choices.
+      const choice = value?.choices?.find?.((item: { index?: number }) => item?.index === 0)
+        ?? (value?.choices?.length === 1 && value.choices[0]?.index === undefined ? value.choices[0] : undefined);
+      if (finishReason) return;
       const delta = choice?.delta;
       if (typeof delta?.content === 'string' && delta.content) {
         content += delta.content;
@@ -345,6 +349,12 @@ function createSseParser(
       return;
     }
 
+    if (finalResponse) return;
+    if (eventName === 'response.created' && typeof value.response?.id === 'string') {
+      if (responseId && responseId !== value.response.id) throw makeAiServiceError('invalid_response');
+      responseId = value.response.id;
+      onResponseCreated?.(responseId!);
+    }
     if (eventName === 'response.output_text.delta' && typeof value.delta === 'string') {
       content += value.delta;
       notifyStream(onStreamEvent, { type: 'text_delta', delta: value.delta });
@@ -380,30 +390,43 @@ function createSseParser(
       responseCalls.set(key, call);
     }
     if (eventName === 'response.completed' || eventName === 'response.incomplete') {
-      finalResponse = value.response;
-      sawTerminalEvent = true;
+      if (!value.response || (responseId && value.response.id !== responseId)) {
+        throw makeAiServiceError('invalid_response');
+      }
+      if (eventName === 'response.incomplete') {
+        finalResponse = { status: 'incomplete' };
+      } else {
+        if (value.response.status !== 'completed') throw makeAiServiceError('invalid_response');
+        finalResponse = value.response;
+      }
     }
   };
 
   return {
     push,
     finish() {
-      if (apiFormat === 'responses' && finalResponse) return extractStructuredOutput(finalResponse, apiFormat);
+      if (apiFormat === 'responses') {
+        if (!finalResponse) throw makeAiServiceError('incomplete_response');
+        return extractStructuredOutput(finalResponse, apiFormat);
+      }
+      if (!finishReason) throw makeAiServiceError('incomplete_response');
       if (refused || finishReason === 'content_filter') return { status: 'refused' };
       if (finishReason === 'length') return { status: 'incomplete', safeReason: 'output_limit' };
-      const streamedCalls = apiFormat === 'chat_completions' ? [...calls.values()] : [...responseCalls.values()];
-      if (streamedCalls.length) {
-        if (streamedCalls.length > 32) throw makeAiServiceError('invalid_response');
+      if (finishReason === 'tool_calls') {
+        const streamedCalls = [...calls.values()];
+        const ids = new Set(streamedCalls.map(call => call.callId));
+        if (!streamedCalls.length || streamedCalls.length > 32 || ids.size !== streamedCalls.length ||
+            streamedCalls.some(call => !call.callId || !call.toolId)) throw makeAiServiceError('invalid_response');
         return {
           status: 'tool_calls',
-          calls: streamedCalls.map((call, index) => ({
-            callId: call.callId || `stream-call-${index}`,
+          calls: streamedCalls.map(call => ({
+            callId: call.callId,
             toolId: call.toolId,
             args: parseFunctionArguments(call.argumentsText),
           })),
         };
       }
-      if (!content.trim()) throw makeAiServiceError('invalid_response');
+      if (finishReason !== 'stop' || calls.size || !content.trim()) throw makeAiServiceError('invalid_response');
       try { return { status: 'completed', output: JSON.parse(content) }; }
       catch { throw makeAiServiceError('invalid_response'); }
     },
@@ -413,10 +436,11 @@ function createSseParser(
 function parseSseText(
   text: string,
   apiFormat: CustomProviderApiFormat,
-  onStreamEvent?: (event: AiStreamEvent) => void
+  onStreamEvent?: (event: AiStreamEvent) => void,
+  onResponseCreated?: (id:string) => void,
 ): NormalizedGenerationResponse {
   if (utf8ByteLength(text) > MAX_RESPONSE_BYTES) throw makeAiServiceError('invalid_response');
-  const parser = createSseParser(apiFormat, onStreamEvent);
+  const parser = createSseParser(apiFormat, onStreamEvent, onResponseCreated);
   let rest = text;
   while (rest) {
     const match = /\r\n\r\n|\n\n|\r\r/.exec(rest);
@@ -431,7 +455,9 @@ function parseSseText(
 async function readStreamingResponse(
   response: Response,
   apiFormat: CustomProviderApiFormat,
-  onStreamEvent?: (event: AiStreamEvent) => void
+  onStreamEvent?: (event: AiStreamEvent) => void,
+  onResponseCreated?: (id:string) => void,
+  expectedSnapshotId?: string,
 ): Promise<NormalizedGenerationResponse> {
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
   const reader = response.body?.getReader?.();
@@ -443,19 +469,26 @@ async function readStreamingResponse(
     if (utf8ByteLength(text) > MAX_RESPONSE_BYTES) throw makeAiServiceError('invalid_response');
     let parsed: unknown;
     try { parsed = JSON.parse(text); } catch { throw makeAiServiceError('invalid_response'); }
-    return extractStructuredOutput(parsed, apiFormat);
+    if (expectedSnapshotId) {
+      const snapshot = parsed as {id?:unknown;status?:unknown} | null;
+      if (snapshot?.id !== expectedSnapshotId || snapshot.status !== 'completed') throw makeAiServiceError('incomplete_response');
+    }
+    const result = extractStructuredOutput(parsed, apiFormat);
+    if (expectedSnapshotId && result.status!=='completed') throw makeAiServiceError('incomplete_response');
+    return result;
   };
 
   if (!reader) {
     const text = await response.text();
     if (isSse(text) || (contentType.includes('text/event-stream') && text.trimStart().startsWith('data:'))) {
-      return parseSseText(text, apiFormat, onStreamEvent);
+      if (expectedSnapshotId) throw makeAiServiceError('invalid_response');
+      return parseSseText(text, apiFormat, onStreamEvent, onResponseCreated);
     }
     return asJson(text);
   }
 
   const decoder = new TextDecoder();
-  const parser = createSseParser(apiFormat, onStreamEvent);
+  const parser = createSseParser(apiFormat, onStreamEvent, onResponseCreated);
   let buffer = '';
   let received = 0;
   /** Undecided until the first bytes arrive: the header alone is not trustworthy. */
@@ -466,7 +499,9 @@ async function readStreamingResponse(
     if (mode === 'unknown') {
       if (!chunk.trim()) return;
       // A JSON answer starts with `{` or `[`; every SSE body starts with a field name.
-      mode = isSse(chunk) ? 'sse' : 'json';
+      // A read can split the literal "data:" before the colon.
+      const first = chunk.trimStart()[0];
+      mode = first === '{' || first === '[' ? 'json' : 'sse';
     }
     if (mode === 'json') {
       json += chunk;
@@ -495,6 +530,7 @@ async function readStreamingResponse(
     consume(decoder.decode());
     const finalMode: string = mode;
     if (finalMode !== 'sse') return asJson(json);
+    if (expectedSnapshotId) throw makeAiServiceError('invalid_response');
     if (buffer.trim()) parser.push(buffer);
     return parser.finish();
   } catch (error) {
@@ -614,7 +650,7 @@ export function createCustomOpenAiCompatibleAdapter(
         const schemaFormat = config.apiFormat === 'responses'
           ? { type: 'json_schema', name: schemaName, strict: true, schema: request.responseSchema }
           : { type: 'json_schema', json_schema: { name: schemaName, strict: true, schema: request.responseSchema } };
-        const maxTokens = Math.max(64, Math.min(8_192, Math.ceil(request.maxOutputBytes / 2)));
+        const maxTokens = Math.min(request.maxOutputTokens ?? 8_192, Math.max(64, Math.min(8_192, Math.ceil(request.maxOutputBytes / 2))));
         const providerTools = request.tools?.length
           ? request.tools.map((tool) => config.apiFormat === 'responses'
             ? { type: 'function', name: tool.id, description: tool.description, parameters: tool.inputSchema, strict: true }
@@ -643,10 +679,16 @@ export function createCustomOpenAiCompatibleAdapter(
             };
         const headers = authHeaders(apiKey, customHeaders);
         if (streaming) headers.Accept = 'text/event-stream, application/json';
+        const encodedBody = JSON.stringify(body);
+        const route = {baseUrl:config.baseUrl,modelId,apiFormat:config.apiFormat,allowInsecureHttp:config.allowInsecureHttp,customHeaderNames:config.customHeaderNames};
+        if(options.beforeTransfer)await options.beforeTransfer(route);
+        if(deadline.signal.aborted)throw makeAiServiceError('cancelled',options.requestId);
+        try { options.onStreamEvent?.({type:'transport_handoff'}); } catch { /* Telemetry cannot block transport. */ }
         const response = await fetchImpl(generationUrl(config), {
+          redirect: 'error',
           method: 'POST',
           headers,
-          body: JSON.stringify(body),
+          body: encodedBody,
           signal: deadline.signal,
         });
         if (!response.ok) throw makeAiServiceError(
@@ -654,7 +696,39 @@ export function createCustomOpenAiCompatibleAdapter(
           response.status === 429 ? parseRetryAfter(response.headers.get('retry-after')) : undefined,
           response.status
         );
-        return await readStreamingResponse(response, config.apiFormat, options.onStreamEvent);
+        let responseId: string | undefined;
+        try {
+          return await readStreamingResponse(response, config.apiFormat, options.onStreamEvent,id=>{responseId=id;});
+        } catch (error) {
+          const recheck = options.beforeTransfer;
+          // Retrieve a final snapshot only from the documented OpenAI Responses endpoint.
+          // Never opt into new retention, resend the POST, or execute calls from a recovered snapshot.
+          if (!recheck || config.baseUrl!=='https://api.openai.com/v1' || config.apiFormat!=='responses' ||
+              !responseId || !/^resp_[a-zA-Z0-9_-]{1,160}$/.test(responseId) || deadline.signal.aborted ||
+              (!(error instanceof TypeError) && (error as {code?:string})?.code!=='incomplete_response')) throw error;
+          const verify = async () => {
+            const current = await configStore.load();
+            const liveKey = await secretStore.getApiKey();
+            const liveHeaders = current ? applicableHeaders(current,await secretStore.getCustomHeaders?.() || []) : [];
+            if (!current || JSON.stringify(current)!==JSON.stringify(config) || liveKey!==apiKey ||
+                JSON.stringify(liveHeaders)!==JSON.stringify(customHeaders)) throw makeAiServiceError('cancelled',options.requestId);
+            await recheck(route);
+            if(deadline.signal.aborted)throw makeAiServiceError('cancelled',options.requestId);
+          };
+          await verify();
+          try {
+            const snapshot = await fetchImpl(`${generationUrl(config)}/${responseId}`,{
+              redirect:'error',method:'GET',headers:authHeaders(apiKey,customHeaders),signal:deadline.signal,
+            });
+            if (!snapshot.ok) throw error;
+            const result = await readStreamingResponse(snapshot,'responses',undefined,undefined,responseId);
+            await verify();
+            return result;
+          } catch (failure) {
+            if ((failure as {code?:string})?.code==='cancelled' || deadline.signal.aborted) throw failure;
+            throw error;
+          }
+        }
       } catch (error: any) {
         if (options.signal?.aborted) throw makeAiServiceError('cancelled', options.requestId);
         if (monotonicNow() >= options.deadlineAt) throw makeAiServiceError('timeout', options.requestId);

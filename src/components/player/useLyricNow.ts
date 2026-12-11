@@ -27,19 +27,23 @@ export function useLyricNow(offsetSec: number, isPlaying: boolean, fps = 30): nu
 }
 
 /** the latest of `times` at or before now (−Infinity before the first) */
-export function useTimeEdge(
+export function useTimeEdge(times:(number|null)[],offsetSec:number,isPlaying:boolean):number{
+  // Word drags pass fresh arrays every render; preserve equivalent schedules for that path.
+  const key=times.map(t=>t===null?'':t.toFixed(3)).join(',');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const stable=useMemo(()=>times,[key]);
+  return useStableTimeEdge(stable,offsetSec,isPlaying);
+}
+
+/** For a memoised array: avoid serialising a whole song on each preview edge. */
+export function useStableTimeEdge(
   times: (number | null)[],
   offsetSec: number,
   isPlaying: boolean
 ): number {
-  const key = times.map((t) => (t === null ? '' : t.toFixed(3))).join(',');
   const sorted = useMemo(
-    () =>
-      [...new Set(times.filter((t): t is number => t !== null && Number.isFinite(t)))].sort(
-        (a, b) => a - b
-      ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [key]
+    () => [...new Set(times.filter((t): t is number => t !== null && Number.isFinite(t)))].sort((a,b) => a-b),
+    [times]
   );
   const read = () => {
     const t = PlaybackClock.now(isPlaying) - offsetSec + 0.001;
@@ -88,11 +92,8 @@ export function useLitWords(
   offsetSec: number,
   isPlaying: boolean
 ): number {
-  const edge = useTimeEdge(
-    words.map((w) => w.start),
-    offsetSec,
-    isPlaying
-  );
+  const starts=useMemo(()=>words.map(w=>w.start),[words]);
+  const edge = useStableTimeEdge(starts,offsetSec,isPlaying);
   let n = 0;
   for (const w of words) if (w.start !== null && w.start <= edge) n++;
   return n;

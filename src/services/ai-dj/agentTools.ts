@@ -1,4 +1,5 @@
-// The agent's three tools, registered in the app-owned closed registry.
+import type { upcomingTiming } from '../playback/queueTiming';
+// The agent's scoped tools, registered in the app-owned closed registry.
 //
 // The tool *definitions* live here; what they actually do is injected at call time, because the
 // catalogue search, the player state and the queue all belong to the running app. Nothing is
@@ -9,19 +10,39 @@
 // accept. It cannot start playback.
 
 import type { AiToolDefinition, RuntimeSchema, ValidationResult } from '../ai/contracts/types';
-import type { AiDjAgentProposal } from './agent';
+import type { AiDjListeningRecall } from './listeningRecall';
+import type { AiDjSavedCollectionArgs, AiDjSavedCollectionResult } from './savedCollection';
+import type { AiDjAgentProposal, AiDjLibraryTrackOrigin } from './agent';
+import { isPlainRecord, utf8ByteLength } from '../ai/contracts/validation';
+import { measureProposal,validProposalTiming,type ProposalTiming } from './proposalTiming';
+import { selectAiDjGoalTracks, type AiDjQueueGoal } from './queueGoal';
 import { AiToolRegistry } from '../ai/registry/toolRegistry';
 import type { Track } from '../../types/music';
+import { compareRecordings } from '../playback/recordingComparison';
 import {
   AI_DJ_AGENT_TOOLS,
   djNowPlayingArgsSchema,
   djProposeArgsSchema,
-  djSearchArgsSchema,
+  djSearchArgsSchema, djSavedArgsSchema, djMemoryQuoteSchema,
 } from './agent';
+
+type QueueDuration = ReturnType<typeof upcomingTiming> & { variableOrder: boolean };
+type QueueRead = { tracks: ReturnType<typeof describe>[]; duration?: QueueDuration };
 
 export interface AiDjAgentToolHost {
   /** Run the catalogue search over the app's enabled sources. */
-  search(queries: readonly string[]): Promise<readonly Track[]>;
+  search(queries: readonly string[], signal?: AbortSignal): Promise<readonly Track[] | { tracks: readonly Track[]; status: 'ok'|'empty'|'partial'|'unavailable' }>;
+  /** Device-only picker pool: only accepted catalogue rows, after handle and UTF-8 bounds. */
+  onCatalogueDisclosed?(track: Track): void;
+  listeningDay?(): Promise<AiDjListeningRecall> | AiDjListeningRecall;
+  savedTracks?(args: AiDjSavedCollectionArgs, signal?: AbortSignal): Promise<AiDjSavedCollectionResult> | AiDjSavedCollectionResult;
+  previousLibraryRecipient?(): string | undefined;
+  previousLibraryOrigins?(): readonly AiDjLibraryTrackOrigin[];
+  suggestMemory?(quote: string): void;
+  /** Optional per-turn capabilities. No access to the full library or another transcript. */
+  upcoming?(): readonly Track[] | Promise<readonly Track[]>;
+  upcomingDuration?(): QueueDuration | undefined;
+  previousProposal?(): readonly Track[] | Promise<readonly Track[]>;
   nowPlaying(): Promise<{ title: string; artist: string } | undefined>;
   /**
    * The track objects behind IDs this run already saw. The app is the only source of truth here:
@@ -29,23 +50,29 @@ export interface AiDjAgentToolHost {
    */
   resolve(trackIds: readonly string[]): readonly Track[];
   /** Hand a resolved set to the app as a proposal. Never starts playback. */
-  offer(tracks: readonly Track[], note?: string): Promise<AiDjAgentProposal | undefined>;
+  offer(tracks: readonly Track[], note?: string, origins?: readonly AiDjLibraryTrackOrigin[]): Promise<AiDjAgentProposal | undefined>;
 }
 
-const describe = (track: Track) => ({
-  id: track.id.slice(0, 200),
-  title: track.title.slice(0, 120),
-  artist: (track.artists?.[0] || track.artist || '').slice(0, 120),
+// Device imports can put a media URI or path into a display field when tags are missing.
+// Whitelisting field names alone would still disclose that value as a title or artist.
+const display = (s:unknown, limit=120) => {
+  if (typeof s!=='string' || /(?:[a-z][a-z0-9+.-]*:\/\/|www\.|(?:^|[\s(])(?:[a-z]:[\\/]|~?\/|\\\\)|[\u0000-\u001f])/i.test(s)) return '';
+  return s.trim().slice(0,limit);
+};
+const describe = (track: Track, id: string) => ({
+  id,
+  title: display(track.title),
+  artist: display(track.artists?.[0] || track.artist),
   seconds: Number.isFinite(track.durationSec) ? Math.max(0, Math.round(track.durationSec)) : 0,
 });
 
-const searchResultSchema: RuntimeSchema<{ tracks: ReturnType<typeof describe>[]; note?: string }> = Object.freeze({
+const searchResultSchema: RuntimeSchema<{ tracks: ReturnType<typeof describe>[]; note?: string; status?: string }> = Object.freeze({
   id: 'dj-search-result',
   version: 1,
-  parse(input: unknown): ValidationResult<{ tracks: ReturnType<typeof describe>[]; note?: string }> {
-    const value = input as { tracks?: unknown; note?: unknown };
+  parse(input: unknown): ValidationResult<{ tracks: ReturnType<typeof describe>[]; note?: string; status?: string }> {
+    const value = input as { tracks?: unknown; note?: unknown; status?: unknown };
     const tracks = Array.isArray(value?.tracks) ? (value.tracks as ReturnType<typeof describe>[]) : [];
-    return { ok: true, value: { tracks, ...(typeof value?.note === 'string' ? { note: value.note.slice(0, 200) } : {}) } };
+    return { ok: true, value: { tracks, ...(typeof value.status === 'string' && ['ok','empty','partial','unavailable','ambiguous','name_required','not_found'].includes(value.status) ? {status:value.status}:{}), ...(typeof value?.note === 'string' ? { note: value.note.slice(0, 200) } : {}) } };
   },
 });
 
@@ -82,11 +109,14 @@ const proposeResultSchema: RuntimeSchema<{ accepted: boolean; proposalId?: strin
   },
 });
 
-const completedSchema: RuntimeSchema<{ completed: boolean }> = Object.freeze({
-  id: 'dj-completed',
-  version: 1,
-  parse(): ValidationResult<{ completed: boolean }> {
-    return { ok: true, value: { completed: true } };
+type MemoryReviewReceipt = { status: 'submitted_for_local_review' };
+const memoryReviewSchema: RuntimeSchema<MemoryReviewReceipt> = Object.freeze({
+  id: 'dj-memory-review-receipt', version: 1,
+  parse(input: unknown): ValidationResult<MemoryReviewReceipt> {
+    if (!isPlainRecord(input) || input.status !== 'submitted_for_local_review' || Object.keys(input).length !== 1) {
+      return { ok: false, issues: [{ path: 'status', code: 'invalid_value', message: 'Expected a local review receipt' }] };
+    }
+    return { ok: true, value: { status: 'submitted_for_local_review' } };
   },
 });
 
@@ -97,19 +127,41 @@ const completedSchema: RuntimeSchema<{ completed: boolean }> = Object.freeze({
  * conversation turn: an ID from a previous turn cannot be proposed again without searching, which
  * is what stops the model from confidently naming a song it never looked up.
  */
-export function createAiDjAgentToolRegistry(host: AiDjAgentToolHost): {
+export function createAiDjAgentToolRegistry(host: AiDjAgentToolHost, goal?:AiDjQueueGoal): {
   registry: AiToolRegistry;
   /** IDs the app has actually returned to the model during this run. */
   seenTrackIds: Set<string>;
 } {
   const registry = new AiToolRegistry();
   const seenTrackIds = new Set<string>();
+  const byHandle = new Map<string, string>();
+  const byRealId = new Map<string, string>();
+  let lastSelection: string[] = []; // Run-local only; preserve valid partial picks when adding a later page.
+  const originsById = new Map<string, AiDjLibraryTrackOrigin>();
+  const publicHandles = new Set<string>();
+  // Real track IDs can encode device paths or URLs. Only short, run-local handles leave the app.
+  function expose(input: readonly Track[], limit: number, disclosed?:(track:Track)=>void) {
+    const rows: ReturnType<typeof describe>[] = [];
+    let bytes = 0;
+    const listed = new Set<string>();
+    for (const track of input.slice(0, 120)) {
+      if (!track.id || listed.has(track.id)) continue;
+      const handle = byRealId.get(track.id) ?? 't' + (byRealId.size + 1);
+      const row = describe(track, handle);
+      const size = utf8ByteLength(JSON.stringify(row)) + 1;
+      if (bytes + size > 4_000 || rows.length >= limit) break;
+      rows.push(row); bytes += size; listed.add(track.id);
+      byHandle.set(handle, track.id); byRealId.set(track.id, handle); seenTrackIds.add(handle);
+      disclosed?.(track);
+    }
+    return rows;
+  }
 
-  const search: AiToolDefinition<{ queries: string[] }, { tracks: ReturnType<typeof describe>[]; note?: string }> = {
+  const search: AiToolDefinition<{ queries: string[] }, { tracks: ReturnType<typeof describe>[]; note?: string; status?: string }> = {
     id: AI_DJ_AGENT_TOOLS.search,
     version: 1,
     description:
-      'Search the music catalogues the app has enabled. Call this before naming any song. Returns at most 24 tracks with their IDs; use those IDs to propose tracks.',
+      'Discover public tracks for a music phrase, not a saved playlist, a playback question or a reference to an earlier card. Returns up to 24 temporary handles. Empty means no matches; unavailable means the sources did not answer.',
     permission: 'network_read',
     argsSchema: djSearchArgsSchema,
     resultSchema: searchResultSchema,
@@ -123,12 +175,12 @@ export function createAiDjAgentToolRegistry(host: AiDjAgentToolHost): {
     maxCallsPerRequest: 4,
     async execute(args, context) {
       context.reportProgress?.({ title: 'Đang tìm trong catalogue', detail: args.queries.join(' · ') });
-      const tracks = await host.search(args.queries);
-      tracks.forEach((track) => seenTrackIds.add(track.id));
-      return {
-        tracks: tracks.slice(0, 24).map(describe),
-        note: tracks.length ? `${tracks.length} tracks` : 'no results — try a different angle',
-      };
+      const raw = await host.search(args.queries, context.signal);
+      const output = 'tracks' in raw ? raw : {tracks:raw, status:raw.length ? 'ok' : 'empty'};
+      const tracks = expose(output.tracks, 24, host.onCatalogueDisclosed);
+      tracks.forEach(track=>publicHandles.add(track.id));
+      return { tracks, status: output.status, note: output.status === 'unavailable' ? 'catalogue unavailable; do not claim there are no matching songs'
+        : output.status === 'partial' ? 'only some sources answered' : tracks.length ? 'matched' : 'no matching tracks' };
     },
   };
 
@@ -139,12 +191,135 @@ export function createAiDjAgentToolRegistry(host: AiDjAgentToolHost): {
     permission: 'read_local',
     argsSchema: djNowPlayingArgsSchema,
     resultSchema: nowPlayingResultSchema,
-    dataAccess: { localCategories: [], transfers: [] },
+    dataAccess: { localCategories: ['playback_context'], transfers: [] },
     timeoutMs: 3_000,
     maxCallsPerRequest: 4,
     async execute() {
       const now = await host.nowPlaying();
-      return now ? { title: now.title.slice(0, 120), artist: now.artist.slice(0, 120) } : { nothingPlaying: true };
+      return now ? { title: display(now.title), artist: display(now.artist) } : { nothingPlaying: true };
+    },
+  };
+
+  const queue: AiToolDefinition<{view: 'tracks' | 'duration'}, QueueRead> = {
+    id: AI_DJ_AGENT_TOOLS.queue, version: 1, permission: 'read_local',
+    description: 'Read up to eight tracks after the current song, or measure the entire upcoming queue using view=duration. Duration returns known media seconds, counts of unknown and skipped tracks, and whether shuffle or repeat can change order. Queue entries cannot be proposed.',
+    argsSchema: {
+      id: 'dj-queue-view', version: 1,
+      jsonSchema: { type: 'object', additionalProperties: false, required: ['view'], properties: {
+        view: { type: 'string', enum: ['tracks', 'duration'] },
+      } },
+      parse(input) {
+        if (isPlainRecord(input)) {
+          const keys = Object.keys(input);
+          if (!keys.length) return { ok: true, value: { view: 'tracks' } };
+          if (keys.length === 1 && (input.view === 'tracks' || input.view === 'duration')) {
+            return { ok: true, value: { view: input.view } };
+          }
+        }
+        return { ok: false, issues: [{path:'view',code:'invalid_value',message:'Expected tracks or duration'}] };
+      },
+    },
+    resultSchema: {
+      id: 'dj-queue-read', version: 1,
+      parse(input) {
+        const value = input as QueueRead;
+        if (!value || !Array.isArray(value.tracks) || value.tracks.length > 8) {
+          return { ok: false, issues: [{path:'tracks',code:'invalid_value',message:'Invalid queue result'}] };
+        }
+        if (!value.duration) return { ok: true, value: { tracks: value.tracks } };
+        const {known, unknown, skipped, variableOrder} = value.duration;
+        if (value.tracks.length || ![known, unknown, skipped].every(n => Number.isSafeInteger(n) && n >= 0) ||
+            typeof variableOrder !== 'boolean') {
+          return { ok: false, issues: [{path:'duration',code:'invalid_value',message:'Invalid queue duration'}] };
+        }
+        return { ok: true, value: { tracks: [], duration: { known, unknown, skipped, variableOrder } } };
+      },
+    },
+    dataAccess: {localCategories:['playback_context'],transfers:[]},timeoutMs:3000,maxCallsPerRequest:2,
+    async execute({view}) {
+      if (view === 'duration') {
+        const duration = host.upcomingDuration?.();
+        if (!duration) throw new Error('Queue duration unavailable');
+        return { tracks: [], duration };
+      }
+      const rows = await host.upcoming?.() ?? [];
+      return { tracks: rows.slice(0,8).map((t,i)=>describe(t,'position-'+(i+1))) };
+    },
+  };
+  // Backward-compatible {} reads tracks; duration returns ONLY an aggregate from the
+  // entire eligible card, not a sum of the first 24 provider-visible handles.
+  type PriorResult={tracks:ReturnType<typeof describe>[];timing?:ProposalTiming};
+  const previous:AiToolDefinition<{view:'tracks'|'duration'},PriorResult>={
+    id:AI_DJ_AGENT_TOOLS.previous,version:1,permission:'read_local',timeoutMs:3000,maxCallsPerRequest:2,
+    description:'Inspect the most recent eligible review card in this chat. Use tracks for “the second one”; duration for totals, reported separately as known, estimated, or unknown. Not playback state and not a generator.',
+    dataAccess:{localCategories:[],transfers:[]},
+    argsSchema:{id:'dj-previous-view',version:1,jsonSchema:{type:'object',additionalProperties:false,required:['view'],properties:{view:{type:'string',enum:['tracks','duration'],description:'tracks returns ordered temporary handles; duration measures the whole card locally without any track labels.'}}},
+      parse(v){if(v && typeof v==='object'&&!Array.isArray(v)){
+        const o=v as Record<string,unknown>,keys=Object.keys(o);
+        if(!keys.length)return {ok:true,value:{view:'tracks'}};
+        if(keys.length===1&&(o.view==='tracks'||o.view==='duration'))return {ok:true,value:{view:o.view}};
+      }return {ok:false,issues:[{path:'view',code:'invalid_value',message:'Expected tracks or duration'}]};}},
+    resultSchema:{id:'dj-previous-result',version:1,parse(v){
+      const x=v as PriorResult;
+      if(!x||!Array.isArray(x.tracks)||x.tracks.length>24||(x.timing!==undefined && (!validProposalTiming(x.timing)||x.tracks.length)))
+        return {ok:false,issues:[{path:'result',code:'invalid_value',message:'Invalid prior card read'}]};
+      return {ok:true,value:{tracks:x.tracks,...(x.timing?{timing:x.timing}:{})}};
+    }},
+    async execute({view}){
+      const rows=await host.previousProposal?.()??[];
+      if(view==='duration'){const timing=measureProposal(rows);return {tracks:[],...(timing?{timing}:{})};}
+      const tracks=expose(rows,24);
+      for(const origin of host.previousLibraryOrigins?.()??[]) if(tracks.some(t=>byHandle.get(t.id)===origin.trackId))originsById.set(origin.trackId,origin);
+      return {tracks};
+    },
+  };
+
+  const saved: AiToolDefinition<AiDjSavedCollectionArgs, {tracks: ReturnType<typeof describe>[]; status?:string}> = {
+    id: AI_DJ_AGENT_TOOLS.library, version: 1, permission:'read_local',
+    description:'Find up to 12 matching saved songs. Use liked with empty playlistName, or give the exact playlist name the user actually typed. Empty query samples that collection; otherwise match title/artist. Never enumerates playlist names.',
+    argsSchema:djSavedArgsSchema, resultSchema:searchResultSchema, dataAccess:{localCategories:['library'], transfers:[]},
+    timeoutMs:3_000,maxCallsPerRequest:2,
+    async execute(args, context) {
+      const result = await host.savedTracks?.(args, context.signal);
+      if (!result) return { tracks:[], status:'unavailable' };
+      if (!result.origin) return { tracks:[], status:result.tracks.length ? 'unavailable' : result.status };
+      const tracks = expose(result.tracks,12);
+      for (const row of tracks) {
+        const trackId = byHandle.get(row.id)!;
+        originsById.set(trackId, {trackId, ...result.origin});
+      }
+      return {tracks,status:result.status};
+    },
+  };
+  type DayRows = {status:string; date:string|null; playCount:number; countExact:boolean; tracks:{title:string;artist:string}[]};
+  const recall: AiToolDefinition<Record<string,never>,DayRows> = {
+    id:AI_DJ_AGENT_TOOLS.recall,version:1,permission:'read_local',argsSchema:djNowPlayingArgsSchema,
+    description:'Read a single local day of recorded qualifying plays only if the user explicitly asks what they listened to on that day. The app resolves the date from the actual message, not your parameters. Empty means nothing found in retained history; never invent dates or songs.',
+    resultSchema:{id:'dj-listening-day-result',version:1, parse(x) {
+      const v = x as DayRows;
+      if (!v || !['ok','empty','partial','invalid_date','needs_date','ambiguous','future'].includes(v.status) ||
+        !(v.date === null || /^\d{4}-\d{2}-\d{2}$/.test(v.date)) || !Number.isSafeInteger(v.playCount) ||
+        v.playCount<0 || v.playCount>2_000 || !Array.isArray(v.tracks) || v.tracks.length>12) return {ok:false,issues:[{path:'day',code:'invalid_value',message:'Invalid listening summary'}]};
+      return {ok:true,value:{status:v.status,date:v.date,playCount:v.playCount,countExact:v.countExact===true,
+        tracks:v.tracks.map(t=>({title:String(t.title).slice(0,100),artist:String(t.artist).slice(0,100)}))}};
+    }},dataAccess:{localCategories:['listening_history'],transfers:[]},timeoutMs:3_000,maxCallsPerRequest:1,
+    async execute() {
+      const day=await host.listeningDay?.();
+      if (!day) return {status:'needs_date',date:null,playCount:0,countExact:false,tracks:[]};
+      // No playable handles or event IDs: timestamp, path, artwork and stream URL stay local.
+      return {status:day.status,date:day.dateLabel,playCount:day.playCount,countExact:day.countExact,
+        tracks:day.tracks.slice(0,12).map(t=>({title:display(t.title,100),artist:display(t.artists?.[0]||t.artist,100)}))};
+    },
+  };
+  const remember: AiToolDefinition<{quote:string}, MemoryReviewReceipt> = {
+    id:AI_DJ_AGENT_TOOLS.remember,version:1,permission:'propose_write',
+    description:'Privately suggest an editable local note when the user explicitly states a durable musical preference. Use only their exact short quote in this message. Never saves it and reveals no notes or decisions.',
+    argsSchema:djMemoryQuoteSchema,resultSchema:memoryReviewSchema,dataAccess:{localCategories:[],transfers:[]},
+    timeoutMs:3_000,maxCallsPerRequest:1,
+    async execute({quote}) {
+      if (!host.suggestMemory) throw new Error('Local review unavailable');
+      host.suggestMemory(quote);
+      return { status: 'submitted_for_local_review' };
     },
   };
 
@@ -152,7 +327,7 @@ export function createAiDjAgentToolRegistry(host: AiDjAgentToolHost): {
     id: AI_DJ_AGENT_TOOLS.propose,
     version: 1,
     description:
-      'Offer a set of tracks to the person as a queue they can accept. Only IDs returned by a search in this conversation may be used. This never starts playback — the person taps to accept.',
+      'Build one review card from ranked handles received this turn. Put preferred tracks first, then alternatives. The app enforces an explicit count and verifies one-per-artist requests locally. A partial card is not a completed goal; try another authorized source only if useful. Never saves, changes the queue or plays.',
     // propose_write: it shows something the user must confirm; it does not change playback.
     permission: 'propose_write',
     argsSchema: djProposeArgsSchema,
@@ -162,27 +337,76 @@ export function createAiDjAgentToolRegistry(host: AiDjAgentToolHost): {
     maxCallsPerRequest: 2,
     async execute(args) {
       // Gate one: the ID was returned by a search in this run.
-      const known = args.trackIds.filter((id) => seenTrackIds.has(id));
+      const known = [...new Set(args.trackIds)].flatMap((handle) => byHandle.has(handle) ? [byHandle.get(handle)!] : []);
       if (!known.length) {
         return { accepted: false, reason: 'those track IDs were not in any search result — search first, then propose' };
       }
       // Gate two: the app can still resolve them to real tracks.
-      const tracks = host.resolve(known);
-      if (!tracks.length) return { accepted: false, reason: 'none of those tracks could be resolved' };
-      const built = await host.offer(tracks, args.note);
+      const ranked=goal?.exact ? [...new Set([...lastSelection,...known])] : known;
+      const resolved=host.resolve(ranked);
+      const tracks=selectAiDjGoalTracks(goal,ranked.flatMap(id=>{const row=resolved.find(t=>t.id===id);return row?[row]:[];}));
+      if (!tracks.length) return { accepted: false, reason: goal?.uniqueArtists ? 'no eligible verified artist credits in those handles; try a distinct authorized result' : 'none of those tracks could be resolved' };
+      const built = await host.offer(tracks, goal?.exact ? undefined : args.note, tracks.flatMap(t => originsById.has(t.id) ? [originsById.get(t.id)!] : []));
       if (!built) return { accepted: false, reason: 'none of those tracks were eligible to offer' };
-      return { accepted: true, proposalId: built.proposalId, trackCount: built.tracks.length };
+      lastSelection=built.tracks.map(t=>t.id);
+      return { accepted:true,proposalId:built.proposalId,trackCount:built.tracks.length,
+        ...(goal?.uniqueArtists && built.tracks.length<goal.target ? {reason:'partial: need more distinct verified artist credits; use eligible new handles or report the shortfall'} : {}) };
     },
   };
 
+  registry.register<{left:string;right:string},unknown>({
+    id:AI_DJ_AGENT_TOOLS.compare,version:1,permission:'read_local',timeoutMs:2000,maxCallsPerRequest:1,
+    dataAccess:{localCategories:[],transfers:[]},
+    description:'Compare exactly two distinct public catalogue handles acquired in this turn. Use only after the listener asks to compare recordings. Never edits a draft.',
+    argsSchema:{
+      id:'dj-compare-recordings-args',version:1,
+      jsonSchema:{type:'object',additionalProperties:false,required:['left','right'],
+        properties:{left:{type:'string',pattern:'^t[1-9][0-9]{0,2}$'},right:{type:'string',pattern:'^t[1-9][0-9]{0,2}$'}}},
+      parse(input){
+        if (!isPlainRecord(input) || Object.keys(input).length!==2 || typeof input.left!=='string' ||
+            typeof input.right!=='string' || input.left===input.right ||
+            ![input.left,input.right].every(id=>/^t[1-9][0-9]{0,2}$/.test(id))) return {ok:false,issues:[{path:'$',code:'invalid_value',message:'Two distinct catalogue handles required'}]};
+        return {ok:true,value:{left:input.left,right:input.right}};
+      },
+    },
+    resultSchema:{
+      id:'dj-compare-recordings-result',version:1,
+      parse(input){
+        if(isPlainRecord(input) && input.status==='unavailable')return {ok:true,value:{status:'unavailable'}};
+        if(isPlainRecord(input) && input.status==='checked' && typeof input.left==='string' && typeof input.right==='string' &&
+            typeof input.relationship==='string' && ['same_recording','different_recordings','unverified'].includes(input.relationship) &&
+            typeof input.leftSeconds==='number' && typeof input.rightSeconds==='number' &&
+            [input.leftSeconds,input.rightSeconds].every(n=>Number.isFinite(n)&&n>=0)) {
+          return {ok:true,value:{status:'checked',left:input.left,right:input.right,relationship:input.relationship,
+            leftSeconds:input.leftSeconds,rightSeconds:input.rightSeconds}};
+        }
+        return {ok:false,issues:[{path:'$',code:'invalid_value',message:'Invalid recording comparison'}]};
+      },
+    },
+    async execute(args){
+      const ids = [args.left,args.right].map(handle=>publicHandles.has(handle)?byHandle.get(handle):undefined);
+      if (!ids[0] || !ids[1] || ids[0]===ids[1] || ids.some(id=>id && originsById.has(id))) return {status:'unavailable'};
+      const rows=host.resolve([ids[0],ids[1]]);
+      const left=rows.find(track=>track.id===ids[0]), right=rows.find(track=>track.id===ids[1]);
+      if (!left || !right) return {status:'unavailable'};
+      const result=compareRecordings(left,right);
+      return {status:'checked',left:args.left,right:args.right,relationship:result.relationship,
+        leftSeconds:result.leftSeconds,rightSeconds:result.rightSeconds};
+    },
+  });
   registry.register(search);
   registry.register(nowPlaying);
   registry.register(propose);
+  registry.register(queue);
+  registry.register(previous);
+  registry.register(saved);
+  registry.register(remember);
+  registry.register(recall);
   registry.seal();
   return { registry, seenTrackIds };
 }
 
-/** Registration-time check used by tests: the closed registry accepts exactly these three. */
+/** Registration-time check used by tests: the closed registry accepts only these compiled definitions. */
 export function aiDjAgentToolIds(): readonly string[] {
   const { registry } = createAiDjAgentToolRegistry({
     search: async () => [],
@@ -192,5 +416,3 @@ export function aiDjAgentToolIds(): readonly string[] {
   });
   return registry.listIds();
 }
-
-export { completedSchema };

@@ -5,7 +5,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, {
   useCallback,
-  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -26,6 +25,8 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHolySic } from '../../context/HolySicContext';
 import { ScreenCover } from '../../services/appActivity';
+import { withSearchDeadline } from '../../services/discovery/searchBroker';
+import { deviceArtwork,privateDeviceTrack } from '../../services/audio/devicePlayback';
 import { isLocalTrack } from '../../services/local/localLibrary';
 import { lyricsFromText } from '../../services/lyrics/lyricsService';
 import { lrcRows } from '../../services/lyrics/lrcEdit';
@@ -33,11 +34,12 @@ import {
   LYRICS_SOURCES,
   LyricsCandidate,
   queryOf,
-  searchLyricsCandidates,
+  searchLyricsReport,
 } from '../../services/lyrics/lyricsSources';
 import {
   clearStoredLyrics,
-  loadLyrics,
+  editorLyricsSnapshot,
+  lyricsRevision,
   lyricsToLrc,
   markNoLyrics,
   saveLyricsOffline,
@@ -50,8 +52,10 @@ import { LyricsData, Track } from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
 import { TapFlush } from '../../services/lyrics/tapBatch';
-import { clearLyricsDraft, loadLyricsDraft, saveLyricsDraft } from '../../services/lyrics/lyricsDrafts';
+import { MAX_DRAFT_CHARS, clearLyricsDraft, loadLyricsDraftSnapshot, saveLyricsDraft } from '../../services/lyrics/lyricsDrafts';
 import { beginLyricsEditSession } from '../../services/lyrics/editingSession';
+import {useSettledLyricText} from './useSettledLyricText';
+import { LyricRangeTool } from './LyricRangeTool';
 import { LyricsTimingPane } from './LyricsTimingPane';
 import { LyricsWritePane } from './LyricsWritePane';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
@@ -59,11 +63,12 @@ import { ToastHere } from '../overlay/ToastPill';
 
 // ---------- open/close store ----------
 
+let flushOwner: ((next:()=>void)=>void)|null=null;
 let target: { track: Track; tab?: Tab } | null = null;
 const subs = new Set<() => void>();
 export function openLyricsEditor(track: Track | null, tab?: Tab) {
-  target = track ? { track, tab } : null;
-  subs.forEach((f) => f());
+  const apply=()=>{target=track?{track,tab}:null;subs.forEach(f=>f());};
+  if (flushOwner && target && target.track.id!==track?.id) flushOwner(apply); else apply();
 }
 const subscribe = (cb: () => void) => {
   subs.add(cb);
@@ -82,7 +87,7 @@ type Tab = 'search' | 'write' | 'sync';
 
 // Unsaved edits per song, kept while the app runs: closing the editor to find a spot in the
 // player and coming back picks up exactly where you left off.
-const drafts = new Map<string, string>();
+
 
 const sourceName = (id: string) => LYRICS_SOURCES.find((s) => s.id === id)?.name || id;
 
@@ -100,11 +105,7 @@ export function providerLabel(d: LyricsData, vi: boolean): string {
 
 export const LyricsEditor: React.FC = () => {
   const tg = useLyricsEditorTarget();
-  const [last, setLast] = useState(tg);
-  useEffect(() => {
-    if (tg) setLast(tg);
-  }, [tg]);
-  const shown = tg || last;
+  const shown = tg;
   // the sheet hides the app: its moving decoration rests meanwhile (the editor gets the CPU)
   const open = !!tg;
   useEffect(() => (open ? ScreenCover.push() : undefined), [open]);
@@ -135,6 +136,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
     currentTrack,
     lyrics: playingLyrics,
     reloadLyrics,
+    isOnline,
     downloads,
     playTrack,
   } = useHolySic();
@@ -147,67 +149,60 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
 
   // what the song shows now
   const [current, setCurrent] = useState<LyricsData | null>(
-    isCurrent && playingLyrics?.trackId === track.id ? playingLyrics : null
+    !privateDeviceTrack(track) && isCurrent && playingLyrics?.trackId === track.id ? playingLyrics : null
   );
-  useEffect(() => {
-    if (current) return;
-    let off = false;
-    loadLyrics(track, { sources: prefs.lyricsSources }).then((d) => !off && setCurrent(d));
-    return () => {
-      off = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
+  const owner=useRef(true), revision=useRef<string|undefined>(undefined);
+  const [failure,setFailure]=useState('');
+  const fail=(e:unknown)=>{if(owner.current)setFailure(e instanceof Error ? e.message : 'storage');};
   const [tab, setTab] = useState<Tab>(startTab || 'search');
-  const discardDraftOnClose = useRef(false);
   const close = () => openLyricsEditor(null);
-  const applied = (msg: string) => {
-    discardDraftOnClose.current = true;
-    drafts.delete(track.id);
-    void clearLyricsDraft(track.id);
-    haptic('light');
-    showToast(msg);
-    if (isCurrent) reloadLyrics();
-    close();
+  const applied = (msg:string) => {
+    if (!owner.current)return;
+    haptic('light');showToast(msg);if(isCurrent)reloadLyrics();close();
   };
 
   // ── search ──
-  const q = useMemo(() => queryOf(track), [track]);
+  const q = useMemo(() => {
+    const data=queryOf(track);
+    // The editor never needs an imported file's album tag, path or source ID for remote search.
+    return privateDeviceTrack(track)?{title:data.title,artist:data.artist,durationSec:data.durationSec}:data;
+  }, [track]);
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<LyricsCandidate[] | null>(null);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [preview, setPreview] = useState<Record<string, LyricsData | null | 'loading'>>({});
   const searchSeq = useRef(0);
-  const runSearch = async (free?: string) => {
-    const seq = ++searchSeq.current;
-    setSearching(true);
-    setOpenKey(null);
-    const list = await searchLyricsCandidates(
-      q,
-      free?.trim() || undefined,
-      prefs.lyricsSources
-    ).catch(() => [] as LyricsCandidate[]);
-    if (seq !== searchSeq.current) return;
-    setResults(list);
-    setSearching(false);
+  const request = useRef<AbortController|null>(null);
+  const [searchStatus,setSearchStatus]=useState<'idle'|'offline'|'ready'|'partial'|'unavailable'|'disabled'>('idle');
+  const runSearch = async (free?:string) => {
+    const seq=++searchSeq.current;request.current?.abort();setPreview({});setOpenKey(null);
+    if(!isOnline){setSearchStatus('offline');setSearching(false);setResults(null);return;}
+    const ac=new AbortController();request.current=ac;
+    setSearching(true);setResults(null);
+    try {
+      const found=await searchLyricsReport(q,free?.trim()||undefined,prefs.lyricsSources,ac.signal);
+      if(owner.current && searchSeq.current===seq){setResults(found.candidates);setSearchStatus(found.status);}
+    }catch{if(owner.current&&searchSeq.current===seq)setSearchStatus('unavailable');}
+    finally{if(owner.current&&searchSeq.current===seq)setSearching(false);}
   };
-  useEffect(() => {
-    runSearch();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  useEffect(()=>{++searchSeq.current;request.current?.abort();setResults(null);setSearching(false);setSearchStatus('idle');setOpenKey(null);setPreview({});
+    if(tab==='search' && isOnline && !privateDeviceTrack(track))void runSearch();
+  },[tab,isOnline,prefs.lyricsSources]);
   const toggle = async (cand: LyricsCandidate) => {
     haptic('selection');
     if (openKey === cand.key) return setOpenKey(null);
     setOpenKey(cand.key);
     if (preview[cand.key] !== undefined && preview[cand.key] !== null) return;
     setPreview((p) => ({ ...p, [cand.key]: 'loading' }));
-    const d = await cand.load().catch(() => null);
+    if(!isOnline)return;
+    const seq=searchSeq.current;
+    const d = await withSearchDeadline(s=>cand.load(s),request.current?.signal,8000).catch(() => null);
+    if(!owner.current||seq!==searchSeq.current)return;
     setPreview((p) => ({ ...p, [cand.key]: d && d.lines.length ? d : null }));
   };
   const pickCandidate = async (cand: LyricsCandidate, d: LyricsData) => {
-    await setLyricsOverride(track, { ...d, trackId: track.id }, cand.source);
+    try {if(revision.current===undefined)throw Error('lyrics_unreadable');await setLyricsOverride(track, { ...d, trackId: track.id }, cand.source, revision.current);} catch(e){fail(e);return;}
     applied(
       vi
         ? `Đã dùng lời từ ${sourceName(cand.source)}`
@@ -221,8 +216,8 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
     [current]
   );
   // null = untouched; an unsaved draft from earlier in this session comes back
-  const [text, setTextRaw] = useState<string | null>(() => drafts.get(track.id) ?? null);
-  const [restored, setRestored] = useState(() => drafts.has(track.id));
+  const [text, setTextRaw] = useState<string | null>(null);
+  const [restored, setRestored] = useState(false);
   const shownText = text ?? initialText;
   // undo / redo for every change — typing too (a burst of typing is one step)
   const history = useRef<string[]>([]);
@@ -237,28 +232,40 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   // edit it follows the loaded lyrics)
   if (text === null && !history.current.length) textNow.current = initialText;
 
-  useEffect(() => {
-    if (text !== null) return;
-    let active = true;
-    loadLyricsDraft(track.id).then((draft) => {
-      if (!active || draft === null || textNow.current !== initialText || history.current.length) return;
-      drafts.set(track.id, draft);
-      textNow.current = draft;
-      setRestored(true);
-      setTextRaw(draft);
-    });
-    return () => { active = false; };
-  }, [initialText, text, track.id]);
+  const knownDraft=useRef<string|null|undefined>(undefined);
+  const knownBase=useRef<string|null>(null), earlyDraftConflict=useRef(false);
+  const hydration=useRef<Promise<void>>(Promise.resolve()), edited=useRef(false);
+  const hydrate=()=>{
+    const job=(async()=>{
+      const [snapshot, draft]=await Promise.all([editorLyricsSnapshot(track,playingLyrics),loadLyricsDraftSnapshot(track.id)]);
+      if(!owner.current)return;
+      revision.current=draft?.base??snapshot.revision;knownDraft.current=draft?.text??null;knownBase.current=draft?.base??null;setCurrent(snapshot.data);
+      if(draft?.base!==undefined && draft.base!==snapshot.revision)setFailure('lyrics_conflict');
+      if(draft && edited.current && draft.text!==textNow.current){
+        earlyDraftConflict.current=true;setFailure('lyrics_draft_conflict');
+      }
+      if(draft!==null&&!edited.current){textNow.current=draft.text;setRestored(true);setTextRaw(draft.text);}
+    })();
+    hydration.current=job;void job.catch(fail);return job;
+  };
+  useEffect(()=>{owner.current=true;void hydrate().catch(()=>{});
+    return ()=>{owner.current=false;++searchSeq.current;request.current?.abort();};
+  },[track.id]);
   // a run of the same kind of quick edit (tapping a line word by word, nudging) is one undo step
+  const remember=(stack:string[],value:string)=>{
+    stack.push(value);
+    let size=stack.reduce((sum,item)=>sum+item.length,0);
+    // A big pasted song must not keep 150 other full-size copies alive.
+    while(stack.length>1 && (stack.length>150 || size>2_000_000))size-=stack.shift()!.length;
+  };
   const lastKind = useRef<{ kind: string; at: number } | null>(null);
   const push = (prev: string) => {
-    history.current.push(prev);
-    if (history.current.length > 150) history.current.shift();
+    remember(history.current,prev);
     future.current = [];
   };
   const changeRef = useRef<(next: string, kind?: string) => void>(() => {});
   changeRef.current = (next: string, kind?: string) => {
-    discardDraftOnClose.current = false;
+    edited.current=true;
     const prev = textNow.current;
     if (next === prev) return;
     const now = Date.now();
@@ -273,7 +280,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   };
   const change = useCallback((next: string, kind?: string) => changeRef.current(next, kind), []);
   const type = (next: string) => {
-    discardDraftOnClose.current = false;
+    edited.current=true;
     const now = Date.now();
     if (now - lastType.current > 1200) push(shownText);
     lastType.current = now;
@@ -287,7 +294,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
     TapFlush.run(); // a run of taps still waiting is written — and so undone as one step
     const prev = history.current.pop();
     if (prev === undefined) return;
-    future.current.push(textNow.current);
+    remember(future.current,textNow.current);
     lastType.current = 0;
     lastKind.current = null;
     textNow.current = prev;
@@ -299,7 +306,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
     TapFlush.run();
     const next = future.current.pop();
     if (next === undefined) return;
-    history.current.push(textNow.current);
+    remember(history.current,textNow.current);
     lastType.current = 0;
     lastKind.current = null;
     textNow.current = next;
@@ -311,7 +318,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
   // Reading the whole song through the real parser takes a while on a phone: it runs on the
   // settled text, after the screen has answered the finger (a tap never waits for it). Saving
   // reads the exact text again.
-  const settledText = useDeferredValue(shownText);
+  const settledText = useSettledLyricText(tab==='write'?shownText:'');
   // lines without a time are kept (spread between their timed neighbours) — never dropped
   const parsed = useMemo(
     () =>
@@ -325,31 +332,65 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
     [parsed]
   );
   const wordLines = useMemo(
-    () => lrcRows(settledText).filter((r) => r.wordTimed).length,
+    () => settledText ? lrcRows(settledText).filter((r) => r.wordTimed).length : 0,
     [settledText]
   );
   const dirty = text !== null && text !== initialText;
-  // Persist drafts independently of the active lyrics so playback ending, remounting, or restarting
-  // the track never discards timing work. Writes are serialized by lyricsDrafts.
-  useEffect(() => {
-    if (text === null) return undefined;
-    if (text === initialText) {
-      drafts.delete(track.id);
-      void clearLyricsDraft(track.id);
-      return undefined;
-    }
-    drafts.set(track.id, text);
-    const timer = setTimeout(() => { void saveLyricsDraft(track.id, text); }, 250);
-    return () => {
-      clearTimeout(timer);
-      if (!discardDraftOnClose.current) void saveLyricsDraft(track.id, text);
+  const timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined), chain=useRef<Promise<void>>(Promise.resolve());
+  const original=useRef(initialText);original.current=initialText;
+  const flushDraft=(forceClear=false)=>{
+    if(timer.current)clearTimeout(timer.current);
+    const job=chain.current.catch(()=>{}).then(async()=>{
+      if(!edited.current&&!forceClear)return;
+      await hydration.current;
+      if(knownDraft.current===undefined)throw Error('lyrics_unreadable');
+      if(earlyDraftConflict.current)throw Error('lyrics_draft_conflict');
+      const next=forceClear||textNow.current===original.current?null:textNow.current;
+      if(knownDraft.current===next && (next===null||knownBase.current===revision.current))return;
+      if(next===null)await clearLyricsDraft(track.id,knownDraft.current,knownBase.current);
+      else await saveLyricsDraft(track.id,next,knownDraft.current,revision.current,knownBase.current);
+      knownDraft.current=next;knownBase.current=next===null?null:revision.current??null;
+    });
+    chain.current=job;return job;
+  };
+  const persistRef=useRef(flushDraft);persistRef.current=flushDraft;
+  const leaving=useRef(false);
+  const [confirmLeave,setConfirmLeave]=useState(false);
+  useEffect(()=>{
+    const finish=(next:()=>void)=>{
+      if(leaving.current)return;
+      leaving.current=true;
+      // Edits are still accepted while another tab holds the draft lock. Close only once
+      // the stored value acknowledges the latest text, including taps queued during the wait.
+      void (async()=>{
+        while(owner.current){
+          TapFlush.run();
+          const captured=textNow.current;
+          await persistRef.current();
+          TapFlush.run();
+          if(!owner.current)return;
+          const latest=textNow.current===original.current?null:textNow.current;
+          if(captured!==textNow.current || (edited.current && knownDraft.current!==latest))continue;
+          next();
+          return;
+        }
+      })().catch(fail).finally(()=>{leaving.current=false;});
     };
-  }, [text, initialText, track.id]);
+    flushOwner=finish;
+    return ()=>{if(flushOwner===finish)flushOwner=null;};
+  },[track.id]);
+  useEffect(()=>{
+    if(!edited.current)return;
+    timer.current=setTimeout(()=>{void persistRef.current().catch(fail);},500);
+    return ()=>{clearTimeout(timer.current);};
+  },[text,initialText]);
+  const saving=useRef(false);
   const saveText = async () => {
     // word taps still waiting are written first; then the exact text as it is now (not the
     // settled copy used for the screen)
     TapFlush.run();
     const shownText = textNow.current;
+    if(shownText.length>MAX_DRAFT_CHARS){fail(Error('lyrics_too_large'));return;}
     const parsed = shownText.trim()
       ? lyricsFromText(shownText, track.durationSec, { keepUntimed: true })
       : null;
@@ -363,12 +404,22 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
       trackId: track.id,
       provider: 'User',
       // the text exactly as written: reopening the editor shows the untimed lines again
-      editText: shownText.replace(/\r\n/g, '\n').replace(/\s+$/, ''),
+      editText: shownText,
     };
-    await setLyricsOverride(track, data, 'user');
-    drafts.delete(track.id);
-    await clearLyricsDraft(track.id);
-    discardDraftOnClose.current = true;
+    if(saving.current)return;saving.current=true;
+    try {
+      if(revision.current===undefined)throw Error('lyrics_unreadable');
+      await flushDraft();
+      const savedRevision=await setLyricsOverride(track,data,'user',revision.current);
+      if(typeof savedRevision!=='string')throw Error('lyrics_unreadable');
+      // Use the receipt from our transaction, never another editor’s latest published revision.
+      revision.current=savedRevision;
+      if(!owner.current)return;
+      if(textNow.current!==shownText){setCurrent({...data,origin:'override'});return;}
+      await flushDraft(true);
+      if(!owner.current || textNow.current!==shownText)return;
+      edited.current=false;setFailure('');
+    }catch(e){fail(e);return;}finally{saving.current=false;}
     haptic('light');
     showToast(
       untimedCount
@@ -466,7 +517,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                   style={[
                     s.topBtn,
                     s.saveBtn,
-                    { color: dirty && parsed ? palette.accent : c.text3 },
+                    { color: dirty && shownText.trim() ? palette.accent : c.text3 },
                   ]}
                 >
                   {vi ? 'Lưu' : 'Save'}
@@ -477,12 +528,30 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
             )}
           </View>
 
+          {!!failure && <View testID="lyrics-data-error" accessibilityLiveRegion="polite" style={s.empty}>
+            <Text style={s.emptyText}>{failure.includes('conflict') ? (vi?'Bản trên máy đã đổi. Phần bạn đang sửa vẫn ở đây.':'Another edit was saved. Your text is still here.') :
+              failure==='lyrics_shared_copy'?(vi?'Lời này thuộc bản thu khác có cùng thông tin. Hãy mở bản gốc để xoá; chưa có gì bị thay đổi.':'These lyrics belong to another copy with matching tags. Open that recording to remove them; nothing changed.') :
+              failure==='lyrics_sidecar_too_large'?(vi?'Tệp LRC vượt 512 KiB. Hãy rút gọn bản sao rồi nhập lại; bản gốc không đổi.':'This LRC exceeds 512 KiB. Shorten and import a copy; the original is unchanged.') :
+              failure==='lyrics_too_large'?(vi?'Quá 500.000 ký tự. Hãy sao chép văn bản rồi rút ngắn.':'Over 500,000 characters. Copy your text before shortening it.') :
+              (vi?'Không thể đọc hoặc lưu trên máy. Văn bản vẫn mở; hãy giải phóng dung lượng rồi thử lại.':'Device storage is unavailable. Your text remains open; free up space and retry.')}</Text>
+            <Tap testID={failure.includes('conflict')?'lyrics-overwrite-latest':'lyrics-draft-retry'} onPress={async()=>{
+              try{
+                if(failure.includes('conflict')){const [v,d]=await Promise.all([lyricsRevision(track),loadLyricsDraftSnapshot(track.id)]);revision.current=v;knownDraft.current=d?.text??null;knownBase.current=d?.base??null;earlyDraftConflict.current=false;edited.current=true;}
+                else if(revision.current===undefined)await hydrate();
+                await flushDraft();setFailure('');
+              }catch(e){fail(e);}
+            }}><Text style={s.topBtn}>{failure.includes('conflict')?(vi?'Giữ bản sửa của tôi; bấm Lưu để thay thế':'Keep my edit; press Save to replace'):(vi?'Thử lại':'Retry')}</Text></Tap>
+            <Tap testID="lyrics-leave-unsaved" onPress={()=>{
+              if(!confirmLeave){setConfirmLeave(true);return;}
+              clearTimeout(timer.current);edited.current=false;openLyricsEditor(null);
+            }}><Text style={s.chipText}>{confirmLeave?(vi?'Xác nhận đóng, bỏ sửa đổi chưa lưu':'Confirm close without unsaved changes'):(vi?'Đóng mà không ghi đè bản trên máy…':'Close without changing the stored copy…')}</Text></Tap>
+          </View>}
           {/* song + where its lyrics come from (only while choosing: writing gets the room) */}
           {tab === 'search' && (
             <>
               <View style={s.songRow}>
                 <ArtworkImage
-                  source={{ uri: track.artworkUrl }}
+                  source={{ uri: privateDeviceTrack(track)?deviceArtwork(track):track.artworkUrl }}
                   style={s.art}
                   fallbackSeed={track.title}
                 />
@@ -513,7 +582,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                 {info && (
                   <Tap
                     onPress={async () => {
-                      await clearStoredLyrics(track);
+                      try{if(revision.current===undefined)throw Error('lyrics_unreadable');await clearStoredLyrics(track,revision.current);}catch(e){fail(e);return;}
                       applied(vi ? 'Đã quay về lời tự động' : 'Back to automatic lyrics');
                     }}
                     style={s.chip}
@@ -533,7 +602,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                 {canKeepOffline && current && (
                   <Tap
                     onPress={async () => {
-                      await saveLyricsOffline(track, current);
+                      try{if(revision.current===undefined||!await saveLyricsOffline(track,current,revision.current))throw Error('lyrics_conflict');}catch(e){fail(e);return;}
                       haptic('light');
                       showToast(vi ? 'Đã lưu lời để nghe offline' : 'Lyrics saved for offline');
                     }}
@@ -546,7 +615,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                 {info?.kind !== 'none' && (
                   <Tap
                     onPress={async () => {
-                      await markNoLyrics(track);
+                      try{if(revision.current===undefined)throw Error('lyrics_unreadable');await markNoLyrics(track,revision.current);}catch(e){fail(e);return;}
                       applied(vi ? 'Đã tắt lời cho bài này' : 'Lyrics turned off for this song');
                     }}
                     style={s.chip}
@@ -623,7 +692,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                     hitSlop={8}
                     onPress={() => {
                       setQuery('');
-                      runSearch();
+                      ++searchSeq.current;request.current?.abort();setResults(null);setSearching(false);setOpenKey(null);setSearchStatus('idle');
                     }}
                     accessibilityLabel={vi ? 'Xoá' : 'Clear'}
                   >
@@ -631,6 +700,9 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                   </Tap>
                 )}
               </View>
+              <Text style={s.emptyText}>{vi?'Tìm trực tuyến sẽ gửi từ khóa đã nhập, hoặc tên bài, nghệ sĩ và thời lượng, đến các nguồn lời đang bật.':'Online search sends your entered words, or the title, artist and duration, to enabled lyrics sources.'}</Text>
+              <Tap testID="lyrics-online-search" accessibilityRole="button" onPress={()=>runSearch(query)}><Text style={s.topBtn}>{vi?'Tìm trực tuyến':'Search online'}</Text></Tap>
+              {['partial','unavailable','offline','disabled'].includes(searchStatus)&&<Text accessibilityLiveRegion="polite" style={s.emptyText}>{searchStatus==='partial'?(vi?'Một số nguồn không phản hồi.':'Some sources did not respond.'):searchStatus==='disabled'?(vi?'Chưa bật nguồn tìm lời.':'No search source is enabled.'):searchStatus==='offline'?(vi?'Đang ngoại tuyến.':'You are offline.'):(vi?'Không thể truy cập nguồn tìm lời.':'Search sources are unavailable.')}</Text>}
               <ScrollView
                 style={s.list}
                 keyboardShouldPersistTaps="handled"
@@ -650,7 +722,7 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                   <View style={s.empty}>
                     <Ionicons name="musical-notes-outline" size={26} color={c.text3} />
                     <Text style={s.emptyText}>
-                      {vi
+                      {searchStatus!=='ready' ? (searchStatus==='idle'?(vi?'Chưa tìm trực tuyến.':'No online search yet.'):'') : vi
                         ? 'Không tìm thấy. Thử gõ tên bài khác đi, hoặc tự nhập lời ở tab bên cạnh.'
                         : 'Nothing found. Try other words, or write the lyrics in the next tab.'}
                     </Text>
@@ -779,6 +851,8 @@ const EditorBody: React.FC<{ track: Track; startTab?: Tab }> = ({ track, startTa
                   </Tap>
                 </View>
               )}
+              <LyricRangeTool source={shownText} vi={vi} color={palette.accent} ink={c.text} muted={c.text2}
+                apply={(original,next)=>{if(!owner.current || textNow.current!==original)return false;change(next);return true;}} />
               {tab === 'sync' ? (
                 isCurrent ? (
                   <LyricsTimingPane

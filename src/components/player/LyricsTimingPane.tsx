@@ -20,6 +20,8 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react';
+import {AppActivity} from '../../services/appActivity';
+import {indexEditorTimes,editorRowSignal} from '../../services/lyrics/editorPlayhead';
 import { TapFlush } from '../../services/lyrics/tapBatch';
 import { LayoutChangeEvent, PanResponder, Platform, ScrollView, Text, TextInput, View } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
@@ -104,8 +106,7 @@ export const LyricsTimingPane: React.FC<{
   // the "out of order" check can wait until the tapping settles
   const settledText = useDeferredValue(text);
   const issues = useMemo(() => lrcIssues(settledText), [settledText]);
-  const untimed = rows.filter((r) => r.time === null).length;
-  const wordTimed = rows.filter((r) => r.wordTimed).length;
+  const [untimed,wordTimed]=useMemo(()=>{let untimed=0,words=0;for(const row of rows){if(row.time===null)untimed++;if(row.wordTimed)words++;}return [untimed,words];},[rows]);
   const lead = typeof prefs.lyricsTapLead === 'number' ? prefs.lyricsTapLead : 0.05;
 
   const [level, setLevelRaw] = useState<Level>(lastLevel);
@@ -161,49 +162,34 @@ export const LyricsTimingPane: React.FC<{
   const seekLyr = useCallback((t: number, play = false) => seek(t + offRef.current, play), [seek]);
 
   // hear just a piece (a word, a line) and stop by itself at its end
-  const stopAt = useRef<{ from: number; to: number; at: number } | null>(null);
+  const stopAt = useRef<{ from: number; to: number; at: number; started:boolean } | null>(null);
+  const [rangeArmed,setRangeArmed]=useState(false);
   const playRange = useCallback(
     (from: number, to: number) => {
       const f = Math.max(0, from);
-      stopAt.current = { from: f, to, at: Date.now() };
+      stopAt.current = { from: f, to, at: Date.now(),started:playingRef.current };
+      setRangeArmed(true);
       seekLyr(f, true);
     },
     [seekLyr]
   );
   useEffect(() => {
-    if (!isPlaying) {
-      stopAt.current = null;
-      return;
+    if(!rangeArmed)return; // ordinary playback must not poll for an audition nobody requested
+    if(!isPlaying){
+      if(stopAt.current?.started){stopAt.current=null;setRangeArmed(false);return;}
+      const stale=setTimeout(()=>{stopAt.current=null;setRangeArmed(false);},1500);
+      return ()=>clearTimeout(stale);
     }
-    const id = setInterval(() => {
-      const r = stopAt.current;
-      if (!r || Date.now() - r.at < 250) return;
-      const now = nowLyr();
-      if (now < r.from - 0.5) return; // the seek hasn't landed yet
-      if (now >= r.to) {
-        stopAt.current = null;
-        togglePlay();
-      }
-    }, 40);
-    return () => clearInterval(id);
-  }, [isPlaying, nowLyr, togglePlay]);
+    if(stopAt.current)stopAt.current.started=true;
+    const id=setInterval(()=>{
+      const r=stopAt.current;if(!r||Date.now()-r.at<250)return;
+      if(nowLyr()>=r.to){stopAt.current=null;setRangeArmed(false);togglePlay();}
+    },40);
+    return ()=>clearInterval(id);
+  },[rangeArmed,isPlaying,nowLyr,togglePlay]);
 
-  // while timing, the song never runs on into the next one: it stops just before the end
-  useEffect(() => {
-    if (!isPlaying || !dur) return;
-    const id = setInterval(() => {
-      const p = audioEngine.positionNow() ?? PlaybackClock.now(true);
-      if (p < dur - 0.45) return;
-      clearInterval(id);
-      togglePlay();
-      seekTo(Math.max(0, dur - 3));
-      showToast(
-        vi ? 'Đã dừng ở cuối bài để bạn soạn tiếp' : 'Stopped at the end so you can keep editing'
-      );
-    }, 150);
-    return () => clearInterval(id);
-  }, [isPlaying, dur, togglePlay, seekTo, showToast, vi]);
-
+  // The playback owner already holds this track at its natural end during editing.
+  // Merely keeping Sync open must not seek or pause the song early.
   // the line being worked on: the first one without a time, to start with
   const [cursor, setCursor] = useState(() => {
     const active = lrcRowAt(rows, PlaybackClock.now(isPlaying) - lyricsOffsetSec);
@@ -214,12 +200,12 @@ export const LyricsTimingPane: React.FC<{
 
   // timed lines as ticks on the seek bar
   // (the same marks keep the same array: a word tap that doesn't move a line redraws no tick)
-  const tickKey = dur
+  const tickKey = useMemo(()=>dur
     ? rows
         .filter((r) => r.time !== null)
         .map((r) => `${Math.min(1, (r.time as number) / dur).toFixed(4)}${r.wordTimed ? 'w' : ''}`)
         .join(',')
-    : '';
+    : '',[dur,rows]);
   const ticks = useMemo(
     () =>
       tickKey ? tickKey.split(',').map((x) => ({ f: parseFloat(x), w: x.endsWith('w') })) : [],
@@ -659,7 +645,7 @@ const LinesList = React.memo<{
   const { palette, prefs, haptic, showToast } = useHolySic();
   const vi = prefs.language === 'vi';
   const row = rows[at];
-  const playingRow = usePlayingRow(rows, offset, isPlaying);
+  const singingRows = useSingingRows(rows, offset, isPlaying);
   const lines = useMemo(() => text.split('\n'), [text]);
   const [ripple, setRipple] = useState(false);
   const [editing, setEditing] = useState<{ line: number; value: string } | null>(null);
@@ -798,7 +784,6 @@ const LinesList = React.memo<{
       >
         {rows.map((r, i) => {
           const sel = i === at;
-          const singing = i === playingRow;
           const isEditing = editing?.line === r.line;
           return (
             <View key={`${r.line}`} onLayout={(e) => (ys.current[i] = e.nativeEvent.layout.y)}>
@@ -806,10 +791,10 @@ const LinesList = React.memo<{
                 r={r}
                 i={i}
                 sel={sel}
-                singing={singing}
+                singingRows={singingRows}
                 outOfOrder={bad.has(i)}
                 editValue={isEditing ? editing.value : null}
-                liveRaw={singing && r.wordTimed ? (lines[r.line] ?? '') : null}
+                liveRaw={r.wordTimed ? (lines[r.line] ?? '') : null}
                 offset={offset}
                 isPlaying={isPlaying}
                 act={rowAct}
@@ -1048,25 +1033,25 @@ interface RowActions {
   blurSave: () => void;
 }
 
-/** the playing line (re-renders only when it changes, not with every clock tick) */
-function usePlayingRow(rows: LrcRow[], offset: number, isPlaying: boolean): number {
-  const read = useCallback(
-    () => lrcRowAt(rows, PlaybackClock.now(isPlaying) - offset + 0.15),
-    [rows, offset, isPlaying]
-  );
-  const [row, setRow] = useState(read);
-  useEffect(() => {
-    const update = () => setRow(read()); // same row: React skips the render
-    update();
-    const unsub = PlaybackClock.subscribe(update);
-    if (!isPlaying) return unsub;
-    const id = setInterval(update, 100);
-    return () => {
-      clearInterval(id);
-      unsub();
+/** Keep the audio clock out of the list's render path. The next boundary timer handles
+ * smooth playback; real clock announcements correct it immediately on seek, drift or speed changes. */
+function useSingingRows(rows:LrcRow[],offset:number,isPlaying:boolean){
+  const signal=useMemo(editorRowSignal,[]);
+  const at=useMemo(()=>indexEditorTimes(rows),[rows]);
+  useEffect(()=>{
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const update=()=>{
+      if(timer!==undefined){clearTimeout(timer);timer=undefined;}
+      if(!AppActivity.isActive())return;
+      const pos=PlaybackClock.now(isPlaying)-offset+0.15;
+      const {row,next}=at(pos);signal.set(row);
+      if(isPlaying&&next!==undefined)
+        timer=setTimeout(update,Math.max(12,Math.min(60000,(next-pos)*1000/Math.max(0.1,PlaybackClock.rate())+2)));
     };
-  }, [read, isPlaying]);
-  return row;
+    update();const stopClock=PlaybackClock.subscribe(update),stopActivity=AppActivity.subscribe(update);
+    return ()=>{if(timer!==undefined)clearTimeout(timer);stopClock();stopActivity();};
+  },[signal,at,offset,isPlaying]);
+  return signal;
 }
 
 /** one line of the list */
@@ -1074,7 +1059,7 @@ const LineRow = React.memo<{
   r: LrcRow;
   i: number;
   sel: boolean;
-  singing: boolean;
+  singingRows: ReturnType<typeof editorRowSignal>;
   outOfOrder: boolean;
   /** the text being typed into it (null = not editing) */
   editValue: string | null;
@@ -1087,7 +1072,7 @@ const LineRow = React.memo<{
   r,
   i,
   sel,
-  singing,
+  singingRows,
   outOfOrder,
   editValue,
   liveRaw,
@@ -1099,6 +1084,9 @@ const LineRow = React.memo<{
   const s = useThemedStyles(makeStyles);
   const { palette, prefs } = useHolySic();
   const vi = prefs.language === 'vi';
+  const listen=useCallback((cb:()=>void)=>singingRows.watch(i,cb),[singingRows,i]);
+  const snapshot=useCallback(()=>singingRows.has(i),[singingRows,i]);
+  const singing=useSyncExternalStore(listen,snapshot,snapshot);
   const isEditing = editValue !== null;
   return (
     <Tap
@@ -1148,7 +1136,7 @@ const LineRow = React.memo<{
             placeholderTextColor={c.text3}
             accessibilityLabel={vi ? 'Sửa dòng' : 'Edit line'}
           />
-        ) : liveRaw !== null ? (
+        ) : singing && liveRaw !== null ? (
           <LiveLine raw={liveRaw} offset={offset} isPlaying={isPlaying} />
         ) : (
           <Text
