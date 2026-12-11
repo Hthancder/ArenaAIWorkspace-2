@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:ai_model_manager/ai_model_manager.dart';
 import 'package:common_ui/common_ui.dart';
 import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';

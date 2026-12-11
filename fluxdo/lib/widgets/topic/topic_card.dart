@@ -9,6 +9,7 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 
 import '../../models/topic.dart';
 import '../../models/category.dart';
+import '../../l10n/s.dart';
 import '../../models/topic_card_style.dart';
 import '../../providers/discourse_providers.dart';
 import '../../providers/preferences_provider.dart';
