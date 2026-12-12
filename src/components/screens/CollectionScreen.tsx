@@ -1,3 +1,6 @@
+import {SheetModal} from '../ui/SheetModal';
+import { useAiDjEntries, withAiDjEntry } from '../../services/ai-dj/entryVisibility';
+import { askAiDjAboutPlaylist } from '../../services/ai-dj/itemPickerActions';
 // Dedicated Album / Artist / Playlist / Liked / Offline / Tag Detail View
 
 import { Ionicons } from '@expo/vector-icons';
@@ -48,10 +51,13 @@ import { ToastStore } from '../../services/ui/toastStore';
 import { normTag, Tag, TagStore, useTags } from '../../services/library/tags';
 import { openTagSheet } from '../tags/TagSheet';
 import { TagChip } from '../tags/TagChip';
+import { downloadOffer, downloadOfferLabel } from '../../services/download/downloadOffer';
+import {foldDeviceText} from '../../services/search/deviceSearch';
 import { useDownloadRequest } from '../download/DownloadOptionsSheet';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
 export const CollectionModal: React.FC = () => {
+  const djEntries = useAiDjEntries();
   const insets = useSafeAreaInsets();
   const {
     collectionTarget,
@@ -62,14 +68,12 @@ export const CollectionModal: React.FC = () => {
     likedTracks,
     downloads,
     playTrack,
-    removeTrackFromPlaylist,
     deletePlaylist,
     prefs,
     savePlaylistFromTracks,
     addTracksToPlaylist,
     likeTracks,
     queueTracks,
-    removeTracksFromPlaylist,
     removeDownloads,
     downloadingIds,
     searchTracks,
@@ -153,6 +157,7 @@ export const CollectionModal: React.FC = () => {
 
   const [loading, setLoading] = useState(false);
   // Multi-select (Musike): pick songs, then play / like / queue / add to playlist / remove
+  const [pageOptions, setPageOptions] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [pickPlaylist, setPickPlaylist] = useState(false);
@@ -326,16 +331,16 @@ export const CollectionModal: React.FC = () => {
     ownBg ?? (prefs.pagesUseAppBg && prefs.appBackdrop === 'media' ? prefs.appBgMedia : null);
   const pageBgColor = prefs.pureBlack ? UI.surface('#000') : UI.surface('#0A0A0F');
   const allTracks = tracks;
-  const canFilter = collectionTarget.kind !== 'album' && allTracks.length >= 6;
+  const canFilter = collectionTarget.kind !== 'album' && allTracks.length > 0;
   if (canFilter && (filterQ.trim() || sortBy !== 'default')) {
-    const q = filterQ.trim().toLowerCase();
+    const q = foldDeviceText(filterQ);
     // songs match on title, artist, album — and their tags ("chill" finds songs tagged Chill)
     const tq = normTag(q);
     const tagHit = (x: Track) =>
-      !!tq && TagStore.tagsOfTrack(x.id).some((tg) => normTag(tg.name).includes(tq));
+      !!tq && TagStore.tagsOfTrack(x.id).some((tg) => foldDeviceText(normTag(tg.name)).includes(tq));
     let list = q
       ? allTracks.filter(
-          (x) => `${x.title} ${x.artist} ${x.album || ''}`.toLowerCase().includes(q) || tagHit(x)
+          (x) => foldDeviceText(`${x.title} ${x.artist} ${x.album || ''}`).includes(q) || tagHit(x)
         )
       : [...allTracks];
     if (sortBy === 'title') list = list.sort((a, b) => a.title.localeCompare(b.title));
@@ -379,7 +384,10 @@ export const CollectionModal: React.FC = () => {
     showToast(vi ? `Đã lưu thành playlist "${pl.name}"` : `Saved as playlist "${pl.name}"`);
   };
   // asks what comes along (lyrics / video) when the user wants to be asked
-  const downloadAll = () => requestDownload(tracks.slice(0, 50));
+  const offer = downloadOffer(tracks, downloads, downloadingIds);
+  const downloadLabel = downloadOfferLabel(offer,vi,canFilter && !!filterQ.trim());
+  // Confirm only the exact scoped batch. Opening or dismissing never starts transfers.
+  const downloadAll = () => requestDownload(offer.tracks,{confirm:true});
   // tag page: take the tag off songs (undo from the toast)
   const untagWithUndo = (list: Track[]) => {
     if (!tag) return;
@@ -448,36 +456,43 @@ export const CollectionModal: React.FC = () => {
       { text: vi ? 'Xoá' : 'Delete', style: 'destructive', onPress: doDelete },
     ]);
   };
-  // removing songs from a playlist can be undone from the toast (order is restored exactly)
-  const removeWithUndo = (ids: string[]) => {
-    if (!removablePlaylistId) return;
-    const plId = removablePlaylistId;
-    const before = playlists.find((p) => p.id === plId)?.tracks || [];
-    // the rows below slide up into the gap (and back down on undo), like UITableView
+  const removeWithUndo = async (ids: string[]) => {
+    const before = playlists.find(p => p.id === removablePlaylistId);
+    if (!before) return false;
+    const drop = new Set(ids);
+    const kept = before.tracks.filter(track => !drop.has(track.id));
+    const removed = before.tracks.length - kept.length;
+    if (!removed) return false;
+
     const smooth = () =>
       LayoutAnimation.configureNext(LayoutAnimation.create(260, 'easeInEaseOut', 'opacity'));
     smooth();
-    if (ids.length === 1) removeTrackFromPlaylist(plId, ids[0]);
-    else removeTracksFromPlaylist(plId, ids);
+    if (!await updatePlaylist(before.id, { tracks: kept }, before)) {
+      showToast(vi ? 'Không thể xoá bài. Hãy kiểm tra playlist rồi thử lại.'
+        : 'Could not remove tracks. Check the playlist and try again.');
+      return false;
+    }
+
+    // Compare the track list against the removal we actually submitted. Taking
+    // a new base on tap would authorize overwriting someone else's later edit.
+    const after = { ...before, tracks: kept, trackIds: kept.map(track => track.id) };
     ToastStore.show(
-      ids.length === 1
-        ? vi
-          ? 'Đã xoá khỏi playlist'
-          : 'Removed from playlist'
-        : vi
-          ? `Đã xoá ${ids.length} bài`
-          : `Removed ${ids.length} songs`,
+      vi ? `Đã xoá ${removed} bài khỏi playlist`
+        : `Removed ${removed} ${removed === 1 ? 'track' : 'tracks'} from the playlist`,
       undefined,
       {
         label: vi ? 'Hoàn tác' : 'Undo',
-        onPress: () => {
+        onPress: async () => {
           smooth();
-          updatePlaylist(plId, { tracks: before });
+          if (!await updatePlaylist(before.id, { tracks: before.tracks }, after)) {
+            showToast(vi ? 'Không thể hoàn tác. Hãy kiểm tra danh sách bài hiện tại.'
+              : 'Could not undo. Check the current track list.');
+          }
         },
       }
     );
+    return true;
   };
-  const downloadingCount = Object.keys(downloadingIds).length;
   const pageMenu: MenuItem[] = [];
   if (tracks.length > 0) {
     pageMenu.push({
@@ -497,13 +512,7 @@ export const CollectionModal: React.FC = () => {
     if (collectionTarget.kind !== 'offline') {
       pageMenu.push({
         id: 'download',
-        title: vi ? 'Tải tất cả' : 'Download All',
-        subtitle:
-          downloadingCount > 0
-            ? vi
-              ? `Đang tải ${downloadingCount} bài`
-              : `${downloadingCount} downloading`
-            : undefined,
+        title: downloadLabel, disabled: !offer.remaining,
         icon: 'arrow.down.circle',
         section: 1,
       });
@@ -523,6 +532,7 @@ export const CollectionModal: React.FC = () => {
     section: 2,
   });
   if (removablePlaylistId) {
+    if(djEntries)pageMenu.push({id:'ask-dj',title:vi?'Hỏi DJ về playlist này':'Ask DJ about this playlist',icon:'bubble.left',section:1});
     pageMenu.push(
       {
         id: 'pin',
@@ -577,7 +587,8 @@ export const CollectionModal: React.FC = () => {
     );
   }
   const onPageMenu = (id: string) => {
-    if (id === 'select') toggleSelecting();
+    if(id==='ask-dj' && removablePlaylistId)void withAiDjEntry(()=>askAiDjAboutPlaylist(removablePlaylistId,title));
+    else if (id === 'select') toggleSelecting();
     else if (id === 'tagManage') setTimeout(() => openTagSheet({ kind: 'manage' }), 350);
     else if (id === 'tagDelete') setTimeout(deleteTag, 350);
     else if (id === 'save') saveAsPlaylist();
@@ -667,6 +678,20 @@ export const CollectionModal: React.FC = () => {
             }
             style={[styles.hero, { paddingTop: Math.max(insets.top, 16) }]}
           >
+            {pageOptions && !!removablePlaylistId && <SheetModal visible title={title}
+              closeLabel={vi?'Đóng':'Close'} onClose={()=>setPageOptions(false)}>
+              <ScrollView>
+                {pageMenu.map(item => (
+                  <Tap key={item.id} disabled={!!item.disabled} accessibilityRole="button" accessibilityLabel={item.title}
+                    style={{paddingVertical:15,paddingHorizontal:18,opacity:item.disabled ? 0.4 : 1}} onPress={()=>{
+                      setPageOptions(false);
+                      onPageMenu(item.id);
+                    }}>
+                    <Text style={{fontSize:16,color:item.id==='delete'?'#F87171':UI.text}}>{item.title}</Text>
+                  </Tap>
+                ))}
+              </ScrollView>
+            </SheetModal>}
             <View style={styles.navBar}>
               {/* the back button lives in the pinned bar below (it stays put while you scroll) */}
               <View style={{ width: 38, height: 38 }} />
@@ -703,12 +728,9 @@ export const CollectionModal: React.FC = () => {
                     </Tap>
                   )}
                   {removablePlaylistId && !selecting && (
-                    <Tap
-                      onPress={confirmDelete}
-                      style={styles.backBtn}
-                      accessibilityLabel={vi ? 'Xoá playlist' : 'Delete playlist'}
-                    >
-                      <Ionicons name="trash-outline" size={19} color="#F87171" />
+                    <Tap accessibilityRole="button" accessibilityLabel={vi?'Tuỳ chọn playlist':'Playlist options'}
+                      style={styles.backBtn} onPress={()=>setPageOptions(true)}>
+                      <Ionicons name="ellipsis-horizontal" size={19} color={UI.text}/>
                     </Tap>
                   )}
                 </>
@@ -958,14 +980,10 @@ export const CollectionModal: React.FC = () => {
                     </Tap>
                   )}
                   {collectionTarget.kind !== 'offline' && (
-                    <Tap onPress={downloadAll} style={styles.chipBtn}>
+                    <Tap onPress={downloadAll} disabled={!offer.remaining} accessibilityLabel={downloadLabel} style={styles.chipBtn}>
                       <Ionicons name="arrow-down-circle-outline" size={15} color={UI.text} />
                       <Text style={styles.chipText}>
-                        {Object.keys(downloadingIds).length > 0
-                          ? `${Object.keys(downloadingIds).length}…`
-                          : vi
-                            ? 'Tải tất cả'
-                            : 'Download all'}
+                        {downloadLabel}
                       </Text>
                     </Tap>
                   )}
@@ -1140,6 +1158,7 @@ export const CollectionModal: React.FC = () => {
               <View style={styles.filterBox}>
                 <Ionicons name="search" size={15} color={UI.text3} />
                 <TextInput
+                  accessibilityLabel={vi ? 'Lọc bài trong danh sách' : 'Filter tracks in this collection'}
                   value={filterQ}
                   onChangeText={setFilterQ}
                   placeholder={
@@ -1149,7 +1168,12 @@ export const CollectionModal: React.FC = () => {
                   style={styles.filterInput}
                 />
                 {filterQ.length > 0 && (
-                  <Tap hitSlop={8} onPress={() => setFilterQ('')}>
+                  <Tap
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={vi ? 'Xoá bộ lọc bài' : 'Clear track filter'}
+                    onPress={() => setFilterQ('')}
+                  >
                     <Ionicons name="close-circle" size={16} color={UI.text3} />
                   </Tap>
                 )}
@@ -1277,9 +1301,8 @@ export const CollectionModal: React.FC = () => {
               )}
               {removablePlaylistId && (
                 <Tap
-                  onPress={() => {
-                    removeWithUndo(chosen.map((x) => x.id));
-                    setSelected({});
+                  onPress={async () => {
+                    if (await removeWithUndo(chosen.map((x) => x.id))) setSelected({});
                   }}
                   style={styles.chipBtn}
                 >

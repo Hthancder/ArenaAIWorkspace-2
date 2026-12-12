@@ -15,6 +15,8 @@ import { getOrCreateSynthWavUri } from '../../data/curatedCatalog';
 import { DiagnosticStep, ModuleServerConfig, ResolvedStream, Track } from '../../types/music';
 import { TrackQueryInput } from '../trackMatcher';
 import { resolveInnerTubeStream } from './innertubeProvider';
+import {deviceMediaUri,privateDeviceTrack} from '../audio/devicePlayback';
+import {restoredAppleSample} from './itunesPublicMedia';
 import { searchItunesTracks } from './itunesProvider';
 import { resolveJioSaavnStream } from './jiosaavnProvider';
 import { MONOCHROME_STREAM_HEADERS, resolveMonochromeStream } from './monochromeProvider';
@@ -73,7 +75,9 @@ export function createStreamCandidateQueue(
   track: Track,
   prefs: HolySicPreferences,
   monochromeServers: ModuleServerConfig[],
-  offlineUri?: string
+  offlineUri?: string,
+  offlineOnly = false,
+  signal?: AbortSignal
 ): StreamCandidateQueue {
   // Bit-perfect: lossless first — Monochrome FLAC leads and is never pushed behind
   // instant-start (lossy) sources
@@ -91,8 +95,24 @@ export function createStreamCandidateQueue(
   const pushStep = (step: DiagnosticStep) => diagnostics.push(step);
   const producers: Promise<Candidate[]>[] = [];
 
+  // A recovered row is an identity, not a stream. Old downloads and cached streams
+  // are keyed by the requested track, not by the identity of the audio they contain.
+  if(track.exactAppleRecording){
+    const vi=prefs.language==='vi';
+    const unavailable=vi?'Không có bản nghe thử đã xác minh cho đúng bản thu này.':'No verified preview for this exact recording.';
+    const unavailableStep=()=>pushStep({module:'Apple',step:vi?'Đúng bản thu':'Exact recording',ok:false,detail:unavailable});
+    if(!offlineOnly&&!privateDeviceTrack(track)&&prefs.enabledModules.itunes===true&&prefs.allowPreviewFallback===true){
+      producers.push(restoredAppleSample(track,signal??new AbortController().signal).catch(()=>undefined).then(url=>{
+        if(!url){unavailableStep();return [];}
+        pushStep({module:'Apple',step:vi?'Đúng bản thu':'Exact recording',ok:true,detail:vi?'Bản nghe thử Apple đã đối chiếu mã bài.':'Apple preview matched by recording ID.'});
+        return [{url,source:'itunes',sourceLabel:'Apple Preview',qualityLabel:'AAC · Preview',codec:'AAC',isPreview:true}];
+      }));
+    }else unavailableStep();
+    return makeQueue(producers,diagnostics,prefs);
+  }
+
   // 1. Offline downloaded file takes highest priority
-  if (offlineUri) {
+  if (deviceMediaUri(offlineUri)) {
     pushStep({
       module: 'Offline Storage',
       step: 'Local cache hit',
@@ -112,6 +132,13 @@ export function createStreamCandidateQueue(
         },
       ])
     );
+  }
+
+  // Never pass a local track's title/artist to a provider, even when bytes are missing.
+  // A restored download in offline mode likewise cannot fall through to a remote direct URL.
+  if(privateDeviceTrack(track)||(offlineOnly&&!(track.source==='synth'||track.synthPreset))){
+    if(!producers.length)pushStep({module:'Device storage',step:'Local file unavailable',ok:false,detail:'No playable device file; no network lookup was made.'});
+    return makeQueue(producers,diagnostics,prefs);
   }
 
   // 2. Built-in HolySic Sound Lab showcase track (synthesized locally, no network)
@@ -623,7 +650,8 @@ export async function resolvePlayableStream(
   track: Track,
   prefs: HolySicPreferences,
   monochromeServers: ModuleServerConfig[],
-  offlineUri?: string
+  offlineUri?: string,
+  offlineOnly = false
 ): Promise<ResolvedStream | null> {
-  return createStreamCandidateQueue(track, prefs, monochromeServers, offlineUri).next();
+  return createStreamCandidateQueue(track, prefs, monochromeServers, offlineUri, offlineOnly).next();
 }

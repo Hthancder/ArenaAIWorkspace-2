@@ -92,6 +92,36 @@ class HolySicAudioEngine {
   private eightDTimer: ReturnType<typeof setInterval> | null = null;
   private dspAttachedElements = new WeakSet<HTMLAudioElement>();
 
+  // An ephemeral Workbench sample may only borrow silence. A primary play intent
+  // reclaims it synchronously, before the primary source starts, not on a later UI render.
+  private sampleInterrupt: (() => void) | null = null;
+  private resolving: symbol | null = null;
+
+  reservePrimaryOutput(): () => void {
+    this.claimPrimary();
+    const owner = this.resolving = Symbol();
+    return () => { if (this.resolving === owner) this.resolving = null; };
+  }
+
+  borrowSilence(interrupt: () => void): (() => void) | null {
+    if (this.sampleInterrupt || this.resolving || this.startTimer || this.isCrossfading()) return null;
+    try {
+      const p = this.nativePlayer, el = this.webAudio;
+      const status = p?.currentStatus;
+      if (p && (p.playing || status?.playing || status?.timeControlStatus === 'waitingToPlayAtSpecifiedRate') ||
+          el && !el.paused && !el.ended) return null;
+    } catch { return null; }
+    this.sampleInterrupt = interrupt;
+    return () => { if (this.sampleInterrupt === interrupt) this.sampleInterrupt = null; };
+  }
+
+  private claimPrimary(): void {
+    const interrupt = this.sampleInterrupt;
+    this.sampleInterrupt = null;
+    try { interrupt?.(); } catch { /* A sample UI must never block the primary transport. */ }
+  }
+  sampleVolume(): number { return this.userVolume; }
+
   private statusListeners = new Set<StatusCallback>();
   private remoteActionListener: RemoteActionCallback | null = null;
   private currentLab: AudioLabSettings | null = null;
@@ -210,6 +240,7 @@ class HolySicAudioEngine {
   }
 
   private emit(status: EngineStatus): void {
+    if (status.isPlaying) this.claimPrimary(); // Native remote controls can bypass play().
     this.statusListeners.forEach((cb) => cb(status));
   }
 
@@ -221,9 +252,13 @@ class HolySicAudioEngine {
     url: string,
     track: Track,
     volume = 1.0,
-    headers?: Record<string, string>
+    headers?: Record<string, string>,
+    stillCurrent?:()=>boolean
   ): Promise<void> {
+    this.claimPrimary();
     await this.ensureInitialized();
+    // Initialization can outlast the user's request; never replace a newer player's source.
+    if(stillCurrent&&!stillCurrent())return;
     this.loadSeq += 1;
     this.cancelPendingStart();
     if (this.fadeInSec <= 0) this.startAt = 0; // only a sequential crossfade delays the start
@@ -942,8 +977,10 @@ class HolySicAudioEngine {
     el.addEventListener('waiting', () => pushCurrent(false));
     el.addEventListener('ended', () => pushCurrent(true));
     el.addEventListener('error', () => {
+      if(this.webAudio!==el)return;
       // Retry on the same element without crossOrigin if a CDN rejected anonymous CORS
       if (el.crossOrigin) {
+        this.claimPrimary();
         el.crossOrigin = null;
         el.src = url;
         el.load();
@@ -963,6 +1000,7 @@ class HolySicAudioEngine {
       if (this.audioCtx && this.audioCtx.state === 'suspended') {
         await this.audioCtx.resume();
       }
+      if(this.webAudio!==el)return;
       if (this.startAt > Date.now() + 30) {
         this.startWhenDue(() => {
           if (this.webAudio === el) el.play().catch(() => {});
@@ -980,6 +1018,7 @@ class HolySicAudioEngine {
   }
 
   play(): void {
+    this.claimPrimary();
     if (this.startTimer) {
       // resumed while a sequential crossfade was holding the start: go now
       const fn = this.startFn;
@@ -1010,6 +1049,7 @@ class HolySicAudioEngine {
   }
 
   seekTo(seconds: number): void {
+    this.claimPrimary();
     const clamped = Math.max(0, seconds);
     if (Platform.OS !== 'web') {
       this.nativePlayer?.seekTo(clamped).catch(() => {});

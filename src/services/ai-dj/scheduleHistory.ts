@@ -1,0 +1,50 @@
+import { SCHEDULE_HISTORY_TTL, type MusicSchedule, type MusicScheduleOutcome } from './musicSchedule';
+
+export type ScheduleHistoryRange = 'today' | 'yesterday' | 'week' | 'month';
+export type ScheduleHistoryQuery = {
+  range: ScheduleHistoryRange;
+  date?: string;
+  state?: MusicScheduleOutcome;
+  timing?: MusicSchedule['timing'];
+};
+export type ScheduleHistoryRef = { id: string; anchor: number; at: number; checkedAt?: number };
+export const SCHEDULE_HISTORY_LIMIT = 8;
+
+export function scheduleHistoryRequest(input: string): ScheduleHistoryQuery | undefined {
+  const text = input.trim().toLowerCase();
+  const subject = /lịch (?:dj|soạn)|lịch sử (?:chạy|lịch)|dj đã soạn|dj (?:schedule|drafts?)|(?:schedule|draft) (?:history|runs?)|scheduled drafts?/u;
+  const lookup = /^(?:xem|tra|tìm|mở|cho (?:mình|tôi) xem|show|look up|find)\s|[?？]$|^lịch sử|^dj đã soạn|^schedule history|^(?:lịch (?:dj|soạn)|dj schedule).*(?:hôm qua|hôm nay|đã soạn|bỏ lỡ|yesterday|today|missed)/u;
+  if (!subject.test(text) || !lookup.test(text)) return;
+  const state = /bỏ lỡ|missed/u.test(text) ? 'missed' : /nguồn đã đổi|source changed/u.test(text) ? 'source_changed'
+    : /không đủ bài|no suitable tracks/u.test(text) ? 'empty' : /đã soạn|prepared|ready/u.test(text) ? 'ready' : undefined;
+  const timing = /hằng ngày|mỗi ngày|daily/u.test(text) ? 'daily' : /hằng tuần|mỗi tuần|weekly/u.test(text) ? 'weekly'
+    : /khoảng phút|interval/u.test(text) ? 'interval' : /một lần|once/u.test(text) ? 'once' : undefined;
+  const range = /hôm qua|yesterday/u.test(text) ? 'yesterday' : /hôm nay|today/u.test(text) ? 'today'
+    : /30 ngày|30 days|tháng qua|past month/u.test(text) ? 'month' : 'week';
+  return {range, state, timing, date: /\b\d{4}-\d\d-\d\d\b/.exec(text)?.[0]};
+}
+
+export function scheduleHistoryHits(rows: readonly MusicSchedule[], query: ScheduleHistoryQuery, now = Date.now()) {
+  // Relative dates follow the viewer's local calendar, also across DST changes.
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const from = new Date(today);
+  from.setDate(from.getDate() - (query.range === 'week' ? 6 : query.range === 'month' ? 29 : query.range === 'yesterday' ? 1 : 0));
+  const until = query.range === 'yesterday' ? +today : now + 1;
+  const localDate = (at: number) => {
+    const value = new Date(at);
+    return [value.getFullYear(), value.getMonth() + 1, value.getDate()].map(part => String(part).padStart(2, '0')).join('-');
+  };
+  const retained = now - SCHEDULE_HISTORY_TTL;
+  return rows.flatMap(row => {
+    if (query.timing && row.timing !== query.timing) return [];
+    const events = row.history ?? (row.receipt ? [{at:row.receipt.at, state:row.receipt.state, checkedAt:undefined, recoveredFrom:row.receipt.recoveredFrom}] : []);
+    return events.filter(event => (event.checkedAt ?? event.at) >= retained && event.at <= now &&
+      (!query.state || event.state === query.state) &&
+      (query.date ? localDate(event.at) === query.date : event.at >= +from && event.at < until))
+      .map(event => ({
+        ref:{id:row.id, anchor:row.anchor, at:event.at, checkedAt:event.checkedAt},
+        state:event.state, timing:row.timing, goal:row.goal, zone:row.zone, recoveredFrom:event.recoveredFrom,
+      }));
+  }).sort((a,b) => b.ref.at - a.ref.at || (b.ref.checkedAt ?? 0) - (a.ref.checkedAt ?? 0)).slice(0,SCHEDULE_HISTORY_LIMIT);
+}

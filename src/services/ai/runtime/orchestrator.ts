@@ -1,3 +1,4 @@
+import type {AiTransferBinding} from '../contracts/types';
 import {
   AiConfirmationAuthority,
   AiConfirmationGrant,
@@ -80,11 +81,15 @@ export interface AiRunOptions<I> {
   signal?: AbortSignal;
   /** Cancels an older interactive request for this feature before starting the new one. */
   replaceExisting?: boolean;
+  /** Closed, app-owned capabilities bound to this run, never a globally mutable host. */
+  readonly toolRegistry?: AiToolResolver;
   /** Optional shorter interactive deadline; it can never exceed the registered feature budget. */
   deadlineMs?: number;
   onEvent?: (event: AiRunEvent) => void;
   /** Ephemeral text/tool telemetry, delivered only to this interactive caller. */
   onStreamEvent?: (event: AiStreamEvent) => void;
+  /** Host-owned lease, checked immediately before real transfers or local tool dispatch. */
+  assertCurrent?: (route?:AiTransferBinding) => Promise<void>;
 }
 
 export interface AiRunResult<O> {
@@ -111,6 +116,8 @@ interface ActiveRun {
   timedOut: boolean;
   onEvent?: (event: AiRunEvent) => void;
   onStreamEvent?: (event: AiStreamEvent) => void;
+  /** Host-owned lease, checked immediately before real transfers or local tool dispatch. */
+  assertCurrent?: (route?:AiTransferBinding) => Promise<void>;
   toolCalls: number;
   providerRetryUsed: boolean;
   providerInputBytes: number;
@@ -276,6 +283,7 @@ function assertValidRequest(
     if (seenTools.has(toolId)) throw makeAiServiceError('policy_rejected');
     seenTools.add(toolId);
   }
+  if (request.maxOutputTokens !== undefined && (!Number.isSafeInteger(request.maxOutputTokens) || request.maxOutputTokens < 1)) throw makeAiServiceError('policy_rejected');
   if (!Number.isSafeInteger(request.maxOutputBytes) || request.maxOutputBytes < 1) {
     throw makeAiServiceError('policy_rejected');
   }
@@ -320,8 +328,33 @@ class AiRunScope {
       featureId: this.feature.id,
       signal: this.run.controller.signal,
       deadlineAt: this.run.deadlineAt,
+      declaredToolChars: ids => {
+        // Descriptors only, from this turn's sealed registry. Charge actual definitions, not a fixed
+        // token count per tool: nested argument schemas + descriptions vary widely. The extra 80
+        // characters per entry cover the larger of our two provider adapters’ function wrappers.
+        let chars = 0;
+        for (const id of ids) {
+          const tool = this.tools.get(id);
+          if (!tool || !this.feature.allowedToolIds.includes(id)) throw makeAiServiceError('policy_rejected', this.run.requestId);
+          chars += JSON.stringify({ name: id, description: tool.description, parameters: tool.argsSchema.jsonSchema }).length + 80;
+        }
+        return chars;
+      },
       generate: (request) => this.generate(request),
-      executeTool: (toolId, args, confirmation) => this.executeTool(toolId, args, confirmation),
+      reportBlockedTool:(toolId)=>{
+        if(this.feature.allowedToolIds.includes(toolId)&&this.tools.get(toolId))
+          this.stream({type:'tool_failed',toolId,code:'policy_rejected'});
+      },
+      executeTool: async (toolId, args, confirmation) => {
+        try { return await this.executeTool(toolId, args, confirmation); }
+        catch (error) {
+          // Only identify registered operations. No raw errors or model-generated labels in UI telemetry.
+          if (this.feature.allowedToolIds.includes(toolId) && this.tools.get(toolId)) {
+            this.stream({type:'tool_failed',toolId,code:toAiServiceError(error,this.run.requestId).code});
+          }
+          throw error;
+        }
+      },
     };
   }
 
@@ -341,6 +374,20 @@ class AiRunScope {
       this.run.controller.abort();
       checkAbort(this.run);
     }
+  }
+
+  private async checkHostLease(route?:AiTransferBinding): Promise<void> {
+    this.assertLive();
+    if (!this.run.assertCurrent) return;
+    try {
+      await raceAbort(Promise.resolve().then(()=>this.run.assertCurrent!(route)), this.run.controller.signal,
+        () => makeAiServiceError('cancelled', this.run.requestId));
+    } catch {
+      this.assertLive(); // Preserve a real timeout rather than disguising it as a stale session.
+      this.run.controller.abort();
+      throw makeAiServiceError('cancelled', this.run.requestId);
+    }
+    this.assertLive();
   }
 
   private async providerCaps() {
@@ -442,6 +489,7 @@ class AiRunScope {
       } : {}),
       dataCategories: [...request.dataCategories],
       ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+      ...(request.maxOutputTokens !== undefined ? { maxOutputTokens: request.maxOutputTokens } : {}),
       maxOutputBytes: Math.min(request.maxOutputBytes, remainingOutputBytes, caps.maxOutputBytes),
       responseSchema: providerSchema.value,
     };
@@ -467,10 +515,12 @@ class AiRunScope {
         this.run.controller.signal,
         () => (this.run.timedOut ? makeAiServiceError('timeout', this.run.requestId) : makeAiServiceError('cancelled', this.run.requestId))
       );
-      this.assertLive();
+      await this.checkHostLease();
       this.run.providerInputBytes += inputBytes;
       this.providerCalls++;
       this.emit('provider_call');
+      let receivedText = false;
+      let handedOff = false;
       try {
         const raw = await raceAbort(
           this.provider.generate(boundedRequest, {
@@ -478,13 +528,18 @@ class AiRunScope {
             deadlineAt: this.run.deadlineAt,
             requestId: this.run.requestId,
             attempt: this.providerCalls,
+            ...(this.run.assertCurrent ? {beforeTransfer:route=>this.checkHostLease(route)} : {}),
             ...(this.modelId ? { modelId: this.modelId } : {}),
-            ...(this.run.onStreamEvent ? { onStreamEvent: (event) => this.stream(event) } : {}),
+            ...(this.run.onStreamEvent ? { onStreamEvent: (event) => {
+              if ((event.type === 'text_delta' || event.type === 'public_summary_delta') && event.delta) receivedText = true;
+              if (event.type === 'transport_handoff') handedOff = true;
+              this.stream(event);
+            } } : {}),
           }),
           this.run.controller.signal,
           () => (this.run.timedOut ? makeAiServiceError('timeout', this.run.requestId) : makeAiServiceError('cancelled', this.run.requestId))
         );
-        this.assertLive();
+        await this.checkHostLease();
         const safeRaw = validateJsonValue(raw, {
           maxDepth: 20,
           maxNodes: 10_000,
@@ -518,6 +573,8 @@ class AiRunScope {
         const retryDelayMs = safeError.retryAfterMs ?? 150;
         const canRetry =
           !this.run.controller.signal.aborted &&
+          !receivedText &&
+          !(handedOff && this.run.assertCurrent) &&
           !this.run.providerRetryUsed &&
           safeError.retryable &&
           this.providerCalls < this.feature.budget.maxProviderCalls &&
@@ -754,6 +811,7 @@ class AiRunScope {
         );
         if (!accepted) throw makeAiServiceError('policy_rejected', this.run.requestId);
       }
+      await this.checkHostLease();
       this.emit('tool_dispatch');
       this.stream({ type: 'tool_started', toolId, arguments: safeArgs.value });
       const operation = tool.execute(safeArgs.value, {
@@ -894,6 +952,7 @@ export class AiOrchestrator {
   async run<I, O>(options: AiRunOptions<I>): Promise<AiRunResult<O>> {
     const feature = this.options.features.get<I, O>(options.featureId);
     if (!feature) throw makeAiServiceError('unsupported');
+    if (options.signal?.aborted) throw makeAiServiceError('cancelled');
     const superseded = options.replaceExisting ? this.cancelFeature(options.featureId) : 0;
     if (this.active.size - superseded >= this.maxConcurrentRequests) {
       throw new AiServiceError({ code: 'rate_limited', retryable: true, retryAfterMs: 250 });
@@ -916,6 +975,7 @@ export class AiOrchestrator {
       timedOut: false,
       onEvent: options.onEvent,
       onStreamEvent: options.onStreamEvent,
+      assertCurrent: options.assertCurrent,
       toolCalls: 0,
       providerRetryUsed: false,
       providerInputBytes: 0,
@@ -1012,7 +1072,7 @@ export class AiOrchestrator {
         configuration.providerId,
         configuration.modelId,
         provider,
-        this.options.tools,
+        options.toolRegistry ?? this.options.tools,
         this.options.confirmations,
         this.options.policy,
         this.now,

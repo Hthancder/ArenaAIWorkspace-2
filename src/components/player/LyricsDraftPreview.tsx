@@ -7,7 +7,7 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import React, { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import { resolveFontFamily } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
@@ -16,7 +16,8 @@ import { lyricsFromText } from '../../services/lyrics/lyricsService';
 import { LyricLine } from '../../types/music';
 import { Tap } from '../ui/Tap';
 import { effectOf, LYRIC_SIZES, LyricPreviewRow, LYRICS_EFFECTS } from './LyricsView';
-import { useTimeEdge } from './useLyricNow';
+import {useSettledLyricText} from './useSettledLyricText';
+import { useStableTimeEdge } from './useLyricNow';
 
 const noop = () => {};
 
@@ -63,7 +64,7 @@ export const LyricsDraftPreview = React.memo<{
   const vi = prefs.language === 'vi';
   // the whole song through the parser takes a moment: it follows the settled text, after the
   // screen has answered the finger (a fast run of taps never waits for it)
-  const text = useDeferredValue(liveText);
+  const text = useSettledLyricText(liveText);
   // an effect just for the preview (null = the one in Settings)
   const [fx, setFx] = useState<string | null>(null);
   const effect = effectOf(fx ?? prefs.lyricsEffect);
@@ -104,9 +105,10 @@ export const LyricsDraftPreview = React.memo<{
   }, [lines, row]);
   // the sung line changes only when the music reaches another line's start
   const starts = useMemo(() => lines.map((l) => l.startSec - 0.05), [lines]);
-  const edge = useTimeEdge(starts, offset, isPlaying);
-  let sung = -1;
-  if (isPlaying) for (let i = 0; i < lines.length && starts[i] <= edge; i++) sung = i;
+  const edge = useStableTimeEdge(starts, offset, isPlaying);
+  let lo=0,hi=isPlaying?starts.length:0;
+  while(lo<hi){const m=(lo+hi)>>>1;if(starts[m]<=edge)lo=m+1;else hi=m;}
+  const sung=lo-1;
   const mid = isPlaying && sung >= 0 ? sung : edited >= 0 ? edited : Math.max(0, sung);
   const shown = lines.slice(Math.max(0, mid - 1), mid + 2);
   const first = Math.max(0, mid - 1);

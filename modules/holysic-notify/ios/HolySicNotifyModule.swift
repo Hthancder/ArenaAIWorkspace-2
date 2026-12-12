@@ -18,6 +18,10 @@ import UIKit
 import UserNotifications
 
 let holySicBannerId = "holysic.nowplaying"
+private let djReminderPrefix = "holysic.dj-reminder."
+private let djReadyPrefix = "holysic.dj-ready."
+private let djReadyTap = Notification.Name("HolySicDjReadyTap")
+private var pendingDjReadyTap: [String: Any]?
 let holySicBannerCategory = "HOLYSIC_NOWPLAYING"
 let holySicBannerAction = Notification.Name("HolySicBannerAction")
 /// an action that arrived before JS was listening (a tap that launched the app)
@@ -42,6 +46,11 @@ final class HolySicBannerDelegate: NSObject, UNUserNotificationCenterDelegate {
     withCompletionHandler completionHandler:
       @escaping (UNNotificationPresentationOptions) -> Void
   ) {
+    if notification.request.identifier.hasPrefix(djReminderPrefix) || notification.request.identifier.hasPrefix(djReadyPrefix) {
+      // The in-app schedule already shows the occurrence while HolySic is active.
+      completionHandler([])
+      return
+    }
     guard notification.request.identifier == holySicBannerId else {
       let handled: Void? = previous?.userNotificationCenter?(
         center, willPresent: notification, withCompletionHandler: completionHandler)
@@ -62,6 +71,21 @@ final class HolySicBannerDelegate: NSObject, UNUserNotificationCenterDelegate {
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
+    if response.notification.request.identifier.hasPrefix(djReminderPrefix) || response.notification.request.identifier.hasPrefix(djReadyPrefix) {
+      let id = response.notification.request.identifier
+      center.removeDeliveredNotifications(withIdentifiers: [id])
+      if id.hasPrefix(djReadyPrefix) && response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+        DispatchQueue.main.async {
+          let tap: [String: Any] = ["id": id, "at": Date().timeIntervalSince1970]
+          pendingDjReadyTap = tap
+          NotificationCenter.default.post(name: djReadyTap, object: nil, userInfo: tap)
+          completionHandler()
+        }
+        return
+      }
+      completionHandler()
+      return
+    }
     guard response.notification.request.identifier == holySicBannerId else {
       let handled: Void? = previous?.userNotificationCenter?(
         center, didReceive: response, withCompletionHandler: completionHandler)
@@ -101,9 +125,19 @@ public class HolySicNotifyAppDelegate: ExpoAppDelegateSubscriber {
 
 public class HolySicNotifyModule: Module {
   private var observer: NSObjectProtocol?
+  private var djObserver: NSObjectProtocol?
   private var clearWork: DispatchWorkItem?
   private var artTask: URLSessionDataTask?
   private var seq = 0
+  private var djWork = UIBackgroundTaskIdentifier.invalid
+  private var djWorkGeneration = UUID()
+
+  private func finishDjWork(_ generation: UUID) {
+    guard djWorkGeneration == generation, djWork != .invalid else { return }
+    let work = djWork
+    djWork = .invalid
+    UIApplication.shared.endBackgroundTask(work)
+  }
 
   private static func statusName(_ s: UNAuthorizationStatus) -> String {
     switch s {
@@ -201,13 +235,22 @@ public class HolySicNotifyModule: Module {
   public func definition() -> ModuleDefinition {
     Name("HolySicNotify")
 
-    Events("onBannerAction")
+    Events("onBannerAction", "onDjReadyTap")
 
     OnCreate {
       DispatchQueue.main.async { HolySicBannerDelegate.shared.install() }
     }
 
-    OnStartObserving {
+    OnStartObserving("onDjReadyTap") {
+      self.djObserver = NotificationCenter.default.addObserver(
+        forName: djReadyTap, object: nil, queue: .main
+      ) { [weak self] note in
+        guard let info = note.userInfo as? [String: Any] else { return }
+        self?.sendEvent("onDjReadyTap", info)
+      }
+    }
+
+    OnStartObserving("onBannerAction") {
       self.observer = NotificationCenter.default.addObserver(
         forName: holySicBannerAction, object: nil, queue: .main
       ) { [weak self] note in
@@ -217,10 +260,21 @@ public class HolySicNotifyModule: Module {
       }
     }
 
-    OnStopObserving {
+    OnStopObserving("onBannerAction") {
       if let o = self.observer { NotificationCenter.default.removeObserver(o) }
       self.observer = nil
     }
+
+    OnStopObserving("onDjReadyTap") {
+      if let o = self.djObserver { NotificationCenter.default.removeObserver(o) }
+      self.djObserver = nil
+    }
+
+    AsyncFunction("consumeDjReadyTap") { () -> [String: Any]? in
+      let tap = pendingDjReadyTap
+      pendingDjReadyTap = nil
+      return tap
+    }.runOnQueue(.main)
 
     /// a tap / button that arrived before JS listened (a tap that launched the app)
     Function("consumePending") { () -> [String: Any]? in
@@ -241,6 +295,101 @@ public class HolySicNotifyModule: Module {
         center.getNotificationSettings { s in
           promise.resolve(Self.settingsDict(s))
         }
+      }
+    }
+
+    AsyncFunction("syncDjReminders") { (entries: [[String: Any]], promise: Promise) in
+      let center = UNUserNotificationCenter.current()
+      Task {
+        let settings = await center.notificationSettings()
+        let allowed = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
+        let desired: [UNNotificationRequest] = allowed ? entries.prefix(14).compactMap { entry in
+          guard let id = entry["id"] as? String, id.hasPrefix(djReminderPrefix), id.count < 150,
+                let ms = entry["at"] as? Double, ms.isFinite,
+                ms / 1000 > Date().timeIntervalSince1970 else { return nil }
+          let vi = (entry["vi"] as? Bool) == true
+          let content = UNMutableNotificationContent()
+          content.title = "HolySic"
+          content.body = vi ? "Đến kỳ Lịch DJ. Mở HolySic để kiểm tra." : "DJ schedule reminder. Open HolySic to check."
+          content.threadIdentifier = "holysic.dj-reminder"
+          content.interruptionLevel = .passive
+          var calendar = Calendar(identifier: .gregorian)
+          calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+          var date = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second],
+                                             from: Date(timeIntervalSince1970: ceil(ms / 1000)))
+          date.timeZone = calendar.timeZone
+          let trigger = UNCalendarNotificationTrigger(dateMatching: date, repeats: false)
+          return UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+        } : []
+        let keep = Set(desired.map(\.identifier))
+        let pending = await center.pendingNotificationRequests()
+        let old = pending.filter { $0.identifier.hasPrefix(djReminderPrefix) }
+        center.removePendingNotificationRequests(withIdentifiers: old.filter { !keep.contains($0.identifier) }.map(\.identifier))
+        let delivered = await center.deliveredNotifications()
+        // Keep a just-delivered reminder until its schedule is reconciled or its tap is handled.
+        center.removeDeliveredNotifications(withIdentifiers: delivered.map { $0.request.identifier }
+          .filter { $0.hasPrefix(djReminderPrefix) && !keep.contains($0) })
+        var success = allowed || entries.isEmpty
+        for item in desired where !old.contains(where: {
+          $0.identifier == item.identifier && $0.content.body == item.content.body
+        }) {
+          do { try await center.add(item) }
+          catch { success = false }
+        }
+        promise.resolve(success)
+      }
+    }
+
+    AsyncFunction("beginDjWork") { () -> Bool in
+      guard self.djWork == .invalid, UIApplication.shared.applicationState == .active else { return false }
+      let generation = UUID()
+      self.djWorkGeneration = generation
+      self.djWork = UIApplication.shared.beginBackgroundTask(withName: "HolySic DJ draft") { [weak self] in
+        self?.finishDjWork(generation)
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+        self?.finishDjWork(generation)
+      }
+      return self.djWork != .invalid
+    }.runOnQueue(.main)
+
+    AsyncFunction("isDjWorkActive") { () -> Bool in
+      self.djWork != .invalid
+    }.runOnQueue(.main)
+
+    AsyncFunction("endDjWork") {
+      self.finishDjWork(self.djWorkGeneration)
+    }.runOnQueue(.main)
+
+    AsyncFunction("syncDjReadyAlerts") { (keep: [String], fresh: [[String: Any]], promise: Promise) in
+      let center = UNUserNotificationCenter.current()
+      Task {
+        let settings = await center.notificationSettings()
+        let allowed = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
+        let retained = Set(allowed ? keep.filter { $0.hasPrefix(djReadyPrefix) } : [])
+        let pending = await center.pendingNotificationRequests()
+        let delivered = await center.deliveredNotifications()
+        let seen = Set(pending.map(\.identifier) + delivered.map { $0.request.identifier })
+        center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier)
+          .filter { $0.hasPrefix(djReadyPrefix) && !retained.contains($0) })
+        center.removeDeliveredNotifications(withIdentifiers: delivered.map { $0.request.identifier }
+          .filter { $0.hasPrefix(djReadyPrefix) && !retained.contains($0) })
+        var success = allowed || fresh.isEmpty
+        for item in fresh.prefix(7) {
+          guard let id = item["id"] as? String, retained.contains(id), !seen.contains(id) else { continue }
+          let canDeliver = await MainActor.run {
+            self.djWork != .invalid && UIApplication.shared.applicationState == .background
+          }
+          if !canDeliver { break }
+          let content = UNMutableNotificationContent()
+          content.title = "HolySic"
+          content.body = (item["vi"] as? Bool) == true ? "Đã có bản nháp mới." : "A new draft is ready."
+          content.threadIdentifier = "holysic.dj-ready"
+          content.interruptionLevel = .passive
+          do { try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) }
+          catch { success = false }
+        }
+        promise.resolve(success)
       }
     }
 

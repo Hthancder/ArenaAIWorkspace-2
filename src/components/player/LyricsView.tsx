@@ -1,5 +1,6 @@
 // Synchronized Word-by-Word & Line-Synced Glowing Lyrics View — ported from LyricsScreen.kt & LyricsGlowLine.kt
 
+import { LyricsFinder, lyricTarget } from './LyricsFinder';
 import { PipButton } from './PipButton';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -15,6 +16,8 @@ import {
   TextStyle,
   View,
 } from 'react-native';
+import { privateDeviceTrack } from '../../services/audio/devicePlayback';
+import { lyricsAvailability } from './lyricsAvailability';
 import { t } from '../../constants/i18n';
 import {
   liveLyricsEffect,
@@ -70,6 +73,9 @@ export const LyricsView: React.FC = () => {
     showToast,
     isOnline,
     isPlayerOpen,
+    queuePlaybackToken,
+    durationSec,
+    ambient,
   } = useHolySic();
   const clockIndex = useActiveLyricIndex();
   const vi = prefs.language === 'vi';
@@ -118,9 +124,11 @@ export const LyricsView: React.FC = () => {
   // a narrow toolbar (phones, the landscape column): the delay chip drops its ± buttons (the
   // panel it opens has finer steps) so the lyrics source keeps its name
   const [barW, setBarW] = useState(0);
-  const roomyBar = barW === 0 || barW >= 390;
+  const roomyBar = barW === 0 || barW >= 434;
   // minimal player: the toolbar folds into one quiet button; open, it folds again after 6 s idle
-  const compactTools = !!prefs.playerMinimal && !minimalHas(prefs.minimalShow, 'lyricsTools');
+  const compactTools =
+    (barW > 0 && barW < 310) ||
+    (!!prefs.playerMinimal && !minimalHas(prefs.minimalShow, 'lyricsTools'));
   const [toolsOpen, setToolsOpen] = useState(false);
   const [toolsTouch, setToolsTouch] = useState(0);
   // the delay panel (any value: steps, typed, or tap when a line starts)
@@ -132,12 +140,20 @@ export const LyricsView: React.FC = () => {
     return () => clearTimeout(t);
   }, [compactTools, toolsOpen, toolsTouch]);
   const listKey = useMemo(() => lyricsKey(lyrics), [lyrics]);
+  const [finder, setFinder] = useState<{ key: string; token: number } | null>(null);
+  const [reading, setReading] = useState(-1);
+  const token = queuePlaybackToken();
+  useEffect(() => {
+    setFinder(null);
+    setReading(-1);
+  }, [listKey, token, currentTrack?.id, isPlayerOpen, isLoadingLyrics]);
   // new lyrics: follow as soon as the active line has measured itself. Decided during render (not
   // in an effect) so it can't run after — and wipe — the first layout events. Positions are stored
   // under "<lyrics key>|<line id>", so nothing measured for other lyrics is ever used.
   const seenKey = useRef('');
   if (seenKey.current !== listKey) {
     seenKey.current = listKey;
+    handUntil.current = 0;
     pendingFollow.current = true;
     if (lineYs.current.size > 3000) {
       lineYs.current = new Map();
@@ -154,9 +170,9 @@ export const LyricsView: React.FC = () => {
   lyricsRef.current = lyrics;
   const keyRef = useRef(listKey);
   keyRef.current = listKey;
-  const follow = (animated: boolean) => {
+  const follow = (animated: boolean, idx = activeRef.current) => {
     const ls = lyricsRef.current?.lines;
-    const idx = activeRef.current;
+    animated = animated && !ambient.reduceMotion && !ambient.lowPower;
     if (!ls || !scrollRef.current) return;
     if (idx < 0) {
       // before the first line: the top
@@ -201,7 +217,7 @@ export const LyricsView: React.FC = () => {
   }, [activeLyricIndex]);
   // reading by hand: the "back to the singer" pill shows until the follow resumes
   useEffect(() => {
-    if (!detached) return;
+    if (!timed || !detached) return;
     const t = setInterval(() => {
       if (Date.now() >= handUntil.current) {
         setDetached(false);
@@ -210,7 +226,7 @@ export const LyricsView: React.FC = () => {
     }, 500);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detached]);
+  }, [timed, detached]);
   const backToSinger = () => {
     haptic('selection');
     handUntil.current = 0;
@@ -256,6 +272,8 @@ export const LyricsView: React.FC = () => {
   const onRowPress = useCallback((line: LyricLine) => {
     const c = rowCtx.current;
     c.haptic('selection');
+    handUntil.current = 0;
+    setDetached(false);
     c.seekTo(Math.max(0, line.startSec + c.lyricsOffsetSec));
   }, []);
 
@@ -279,7 +297,7 @@ export const LyricsView: React.FC = () => {
       <View style={styles.centerBox}>
         <ActivityIndicator size="large" color={palette.accent} />
         <Text style={[styles.helperText, { fontFamily }]}>
-          {t(prefs.language, 'searchingLyrics')}
+          {privateDeviceTrack(currentTrack)||!isOnline ? (vi?'Đang đọc lời trên máy…':'Checking lyrics on this device…') : t(prefs.language, 'searchingLyrics')}
         </Text>
       </View>
     );
@@ -288,30 +306,23 @@ export const LyricsView: React.FC = () => {
   if (!lyrics || lyrics.lines.length === 0) {
     const live = !!currentTrack?.isLive;
     return (
-      <View style={styles.centerBox}>
+      <ScrollView
+        testID="player-empty-lyrics-scroll"
+        style={styles.emptyViewport}
+        contentContainerStyle={styles.emptyContent}
+        keyboardShouldPersistTaps="handled"
+      >
         <Ionicons
           name={live ? 'radio-outline' : 'musical-notes-outline'}
           size={44}
           color={HOLYSIC_COLORS.textMuted}
         />
         <Text style={[styles.helperText, { fontFamily }]}>
-          {live
-            ? vi
-              ? 'Radio trực tiếp không có lời bài hát'
-              : 'Live radio has no lyrics'
-            : stored?.kind === 'none'
-              ? vi
-                ? 'Bạn đã tắt lời cho bài này'
-                : 'You turned lyrics off for this song'
-              : !isOnline
-                ? vi
-                  ? 'Đang offline — bài này chưa có lời lưu trên máy. Lời sẽ tự tải khi có mạng.'
-                  : 'Offline — no saved lyrics for this song yet. They’ll load when you’re back online.'
-                : t(prefs.language, 'noLyrics')}
+          {lyricsAvailability({live,disabled:stored?.kind==='none',device:privateDeviceTrack(currentTrack),online:isOnline},vi)}
         </Text>
         {!live && currentTrack && (
           <View style={styles.emptyActions}>
-            {stored?.kind !== 'none' && (
+            {stored?.kind !== 'none' && isOnline && !privateDeviceTrack(currentTrack) && (
               <Tap
                 onPress={() => {
                   haptic('light');
@@ -327,7 +338,7 @@ export const LyricsView: React.FC = () => {
               </Tap>
             )}
             <Tap
-              onPress={() => openEditor()}
+              onPress={() => openEditor(privateDeviceTrack(currentTrack)||!isOnline ? 'write' : undefined)}
               style={[
                 styles.retryBtn,
                 { borderColor: palette.accent, backgroundColor: palette.accent + '22' },
@@ -336,7 +347,7 @@ export const LyricsView: React.FC = () => {
             >
               <Ionicons name="create-outline" size={15} color={palette.accent} />
               <Text style={[styles.retryText, { color: palette.accent }]}>
-                {stored?.kind === 'none'
+                {privateDeviceTrack(currentTrack)||!isOnline ? (vi?'Soạn hoặc nhập lời':'Write or import lyrics') : stored?.kind === 'none'
                   ? vi
                     ? 'Chọn lời'
                     : 'Choose lyrics'
@@ -347,7 +358,7 @@ export const LyricsView: React.FC = () => {
             </Tap>
           </View>
         )}
-      </View>
+      </ScrollView>
     );
   }
 
@@ -375,7 +386,7 @@ export const LyricsView: React.FC = () => {
       >
         <Tap
           onPress={() => openEditor()}
-          style={styles.providerBadge}
+          style={[styles.providerBadge, !roomyBar && !folded && styles.providerTight]}
           accessibilityRole="button"
           accessibilityLabel={vi ? 'Đổi hoặc sửa lời bài hát' : 'Change or edit the lyrics'}
         >
@@ -407,6 +418,21 @@ export const LyricsView: React.FC = () => {
           <Ionicons name="chevron-down" size={11} color={palette.accent} style={{ opacity: 0.8 }} />
         </Tap>
 
+        {(folded || barW >= 310 || !lyrics.synced) && (
+          <Tap
+            testID="lyrics-find-open"
+            onPress={() => {
+              haptic('selection');
+              setFinder({ key: listKey, token: queuePlaybackToken() });
+            }}
+            hitSlop={6}
+            style={[styles.alignBtn, styles.findBtn]}
+            accessibilityRole="button"
+            accessibilityLabel={vi ? 'Tìm trong lời' : 'Find in lyrics'}
+          >
+            <Ionicons name="search-outline" size={16} color="#FFF" style={{lineHeight: 18, textAlign:'center'}} />
+          </Tap>
+        )}
         {folded && (
           <Tap
             hitSlop={8}
@@ -562,16 +588,21 @@ export const LyricsView: React.FC = () => {
           if (first || pendingFollow.current) follow(false);
         }}
         onScrollBeginDrag={() => {
+          if (!timed) return;
           handUntil.current = Date.now() + 60_000;
           if (!detached) setDetached(true);
         }}
-        onScrollEndDrag={() => (handUntil.current = Date.now() + 4000)}
+        onScrollEndDrag={() => {
+          if (timed) handUntil.current = Date.now() + 4000;
+        }}
         onMomentumScrollEnd={() => {
           if (handUntil.current > Date.now() + 4000) handUntil.current = Date.now() + 4000;
         }}
         onScroll={(e) => {
           const y = e.nativeEvent.contentOffset.y;
           lastY.current = y;
+          // Untimed lyrics have no playback position to return to after manual reading.
+          if (!timed) return;
           const a = autoScroll.current;
           // our own glide: somewhere between where it started and where it is heading
           const onPath =
@@ -615,8 +646,15 @@ export const LyricsView: React.FC = () => {
             return (
               <Text
                 key={line.id}
+                testID={reading === idx ? 'lyrics-reading-line' : undefined}
+                onLayout={({ nativeEvent: { layout } }) => {
+                  const key = `${listKey}|${line.id}`;
+                  lineYs.current.set(key, layout.y);
+                  lineHs.current.set(key, layout.height);
+                }}
                 style={[
                   styles.plainLine,
+                  reading === idx && { color: palette.accent },
                   { fontSize: size.font * 0.8, lineHeight: size.line * 0.8 },
                   { textAlign: baseAlign, fontFamily },
                 ]}
@@ -662,6 +700,29 @@ export const LyricsView: React.FC = () => {
           </Text>
         )}
       </ScrollView>
+      {finder && finder.key === listKey && token === finder.token && isPlayerOpen &&
+        !isLoadingLyrics && currentTrack && currentTrack.id === lyrics.trackId && (
+          <LyricsFinder
+            lyrics={lyrics}
+            title={currentTrack.title}
+            fontFamily={fontFamily}
+            onClose={() => setFinder(null)}
+            onPick={(idx) => {
+              setFinder(null);
+              if (lyricsRef.current !== lyrics || queuePlaybackToken() !== finder.token) return;
+              const line = lyrics.lines[idx];
+              if (!line) return;
+              haptic('selection');
+              const at = lyricTarget(line, timed && !currentTrack.isLive, lyricsOffsetSec, durationSec);
+              const readAhead = timed && at === undefined;
+              handUntil.current = readAhead ? Date.now() + 4000 : 0;
+              setDetached(readAhead);
+              if (!timed) setReading(idx);
+              if (at !== undefined) seekTo(at);
+              follow(false, idx);
+            }}
+          />
+        )}
       {offsetOpen && lyrics.synced && <LyricsOffsetPanel onClose={() => setOffsetOpen(false)} />}
       {detached && !offsetOpen && lyrics.synced && activeLyricIndex >= 0 && (
         <Tap
@@ -802,8 +863,10 @@ export const LyricsStrip: React.FC<{
     prefs,
     lyricsOffsetSec,
     isPlaying,
-    currentTrack,
+    currentTrack, isOnline,
   } = useHolySic();
+  useStoredLyrics();
+  const stored=storedLyricsInfo(currentTrack);
   const clockIndex = useActiveLyricIndex();
   const vi = prefs.language === 'vi';
   const effect = effectOf(prefs.lyricsEffect);
@@ -842,21 +905,10 @@ export const LyricsStrip: React.FC<{
 
   let note = '';
   if (!timed) {
-    note = currentTrack?.isLive
-      ? vi
-        ? 'Radio trực tiếp không có lời'
-        : 'Live radio has no lyrics'
-      : isLoadingLyrics
-        ? vi
-          ? 'Đang tìm lời bài hát…'
-          : 'Finding the lyrics…'
-        : lines.length > 0
-          ? vi
-            ? 'Lời chưa có thời gian · chạm để xem'
-            : 'Lyrics aren’t timed · tap to read'
-          : vi
-            ? 'Chưa có lời cho bài này'
-            : 'No lyrics for this song yet';
+    if (!currentTrack?.isLive && isLoadingLyrics) note=privateDeviceTrack(currentTrack)||!isOnline
+      ? (vi?'Đang đọc lời trên máy…':'Checking lyrics on this device…') : (vi?'Đang tìm lời bài hát…':'Finding the lyrics…');
+    else if(!currentTrack?.isLive && lines.length>0) note=vi?'Lời chưa có thời gian · chạm để xem':'Lyrics aren’t timed · tap to read';
+    else note=lyricsAvailability({live:!!currentTrack?.isLive,disabled:stored?.kind==='none',device:privateDeviceTrack(currentTrack),online:isOnline},vi,true);
   }
   const nextLook = lineLook(effect, palette.accent, false, false, 1);
   // a long sung line shrinks a little, then takes the next line's room — never cut off
@@ -2592,6 +2644,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 32,
     gap: 14,
   },
+  // Keep the action inside the player stage. Grow to center short copy, but let long
+  // translated or scaled text retain its natural height and scroll above playback controls.
+  emptyViewport: { flex: 1, minHeight: 0, alignSelf: 'stretch' },
+  emptyContent: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 32, gap: 14 },
   helperText: {
     color: HOLYSIC_COLORS.textSecondary,
     fontSize: 14.5,
@@ -2640,9 +2696,13 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 8,
-    marginBottom: 8,
+    marginBottom: 4,
+    minHeight: 44,
   },
+  findBtn: { marginLeft: 'auto', marginRight: 6, width: 32, flexShrink: 0 },
   providerBadge: {
+    marginRight: 6,
+    minHeight: 32,
     flexShrink: 1,
     flexDirection: 'row',
     alignItems: 'center',
@@ -2652,12 +2712,14 @@ const styles = StyleSheet.create({
     borderRadius: 99,
     backgroundColor: 'rgba(255,255,255,0.08)',
   },
+  providerTight: { gap: 4, paddingHorizontal: 6 },
   providerText: {
     flexShrink: 1,
     fontSize: 11.5,
     fontWeight: '700',
   },
   offsetGroup: {
+    minHeight: 32,
     flexDirection: 'row',
     alignItems: 'center',
     borderRadius: 99,
@@ -2667,7 +2729,7 @@ const styles = StyleSheet.create({
   },
   offsetBtn: { width: 28, height: 26, alignItems: 'center', justifyContent: 'center' },
   offsetLabelWrap: { paddingHorizontal: 2 },
-  offsetGroupTight: { marginLeft: 6, marginRight: 6 },
+  offsetGroupTight: { marginLeft: 0, marginRight: 6 },
   offsetLabelTight: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2689,7 +2751,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     paddingHorizontal: 7,
-    paddingVertical: 5,
+    height: 32,
+    justifyContent: 'center',
     borderRadius: 99,
     backgroundColor: 'rgba(255,255,255,0.08)',
   },
