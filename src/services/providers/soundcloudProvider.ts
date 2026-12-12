@@ -104,9 +104,11 @@ async function getClientId(refresh = false): Promise<string | null> {
 }
 
 /** api-v2 call with the runtime key; one fresh key on 401/403 */
-async function api(pathOrUrl: string, params: Record<string, string | number> = {}): Promise<any> {
+async function api(pathOrUrl: string, params: Record<string, string | number> = {}, signal?: AbortSignal): Promise<any> {
   for (const refresh of [false, true]) {
+    if (signal?.aborted) throw new Error('Search cancelled');
     const id = await getClientId(refresh);
+    if (signal?.aborted) throw new Error('Search cancelled');
     if (!id) return null;
     const base = pathOrUrl.startsWith('http') ? pathOrUrl : API + pathOrUrl;
     const q = Object.entries({ ...params, client_id: id })
@@ -177,10 +179,11 @@ export function soundCloudTrack(t: any): Track | null {
   };
 }
 
-export async function searchSoundCloudTracks(q: string, limit = 20): Promise<Track[]> {
+export async function searchSoundCloudTracks(q: string, limit = 20, signal?: AbortSignal): Promise<Track[]> {
   const query = q.trim();
   if (!query || !native) return [];
-  const j = await api('/search/tracks', { q: query, limit: Math.min(50, limit * 2), offset: 0 });
+  const j = await api('/search/tracks', { q: query, limit: Math.min(50, limit * 2), offset: 0 }, signal);
+  if (signal && !Array.isArray(j?.collection)) throw new Error('Catalogue unavailable');
   const list: any[] = j?.collection || [];
   return list
     .map(soundCloudTrack)

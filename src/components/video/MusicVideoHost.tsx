@@ -14,6 +14,7 @@ import NetInfo from '@react-native-community/netinfo';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { Platform } from 'react-native';
 import React, { useEffect, useRef } from 'react';
+import { privateDeviceTrack } from '../../services/audio/devicePlayback';
 import { useHolySic } from '../../context/HolySicContext';
 import { PlaybackClock } from '../../services/audio/playbackClock';
 import {
@@ -191,7 +192,7 @@ export const MusicVideoHost: React.FC = () => {
       const own = MvCache.byTrack(tr.id);
       const direct = await savedCopy(
         own && (!pick || pick.id === own.videoId) ? own : undefined,
-        isOnline
+        isOnline && !privateDeviceTrack(tr)
       );
       if (cancelled) return;
       if (direct) {
@@ -204,8 +205,8 @@ export const MusicVideoHost: React.FC = () => {
         await open(direct.uri, {}, { label: direct.m.label, height: direct.m.height, local: true });
         return;
       }
-      if (!isOnline) {
-        off({ status: 'offline', trackId: tr.id, videoId: null });
+      if (!isOnline || privateDeviceTrack(tr)) {
+        off({ status: isOnline ? 'none' : 'offline', trackId: tr.id, videoId: null });
         return;
       }
       if (live.current.prefs.videoWifiOnly) {
@@ -492,12 +493,12 @@ export const MusicVideoHost: React.FC = () => {
   // ── look up the next song's video ahead of time ──
   const nextTrack = queue[queueIndex + 1];
   useEffect(() => {
-    if (!enabled || !autoPlay || !isOnline || !nextTrack) return;
+    if (!enabled || !autoPlay || !isOnline || !nextTrack || privateDeviceTrack(nextTrack) || privateDeviceTrack(currentTrack)) return;
     const t = setTimeout(() => {
       findMusicVideo(nextTrack).catch(() => {});
     }, 8000);
     return () => clearTimeout(t);
-  }, [enabled, autoPlay, isOnline, nextTrack]);
+  }, [enabled, autoPlay, isOnline, nextTrack,currentTrack]);
 
   // web: the browser player only loads into an attached <video>, so keep a hidden 1px one
   if (Platform.OS === 'web' && enabled)

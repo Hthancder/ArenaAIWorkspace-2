@@ -29,11 +29,12 @@ export interface RadioStation {
   lastcheckok: number;
 }
 
-async function get(path: string): Promise<any> {
+async function get(path: string, signal?: AbortSignal): Promise<any> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   // Radio Browser asks apps to identify themselves (browsers don't allow setting User-Agent)
   if (Platform.OS !== 'web') headers['User-Agent'] = 'HolySic/1.0';
   for (let i = 0; i < MIRRORS.length; i++) {
+    if (signal?.aborted) throw new Error('Search cancelled');
     const idx = (preferred + i) % MIRRORS.length;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 7000);
@@ -48,6 +49,7 @@ async function get(path: string): Promise<any> {
       clearTimeout(timer);
     }
   }
+  if (signal) throw new Error('Catalogue unavailable');
   return [];
 }
 
@@ -87,7 +89,7 @@ export async function searchStations(opts: {
   countrycode?: string;
   tag?: string;
   limit?: number;
-}): Promise<Track[]> {
+}, signal?: AbortSignal): Promise<Track[]> {
   // (built by hand: React Native's URLSearchParams is incomplete)
   const q: [string, string][] = [];
   if (opts.name) q.push(['name', opts.name]);
@@ -96,7 +98,7 @@ export async function searchStations(opts: {
   q.push(['hidebroken', 'true'], ['order', 'clickcount'], ['reverse', 'true']);
   q.push(['limit', String((opts.limit || 40) + 10)]);
   const qs = q.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-  const list = (await get(`/json/stations/search?${qs}`)) as RadioStation[];
+  const list = (await get(`/json/stations/search?${qs}`, signal)) as RadioStation[];
   const seen = new Set<string>();
   return (Array.isArray(list) ? list : [])
     .filter(usable)

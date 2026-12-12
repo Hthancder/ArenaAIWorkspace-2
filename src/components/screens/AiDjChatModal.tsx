@@ -1,3 +1,43 @@
+import { DjSharedMusicReview } from './DjSharedMusicReview';
+import { DjSharedSearchResults } from './DjSharedSearchResults';
+import { chooseSharedRecording, sharedSearchGroups } from '../../services/ai-dj/catalogueEvidence';
+import { makeSharedMusicMessage, readSharedMusicMessage, type SharedMusicDraft } from '../../services/ai-dj/sharedMusic';
+import type { IncomingMusicShare } from '../../services/ai-dj/useSharedMusicInbox';
+import {DjLocalNoteRecall,type LocalNoteReceipt} from './DjLocalNoteRecall';
+import type {ScheduleEditIntent} from '../../services/ai-dj/scheduleEdit';
+import {relevantLocalNotes} from '../../services/ai-dj/localNoteLookup';
+import {findUpcomingOccurrences,type DjQueueOccurrence} from '../../services/ai-dj/queueLookup';
+import {aiDjLocalMemoryMode} from '../../services/ai/settings/settingsRepository';
+import type {DjMemoryDecision} from '../../services/ai-dj/memoryDecision';
+import {ListeningFinder} from '../library/ListeningFinder';
+import {listeningFinderRequest,type ListeningClues} from '../../services/ai-dj/listeningFinder';
+import { MusicSchedulePanel } from './MusicSchedulePanel';
+import { MusicScheduleHistory } from './MusicScheduleHistory';
+import { scheduleHistoryRequest, type ScheduleHistoryQuery } from '../../services/ai-dj/scheduleHistory';
+import { musicScheduleRequest } from '../../services/ai-dj/musicSchedule';
+import { chatPlayerAction, type ChatPlayerAction } from '../../services/ai-dj/chatPlayerAction';
+import { canCountUpcoming, upcomingTiming, queueTimingReply } from '../../services/playback/queueTiming';
+import { PlayerPaneBus, type QueueFocus } from '../../services/ui/playerPaneBus';
+import {reconcileMemoryReply,safeDjVisibleStream} from '../../services/ai-dj/musicMemoryIntent';
+import { chatMemoryAction } from '../../services/ai-dj/chatMemoryAction';
+import * as Clipboard from 'expo-clipboard';
+import { AiDjMessageOptions } from './AiDjMessageOptions';
+import { canReuseChatText, localChatHits, type ChatSearchHit } from '../../services/ai-dj/chatMessageActions';
+import {newChatPlaylistReceipt,type ChatPlaylistReceipt} from '../../services/ai-dj/chatPlaylistReceipt';
+import {publicCopyDigest,publicCopyRow,savedCopyMatches,type SavedDraftCopy} from '../../services/ai-dj/savedDraftCopy';
+import {PLAYLIST_KEY} from '../../services/storage/playlistMutations';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {saveChatPlaylist} from '../../services/ai-dj/chatPlaylistSave';
+import { storedChatAtCommit, storedChatStillMatches, verifiedSearchRows } from '../../services/ai-dj/chatLocalRead';
+import {HISTORY_CAP} from '../../constants/limits';
+import {readStoredReplaySource,replaySourceAtCommit} from '../../services/library/replaySource';
+import { ListeningDayReplay } from '../library/ListeningDayReplay';
+import { AiDjConversationMode,responseStyleLabel } from './AiDjConversationMode';
+import type { ConversationMode } from '../../services/ai-dj/conversationMode';
+import {describeChatDisclosure,type ChatDisclosure} from '../../services/ai-dj/contextDisclosure';
+import {aiDjSetupDoor,type AiSettingsDoor} from '../../services/ai-dj/readiness';
+import { chatStreamPresentation } from '../../services/ai-dj/chatStreamPresentation';
+import { aiDjPickedItemCurrent,type AiDjPickedItem } from '../../services/ai-dj/itemPicker';
 // Talking to the DJ.
 //
 // The composer (`AiDjComposerModal`) is a form: type a request, review an intent, preview a mix.
@@ -10,127 +50,297 @@
 // that hijacks the speakers.
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  AccessibilityInfo, Animated, AppState, Easing, Image, KeyboardAvoidingView, Platform,
+  AccessibilityInfo, AppState, KeyboardAvoidingView, Platform, useWindowDimensions,
   ScrollView, Text, TextInput, View,
 } from 'react-native';
+import { AiDjTimedMix } from './AiDjTimedMix';
+import { planAiDjTimedMix, aiDjMixTiming } from '../../services/ai-dj/timedMix';
+import { DjChatInvite, DjToolReceipt, DjGoalProgress, DjQueueTimingCard, DjRecordingComparison, type DjLivePhase, type DjTurnOutcome } from './AiDjChatVisuals';
+import {AiDjMixCard} from './AiDjMixCard';
+import {DjCollaborativeDraft} from './DjCollaborativeDraft';
+import {createDraftSelectionCache} from '../../services/ai-dj/draftSelection';
+import {requestDjDraftRevision} from '../../services/ai-dj/draftRevision';
+import type {AiTransferBinding} from '../../services/ai/contracts/types';
+import {newTurnActivity,startTool,finishTool,closeActivity,type DjTurnActivity} from './djTurnActivity';
+import {captureCatalogueResult,captureCatalogueComparison,eligibleCatalogueResult,retainCatalogueResults,editionKey,type CatalogueEvidence,type CatalogueEvidenceItem,type CatalogueComparison} from '../../services/ai-dj/catalogueEvidence';
+import {readCataloguePrefs,cataloguePolicyAtDisplay} from '../../services/ai-dj/catalogueEvidencePolicy';
+import { AiDjMarkdown } from './AiDjMarkdown';
 import { useHolySic } from '../../context/HolySicContext';
-import type { AiDataCategory, AiErrorCode, AiStreamEvent } from '../../services/ai/contracts/types';
+import type { AiErrorCode, AiStreamEvent } from '../../services/ai/contracts/types';
 import {
   aiDjAgentActivity,
+  prepareAiDjChatContext,
+  type AiDjAgentInputV1,
   streamedReplyText,
-  type AiDjAgentActivity,
   type AiDjAgentOutputV1,
   type AiDjAgentProposal,
   type AiDjAgentTurn,
 } from '../../services/ai-dj/agent';
-import { aiDjTrackIdentity, filterAiDjReviewedTracks } from '../../services/ai-dj/curate';
+import { planAiDjRewind, type AiDjBranchMode } from '../../services/ai-dj/transcriptBranch';
+import { createAiDjConfirmationGate, resolveAiDjConfirmedTracks, type AiDjConfirmAction } from '../../services/ai-dj/confirmProposal';
+import { checkAiDjLibraryAccess } from '../../services/ai/appRuntime';
+import { aiDjShareableHistory, reusableAiDjCard } from '../../services/ai-dj/sessions';
+import {encodeDjGoalCheckpoint,isRetainableDjRecording,restoreDjGoalCheckpoint,type DjGoalCheckpoint} from '../../services/ai-dj/goalCheckpoint';
+import { partialGoalForTurn, partialGoalCurrent, remainingGoalLabel, type DjPartialGoal } from '../../services/ai-dj/partialGoal';
+import { aiDjQueueGoal } from '../../services/ai-dj/queueGoal';
+import { recallAiDjListeningDay, isAiDjDatedRecall } from '../../services/ai-dj/listeningRecall';
+import { findAiDjSavedTracks } from '../../services/ai-dj/savedCollection';
+import { aiDjAuthorityAtCommit } from '../../services/ai/appRuntime';
+import { chatRouteMatches, chatRunAuthority } from '../../services/ai-dj/chatRunOwner';
+import { createAiDjMemorySuggestionSession, confirmAiDjMemorySuggestion, isExplicitAiDjMemoryReview, type AiDjMemorySuggestion } from '../../services/ai-dj/memorySuggestion';
+import { AiDjPreviewSwap } from './AiDjPreviewSwap';
+import { AiDjMemorySuggestionCard } from './AiDjMemorySuggestionCard';
+import { aiDjTrackIdentity } from '../../services/ai-dj/curate';
+import type { QueueAppendReceipt } from '../../services/playback/queueAppendReceipt';
 import { aiDjRetryMessage, aiDjTurnIsCurrent, openAiDjTurn, type AiDjTurnScope } from '../../services/ai-dj/turnScope';
-import { describeAiDjFailure, isSettingsFixableFailure } from '../../services/ai/runtime/errors';
+import { describeAiDjFailure, isSettingsFixableFailure, retryableAiDjFailure } from '../../services/ai/runtime/errors';
 import {
-  createMemoryNote,
+  createMemoryNote, describeAiDjMemoryDate,
   buildMemoryBlock,
   selectMemoryNotes,
   AI_DJ_MEMORY_BLOCK_MAX_CHARS,
   type AiDjMemoryNote,
 } from '../../services/ai-dj/memoryNotes';
-import { loadAiDjMemoryNotes, saveAiDjMemoryNotes } from '../../services/ai-dj/memoryStore';
+import { aiDjStorageCurrent, aiDjStorageVersion, onAiDjErase } from '../../services/ai-dj/erasure';
+import { AiDjMemoryConflict, aiDjNotesReadable, aiDjMemoryNotesAtCommit, sameStoredAiDjMemoryNote, loadAiDjMemoryNotes, mutateAiDjMemoryNote, type AiDjNoteMutation } from '../../services/ai-dj/memoryStore';
 import { AI_DJ_MEMORY_MAX_NOTE_LENGTH, AI_DJ_MEMORY_MAX_NOTES } from '../../services/ai-dj/memoryNotes';
 import {
   AI_DJ_SESSION_MAX_AGE_DAYS,
   takeSessionPruneReport,
-  AI_DJ_SESSION_MAX_COUNT,
-  appendTurn,
+  AI_DJ_SESSION_MAX_COUNT, AI_DJ_SESSION_MAX_TURNS, aiDjLocalMessageCap, aiDjThreadHasRoom,
+  deriveSessionTitle, normalizeSession,
   createSession,
   listSessions,
   renameSession,
   type AiDjSession,
 } from '../../services/ai-dj/sessions';
-import { clearAiDjSessions, loadAiDjSessions, saveAiDjSessions } from '../../services/ai-dj/sessionStore';
+import { loadAiDjSessions, mutateAiDjSession, assertAiDjSessionCurrent, sameAiDjSession, onOtherAiDjSessionWrite, aiDjSessionWritesSupported } from '../../services/ai-dj/sessionStore';
 import {
   DEFAULT_CONTEXT_BUDGET,
   describeContextPlan,
-  planContext,
-  type AiContextBudget,
+
 } from '../../services/ai-dj/contextPlan';
-import { AI_DJ_POLICY_VERSION, loadAiPlatformSettings, runAiDjAgentTurn } from '../../services/ai/appRuntime';
+import { AI_DJ_POLICY_VERSION, aiSettingsRepository, grantAiDjChatPromptConsent, loadAiPlatformSettings, runAiDjAgentTurn } from '../../services/ai/appRuntime';
 import { customProviderConfigRepository } from '../../services/ai/providers/customProviderConfig';
 import { AI_DJ_AGENT_FEATURE_ID } from '../../services/ai-dj/agent';
 import { AI_DJ_SEARCH_FEATURE_ID } from '../../services/ai-dj/searchTool';
 import {
-  aiDjBlockMessage,
+  aiDjBlockMessage, aiDjCanShareNotes,
   aiDjConversationRequirements,
   checkAiDjReadiness,
-  isAiDjRequestAuthorized,
+
   type AiDjReadiness,
 } from '../../services/ai-dj/readiness';
 import type { Track } from '../../types/music';
+import { enabledAiDjCatalogSources,aiDjCatalogueToolStatus } from '../../services/ai-dj/catalogSearch';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { SheetModal } from '../ui/SheetModal';
 import { Tap } from '../ui/Tap';
 
+type QueueScope = Omit<QueueFocus,'index'>;
+type QueueTiming = ReturnType<typeof upcomingTiming> & {variableOrder:boolean};
+type QueueTimingEvidence = { authority:string; scope:QueueScope; timing:QueueTiming };
+type QueueEvidence = {
+  authority:string;
+  scope:QueueScope;
+  matches:readonly {row:DjQueueOccurrence; index:number}[];
+};
 interface ChatEntry {
+  readonly queueEvidence?:QueueEvidence;
+  readonly queueTimingEvidence?:QueueTimingEvidence;
+  readonly partialGoal?:DjPartialGoal;
+  readonly noteLookup?:LocalNoteReceipt; // Run-local references only; not replayed as model context.
+  readonly taskOutcome?:DjTurnOutcome;
+  // In-memory host receipt, never a provider claim or an extra transcript message.
+  readonly reviewedNoteSaved?:true;
+  readonly semanticReceipt?:{row:AiDjMemoryNote;version:number}|'undone'|'changed';
+  readonly playlistReceipt?:ChatPlaylistReceipt;
+  readonly copyExpired?:true; readonly copyProof?:SavedDraftCopy; // Run-local; not serialized or provided to the DJ.
+  readonly queueReceipt?: QueueAppendReceipt;
+  readonly delivery?: 'unconfirmed';
+  readonly interrupted?: true;
+  readonly interruptedRecipient?: string;
+  readonly messageOnly?:true;
+  readonly scopeVersion?: 1;
+  readonly privateScopes?: AiDjAgentTurn['privateScopes'];
+  readonly privateRecipient?: string;
+  readonly trace?: DjTurnActivity;
+  readonly fromSharedMusic?: boolean; // Keep confirmation checks when live results are retired.
+  readonly catalogueEvidence?: CatalogueEvidence; // Turn-local. Intentionally not retained/re-sent.
+  readonly dayEvidence?: {authority:string;date:string; playCount:number; countExact:boolean; sample:readonly string[]};
+  readonly suggestion?: AiDjMemorySuggestion;
+  /** On-device only. Not a progress/success receipt, never from provider data. */
+  readonly localNotesDoor?:true;
+  readonly scheduleEdit?:ScheduleEditIntent;
   readonly id: string;
   readonly role: 'user' | 'assistant';
   readonly text: string;
   readonly proposal?: AiDjAgentProposal;
+  readonly pickerCandidates?: readonly Track[];
+  readonly pickerRecipient?: string;
+  readonly pickerAuthority?: string;
+  readonly initiallyEditing?:true;
+  readonly originalUniqueArtists?: boolean;
 }
 
 let seq = 0;
 const nextId = () => `chat-${++seq}`;
+type TurnSource = 'history'|'notes'|'player'|'library'|'listening';
+function retireIneligibleSearches(entries:ChatEntry[],sources:readonly string[],blocked:(track:Track)=>boolean){
+  let changed=false;
+  const next=entries.map(e=>{
+    const receipt=retainCatalogueResults(e.catalogueEvidence,sources,blocked);
+    if(receipt===e.catalogueEvidence)return e;
+    changed=true;return {...e,catalogueEvidence:receipt};
+  });
+  return changed?next:entries;
+}
 
 export const AiDjChatModal: React.FC<{
+  pickedItem?: AiDjPickedItem;
+  incomingMusicShare?:IncomingMusicShare;
+  dismissMusicShare:(id:number)=>void;
+  clearPickedItem:()=>void;
   visible: boolean;
+  onBusyChange?:(busy:boolean)=>void;
   onClose: () => void;
   /** Opens AI & Privacy, on the page that can actually fix the problem. */
-  onOpenSettings: () => void;
+  onOpenSettings: (door?:AiSettingsDoor) => void;
   /** Opens the composer — the other half of the same feature, one tap away. */
   onOpenComposer: () => void;
-}> = ({ visible, onClose, onOpenSettings, onOpenComposer }) => {
+}> = ({ pickedItem,incomingMusicShare,dismissMusicShare,clearPickedItem,visible, onBusyChange, onClose, onOpenSettings, onOpenComposer }) => {
   const {
-    prefs, currentTrack, queue, playTrack, queueTracks, setIsPlayerOpen,
-    searchAiDjCatalog, isBlocked, savePlaylistFromTracks,
+    prefs, currentTrack, queue, queueIndex, shuffle, repeatMode, likedTracks, playlists, history: listeningEvents, playTrack,
+    queuePlaybackToken, appendReviewedQueue, readQueueAppendReceipt, setIsPlayerOpen,
+    searchAiDjCatalog, isBlocked, inspectDjPlaylist, isOnline, downloads,
   } = useHolySic();
   const vi = prefs.language === 'vi';
+  const clearPickedRef=useRef(clearPickedItem);clearPickedRef.current=clearPickedItem;
+  const [pickedGrant,setPickedGrant]=useState<{item:AiDjPickedItem;recipient:string}|null>(null);
+  useEffect(()=>{let live=true;setPickedGrant(null);
+    if(pickedItem)void customProviderConfigRepository.load().then(config=>{
+      if(live && config?.baseUrl)setPickedGrant({item:pickedItem,recipient:config.baseUrl});
+    }).catch(()=>{});
+    return ()=>{live=false;};
+  },[pickedItem]);
+  const sources = useMemo(() => enabledAiDjCatalogSources(prefs.enabledModules, Platform.OS), [prefs.enabledModules]);
 
   const [entries, setEntries] = useState<ChatEntry[]>([]);
   /** Every conversation, newest first; the one on screen is `sessionId`. */
+  useEffect(()=>{setEntries(es=>retireIneligibleSearches(es,sources,isBlocked));},[sources,isBlocked,prefs.blacklist]);
   const [sessions, setSessions] = useState<readonly AiDjSession[]>([]);
   const [sessionId, setSessionId] = useState<string>(() => createSession().id);
+  const [receiptLibrary,setReceiptLibrary]=useState<string>();
+  const [receiptHint,setReceiptHint]=useState<{id:string;text:string}>();
+  const receiptInspections=useRef(0);
+  const suggestionSession = useMemo(() => createAiDjMemorySuggestionSession(), [sessionId]);
+  const latestMusic = useRef({ likedTracks, playlists, listeningEvents, isBlocked, queue, queueIndex, currentTrack, isOnline, downloads, shuffle, repeatMode });
+  latestMusic.current = { likedTracks, playlists, listeningEvents, isBlocked, queue, queueIndex, currentTrack, isOnline, downloads, shuffle, repeatMode };
   // Read by `persist` instead of closing over `sessionId`: a conversation deleted and then written
   // to again must stay deleted, and a stale closure is how it came back.
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [panel,setPanel]=useState<'history'|'memory'|'schedules'|'schedule-history'|'listening-finder'|'style'|'shared-music'|null>(null);
+  const [scheduleEdit,setScheduleEdit]=useState<ScheduleEditIntent>();
+  const [scheduleRequest,setScheduleRequest]=useState('');
+  const [historyFromSchedule,setHistoryFromSchedule]=useState(false);
+  const [scheduleHistory,setScheduleHistory]=useState<ScheduleHistoryQuery>({range:'week'});
+  const historyOpen=panel==='history',memoryOpen=panel==='memory';
   const [notes, setNotes] = useState<readonly AiDjMemoryNote[]>([]);
+  const noteWriteBusy = useRef(false);
   const [noteDraft, setNoteDraft] = useState('');
+  const [editingNote, setEditingNote] = useState<AiDjMemoryNote | null>(null);
+  const editingNoteId = editingNote?.id;
+  const [noteConflict, setNoteConflict] = useState<{latest:AiDjMemoryNote|undefined; cleared?:boolean} | null>(null);
+  const newDraftBase = useRef<readonly AiDjMemoryNote[] | undefined>(undefined);
+  const [noteSaving, setNoteSaving] = useState(false);
+  const noteRefresh = useRef(0);
+  const listedSessions = useMemo(() => listSessions(sessions), [sessions]);
+  const [checkedSearch,setCheckedSearch]=useState<{query:string; rows:typeof listedSessions; hits:ChatSearchHit[];failed?:boolean}>();
+  const [searchRefresh,setSearchRefresh]=useState(0);
+  const [historyNotice,setHistoryNotice]=useState('');
+  useEffect(()=>{
+    if(!historyOpen||!visible||!historyQuery.trim()){setCheckedSearch(undefined);return;}
+    let live=true;
+    // Don't repeatedly parse the full local transcript while a word is being typed.
+    const timer=setTimeout(()=>{
+      void verifiedSearchRows(listedSessions).then(rows=>{if(live)setCheckedSearch({query:historyQuery,rows:listedSessions,hits:localChatHits(rows,historyQuery)});})
+        .catch(()=>{if(live)setCheckedSearch({query:historyQuery,rows:listedSessions,hits:[],failed:true});});
+    },100);
+    return ()=>{live=false;clearTimeout(timer);};
+  },[historyQuery,listedSessions,historyOpen,visible,searchRefresh]);
+  const verifiedSearch=checkedSearch?.query===historyQuery&&checkedSearch?.rows===listedSessions?checkedSearch:undefined;
+  const matchingSessions=historyQuery.trim()?verifiedSearch?.hits??[]:localChatHits(listedSessions,'');
+  const searchState=useRef({query:historyQuery,shown:visible&&historyOpen});
+  searchState.current={query:historyQuery,shown:visible&&historyOpen};
+  const [anchor,setAnchor]=useState<string>();
+  const [anchorPass,setAnchorPass]=useState(0);
+  const anchoredRow=useRef<View>(null);
+  const pendingAnchor=useRef<string|undefined>(undefined);
+  const menuFocus=useRef<(()=>void)|undefined>(undefined);
   // The rename box is its own field: sharing a draft with the note box meant a half-written note
   // became a conversation title, or vanished.
   const [renameDraft, setRenameDraft] = useState('');
-  const [contextBudget, setContextBudget] = useState<AiContextBudget | undefined>(undefined);
+  const [hydrated, setHydrated] = useState(false);
+  const initialized=useRef(false);
   const [noteLine, setNoteLine] = useState('');
-  /** How many turns the last plan actually sent; shown in the privacy line, not guessed. */
-  const [turnHistoryLength, setTurnHistoryLength] = useState(0);
+  /** This local plan is not proof of delivery; do not persist it with the conversation. */
+  const [lastContext, setLastContext] = useState<ChatDisclosure|null>(null);
   /** Memory leaves the device only when the person turns this on, and it is theirs to turn off. */
   const [shareMemory, setShareMemory] = useState(false);
   const [renameFor, setRenameFor] = useState<string | null>(null);
   /** Two steps for the one destructive action here: these are words a person typed. */
   const [deleteFor, setDeleteFor] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [messageOnly,setMessageOnly]=useState(false);
+  const [omittedSources,setOmittedSources]=useState<ReadonlySet<TurnSource>>(new Set());
+  const [contextOpen,setContextOpen]=useState(false),[sourceOptions,setSourceOptions]=useState(false);
+  useEffect(()=>{if(!contextOpen)setSourceOptions(false);},[contextOpen]);
+  const contextButton=useRef<View>(null);
+  const closeContext=()=>{setContextOpen(false);requestAnimationFrame(()=>contextButton.current?.focus());};
+  useEffect(()=>{if(!visible||panel||pickedItem)setContextOpen(false);},[visible,panel,pickedItem]);
+  const [branchMenu, setBranchMenu] = useState<string | null>(null);
+  const menuId=useRef(branchMenu);menuId.current=branchMenu;
+  const closeOptions=(restore=true)=>{
+    const back=menuFocus.current,owner=sessionIdRef.current;
+    menuId.current=null;setBranchMenu(null);menuFocus.current=undefined;
+    if(restore)requestAnimationFrame(()=>{if(branchVisible.current&&sessionIdRef.current===owner)back?.();});
+  };
+  useEffect(()=>{if(!visible||panel){menuId.current=null;setBranchMenu(null);menuFocus.current=undefined;}},[visible,panel]);
+  const [branchBusy, setBranchBusy] = useState(false);
+  const branchTicket = useRef<object | null>(null);
+  const [editPending, setEditPending] = useState(false);
+  // Ephemeral, originating sheet only. Never persisted, never inferred on hydration.
+  type Resume = {session:AiDjSession; anchor:string; text:string};
+  const [resumeTicket,setResumeTicket]=useState<Resume|null>(null);
+  const consumedResume=useRef<Resume|null>(null);
+  const transcriptRevision = useRef(0);
+  const branchInput = useRef<TextInput>(null);
+  const branchVisible = useRef(visible); branchVisible.current = visible;
+  // Announce only a newly committed auto note, never a hydrated/reopened receipt.
+  const [autoAnnouncement,setAutoAnnouncement]=useState('');
+  useEffect(()=>{if(!visible||panel)setAutoAnnouncement('');},[visible,panel]);
+  const [shareDraft,setShareDraft]=useState<(SharedMusicDraft & {id?:number})>();
+  const openedShare=useRef<number|undefined>(undefined);
   const [busy, setBusy] = useState(false);
-  const [activity, setActivity] = useState<AiDjAgentActivity | null>(null);
+  useEffect(()=>{onBusyChange?.(busy);},[busy,onBusyChange]);
+  const [livePhase,setLivePhase]=useState<DjLivePhase>('preparing');
+  const explicitlyStopped=useRef<AbortController|null>(null);
+  const [liveActivity,setLiveActivity]=useState<DjTurnActivity>(newTurnActivity);
+  const [publicSummary,setPublicSummary]=useState('');
+
   /** Raw provider deltas: the JSON envelope, not the sentence. */
-  const [rawStream, setRawStream] = useState('');
-  const streamedText = useMemo(() => streamedReplyText(rawStream), [rawStream]);
+  const stream=useMemo(()=>chatStreamPresentation(),[]);
+  useEffect(()=>{stream.show(visible&&!panel);return ()=>stream.show(false);},[stream,visible,panel]);
+  useEffect(()=>()=>stream.clear(),[stream]);
   const [error, setError] = useState('');
   /** When the last error is fixed in settings, the error line offers a button to go there. */
   const [errorFix, setErrorFix] = useState(false);
+  const failureDoor=useRef<AiSettingsDoor>('privacy');
   /** One line about the last finished turn: how many lookups it took. */
-  const [turnNote, setTurnNote] = useState('');
-  /** The person pressed Stop, so a `cancelled` error is expected, not a failure to report. */
-  const stopped = useRef(false);
   /**
    * The message being answered *and* the conversation it was asked in.
    *
@@ -138,7 +348,7 @@ export const AiDjChatModal: React.FC<{
    * conversation happened to be open — so a failed question from last night could be re-sent into
    * today's conversation, carrying today's history, without the person noticing either change.
    */
-  const retryable = useRef<{ message: string; sessionId: string } | null>(null);
+  const retryable = useRef<{message:string;sessionId:string;authority:string;revision:string;messageOnly?:true} | null>(null);
   /**
    * Which conversation, and which attempt, the running turn belongs to.
    *
@@ -148,100 +358,241 @@ export const AiDjChatModal: React.FC<{
    */
   const turnScope = useRef<AiDjTurnScope | null>(null);
   const turnToken = useRef(0);
+  useEffect(()=>{
+    if(!visible || !incomingMusicShare || openedShare.current===incomingMusicShare.id ||
+      busy || panel || pickedItem)return;
+    openedShare.current=incomingMusicShare.id;
+    setShareDraft(incomingMusicShare);
+    setPanel('shared-music');
+  },[visible,incomingMusicShare,busy,panel,pickedItem]);
+  const openShareReview=(text='')=>{
+    setContextOpen(false);
+    setError('');
+    setShareDraft(old=>old??{text,trimmed:false,omitted:false});
+    setPanel('shared-music');
+  };
+  const discardSharedDraft=()=>{
+    if(shareDraft?.id!==undefined)dismissMusicShare(shareDraft.id);
+    setShareDraft(undefined);setPanel(null);
+  };
+  const [chatRecipient,setChatRecipient]=useState<string>();
+  const [granting,setGranting]=useState(false), grantingRef=useRef(false);
+  const [grantLine,setGrantLine]=useState('');
   const [readiness, setReadiness] = useState<AiDjReadiness | null>(null);
-  /** tracks the DJ found in this conversation, by ID — the only ones a proposal may contain */
-  const seen = useRef(new Map<string, Track>());
+
   const controller = useRef<AbortController | null>(null);
-  const scroll = useRef<ScrollView>(null);
+  const checkActiveAuthority=useRef<null|(()=>Promise<void>)>(null);
+  const scroll = useRef<ScrollView>(null),historyScroll=useRef<ScrollView>(null);
 
-  /**
-   * Write the conversation back as a session.
-   *
-   * One place, not four: every append path (user turn, reply, queue confirmation) goes through here,
-   * so the session list, the title and `updatedAt` can never disagree with what is on screen.
-   */
-  const persist = useCallback((next: ChatEntry[]) => {
-    const id = sessionIdRef.current;
-    const turns = next
-      .filter((entry) => entry.text.trim().length > 0)
-      .map((entry) => ({ role: entry.role, text: entry.text }));
-    setSessions((current) => {
-      const existing = current.find((entry) => entry.id === id) ?? { ...createSession(), id };
-      // The stored session is exactly what is on screen; the title is derived once, by the module,
-      // and only while the person has not renamed it.
-      const rebuilt: AiDjSession = { ...existing, turns, updatedAt: Date.now() };
-      const titled = existing.title
-        ? rebuilt
-        : (() => {
-            const firstUser = turns.find((turn) => turn.role === 'user');
-            if (!firstUser) return rebuilt;
-            const seeded = appendTurn({ ...existing, turns: [] }, firstUser, { vi });
-            return { ...rebuilt, title: seeded.title };
-          })();
-      const merged = [titled, ...current.filter((entry) => entry.id !== id)];
-      void saveAiDjSessions(merged);
-      return merged;
-    });
-  }, [vi]);
+  const sessionWritable=aiDjSessionWritesSupported();
+  const notesVersion = aiDjStorageVersion('notes');
+  const sessionsVersion = aiDjStorageVersion('sessions');
+  // Opening the panel is a fresh local read. No model request, and no replacing an edit's base.
+  useEffect(() => {
+    if (!memoryOpen || !visible) return;
+    const ticket = ++noteRefresh.current;
+    void loadAiDjMemoryNotes().then(live => { if (ticket === noteRefresh.current) setNotes(live); });
+    return () => { ++noteRefresh.current; };
+  }, [visible, memoryOpen]);
+  const saveNotes = async (change: AiDjNoteMutation): Promise<boolean> => {
+    if (noteWriteBusy.current) return false;
+    ++noteRefresh.current; noteWriteBusy.current = true; setNoteSaving(true);
+    try {
+      const saved = await mutateAiDjMemoryNote(change, notesVersion);
+      if (!aiDjStorageCurrent('notes', notesVersion)) return false;
+      setNotes(saved); setNoteConflict(null); return true;
+    } catch (error) {
+      if (error instanceof AiDjMemoryConflict) {
+        setNotes(error.notes);
+        if (error.reason === 'changed' && change.kind === 'add' && noteDraft.trim()) setNoteConflict({latest:undefined,cleared:true});
+        if (error.reason === 'changed' && change.kind === 'edit') {
+          const latest = error.notes.find(n => n.id === change.base.id);
+          if (!latest && noteDraft === change.base.text) { setEditingNote(null); setNoteDraft(''); }
+          else setNoteConflict({latest});
+        }
+        setNoteLine(error.reason === 'duplicate' ? (vi ? 'Ghi chú này đã có.' : 'That note already exists.')
+          : error.reason === 'full' ? (vi ? 'Đã đủ 20 ghi chú. Hãy xoá bớt một ghi chú trước.' : 'Your 20 notes are full. Delete one first.')
+          : error.reason === 'invalid' ? (vi ? 'Nội dung ghi chú không hợp lệ.' : 'This note is not valid.')
+          : (vi ? 'Ghi chú đã thay đổi ở nơi khác. Chưa áp dụng thao tác của bạn.' : 'Notes changed elsewhere. Your change was not applied.'));
+      } else setNoteLine(vi ? 'Không đọc hoặc lưu được ghi chú trên máy. Chưa xác nhận thay đổi; hãy thử lại.' : 'Could not read or save the note. No change was confirmed; try again.');
+      return false;
+    } finally { noteWriteBusy.current = false; setNoteSaving(false); }
+  };
 
+  // The revision paired with the visible transcript. Never advance this from a cached full list.
+  const activeBase = useRef<AiDjSession|undefined>(undefined);
+  const modeWriting=useRef(false);
+  const reconcileRef=useRef<()=>Promise<void>>(async()=>{});
+  const persist = useCallback(async(next:ChatEntry[], base:AiDjSession|undefined, id:string,goalCheckpoint?:DjGoalCheckpoint,goalExhausted=false)=>{
+    if(next.length>aiDjLocalMessageCap(base))throw new Error('Thread at capacity');
+    const normalized=normalizeSession({...(base??{...createSession(),id}),goalCheckpoint,goalExhausted,turns:next,
+      title:base&&!base.turns.length&&[deriveSessionTitle([],true),deriveSessionTitle([],false)].includes(base.title) ? deriveSessionTitle(next,vi) : base?.title || deriveSessionTitle(next,vi),updatedAt:Date.now()})!;
+    const saved=await mutateAiDjSession(id,base,normalized,sessionsVersion);
+    const row=saved.find(x=>x.id===id)!;
+    if(sessionIdRef.current===id) activeBase.current=row;
+    setSessions(saved); return row;
+  },[vi,sessionsVersion]);
+
+  const following=useRef(true),previousOffset=useRef(0),frame=useRef<number|undefined>(undefined);
+  const [away,setAway]=useState(false);
+  // A taller finished bubble can mean that the listener is looking *inside* an old
+  // result. Keep their reading position instead of chasing every disclosure to the end.
+  const measuredTail=useRef('');
+  useEffect(()=>{if(!visible)measuredTail.current='';},[visible]);
+  const follow=(yes:boolean)=>{if(following.current!==yes){following.current=yes;setAway(!yes);}};
   const scrollToEnd = useCallback(() => {
-    requestAnimationFrame(() => scroll.current?.scrollToEnd({ animated: true }));
+    if(!following.current||!branchVisible.current||frame.current!==undefined)return;
+    frame.current=requestAnimationFrame(()=>{frame.current=undefined;if(following.current&&branchVisible.current)scroll.current?.scrollToEnd({animated:false});});
   }, []);
+  useEffect(()=>()=>{if(frame.current!==undefined)cancelAnimationFrame(frame.current);},[]);
+  const latest=()=>{setAnchor(undefined);pendingAnchor.current=undefined;follow(true);scrollToEnd();};
 
   /**
    * Close the running turn for good.
    *
    * Called whenever the transcript it writes into stops existing: another conversation is opened, a
-   * new one is started, the open one is deleted, the sheet closes. Aborting is only half of it — the
+   * the active transcript is deleted or replaced; hiding its sheet is not cancellation. Aborting is only half of it — the
    * handler still runs its `finally`, and the scope is what stops it from touching this screen.
    */
   const abandonTurn = useCallback(() => {
+    setResumeTicket(null);setContextOpen(false);setMessageOnly(false);setOmittedSources(new Set());checkActiveAuthority.current=null;
     turnScope.current = null;
     controller.current?.abort();
     controller.current = null;
     setBusy(false);
-    setActivity(null);
-    setRawStream('');
-    setTurnNote('');
+    setPublicSummary('');
+    stream.clear();
     setNoteLine('');
+    setLastContext(null);
   }, []);
 
-  const openSession = useCallback((session: AiDjSession) => {
-    abandonTurn();
-    setSessionId(session.id);
-    setEntries(session.turns.map((turn) => ({ id: nextId(), role: turn.role, text: turn.text })));
-    setHistoryOpen(false);
+  const openSession = useCallback((session: AiDjSession, matchedIndex?:number) => {
+    if (branchTicket.current) return;
+    const same = session.id===sessionIdRef.current && sameAiDjSession(activeBase.current,session);
+    if(turnScope.current&&!same){
+      setHistoryNotice(vi?'DJ đang làm việc trong hội thoại hiện tại. Bấm Dừng trước khi chuyển cuộc.':'The DJ is working in the current chat. Stop it before switching.');
+      return;
+    }
+    const rows:ChatEntry[]=same?entries:session.turns.map((turn) => ({...turn,...(turn.localActivity?{trace:turn.localActivity}:{}),id:nextId()}));
+    if(!same){
+      clearPickedRef.current();abandonTurn();branchTicket.current=null;setBranchBusy(false);
+      activeBase.current=session;sessionIdRef.current=session.id;setSessionId(session.id);
+      setDraft('');setEditPending(false);setEntries(rows);
+    }
+    setBranchMenu(null);
+    if(matchedIndex!==undefined&&rows[matchedIndex]){
+      const id=rows[matchedIndex].id;
+      pendingAnchor.current=id;setAnchor(id);setAnchorPass(n=>n+1);follow(false);
+    } else latest();
+    setPanel(null);
     setError('');
-    retryable.current = null;
-    scrollToEnd();
-  }, [abandonTurn, scrollToEnd]);
+    if(!same)retryable.current = null;
+  }, [abandonTurn, entries, scrollToEnd, vi]);
+
+  const openHit=async(hit:ChatSearchHit)=>{
+    if(!historyQuery.trim()){openSession(hit.session);return;}
+    const query=historyQuery;
+    const unchanged=await storedChatStillMatches(hit.session);
+    if(!searchState.current.shown||searchState.current.query!==query)return;
+    if(!unchanged){
+      setHistoryNotice(vi?'Kết quả đã thay đổi. Hãy tìm lại.':'The result changed. Search again.');
+      setCheckedSearch(undefined);setSearchRefresh(n=>n+1);return;
+    }
+    openSession(hit.session,hit.turn?.index);
+  };
 
   const newSession = useCallback(() => {
-    abandonTurn();
-    const session = createSession();
-    setSessionId(session.id);
+    if (branchTicket.current) return;
+    if(turnScope.current){setError(vi?'DJ đang làm việc trong hội thoại này. Bấm Dừng trước khi chuyển cuộc.':'The DJ is working in this conversation. Stop it before switching conversations.');return;}
+    clearPickedRef.current();abandonTurn(); branchTicket.current = null; setBranchBusy(false); setBranchMenu(null); setDraft(''); setEditPending(false);
+    follow(true);const session = createSession();
+    activeBase.current=undefined; sessionIdRef.current = session.id; setSessionId(session.id);
     setEntries([]);
-    setHistoryOpen(false);
+    setPanel(null);
     setError('');
     retryable.current = null;
-  }, []);
+  }, [vi,abandonTurn]);
+
+  const rewindAt = async (anchorId: string, mode: AiDjBranchMode) => {
+    if (!visible || !hydrated || branchTicket.current || !entries.some(e => e.id === anchorId && e.role === 'user')) return;
+    const owner = sessionId, observed=activeBase.current, epoch = aiDjStorageVersion('sessions'), ticket = {};
+    branchTicket.current = ticket; setBranchBusy(true); setBranchMenu(null); setPanel(null); setRenameFor(null); setDeleteFor(null);
+    // Stop and invalidate before the first await: a late model response cannot append to either copy.
+    clearPickedRef.current();abandonTurn(); retryable.current = null; setError(''); setErrorFix(false);
+    const current = () => branchTicket.current === ticket && branchVisible.current &&
+      sessionIdRef.current === owner && aiDjStorageCurrent('sessions', epoch);
+    try {
+      const stored = await loadAiDjSessions();
+      if (!current()) return;
+      const result = planAiDjRewind({ stored, originalId:owner, entries, anchorId, vi });
+      if (!result.ok || !sameAiDjSession(observed,stored.find(x=>x.id===owner))) { setError(vi ? 'Hội thoại đã thay đổi. Hãy mở lại trước khi quay lại.' : 'This conversation changed. Reopen it before rewinding.'); return; }
+      const merged=await mutateAiDjSession(owner,observed,result.session,epoch,true);
+      if (!current()) return;
+      transcriptRevision.current++;
+      branchTicket.current = null; setBranchBusy(false); activeBase.current=merged.find(x=>x.id===owner); setSessions(merged);
+      const prefix=entries.slice(0,entries.findIndex(e=>e.id===anchorId));
+      const retained=[...prefix].reverse().find(e=>e.role==='user');
+      if(mode==='rewind' && retained && activeBase.current)
+        setResumeTicket({session:activeBase.current,anchor:retained.id,text:retained.text});
+      setEntries(prefix); setDraft(''); setEditPending(false);
+      if (mode === 'edit') {
+        const old=entries.find(e=>e.id===anchorId);
+        const imported=readSharedMusicMessage(old?.text ?? '');
+        if(imported) openShareReview(imported);
+        else {setMessageOnly(!!old?.messageOnly);setDraft(old?.text || '');setEditPending(true);}
+      }
+      setNoteLine(mode === 'edit'
+        ? (vi ? 'Đã xoá phần sau. Sửa bản nháp rồi bấm Gửi bản sửa.' : 'Later messages were removed. Edit your draft, then tap Send edit.')
+        : (retained ? (vi?'Đã quay lại. DJ sẽ tiếp tục từ yêu cầu gần nhất còn lại.':'Rewound. The DJ will continue from your last remaining request.') : (vi?'Đã xoá phần này. Bạn có thể gửi yêu cầu mới.':'Rewound. Ready for a new request.')));
+      if (mode === 'edit') requestAnimationFrame(() => branchInput.current?.focus());
+    } catch {
+      if (current()) setError(vi ? 'Không lưu được thay đổi; hội thoại chưa bị cắt.' : 'Could not save the change; the transcript was not shortened.');
+    } finally {
+      if (branchTicket.current === ticket) { branchTicket.current = null; setBranchBusy(false); }
+    }
+  };
+
+  useEffect(() => onAiDjErase((part) => {
+    clearPickedRef.current();abandonTurn(); branchTicket.current = null; setBranchBusy(false); setBranchMenu(null); retryable.current = null; setError(''); setDraft('');
+    if (part === 'notes') { setEntries(items => items.map(e => e.suggestion ? {...e,suggestion:undefined} : e)); setNotes([]); setEditingNote(null); setNoteConflict(null); setNoteDraft(''); }
+    else {
+      const id = createSession().id;
+      activeBase.current=undefined; sessionIdRef.current = id; setSessionId(id); setEntries([]); setSessions([]);
+      setRenameFor(null); setDeleteFor(null); setHistoryQuery('');
+    }
+  }), [abandonTurn]);
+
+  reconcileRef.current=async()=>{
+    const id=sessionIdRef.current;const all=await loadAiDjSessions();
+    if(sessionIdRef.current!==id) return;
+    const fresh=all.find(x=>x.id===id);setSessions(all);
+    if(sameAiDjSession(activeBase.current,fresh)) return;
+    // Drop old stream, cards, retry text and draft, even if a request is still in flight.
+    branchTicket.current=null;transcriptRevision.current++;abandonTurn();
+    if(fresh) openSession(fresh);else newSession();
+    setError(vi?'Hội thoại đã thay đổi ở nơi khác. Đã tải lại nội dung mới nhất.':'This conversation changed elsewhere. The latest version is now open.');
+  };
+  useEffect(()=>onOtherAiDjSessionWrite(()=>{if(initialized.current)void reconcileRef.current().catch(()=>{abandonTurn();initialized.current=false;setHydrated(false);});}),[abandonTurn]);
 
   // Conversations, memory and the context budget load once, when the sheet opens.
   useEffect(() => {
     if (!visible) return;
+    // Keep already-owned stream, review cards and run-local IDs. Disk comparison alone
+    // may invalidate them; a reopen must not convert live cards into text or replay work.
+    if(initialized.current){const nv=aiDjStorageVersion('notes');let live=true;
+      void loadAiDjMemoryNotes().then(value=>{if(live&&aiDjStorageCurrent('notes',nv))setNotes(value);}).catch(()=>{});
+      void reconcileRef.current().catch(()=>{abandonTurn();initialized.current=false;setHydrated(false);});
+      return ()=>{live=false;};}
     let live = true;
+    const sessionsAtOpen = aiDjStorageVersion('sessions'), notesAtOpen = aiDjStorageVersion('notes');
     void (async () => {
-      const [stored, savedNotes, settings] = await Promise.all([
+      const [stored, savedNotes] = await Promise.all([
         loadAiDjSessions(),
         loadAiDjMemoryNotes(),
-        loadAiPlatformSettings(),
       ]);
       if (!live) return;
-      if (savedNotes.length) setNotes(savedNotes);
-        if (settings?.context) setContextBudget(settings.context);
-      // No stored context means the defaults, not "no budget": falling back to a 12-turn slice
-      // would quietly ignore what the settings screen says the model can take.
-      else setContextBudget(DEFAULT_CONTEXT_BUDGET);
+      if (aiDjStorageCurrent('notes', notesAtOpen)) setNotes(savedNotes);
+      if (!aiDjStorageCurrent('sessions', sessionsAtOpen)) { setHydrated(true); return; }
       const listed = listSessions(stored);
       setSessions(listed);
       // Old conversations are removed on read. Saying how many keeps that from looking like the app
@@ -253,12 +604,18 @@ export const AiDjChatModal: React.FC<{
           : `${pruned} conversation${pruned === 1 ? '' : 's'} older than ${AI_DJ_SESSION_MAX_AGE_DAYS} days were removed.`);
       }
       // Reopen the conversation you were last in; a first visit starts fresh.
-      const latest = listed[0];
-      if (latest && !entries.length) {
-        setSessionId(latest.id);
-        setEntries(latest.turns.map((turn) => ({ id: nextId(), role: turn.role, text: turn.text })));
+      const latest = listed.find((entry) => entry.id === sessionIdRef.current) ?? listed[0];
+      if (latest) {
+        activeBase.current=latest; sessionIdRef.current=latest.id; setSessionId(latest.id); if(!pickedItem)setDraft(''); setEditPending(false);
+        setEntries(latest.turns.map((turn) => ({...turn,...(turn.localActivity?{trace:turn.localActivity}:{}),id:nextId()})));
+      } else {
+        activeBase.current=undefined; const fresh=createSession().id; sessionIdRef.current=fresh; setSessionId(fresh);
+        setEntries([]);
       }
-    })();
+      initialized.current=true;setHydrated(true);
+    })().catch(()=>{
+      if(live){setHydrated(false);setError(vi?'Không truy cập được kho hội thoại an toàn. Hãy dùng trình duyệt hỗ trợ khoá giữa các tab.':'Secure conversation storage is unavailable. Use a browser that supports cross-tab locks.');}
+    });
     return () => { live = false; };
     // `entries.length` is read, not depended on: this runs when the sheet opens, on purpose.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -275,68 +632,224 @@ export const AiDjChatModal: React.FC<{
    * *over* this one, so coming back found the stale answer: the block said "consent needed" and the
    * input stayed shut on a setup that was already complete. Asking again is cheap — two local reads.
    */
+  const readinessRevision = useRef(0);
+  // The day is an in-memory route, not a provider tool or an executable saved chat turn.
+  const [evidenceAuthority,setEvidenceAuthority]=useState<string>(),[evidenceRecipient,setEvidenceRecipient]=useState<string>(),[replayId,setReplayId]=useState<string>();
+  const [catalogueAuthority,setCatalogueAuthority]=useState<string>();
+  const [queueAuthority,setQueueAuthority]=useState<string>();
+  const evidenceEpoch=useRef(0),evidenceTickets=useRef(0);
+  const evidenceView=useRef({entries,visible,panel,sessionId});evidenceView.current={entries,visible,panel,sessionId};
+  const closeReplay=useCallback(()=>{evidenceTickets.current++;setReplayId(undefined);},[]);
+  useEffect(()=>{closeReplay();},[visible,sessionId,panel,closeReplay]);
+  const evidenceCurrent=(e:NonNullable<ChatEntry['dayEvidence']>)=>{
+    const live=latestMusic.current;
+    const r=recallAiDjListeningDay('What did I listen to on '+e.date+'?',live.listeningEvents,live.isBlocked);
+    return r.dateLabel===e.date&&r.playCount===e.playCount&&r.countExact===e.countExact&&
+      JSON.stringify(r.tracks.slice(0,3).map(t=>t.title+' · '+(t.artists?.[0]||t.artist||'')))===JSON.stringify(e.sample);
+  };
+  async function guardReplay(id:string,expected:NonNullable<ChatEntry['dayEvidence']>,owner:string,epoch:number,ticket:number){
+    const valid=()=>{const v=evidenceView.current;return evidenceTickets.current===ticket&&epoch===evidenceEpoch.current&&v.visible&&!v.panel&&
+      v.sessionId===owner&&!branchTicket.current&&v.entries.some(e=>e.id===id&&e.dayEvidence===expected);};
+    if(!valid())throw Error('Closed day');
+    const base=activeBase.current;
+    try{
+      // A conversation lock may be held for a while. Check the grant *after* it releases,
+      // not before: a paused tab can miss a settings event even while the user is confirming.
+      await assertAiDjSessionCurrent(owner,base);
+      if(!valid()||!sameAiDjSession(base,activeBase.current))throw Error('Changed chat');
+      const [settings,config]=await Promise.all([loadAiPlatformSettings(),customProviderConfigRepository.load()]);
+      if(!valid()||expected.authority!==chatRunAuthority(settings,config)||!evidenceCurrent(expected))throw Error('Changed day or authority');
+    }catch(error){
+      if(valid()){closeReplay();setError(vi?'Lịch sử hoặc quyền đã đổi. Hãy kiểm tra lại.':'History or permissions changed. Check again.');setEntries(xs=>xs.map(x=>x.id===id&&x.dayEvidence?{...x,dayEvidence:{...x.dayEvidence,authority:'expired',sample:[]}}:x));}
+      throw error;
+    }
+  }
+  const openReplay=async(entry:ChatEntry)=>{
+    if(!entry.dayEvidence)return;
+    const ticket=++evidenceTickets.current;
+    try{await guardReplay(entry.id,entry.dayEvidence,sessionId,evidenceEpoch.current,ticket);setReplayId(entry.id);}
+    catch{if(ticket===evidenceTickets.current){closeReplay();setError(vi?'Lịch sử hoặc quyền đã đổi. Hãy kiểm tra lại.':'History or permissions changed. Check again.');}}
+  };
+  const visibleEvidence=useMemo(()=>new Set(entries.filter(e=>e.dayEvidence&&e.dayEvidence.authority===evidenceAuthority&&evidenceCurrent(e.dayEvidence)).map(e=>e.id)),[entries,evidenceAuthority,listeningEvents,isBlocked]);
+  const activeReplay=entries.find(e=>e.id===replayId)?.dayEvidence;
+  const replayTicket=evidenceTickets.current,replayEpoch=evidenceEpoch.current;
+
+  // Recover only the active session's exact public goal. A read never contacts the catalogue,
+  // executes a tool, mutates music or resends an interrupted request.
+  const activeGoalSession=sessions.find(s=>s.id===sessionId);
+  const [recovered,setRecovered]=useState<{base:AiDjSession;ticket:DjPartialGoal}|undefined>();
+  const [goalRead,setGoalRead]=useState<DjPartialGoal>();
+  const [goalUnavailable,setGoalUnavailable]=useState<string>();
+  const validateRecovered=useCallback(async(base:AiDjSession)=>{
+    const cp=base.goalCheckpoint, row=cp&&base.turns[cp.requestIndex];
+    if(!cp||row?.role!=='user'||row.messageOnly)return;
+    const [settings,config,raw]=await Promise.all([loadAiPlatformSettings(),customProviderConfigRepository.load(),readCataloguePrefs()]);
+    if(!await storedChatStillMatches(base))return;
+    const now=aiDjAuthorityAtCommit(settings,config),policy=cataloguePolicyAtDisplay(raw);
+    if(!now.config||!checkAiDjReadiness({settings:now.settings,config:now.config,policyVersion:AI_DJ_POLICY_VERSION,
+      ...aiDjConversationRequirements(AI_DJ_AGENT_FEATURE_ID,AI_DJ_SEARCH_FEATURE_ID,{needsCatalogue:true})}).ready)return;
+    const authority=chatRunAuthority(now.settings,now.config);
+    const restored=restoreDjGoalCheckpoint(cp,{sessionId:base.id,requestIndex:cp.requestIndex,request:row.text,
+      authority:JSON.stringify([authority,policy.revision??'']),sources:policy.allowed,blocked:t=>policy.blocked(t)||latestMusic.current.isBlocked(t)});
+    return restored?{...restored,authority}:undefined;
+  },[]);
+  useEffect(()=>{
+    let current=true;setRecovered(undefined);setGoalRead(undefined);setGoalUnavailable(undefined);
+    if(visible&&!panel&&!busy&&sessionWritable&&activeGoalSession?.goalCheckpoint&&catalogueAuthority){
+      void validateRecovered(activeGoalSession).then(ticket=>{if(!current)return;
+        if(ticket)setRecovered({base:activeGoalSession,ticket});else setGoalUnavailable(activeGoalSession.revision);
+      }).catch(()=>{if(current)setGoalUnavailable(activeGoalSession.revision);});
+    }
+    return ()=>{current=false;};
+  },[activeGoalSession,visible,panel,busy,catalogueAuthority,sources,isBlocked,prefs.djCatalogueRevision,sessionWritable,validateRecovered]);
+  const recoveredVisible=!!recovered&&recovered.base===activeGoalSession&&recovered.ticket.authority===catalogueAuthority&&!busy&&visible&&!panel;
+  const reviewRecovered=async()=>{
+    if(!recoveredVisible||!recovered)return;
+    if(goalRead===recovered.ticket){setGoalRead(undefined);return;}
+    try{
+      const verified=await validateRecovered(recovered.base);
+      if(!verified||!storedChatAtCommit(recovered.base)||activeBase.current?.revision!==recovered.base.revision||
+        !evidenceView.current.visible||evidenceView.current.panel)throw Error();
+      setGoalRead(recovered.ticket);
+    }catch{setGoalRead(undefined);setRecovered(undefined);setGoalUnavailable(recovered.base.revision);}
+  };
+
   const refreshReadiness = useCallback(async (): Promise<AiDjReadiness | null> => {
+    const revision = ++readinessRevision.current;
+    ++evidenceEpoch.current;setQueueAuthority(undefined);setCatalogueAuthority(undefined);setEvidenceAuthority(undefined);setEvidenceRecipient(undefined);closeReplay();
     try {
       const [settings, config] = await Promise.all([
         loadAiPlatformSettings(),
         customProviderConfigRepository.load(),
       ]);
+      if (revision !== readinessRevision.current) return null;
+      setChatRecipient(config?.baseUrl);
+      const currentCatalogue=config && checkAiDjReadiness({settings,config,policyVersion:AI_DJ_POLICY_VERSION,
+        ...aiDjConversationRequirements(AI_DJ_AGENT_FEATURE_ID,AI_DJ_SEARCH_FEATURE_ID,{needsCatalogue:true})}).ready
+        ?chatRunAuthority(settings,config):undefined;
+      setCatalogueAuthority(currentCatalogue);
+      setEntries(es=>es.some(e=>e.catalogueEvidence && e.catalogueEvidence.authority!==currentCatalogue)
+        ?es.map(e=>e.catalogueEvidence && e.catalogueEvidence.authority!==currentCatalogue?{...e,catalogueEvidence:undefined}:e):es);
+      const allowedQueue = config && settings.masterEnabled && settings.enabledFeatureIds.includes(AI_DJ_AGENT_FEATURE_ID) &&
+        settings.remoteDataCategories.includes('playback_context') && settings.consents.some(r =>
+          r.providerId===settings.providerProfileId && r.featureId===AI_DJ_AGENT_FEATURE_ID &&
+          r.policyVersion===AI_DJ_POLICY_VERSION && r.categories.includes('playback_context'));
+      setQueueAuthority(allowedQueue ? chatRunAuthority(settings,config) : undefined);
+      setReceiptLibrary(config&&settings.masterEnabled&&settings.enabledFeatureIds.includes(AI_DJ_AGENT_FEATURE_ID)&&
+        settings.remoteDataCategories.includes('library')&&settings.consents.some(r=>r.providerId===settings.providerProfileId&&
+        r.featureId===AI_DJ_AGENT_FEATURE_ID&&r.policyVersion===AI_DJ_POLICY_VERSION&&r.categories.includes('library'))?config.baseUrl:undefined);
       // Sharing a note is a settings decision, not a UI toggle that can drift from it.
-      const sharesMemory = settings.memory.useLocally && settings.memory.shareWithProvider;
+      if(config && settings.masterEnabled&&settings.remoteDataCategories.includes('listening_history')&&settings.consents.some(r=>r.providerId===settings.providerProfileId&&r.featureId===AI_DJ_AGENT_FEATURE_ID&&r.policyVersion===AI_DJ_POLICY_VERSION&&r.categories.includes('listening_history'))){
+        setEvidenceAuthority(chatRunAuthority(settings,config));setEvidenceRecipient(config.baseUrl);
+      }
+      const sharesMemory = aiDjCanShareNotes(settings,AI_DJ_POLICY_VERSION,AI_DJ_AGENT_FEATURE_ID);
       setShareMemory(sharesMemory);
+      if (settings.memory.inferredPreferences !== 'review') setEntries(items => items.some(e => e.suggestion) ? items.map(e => e.suggestion ? {...e,suggestion:undefined} : e) : items);
       const requirements = aiDjConversationRequirements(AI_DJ_AGENT_FEATURE_ID, AI_DJ_SEARCH_FEATURE_ID, { sharesMemory });
       const next = checkAiDjReadiness({ settings, config, policyVersion: AI_DJ_POLICY_VERSION, ...requirements });
       setReadiness(next);
       return next;
     } catch {
-      const failed: AiDjReadiness = { ready: false, blockedBy: 'master_off', action: 'open_settings' };
+      if (revision !== readinessRevision.current) return null;
+      setChatRecipient(undefined);setReceiptLibrary(undefined);
+      const failed: AiDjReadiness = { ready: false, blockedBy: 'read_unavailable', action: undefined };
       setReadiness(failed);
       return failed;
     }
   }, []);
 
+  const allowChatMessages=async()=>{
+    if(!chatRecipient||readiness?.blockedBy!=='consent_required'||grantingRef.current)return;
+    const recipient=chatRecipient;grantingRef.current=true;setGranting(true);setGrantLine('');
+    try{
+      // Approve this displayed recipient, never a replacement route. Do not submit the draft.
+      await grantAiDjChatPromptConsent(recipient);
+      await refreshReadiness();
+    }catch{await refreshReadiness();setGrantLine(vi?'Chưa lưu quyền Chat. Kiểm tra người nhận rồi thử lại.':'Chat access was not saved. Check the recipient and try again.');}
+    finally{grantingRef.current=false;setGranting(false);}
+  };
   useEffect(() => {
     if (!visible) return;
     void refreshReadiness();
-    // Coming back from Settings is a foreground on iOS and a resume on Android; both land here.
+    // Switching app tabs is not a foreground event. Refresh after a successful settings write too.
+    const unsubscribe = aiSettingsRepository.subscribe(() => { void refreshReadiness(); });
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') void refreshReadiness();
     });
-    return () => subscription.remove();
+    return () => { ++readinessRevision.current;++evidenceEpoch.current; unsubscribe(); subscription.remove(); };
   }, [refreshReadiness, visible]);
 
-  useEffect(() => {
-    if (!visible) {
-      // A reply that arrives after the sheet closed has nowhere to go, and the next time it opens
-      // the transcript may be a different conversation.
-      abandonTurn();
-    }
-  }, [abandonTurn, visible]);
+  // Never silently rebind a displayed item grant to a different inference endpoint.
+  useEffect(()=>{
+    if(!pickedItem || pickedGrant?.item!==pickedItem)return;
+    let live=true;
+    const check=async()=>{try{
+      const [cfg,settings]=await Promise.all([customProviderConfigRepository.load(),loadAiPlatformSettings()]);
+      const allowed=checkAiDjReadiness({config:cfg,settings,policyVersion:AI_DJ_POLICY_VERSION,
+        ...aiDjConversationRequirements(AI_DJ_AGENT_FEATURE_ID,AI_DJ_SEARCH_FEATURE_ID,{sharesMemory:false})});
+      if(live && (cfg?.baseUrl!==pickedGrant.recipient || !allowed.ready)){setPickedGrant(null);void refreshReadiness();}
+    }catch{if(live)setPickedGrant(null);}};
+    const unsub=aiSettingsRepository.subscribe(()=>void check());
+    const app=AppState.addEventListener('change',state=>{if(state==='active')void check();});
+    const storage=(e:StorageEvent)=>{if(!e.key || e.key.startsWith('@holysic/ai/'))void check();};
+    if(Platform.OS==='web' && typeof window!=='undefined')window.addEventListener('storage',storage);
+    return ()=>{live=false;unsub();app.remove();if(Platform.OS==='web' && typeof window!=='undefined')window.removeEventListener('storage',storage);};
+  },[pickedItem,pickedGrant,refreshReadiness]);
+
+  useEffect(()=>{
+    if(!visible){branchTicket.current=null;setBranchBusy(false);setBranchMenu(null);}
+  },[visible]);
+  // The Home tab stays mounted across navigation. If its owner actually goes away (account
+  // reset, app shutdown or unmount), never allow a stale completion to survive its owner.
+  useEffect(()=>()=>{turnScope.current=null;controller.current?.abort();checkActiveAuthority.current=null;},[]);
+  useEffect(()=>{
+    const verify=()=>{const pending=checkActiveAuthority.current;if(pending)void pending().catch(()=>{});};
+    const unsubscribe=aiSettingsRepository.subscribe(verify);
+    const app=AppState.addEventListener('change',state=>{if(state==='active')verify();});
+    const external=(e:StorageEvent)=>{
+      if(e.key==='@holysic/preferences_v1'){
+        // React preferences in a second tab may lag. Retire any batch whose source/blacklist changed.
+        try{const policy=cataloguePolicyAtDisplay(null);setEntries(es=>retireIneligibleSearches(es,policy.allowed,policy.blocked));}catch{setEntries(es=>es.map(e=>e.catalogueEvidence?{...e,catalogueEvidence:undefined}:e));}
+      }
+      if(!e.key||['@holysic/ai/settings_v1','@holysic/ai/custom_provider_v1','@holysic/history_v1'].includes(e.key)){
+        // Even while the sheet is hidden, never resurrect evidence from a replaced source.
+        ++evidenceEpoch.current;closeReplay();
+        setEntries(xs=>xs.some(x=>x.dayEvidence&&x.dayEvidence.authority!=='expired')?xs.map(x=>x.dayEvidence?{...x,dayEvidence:{...x.dayEvidence,authority:'expired',sample:[]}}:x):xs);
+        if(evidenceView.current.visible)void refreshReadiness();
+        verify();
+      }
+    };
+    if(Platform.OS==='web'&&typeof window!=='undefined')window.addEventListener('storage',external);
+    return ()=>{unsubscribe();app.remove();if(Platform.OS==='web'&&typeof window!=='undefined')window.removeEventListener('storage',external);};
+  },[]);
 
   // The whole conversation, not the last dozen turns: how much fits is the budget's decision
   // (`maxHistoryTurns`), and a hard-coded slice here silently overrode it and under-reported how
   // many turns were dropped. `planContext` is the only place that trims.
-  const history = useMemo<AiDjAgentTurn[]>(
-    () => entries.map((entry) => ({ role: entry.role, content: entry.text })),
-    [entries]
-  );
-
-  const send = useCallback(async (raw?: string) => {
-    const message = (raw ?? draft).trim();
-    if (!message || busy) return;
-    // Nothing leaves the device unless every gate is satisfied — and say which gate, not "the DJ
-    // could not answer", which is what the person used to see after a wasted round trip.
-    if (readiness && !readiness.ready) {
-      // Re-ask rather than trusting the answer from when the sheet opened: the person may have just
-      // granted consent in Settings and come straight back. Send if that changed, otherwise name the
-      // gate in the words that gate uses.
-      const fresh = await refreshReadiness();
-      if (!fresh?.ready) {
-        setError(aiDjBlockMessage(fresh?.blockedBy ?? readiness.blockedBy ?? 'master_off', vi));
-        return;
-      }
+  const send = useCallback(async (raw?: string,resume?:Resume,confirmItem=false,retry?:{authority:string;revision:string;messageOnly?:true},continuation?:DjPartialGoal) => {
+    const picked=pickedItem && pickedGrant?.item===pickedItem ? {...pickedItem,recipient:pickedGrant.recipient}:undefined;
+    if(pickedItem && (!confirmItem || !picked || raw!==undefined || resume))return;
+    const message = (continuation?.request ?? raw ?? draft).trim();
+    const shared=readSharedMusicMessage(message);
+    // Only the last live, unedited preview can open this new request. No persistence/
+    // recovery guesses at an old card; no loss of a draft or a one-turn exclusion.
+    const recoveredRun=!!continuation&&recovered?.ticket===continuation&&recoveredVisible&&!recovered.base.goalExhausted&&continuation.proposal.tracks.length<continuation.target;
+    const liveGoal=entries.at(-1)?.partialGoal;
+    if(continuation && (resume||retry||pickedItem||raw!==undefined||messageOnly||omittedSources.size||draft.trim()||
+      (!recoveredRun&&(liveGoal!==continuation||entries.at(-1)?.proposal!==continuation.proposal))))return;
+    const transcriptText=continuation?remainingGoalLabel(continuation.target-continuation.proposal.tracks.length,vi):message;
+    const isolated=!picked && (!!shared || (resume ? !!entries.find(e=>e.id===resume.anchor)?.messageOnly : (retry ? !!retry.messageOnly : messageOnly)));
+    const restoreInput=()=>{
+      if(shared){setShareDraft({text:shared,trimmed:false,omitted:false});setPanel('shared-music');}
+      else if(!resume&&!continuation)setDraft(message);
+    };
+    const boundary=isolated?{messageOnly:true as const}:{};
+    if(retry && (activeBase.current?.revision!==retry.revision||pickedItem||draft.trim()!==message))return;
+    if (modeWriting.current || !sessionWritable || !message || !hydrated || busy || turnScope.current || noteWriteBusy.current || branchTicket.current) return;
+    if(!aiDjThreadHasRoom(entries.length,!!resume,aiDjLocalMessageCap(activeBase.current)) || (!activeBase.current && sessions.length>=AI_DJ_SESSION_MAX_COUNT)){
+      setError(vi?'Đã hết chỗ lưu hội thoại. Mở lịch sử để quản lý hoặc bắt đầu cuộc trò chuyện khác.':'Local conversation storage is full. Open history to manage or choose another conversation.');return;
     }
-    setDraft('');
+    retryable.current=null;setContextOpen(false);setLastContext(null);if(!shared){setDraft('');setEditPending(false);}
     setError('');
     setErrorFix(false);
     // This turn owns the transcript from here until it finishes; anything that replaces the
@@ -345,305 +858,1168 @@ export const AiDjChatModal: React.FC<{
     const turnSessionId = sessionIdRef.current;
     const scope = openAiDjTurn(turnSessionId, ++turnToken.current);
     turnScope.current = scope;
+    const aborter=new AbortController();controller.current=aborter;
+    aborter.signal.addEventListener('abort',()=>{if(turnScope.current===scope)stream.clear();},{once:true});
     const ownsTurn = () => aiDjTurnIsCurrent(scope, {
       sessionId: sessionIdRef.current,
       liveToken: turnToken.current,
       open: turnScope.current === scope,
     });
-    setRawStream('');
-    setActivity({ kind: 'thinking' });
+    stream.clear();
+    setAutoAnnouncement('');
+    setLivePhase('preparing');setLiveActivity(newTurnActivity());setPublicSummary('');
     setBusy(true);
     const turnId = nextId();
-    setEntries((current) => {
-      const next = [...current, { id: turnId, role: 'user' as const, text: message }];
-      persist(next);
-      return next;
-    });
-    scrollToEnd();
-    /** The turn was shown optimistically; if the gate turns out to be shut, take it back. */
-    const refuse = (reason: string) => {
-      // Refusals here are always gate refusals: the fix is in AI & Privacy, which is why the error
-      // line offers the way there.
-      setErrorFix(true);
-      setEntries((current) => {
-        const next = current.filter((entry) => entry.id !== turnId);
-        persist(next);
-        return next;
-      });
-      setDraft(message);
-      setError(reason);
-      setBusy(false);
-      setActivity(null);
-    };
-
-    const aborter = new AbortController();
-    controller.current = aborter;
-    // Trim to the configured window *before* sending: the plan says what fits, and the UI can say
-    // what was left out. History is the oldest thing to go, never memory and never the new message.
-    const budget = contextBudget;
-    const sharedNotes = selectMemoryNotes(notes, AI_DJ_MEMORY_BLOCK_MAX_CHARS, vi ? 'vi' : 'en');
-    // Built from the state we have now; the gate below confirms `shareMemory` is still true and
-    // rebuilds nothing — if it is not, the request is refused rather than sent without the notes
-    // the person thinks are included.
-    const memoryBlock = budget ? buildMemoryBlock(sharedNotes, { share: shareMemory, language: vi ? 'vi' : 'en' }) : undefined;
-    // The memory block is part of the prompt, so it is part of the budget: it goes in `head`, which
-    // planContext always keeps. Sending it beside the plan meant a long conversation plus notes
-    // could exceed the window the person configured, and the estimate under-reported it.
-    const plan = budget
-      ? planContext(
-          {
-            head: memoryBlock ? [{ role: 'system', content: memoryBlock }] : [],
-            history: history.map((turn) => ({ role: turn.role, content: turn.content })),
-            tail: [{ role: 'user', content: message }],
-          },
-          budget
-        )
-      : undefined;
-    const turnHistory: readonly AiDjAgentTurn[] = plan
-      ? plan.messages.slice(0, -1).map((m) => ({ role: m.role as AiDjAgentTurn['role'], content: m.content }))
-      : history; // only reachable before the budget has loaded, and then history is still small
-    // Say it now, not after the answer: the turns are already gone from this request, so waiting for
-    // the model to report them leaves the person looking at a conversation the model cannot see.
-    if (plan) setNoteLine(describeContextPlan(plan, vi) ?? '');
-    setTurnHistoryLength(turnHistory.filter((turn) => turn.content.trim().length > 0).length);
-
-    // Readiness was loaded when the sheet opened. Consent can be revoked behind the sheet, and the
-    // notes that are about to be sent may be newer than that snapshot — so ask again, with the same
-    // function the composer uses, and name what is missing. The memory block is built *from this
-    // reading*, not from the snapshot: otherwise a note could be sent with no `memory` category.
-    let memoryChecked: string | undefined;
-    try {
-      const [settingsNow, configNow] = await Promise.all([
-        loadAiPlatformSettings(),
-        customProviderConfigRepository.load(),
-      ]);
-      const sharesMemoryNow = settingsNow.memory.useLocally && settingsNow.memory.shareWithProvider;
-      const categories: AiDataCategory[] = [
-        'prompt',
-        ...(sharesMemoryNow && sharedNotes.length ? ['memory' as const] : []),
-      ];
-      const gate = {
-        settings: settingsNow,
-        config: configNow,
-        policyVersion: AI_DJ_POLICY_VERSION,
-        ...aiDjConversationRequirements(AI_DJ_AGENT_FEATURE_ID, AI_DJ_SEARCH_FEATURE_ID, { sharesMemory: sharesMemoryNow }),
-      };
-      const stillReady = checkAiDjReadiness(gate);
-      // Keep the banner and the block message on the same reading: if consent was revoked while the
-      // sheet was open, the screen must show that immediately, not only in the error line.
-      setReadiness((current) => (current?.ready === stillReady.ready && current?.blockedBy === stillReady.blockedBy ? current : stillReady));
-      setShareMemory(sharesMemoryNow);
-      if (!stillReady.ready) { refuse(aiDjBlockMessage(stillReady.blockedBy ?? 'master_off', vi)); return; }
-      if (!isAiDjRequestAuthorized(gate, categories)) { refuse(aiDjBlockMessage('consent_required', vi)); return; }
-      // The block above was built under the switch as it was when this function started. If that
-      // switch moved while we were reading settings, the prompt no longer matches what the person
-      // sees in the privacy line — so this turn is refused rather than sent with a changed payload.
-      if (sharesMemoryNow !== shareMemory) {
-        refuse(vi
-          ? 'Quyền chia sẻ ghi chú vừa thay đổi. Hãy gửi lại để dùng cấu hình mới.'
-          : 'Sharing for notes just changed. Send again to use the new setting.');
-        return;
-      }
-      memoryChecked = memoryBlock;
-    } catch {
-      refuse(describeAiDjFailure('unknown' as never, vi));
+    const base=activeBase.current;
+    const resumeAt=resume?entries.findIndex(e=>e.id===resume.anchor && e.role==='user' && e.text===message):-1;
+    const sent=resume?entries.map((entry,index)=>index===resumeAt?{...entry,delivery:undefined}:entry)
+      :[...entries,{id:turnId,role:'user' as const,text:transcriptText,...boundary}];
+    const pendingSent=sent.map((entry,index)=>index===(resume ? resumeAt : sent.length-1)
+      ? {...entry,delivery:'unconfirmed' as const} : entry);
+    // While searching only for the missing tracks, retain the proven prefix even if the
+    // process dies between opening this turn and its first network handoff.
+    const goalIndex=continuation ? base?.goalCheckpoint?.requestIndex : resume?resumeAt:sent.length-1;
+    let durableGoal=continuation?base?.goalCheckpoint:undefined;
+    let reservation:AiDjSession;
+    let checkpointed = false;
+    let handoffs = 0;
+    try{
+      // This is a compare-and-set, not a UI cache check: even a suspended tab with no
+      // storage events cannot append or send an old transcript or alter other sessions.
+      const visibleTurns=normalizeSession({...createSession(),localMessageCap:base?.localMessageCap,turns:entries})!.turns;
+      if(JSON.stringify(visibleTurns)!==JSON.stringify(base?.turns??[]))throw new Error('Stale visible transcript');
+      if(resume){
+        if(resumeAt<0||turnSessionId!==resume.session.id||!sameAiDjSession(base,resume.session)||!branchVisible.current)
+          throw new Error('Expired continuation');
+        await assertAiDjSessionCurrent(turnSessionId,resume.session);reservation=resume.session;
+      }else reservation=await persist(sent,base,turnSessionId,durableGoal);
+      if(!ownsTurn())return;
+      setEntries(sent);
+    }catch{
+      if(ownsTurn()){turnScope.current=null;setBusy(false);setPublicSummary('');restoreInput();
+        await reconcileRef.current().catch(()=>undefined);
+        setError(vi?'Hội thoại đã thay đổi hoặc không lưu được. Hãy kiểm tra rồi gửi lại.':'Conversation changed or storage failed. Review it before sending again.');}
       return;
     }
+    const ensureCurrent=async()=>{
+      if(!ownsTurn())throw {code:'cancelled'};
+      try{await assertAiDjSessionCurrent(turnSessionId,reservation);}
+      catch{await reconcileRef.current().catch(()=>undefined);throw {code:'cancelled'};}
+      if(!ownsTurn())throw {code:'cancelled'};
+    };
+    const rollback=async():Promise<string|undefined>=>{
+      if(!ownsTurn()||(resume && !checkpointed))return;
+      try{const rolled=await persist(entries,reservation,turnSessionId,base?.goalCheckpoint,base?.goalExhausted);if(sessionIdRef.current===turnSessionId){setEntries(entries);return rolled.revision;}}
+      catch{await reconcileRef.current().catch(()=>undefined);}
+    };
+    let trace = newTurnActivity();
+    let requestAuthority:string|undefined;
+    let interruptedRecipient:string|undefined;
+    let suggestion: AiDjMemorySuggestion | undefined;
+    let memoryToolAttempted=false;
+    let proposedSchedule:ScheduleEditIntent|undefined;
+    let noteLookup:LocalNoteReceipt|undefined;
+    let queueEvidence:QueueEvidence|undefined;
+    let queueTimingEvidence:QueueTimingEvidence|undefined;
+    let taskContinues=true;
+    let directCommitted=false;
+    let completedMemoryTool=false;
+    let requestedWrite:{decision:DjMemoryDecision;preview:AiDjMemorySuggestion}|undefined;
+    let previewPublished=false;
+    const memoryAnchor=sent[resume?resumeAt:sent.length-1]?.id;
+    // Keep the review on its originating user turn while other tools run. A render
+    // from an old snapshot must not resurrect a dismissed card or erase a local
+    // save receipt. Neither review capabilities nor receipt UI enter persisted turns.
+    const preserveReview=(next:ChatEntry[],live:ChatEntry[]):ChatEntry[]=>next.map(e=>{
+      if(!previewPublished||e.id!==memoryAnchor)return e;
+      const presented=live.find(row=>row.id===memoryAnchor);
+      return presented?{...presented,...e,suggestion:presented.suggestion}:e;
+    });
+    let changedNotes = false;
+    let recallFailure:'changed'|'unavailable'|undefined;
+    scrollToEnd();
+    /** The turn was shown optimistically; if the gate turns out to be shut, take it back. */
+    const refuse = async(reason:string,door?:AiSettingsDoor) => {
+      if (!ownsTurn()) return;
+      await rollback(); if(!ownsTurn())return;
+      turnScope.current = null;
+      controller.current = null;
+      // Refusals here are always gate refusals: the fix is in AI & Privacy, which is why the error
+      // line offers the way there.
+      setErrorFix(!!door);failureDoor.current=door??'privacy';
+      restoreInput();
+      setError(reason);
+      setBusy(false);
+      setPublicSummary('');
+    };
+
     try {
+      if(picked && pickedItem && !await aiDjPickedItemCurrent(pickedItem)){
+        clearPickedRef.current();await refuse(vi?'Mục đã thay đổi hoặc bị chặn. Hãy chọn lại.':'The item changed or was blocked. Choose it again.');return;
+      }
+      const [settingsNow, configNow, currentNotes] = await Promise.all([
+        loadAiPlatformSettings(), customProviderConfigRepository.load(), picked||isolated||continuation?[]:loadAiDjMemoryNotes(),
+      ]);
+      if (!ownsTurn()) return;
+      if (aborter.signal.aborted) throw { code: 'cancelled' };
+      const pinned=chatRunAuthority(settingsNow,configNow);requestAuthority=pinned;
+      const goalPolicy=!shared&&aiDjQueueGoal(message)?.exact?cataloguePolicyAtDisplay(await readCataloguePrefs()):undefined;
+      const checkpointFor=(ticket:DjPartialGoal,idx:number)=>goalPolicy&&encodeDjGoalCheckpoint(
+        {...ticket,authority:JSON.stringify([ticket.authority,goalPolicy.revision??''])},turnSessionId,idx);
+      if(retry&&pinned!==retry.authority){await refuse(vi?'Nơi nhận hoặc quyền chia sẻ đã thay đổi. Xem lại bản nháp rồi bấm Gửi.':'The recipient or sharing settings changed. Review the draft before sending.');return;}
+      const validatePartial=async()=>{
+        if(!continuation)return;
+        const stored=await readCataloguePrefs(),policy=cataloguePolicyAtDisplay(stored),end=aiDjAuthorityAtCommit(settingsNow,configNow);
+        if(goalPolicy?.revision!==policy.revision)throw Error('Source policy changed');
+        if(base?.goalCheckpoint){
+          if(!restoreDjGoalCheckpoint(base.goalCheckpoint,{sessionId:turnSessionId,requestIndex:base.goalCheckpoint.requestIndex,
+            request:continuation.request,authority:JSON.stringify([pinned,policy.revision??'']),sources:policy.allowed,blocked:policy.blocked}))throw Error('Expired recovered goal');
+        }
+        if(!partialGoalCurrent(continuation,recoveredRun?continuation.proposal:entries.at(-1)?.proposal,chatRunAuthority(end.settings,end.config),
+          policy.allowed,t=>policy.blocked(t)||latestMusic.current.isBlocked(t)))throw Error('Expired partial preview');
+      };
+      if(continuation)try{await validatePartial();}catch{
+        await refuse(vi?'Bản mix hoặc quyền truy cập đã thay đổi. Chưa gửi yêu cầu mới.':'The preview or access changed. No new request was sent.');return;
+      }
+      const requireAuthority=async()=>{
+        if(!ownsTurn()||aborter.signal.aborted)throw {code:'cancelled'};
+        try{const [liveSettings,liveConfig]=await Promise.all([loadAiPlatformSettings(),customProviderConfigRepository.load()]);
+          if(!ownsTurn()||aborter.signal.aborted||pinned!==chatRunAuthority(liveSettings,liveConfig))throw Error('Changed grant');
+          await validatePartial();
+        }catch{aborter.abort();throw {code:'cancelled'};}
+      };
+      checkActiveAuthority.current=requireAuthority;
+      if(picked && configNow?.baseUrl!==picked.recipient){clearPickedRef.current();await refuse(vi?'Nơi nhận đã đổi. Chọn lại mục để xem nơi nhận mới.':'Recipient changed. Choose the item again to review the recipient.');return;}
+      const sharesMemoryNow = !continuation && !picked && !isolated && !omittedSources.has('notes') && aiDjCanShareNotes(settingsNow,AI_DJ_POLICY_VERSION,AI_DJ_AGENT_FEATURE_ID);
+      const language = vi ? 'vi' : 'en';
+      const sharedNotes = sharesMemoryNow ? selectMemoryNotes(currentNotes, AI_DJ_MEMORY_BLOCK_MAX_CHARS, language, message) : [];
+      const block = buildMemoryBlock(sharedNotes, { share: sharesMemoryNow, language });
+      const playback = !continuation && !isolated && !omittedSources.has('player') && settingsNow.remoteDataCategories.includes('playback_context') && settingsNow.consents.some(
+        (receipt) => receipt.featureId === AI_DJ_AGENT_FEATURE_ID && receipt.providerId === settingsNow.providerProfileId &&
+          receipt.policyVersion === AI_DJ_POLICY_VERSION && receipt.categories.includes('playback_context'));
+      const hasGrant = (category:'library'|'listening_history') => !continuation && !isolated && settingsNow.remoteDataCategories.includes(category) &&
+        settingsNow.consents.some(r => r.featureId === AI_DJ_AGENT_FEATURE_ID && r.providerId === settingsNow.providerProfileId &&
+          r.policyVersion === AI_DJ_POLICY_VERSION && r.categories.includes(category));
+      const shareLibrary = !omittedSources.has('library') && hasGrant('library');
+      const shareRecall = !omittedSources.has('listening') && hasGrant('listening_history');
+      const interruptionRoute = configNow ? JSON.stringify([settingsNow.providerProfileId,configNow.baseUrl,
+        configNow.modelId,configNow.apiFormat]) : undefined;
+      const latestCard = continuation || isolated || omittedSources.has('history') ? undefined : [...entries].reverse().find(e=>e.proposal);
+      // An isolated card must not silently fall back to some older, unrelated playlist either.
+      const candidate = latestCard?.proposal;
+      const previous = latestCard && candidate && reusableAiDjCard(latestCard, {
+        authorized: shareLibrary, recipient: configNow?.baseUrl, originRecipient: candidate.libraryRecipient,
+        hasOrigins: !!candidate.libraryTrackIds?.length,
+      }) ? candidate : undefined;
+      let dayEvidence: ChatEntry['dayEvidence'];
+      // Never return event IDs, paths or timestamps to the provider. This marker never leaves
+      // the running turn. A removed/blocked recording or changed disclosed count invalidates it.
+      let readDay:{absolute:string;stamp:string}|undefined;
+      const dayStamp=(day:ReturnType<typeof recallAiDjListeningDay>)=>JSON.stringify([day.status,day.dateLabel,day.playCount,day.countExact,
+        day.tracks.map(t=>[t.id,t.title,t.artists?.[0]||t.artist])]);
+      const fromDevice=async(question:string)=>{
+        try{
+          const observed=await readStoredReplaySource();
+          await requireAuthority();
+          const source=replaySourceAtCommit(observed);
+          if(source.history.slice(0,HISTORY_CAP).some(e=>!e||typeof e.id!=='string'||!Number.isFinite(e.playedAt)||!Number.isFinite(e.listenedSec)||
+            !e.track||typeof e.track.id!=='string'||typeof e.track.title!=='string'||typeof e.track.artist!=='string'||
+            (e.track.artists!=null&&(!Array.isArray(e.track.artists)||!e.track.artists.every(a=>typeof a==='string')))))throw Error('Invalid stored play');
+          let uncertain=false;
+          const answer=recallAiDjListeningDay(question,source.history,t=>{try{return source.blocked(t)||latestMusic.current.isBlocked(t);}catch{uncertain=true;return true;}});
+          if(uncertain)throw Error('Unreadable eligibility');return answer;
+        }catch{if(!aborter.signal.aborted)recallFailure='unavailable';aborter.abort();throw {code:'cancelled'};}
+      };
+      const checkDay=async()=>{
+        if(!readDay)return;
+        const now=await fromDevice(readDay.absolute);
+        if(dayStamp(now)!==readDay.stamp){recallFailure='changed';aborter.abort();throw {code:'cancelled'};}
+      };
+      const suggest = !continuation && !picked && !isolated && !omittedSources.has('notes') ? suggestionSession.openTurn(message,currentNotes) : undefined;
+      const mode=aiDjLocalMemoryMode(settingsNow);
+      // Executing propose_write never mutates notes. The host, after a verified
+      // successful tool event, may separately commit an expressly requested save.
+      const settleRequestedWrite=async()=>{
+        if(!completedMemoryTool||!requestedWrite)return;
+        const pending=requestedWrite;requestedWrite=undefined;
+        if(!ownsTurn()||aborter.signal.aborted)return;
+        await ensureCurrent();await requireAuthority();
+        const write=await confirmAiDjMemorySuggestion(pending.preview,pending.decision.quote,async()=>{
+          if(!ownsTurn()||aborter.signal.aborted)throw Error('Conversation changed');
+          await assertAiDjSessionCurrent(turnSessionId,reservation);
+          if(!ownsTurn()||aborter.signal.aborted)throw Error('Conversation changed');
+        },pending.decision);
+        if(!ownsTurn())return;
+        if(write.ok){
+          const row=write.notes[0];directCommitted=true;previewPublished=true;
+          setNotes(write.notes);
+          if(branchVisible.current && !evidenceView.current.panel){
+            const label=vi?'AI đã hiểu thêm về bạn.':'The DJ remembered something about you.';
+            if(Platform.OS==='ios')AccessibilityInfo.announceForAccessibilityWithOptions?.(label,{queue:true});
+            else setAutoAnnouncement(label);
+          }
+          setEntries(rows=>rows.map(e=>e.id===memoryAnchor?{...e,reviewedNoteSaved:true,semanticReceipt:{row,version:pending.preview.notesVersion}}:e));
+          scrollToEnd();
+        } else if(write.reason==='storage') {
+          // A failed write is never success. Allow a new, deliberate local action.
+          setError(vi?'Chưa lưu được ghi chú trên máy. Bạn có thể thử lại ở Bộ nhớ.':'The note was not saved. You can try again in Memory.');
+        }
+      };
+      const full: AiDjAgentInputV1 = {
+        message, ...(continuation?{retainedGoalCount:continuation.proposal.tracks.length}:{}), ...(!picked&&reservation.responseMode?{responseMode:reservation.responseMode}:{}), ...(resume?{resumeFromRewind:true}:{}), history:continuation||picked||isolated||omittedSources.has('history')?[]:aiDjShareableHistory(entries.slice(-AI_DJ_SESSION_MAX_TURNS).filter(t=>t.role==='user'||(!t.dayEvidence&&!t.privateScopes?.includes('listening_history')&&
+          (!omittedSources.has('player') || !t.privateScopes?.includes('playback_context')) &&
+          (!omittedSources.has('library') || !t.privateScopes?.includes('library')))),configNow?.baseUrl,interruptionRoute), contextBudget: settingsNow.context ?? DEFAULT_CONTEXT_BUDGET,
+        ...(block ? { memory: block } : {}),
+        context: picked ? { appLanguage:language,sources:[],selectedItem:picked } : isolated ? {messageOnly:true,appLanguage:language,sources} : { appLanguage: language, sources,...(!continuation?{scheduleEditMode:'offer' as const}:{}), sharePlayback: playback, shareLibrary, shareRecall, shareHistoryMemory:sharesMemoryNow, allowLocalNoteLookup:!continuation && !omittedSources.has('notes') && (mode!=='off'||settingsNow.memory.useLocally), allowSuggestion:!continuation && !omittedSources.has('notes') && mode!=='off', hasPreviousLibrary:!!previous?.libraryTrackIds?.length, hasPreviousProposal: !!previous },
+      };
+      const plan = prepareAiDjChatContext(full);
+      let checkedNotes:readonly AiDjMemoryNote[]=[];
+      // A turn can have both memory and listening-day evidence. Validate the web primary
+      // synchronously after the final awaited day/item check as well as on the initial lease.
+      const verifySharedNotesAtCommit = () => {
+        if (!plan.memory) return;
+        const latest = aiDjMemoryNotesAtCommit(checkedNotes);
+        const end=aiDjAuthorityAtCommit(settingsNow,configNow);
+        if (pinned!==chatRunAuthority(end.settings,end.config) || sharedNotes.some(note => !latest.some(live => sameStoredAiDjMemoryNote(live,note)))) {
+          changedNotes = true;
+          aborter.abort();
+          throw {code:'cancelled'};
+        }
+      };
+      const verifySharedNotes = async () => {
+        if(!plan.memory)return;
+        checkedNotes=await loadAiDjMemoryNotes();verifySharedNotesAtCommit();
+      };
+      const gate = {
+        settings: settingsNow, config: configNow, policyVersion: AI_DJ_POLICY_VERSION,
+        ...aiDjConversationRequirements(AI_DJ_AGENT_FEATURE_ID, AI_DJ_SEARCH_FEATURE_ID, { sharesMemory: !!plan.memory, needsCatalogue:!!shared }),
+      };
+      const stillReady = checkAiDjReadiness(gate);
+      setReadiness(stillReady);
+      if(!picked&&!isolated&&!continuation){setShareMemory(sharesMemoryNow);setNotes(currentNotes);}
+      if (!stillReady.ready) { await refuse(aiDjBlockMessage(stillReady.blockedBy ?? 'master_off', vi),aiDjSetupDoor(stillReady.blockedBy)); return; }
+      if (!picked && !playback && !shareLibrary && !shareRecall && !plan.memory &&
+          !previous?.libraryTrackIds?.length && !plan.history.some(turn=>turn.privateScopes?.length)) {
+        interruptedRecipient = interruptionRoute && interruptionRoute.length<=500 ? interruptionRoute : undefined;
+      }
+      if(picked)clearPickedRef.current();
+      const disclosure:ChatDisclosure={...boundary,phase:'prepared',history:plan.history.length,notes:plan.memory?sharedNotes.length:0,picked:picked?.kind};
+      setLastContext(disclosure);
+      setNoteLine(describeContextPlan(plan, vi) ?? '');
+      const publicPickerRows=new Map<string,Track>();
+      const catalogueHandles=new Map<string,Track>(),resultsByStep=new Map<number,readonly CatalogueEvidenceItem[]>();
+      let comparison:CatalogueComparison|undefined;
+      const phrases = new Map<number, readonly string[]>();
+      let activePhrases: readonly string[] = [];
+      const seen = new Map<string, Track>();
+      const remember = (rows: readonly Track[]) => {
+        const safe = rows.filter((track) => !isBlocked(track));
+        safe.forEach((track) => seen.set(track.id, track));
+        return safe;
+      };
+      let lastOffered:AiDjAgentProposal|undefined, nextCheckpoint:DjGoalCheckpoint|undefined, checkpointDirty=false;
+      let onlyPublic=!picked&&!isolated&&!plan.memory&&!plan.history.length&&!previous&&!suggestion&&!dayEvidence;
+      const keepPublicProof=(p:AiDjAgentProposal)=>{
+        const t=partialGoalForTurn(message,{reply:'',toolCallCount:0,goalStatus:aiDjQueueGoal(message)?.target===p.tracks.length?'ready':'partial',goalCount:p.tracks.length,
+          proposal:p,searched:resultsByStep.size>0},pinned,sources,
+          new Set([...publicPickerRows.keys(),...(continuation?.proposal.tracks.map(t=>t.id)??[])]),onlyPublic,true);
+        const cp=t&&goalIndex!==undefined?checkpointFor(t,goalIndex):undefined;
+        if(cp){nextCheckpoint=cp;checkpointDirty=true;}
+      };
       const result = await runAiDjAgentTurn(
+        { message, ...(full.responseMode?{responseMode:full.responseMode}:{}), ...(resume?{resumeFromRewind:true}:{}), context: full.context, history: plan.history, contextBudget: full.contextBudget!, ...(plan.memory ? { memory: plan.memory } : {}) },
         {
-          message,
-          history: turnHistory,
-          ...(memoryChecked ? { memory: memoryChecked } : {}),
-          ...(budget ? { contextBudget: budget } : {}),
-          context: {
-            appLanguage: vi ? 'vi' : 'en',
-            ...(currentTrack ? { nowPlaying: { title: currentTrack.title, artist: currentTrack.artist } } : {}),
-            queueLength: queue.length,
-            sources: ['itunes'],
-          },
-        },
-        {
-          async search(queries) {
-            const result = await searchAiDjCatalog([...queries], ['itunes']).catch(() => undefined);
+          onCatalogueDisclosed(track,handle){catalogueHandles.set(handle,track);if(publicPickerRows.size<48)publicPickerRows.set(track.id,track);},
+          async search(queries, signal) {
+            activePhrases = queries;
+            const result = await searchAiDjCatalog([...queries], [...sources], signal, undefined, undefined, true);
             const tracks = (result?.candidates || []).map((candidate) => candidate.track);
-            tracks.forEach((track) => seen.current.set(track.id, track));
-            return tracks;
+            if (result?.cancelled || signal?.aborted) throw {code:'cancelled'};
+            const allowed = remember(tracks);
+            const status = aiDjCatalogueToolStatus(result,allowed.length);
+            const querySlots = new Map<Track, number[]>();
+            for (const candidate of result?.candidates ?? []) {
+              const slots = queries.flatMap((query, i) =>
+                candidate.matches.some(match => match.query === query) ? [i + 1] : []);
+              querySlots.set(candidate.track, slots);
+            }
+            return {tracks:allowed,status,querySlots};
+          },
+          async listeningDay() {
+            await requireAuthority();
+            const day = await fromDevice(message);
+            if(day.dateLabel)readDay={absolute:day.dateLabel,stamp:dayStamp(day)};
+            if (day.dateLabel && (day.status === 'ok' || day.status === 'empty' || day.status === 'partial')) {
+              dayEvidence = {authority:pinned,date:day.dateLabel,playCount:day.playCount,countExact:day.countExact,
+                sample:day.tracks.slice(0,3).map(t => t.title + ' · ' + (t.artists?.[0] || t.artist || ''))};
+
+            }
+            return day;
+          },
+          savedTracks(args) {
+            const live = latestMusic.current;
+            const found = findAiDjSavedTracks(args,message,live.likedTracks,live.playlists,live.isBlocked);
+
+            return {...found, tracks:remember(found.tracks)};
+          },
+          async offerScheduleEdit(op,signal){
+            if(picked||isolated||continuation||signal.aborted||!ownsTurn())throw {code:'cancelled'};
+            await ensureCurrent(); await requireAuthority();
+            if(signal.aborted||aborter.signal.aborted||!ownsTurn())throw {code:'cancelled'};
+            proposedSchedule=op;
+          },
+          async lookupPersonalNotes(query,signal){
+            if(!ownsTurn()||aborter.signal.aborted||signal.aborted||picked||isolated||continuation||omittedSources.has('notes'))throw {code:'cancelled'};
+            const version=aiDjStorageVersion('notes');
+            const stored=await loadAiDjMemoryNotes(); await ensureCurrent();await requireAuthority();
+            if(!ownsTurn()||aborter.signal.aborted||signal.aborted||!aiDjStorageCurrent('notes',version))throw {code:'cancelled'};
+            const current=aiDjMemoryNotesAtCommit(stored);
+            noteLookup={authority:pinned,version,query,matches:relevantLocalNotes(current,query),readable:aiDjNotesReadable(stored)&&aiDjNotesReadable(current)};
+          },
+          suggestMemory(decision,signal) {
+            if (!ownsTurn() || aborter.signal.aborted || signal.aborted || mode==='off' || !suggest || memoryToolAttempted) return;
+            memoryToolAttempted=true;taskContinues=decision.continueTask;
+            const review=suggest(decision);
+            if(!review)return;
+            if(mode==='direct' && isExplicitAiDjMemoryReview(review)){
+              requestedWrite={decision,preview:review};return;
+            }
+            // Implicit facts and legacy review-only permissions use the same
+            // non-blocking editable review. No fallback from provider prose.
+            suggestion=review;previewPublished=true;
+            setEntries(rows=>rows.map(row=>row.id===memoryAnchor?{...row,suggestion:review}:row));scrollToEnd();
+          },
+          previousLibraryOrigins: () => previous?.libraryTrackOrigins ?? [],
+          previousLibraryRecipient: () => previous?.libraryRecipient,
+          upcoming: () => {
+            const live = latestMusic.current;
+            const start = live.currentTrack ? live.queueIndex + 1 : 0;
+            return playback ? live.queue.slice(start, start + 8).filter(track => !live.isBlocked(track)) : [];
+          },
+          findUpcoming:async (query,signal)=>{
+            if(!playback || signal?.aborted)return {status:'unavailable'};
+            const policy=cataloguePolicyAtDisplay(await readCataloguePrefs());
+            await requireAuthority();
+            if(signal?.aborted)return {status:'unavailable'};
+            const m=latestMusic.current;
+            const matches:{row:DjQueueOccurrence; index:number}[]=[];
+            const result=findUpcomingOccurrences(query,message,m.queue,m.currentTrack?m.queueIndex:-1,
+              t=>!policy.blocked(t)&&!m.isBlocked(t)&&canCountUpcoming(t,m.isOnline,m.downloads),
+              m.shuffle||m.repeatMode!=='OFF',(row,index)=>matches.push({row,index}));
+            // Validation reads by the runtime must not silently replace the original target.
+            if(signal)queueEvidence = m.currentTrack && matches.length ? {
+              authority:pinned,scope:{queue:m.queue,currentIndex:m.queueIndex,token:queuePlaybackToken()},matches,
+            } : undefined;
+            return result;
+          },
+          upcomingDuration: async signal => {
+            if (!playback || signal?.aborted) return;
+            const policy=cataloguePolicyAtDisplay(await readCataloguePrefs());
+            await requireAuthority();
+            const m=latestMusic.current;
+            const currentIndex=m.currentTrack?m.queueIndex:-1;
+            const timing={
+              ...upcomingTiming(m.queue,currentIndex,t=>!policy.blocked(t)&&!m.isBlocked(t)&&canCountUpcoming(t,m.isOnline,m.downloads)),
+              variableOrder:m.shuffle||m.repeatMode!=='OFF',
+            };
+            if(signal&&!signal.aborted)queueTimingEvidence={authority:pinned,scope:{queue:m.queue,currentIndex,token:queuePlaybackToken()},timing};
+            return timing;
+          },
+          previousProposal: () => {
+            if (!previous) return [];
+            const reviewed = resolveAiDjConfirmedTracks(previous,{...latestMusic.current,allowLibrary:shareLibrary});
+            return reviewed.omitted ? [] : remember(reviewed.tracks);
           },
           async nowPlaying() {
-            return currentTrack ? { title: currentTrack.title, artist: currentTrack.artist } : undefined;
+            const current = latestMusic.current.currentTrack;
+
+            return playback && current && !latestMusic.current.isBlocked(current) ? { title: current.title, artist: current.artist } : undefined;
           },
           // The app owns resolution: the model only ever names IDs it received from a search.
           resolve(trackIds) {
             return trackIds
-              .map((id) => seen.current.get(id))
+              .map((id) => seen.get(id))
               .filter((track): track is Track => !!track)
               .filter((track) => {
                 try { return !isBlocked(track); } catch { return false; }
               });
           },
-          async offer(tracks, note) {
+          async offer(tracks, note, origins) {
             if (!tracks.length) return undefined;
-            return { proposalId: `${Date.now()}`, tracks, ...(note ? { note } : {}) };
+            const built={proposalId:nextId(),tracks,...(note?{note}:{})};
+            lastOffered=origins?.length?undefined:built;return built;
           },
         },
         aborter.signal,
         {
+          assertCurrent:async(route)=>{
+            if(route&&!chatRouteMatches(route,configNow)){aborter.abort();throw {code:'cancelled'};}
+            await ensureCurrent();await requireAuthority();await verifySharedNotes();
+            if(picked && pickedItem && !await aiDjPickedItemCurrent(pickedItem))throw {code:'cancelled'};
+            await checkDay();verifySharedNotesAtCommit();
+            if(route && completedMemoryTool && requestedWrite)await settleRequestedWrite();
+            if (route && (!checkpointed||checkpointDirty)) {
+              // Checkpoint BEFORE the next outbound call, only after a terminal, accepted
+              // local proposal (not partial tool arguments, not provider-authored prose).
+              if(checkpointDirty){durableGoal=nextCheckpoint;checkpointDirty=false;}
+              reservation = await persist(pendingSent,reservation,turnSessionId,durableGoal);
+              checkpointed = true;
+              await ensureCurrent();await requireAuthority();await verifySharedNotes();
+              if(picked && pickedItem && !await aiDjPickedItemCurrent(pickedItem))throw {code:'cancelled'};
+              await checkDay();verifySharedNotesAtCommit();
+            }
+          },
           onStreamEvent: (event: AiStreamEvent) => {
+            if (!ownsTurn() || aborter.signal.aborted) return;
+            if (event.type === 'transport_handoff') {
+              handoffs++;
+              const last=trace.steps.at(-1);
+              const checking=shared && last?.tool==='dj-search-catalogue' && last.phase==='done' && (last.count??0)>0;
+              setLivePhase(checking?'checking':'waiting');
+              return;
+            }
+            if(event.type==='tool_started'){
+              setLivePhase('tool');
+              if(!['dj-search-catalogue','dj-inspect-selection','dj-compare-recordings','dj-propose-queue'].includes(event.toolId)){
+                onlyPublic=false;if(durableGoal||nextCheckpoint){checkpointDirty=true;nextCheckpoint=undefined;}
+              }
+            }
+            if(event.type==='tool_completed'&&event.toolId==='dj-propose-queue'){
+              const r=event.result as {accepted?:boolean;proposalId?:string;trackCount?:number};
+              if(onlyPublic&&lastOffered&&r?.accepted===true&&r.proposalId===lastOffered.proposalId&&r.trackCount===lastOffered.tracks.length)keepPublicProof(lastOffered);
+            }
+            if(event.type==='tool_completed'||event.type==='tool_failed')setLivePhase('preparing');
+            if(event.type==='tool_completed'&&event.toolId==='dj-suggest-memory')completedMemoryTool=true;
+            if(event.type==='public_summary_delta'){
+              setPublicSummary(old=>(old+event.delta).slice(0,1800));return;
+            }
+            if(event.type==='tool_started'){trace=startTool(trace,event.toolId);setLiveActivity(trace);}
+            if(event.type==='tool_completed' && event.toolId==='dj-search-catalogue'){
+              const step=trace.steps.find(s=>s.tool===event.toolId&&s.phase==='running');
+              const batch=captureCatalogueResult(event.result,catalogueHandles);
+              if(step&&batch)resultsByStep.set(step.ordinal,batch);
+              if(shared && step && activePhrases.length){
+                const status=(event.result as {status?:string})?.status;
+                if(batch || status==='empty' || status==='unavailable'){
+                  phrases.set(step.ordinal,activePhrases);
+                  if(!batch)resultsByStep.set(step.ordinal,[]);
+                }
+              }
+            }
+            if(event.type==='tool_completed' && event.toolId==='dj-compare-recordings'){
+              comparison=captureCatalogueComparison(event.result,catalogueHandles,resultsByStep);
+            }
+            if(event.type==='tool_completed'||event.type==='tool_failed'){
+              trace=finishTool(trace,event.toolId,event.type==='tool_failed',event.type==='tool_completed'?event.result:undefined);
+              setLiveActivity(trace);
+            }
+            if (event.type === 'tool_started' || event.type === 'tool_call_delta') stream.clear();
             const next = aiDjAgentActivity(event);
             if (!next) return;
             if (next.kind === 'writing') {
               // The deltas are the JSON envelope; show the reply sentence forming inside it.
-              setRawStream((raw) => (raw + next.text).slice(-8_000));
+              if (!shared && !memoryToolAttempted && !aiDjQueueGoal(message) && !isAiDjDatedRecall(message)) stream.append(next.text);
               return;
             }
-            setActivity(next);
+
           },
-        }
+        },true,continuation?.proposal.tracks
       );
-      retryable.current = null;
       if (!ownsTurn()) return;
+      retryable.current = null;
       setErrorFix(false);
       const output: AiDjAgentOutputV1 = result.value;
-      // What this turn cost, in the only unit the person cannot otherwise see: how many lookups the
-      // DJ made, and whether it ran out. Without this, "it took a long time" has no explanation.
-      if ((output.toolCallCount ?? 0) > 0) {
-        setTurnNote(vi
-          ? `Lượt này: ${output.toolCallCount} bước tra cứu${(output.toolCallCount ?? 0) >= 4 ? ' — khá nhiều, có thể do yêu cầu còn rộng.' : ''}`
-          : `This turn: ${output.toolCallCount} lookup step${output.toolCallCount === 1 ? '' : 's'}${(output.toolCallCount ?? 0) >= 4 ? ' — a lot, which usually means the request was still broad.' : ''}`);
-      } else {
-        setTurnNote('');
+      setLastContext(output.localMeasurement ? {phase:'local',history:0,notes:0} : {...disclosure,phase:'answered',scopes:output.privateScopes,searched:output.searched});
+      if (output.droppedTurns) {
+        setNoteLine(describeContextPlan({ trimmed: true, droppedTurns: plan.droppedTurns + output.droppedTurns }, vi) ?? '');
       }
-      if ((output.droppedTurns ?? 0) > (plan?.droppedTurns ?? 0)) {
-        setNoteLine(describeContextPlan({ trimmed: true, droppedTurns: output.droppedTurns ?? 0 }, vi) ?? '');
-      }
-      setEntries((current) => {
-        const next = [
-          ...current,
-          { id: nextId(), role: 'assistant' as const, text: output.reply, ...(output.proposal ? { proposal: output.proposal } : {}) },
-        ];
-        persist(next);
-        return next;
-      });
+      await settleRequestedWrite();
+      if(!ownsTurn()||aborter.signal.aborted)return;
+      const verifiedReply=reconcileMemoryReply(output.reply,vi,{memoryTurn:true,attempted:memoryToolAttempted,standalone:!taskContinues,hasCard:!!suggestion,saved:directCommitted});
+      const onlySaved=directCommitted&&!verifiedReply&&!output.proposal&&!dayEvidence;
+      // No empty bubble, no provider-authored confirmation, no extra persisted status turn.
+      // Other musical answers and proposals still render through the ordinary path.
+      const partialGoal=partialGoalForTurn(message,output,pinned,sources,
+        new Set([...publicPickerRows.keys(),...(continuation?.proposal.tracks.map(t=>t.id)??[])]),
+        !picked&&!isolated&&!plan.memory&&!plan.history.length&&!memoryToolAttempted&&!suggestion&&!dayEvidence&&!noteLookup);
+      const finishedGoal=output.goalStatus==='ready'?partialGoalForTurn(message,output,pinned,sources,
+        new Set([...publicPickerRows.keys(),...(continuation?.proposal.tracks.map(t=>t.id)??[])]),onlyPublic,true):undefined;
+      const verifiedGoal=partialGoal??finishedGoal;
+      const finalGoal=onlyPublic&&verifiedGoal&&goalIndex!==undefined?checkpointFor(verifiedGoal,goalIndex):
+        !output.proposal&&continuation&&onlyPublic?durableGoal:undefined;
+      const answered=onlySaved?sent:[...sent,{ id: nextId(), role: 'assistant' as const, ...boundary, ...(picked?{}:{scopeVersion:1 as const}), text: verifiedReply, trace,...(proposedSchedule?{scheduleEdit:proposedSchedule}:{}), ...(noteLookup?{noteLookup}:{}), ...(queueEvidence?{queueEvidence}:{}), ...(queueTimingEvidence?{queueTimingEvidence}:{}), ...(output.goalStatus==='partial'?{taskOutcome:'partial' as const}:output.goalStatus==='ready'?{taskOutcome:'ready' as const}:{}), ...(partialGoal?{partialGoal}:{}),
+        ...(shared ? {fromSharedMusic:true} : {}),
+        ...(!picked&&(!isolated||shared)&&!output.privateScopes?.length&&resultsByStep.size?{catalogueEvidence:{byStep:resultsByStep,authority:pinned,comparison,...(shared?{phrases}:{})}}:{}),
+        ...(!suggestion && !picked && !isolated && !omittedSources.has('notes') && (!directCommitted && (memoryToolAttempted || verifiedReply!==output.reply))?{localNotesDoor:true as const}:{}),
+        suggestion:previewPublished?undefined:suggestion, dayEvidence, privateScopes:output.privateScopes, privateRecipient:output.privateScopes?.length ? configNow?.baseUrl : undefined, ...(output.proposal || (shared && resultsByStep.size) ? { proposal: output.proposal, pickerCandidates:[...publicPickerRows.values()],pickerRecipient:configNow?.baseUrl,pickerAuthority:pinned,originalUniqueArtists:shared?undefined:aiDjQueueGoal(message)?.uniqueArtists } : {}) }];
+      await ensureCurrent();await requireAuthority();await verifySharedNotes();await checkDay();verifySharedNotesAtCommit();
+      try{await persist(answered,reservation,turnSessionId,finalGoal,!!(finalGoal&&continuation&&!output.proposal));if(ownsTurn()){setEntries(rows=>preserveReview(answered,rows));if(!shared){setMessageOnly(false);setOmittedSources(new Set());}}}
+      catch{await reconcileRef.current().catch(()=>undefined);if(ownsTurn())setError(vi?'Không lưu được câu trả lời.':'Could not save the reply.');}
     } catch (e) {
       const code = (e as { code?: string } | undefined)?.code;
-      if (stopped.current || code === 'cancelled') {
-        // Say it once, quietly, and give the text back: the turn never reached the model, so leaving
-        // it in the transcript would look like a question that was asked and ignored.
-        stopped.current = false;
-        retryable.current = { message, sessionId: turnSessionId };
+      if (!ownsTurn()) return;
+      setLastContext(d=>d?.phase==='prepared'?{...d,phase:'unconfirmed'}:d);
+      const refusedFirst = handoffs===1 && ['unauthorized','rate_limited','provider_request_rejected'].includes(code ?? '');
+      const uncertain = handoffs>0 && !refusedFirst;
+      const keepPending = () => {
+        const active = activeBase.current;
+        if (!ownsTurn() || !active || !sameAiDjSession(active,reservation)) return;
+        setEntries(rows=>preserveReview(pendingSent,rows).map(e=>!aborter.signal.aborted&&e.id===memoryAnchor&&trace.total?{...e,taskOutcome:'interrupted',trace:closeActivity(trace)}:explicitlyStopped.current===aborter&&e.id===memoryAnchor?{...e,taskOutcome:'stopped',...(trace.total?{trace:closeActivity(trace)}:{})}:e));
+        setErrorFix(false);
+        setError('');
+      };
+      if (aborter.signal.aborted || code === 'cancelled') {
+        retryable.current=null;
+        if (uncertain) {
+          keepPending();
+          if(changedNotes)setError(vi?'Ghi chú dùng trong lượt này đã thay đổi hoặc không đọc được. Đã dừng trước khi gửi bước tiếp theo.':'A note used in this turn changed or could not be read. Stopped before the next send.');
+          return;
+        }
         if (!ownsTurn()) return;
-        setEntries((current) => {
-          const next = current.filter((entry) => entry.id !== turnId);
-          persist(next);
-          return next;
-        });
-        setDraft(message);
-        setError(vi ? 'Đã dừng câu trả lời.' : 'Answer stopped.');
+        await rollback();if(!ownsTurn())return;
+        restoreInput();
+        setError(changedNotes ? (vi?'Ghi chú dùng trong lượt này đã thay đổi hoặc không đọc được. Hãy xem lại rồi gửi tiếp.':'A note used in this turn changed or could not be read. Review before sending again.') :
+          recallFailure==='changed'?(vi?'Lịch sử đã thay đổi. Hãy hỏi lại để dùng dữ liệu hiện tại.':'History changed. Ask again to use current records.'):
+          recallFailure==='unavailable'?(vi?'Không xác minh được lịch sử trên máy. Đã dừng câu trả lời.':'Device history could not be verified. The answer was stopped.'):
+          (vi ? 'Đã dừng câu trả lời.' : 'Answer stopped.'));
         return;
       }
-      // A half-streamed sentence is not an answer: drop the draft and say what went wrong, with a
-      // next step that matches the actual failure instead of one catch-all sentence.
-      setRawStream('');
+      const checkpoint = stream.checkpoint();
+      const prefix = /^\s*\{\s*"reply"\s*:/.test(checkpoint)
+        ? safeDjVisibleStream(streamedReplyText(checkpoint)).slice(0,3800).replace(/[\uD800-\uDBFF]$/,'').trimEnd() : '';
+      stream.clear();
       if (!ownsTurn()) return;
+      if (interruptedRecipient && prefix.trim() && (code==='incomplete_response' || code==='timeout' || code==='provider_error')) {
+        try {
+          await ensureCurrent();
+          await checkActiveAuthority.current?.();
+          if (!ownsTurn() || aborter.signal.aborted) return;
+          const partial: ChatEntry = {id:nextId(),role:'assistant',text:prefix,scopeVersion:1,
+            interrupted:true,interruptedRecipient,...boundary,...(trace.total?{trace:closeActivity(trace)}:{})};
+          const answered = [...sent,partial];
+          await persist(answered,reservation,turnSessionId,durableGoal);
+          if (ownsTurn()) {
+            setEntries(answered);
+            if(!shared){setMessageOnly(false);setOmittedSources(new Set());}
+            setErrorFix(false);
+            setError('');
+          }
+          return;
+        } catch {
+          if (!ownsTurn()) return;
+          if (aborter.signal.aborted) {
+            if (uncertain) { keepPending(); return; }
+            await rollback();
+            if (ownsTurn()) restoreInput();
+            return;
+          }
+        }
+      }
+      // A locally accepted proposal is not undone by failure in a different remote
+      // step. Keep its card with this exact user turn, not in shareable transcript data.
+      if(uncertain && suggestion && !aborter.signal.aborted && code!=='consent_required'){
+        try{await ensureCurrent();await checkActiveAuthority.current?.();if(!ownsTurn()||aborter.signal.aborted)return;
+          setEntries(rows=>preserveReview(pendingSent,rows));
+          setErrorFix(false);setError(vi?'Phản hồi bị ngắt. Việc lưu ghi chú do bạn quyết định trên máy.':'Reply interrupted. Only your local action can save a note.');return;
+        }catch{if(!ownsTurn())return;}
+      }
+      if (uncertain) { keepPending(); return; }
       setError(describeAiDjFailure(code as never, vi));
       // Only offer a button that leads somewhere useful: a timeout, a bad key or a wrong model is
       // fixed in AI & Privacy; a rate limit or a dropped network is not.
       setErrorFix(isSettingsFixableFailure(code as AiErrorCode | undefined));
-      if (code && code !== 'cancelled') retryable.current = { message, sessionId: turnSessionId };
+      failureDoor.current=code==='disabled'||code==='consent_required'?'privacy':'connection';
+      // A failed prompt is available to retry, but must not also be resent as a history turn.
+      const revision=await rollback();if(!ownsTurn())return;
+      restoreInput();
+      retryable.current=!shared&&!continuation&&!resume&&!picked&&revision&&requestAuthority&&retryableAiDjFailure(code as AiErrorCode|undefined)?
+        {message,sessionId:turnSessionId,revision,authority:requestAuthority,...boundary}:null;
     } finally {
       // If another turn (or another conversation) took over, it owns `busy`/`activity` now; clearing
       // them here would stop its spinner and blank its streaming text.
       if (ownsTurn()) {
+        checkActiveAuthority.current=null;turnScope.current = null;
         controller.current = null;
         setBusy(false);
-        setActivity(null);
-        setRawStream('');
+        setPublicSummary('');
+        stream.clear();
         scrollToEnd();
       }
     }
-  }, [busy, contextBudget, currentTrack, draft, history, isBlocked, notes, queue.length, readiness, refreshReadiness, savePlaylistFromTracks, scrollToEnd, searchAiDjCatalog, sessionId, sessions, vi]);
+  }, [recovered,recoveredVisible,messageOnly,omittedSources,pickedItem,pickedGrant,busy, hydrated, currentTrack, draft, entries, sessions.length, isBlocked, queue, queueIndex, persist, sources, scrollToEnd, searchAiDjCatalog, suggestionSession, vi]);
+
+  useEffect(()=>{
+    if(!resumeTicket || consumedResume.current===resumeTicket) return;
+    consumedResume.current=resumeTicket;setResumeTicket(null);
+    if(!visible||!branchVisible.current||sessionIdRef.current!==resumeTicket.session.id||
+      !sameAiDjSession(activeBase.current,resumeTicket.session))return;
+    void send(resumeTicket.text,resumeTicket);
+  },[resumeTicket,visible,send]);
 
   const stop = () => {
-    // Keep the scope alive: the `cancelled` branch below uses it to take the optimistic question
-    // back out of the transcript and put the text in the box. Closing the scope here would make the
-    // question look asked-and-ignored, which is the thing Stop is not allowed to do.
-    stopped.current = true;
-    controller.current?.abort();
-    controller.current = null;
-    setBusy(false);
-    setActivity(null);
-    setRawStream('');
+    // Keep ownership so the cancelled branch can distinguish an unsent draft from a handoff.
+    explicitlyStopped.current=controller.current;controller.current?.abort();
+    setPublicSummary('');
+    stream.clear();
   };
 
-  /** Accept a proposal: it replaces or extends the queue, but only because you pressed this. */
-  const acceptProposal = async (proposal: AiDjAgentProposal, mode: 'play' | 'queue' | 'save') => {
-    const safe = filterAiDjReviewedTracks(proposal.tracks, {
-      confirmedExclusions: [], explicitMode: 'default', isBlocked,
-      avoidRecentlyPlayed: false,
-    });
-    if (!safe.length) {
-      setError(vi ? 'Không còn bài hợp lệ trong đề xuất này.' : 'No eligible tracks remain in this proposal.');
-      return;
-    }
-    if (mode === 'save') {
-      // The composer has had "Save playlist" for its preview all along; a chat proposal — the same
-      // list of tracks, resolved the same way — could only be played or queued, so a good result
-      // disappeared when the conversation was cleared. The name comes from the conversation, not
-      // from the model: it is a title the person can find later, not generated text.
-      // Same name rule as the composer: a title the person will recognise in their playlist list.
-      const raw = (sessions.find((entry) => entry.id === sessionId)?.title || '').trim()
-        || (vi ? 'Gợi ý từ DJ' : 'From the DJ');
-      const name = raw.slice(0, 80);
-      try {
-        savePlaylistFromTracks(
-          name,
-          [...safe],
-          vi ? `AI DJ · ${safe.length} bài, bạn đã duyệt` : `AI DJ · ${safe.length} tracks, reviewed by you`
-        );
-        setError('');
-        setNoteLine(vi ? `Đã lưu "${name}".` : `Saved as "${name}".`);
-      } catch {
-        setError(vi ? 'Không lưu được playlist.' : 'Could not save the playlist.');
-      }
-      return;
-    }
-    if (mode === 'play') {
-      // `playTrack` never throws; it returns what happened. Closing the sheet on `failed` hid the
-      // fact that nothing started, so the person was left on a home screen with the old track.
-      const outcome = await playTrack(safe[0], safe);
-      if (outcome !== 'started') {
-        setError(vi ? 'Không phát được bài này. Thử bài khác trong đề xuất.' : 'That track would not play. Try another one in this proposal.');
-        return;
+  // A per-object gate claims an explicit tap synchronously, before any asynchronous checks.
+  const undecidedSaves=useRef(new WeakSet<object>());
+  const [confirmationGate] = useState(createAiDjConfirmationGate);
+  const [selectionFor]=useState(createDraftSelectionCache);
+  const revisionOwner=useRef(new WeakMap<readonly Track[],{p:AiDjAgentProposal;base:AiDjSession}>());
+  const selectingSaves=useRef(new WeakSet<AiDjAgentProposal>());
+  const actionsMounted = useRef(true);
+  useEffect(() => { actionsMounted.current = true; return () => { actionsMounted.current = false; }; }, []);
+  const [, refreshConfirmation] = useState(0);
+  const actionView = { visible, sessionId, entries, likedTracks, playlists, isBlocked, queue, shuffle, repeatMode };
+  const liveActionView = useRef(actionView);
+  liveActionView.current = actionView;
+  // The step metadata survives a reload; playable evidence is local to the completed turn.
+  // Reading it neither spends a model request nor changes the current mix/player.
+  const visibleCatalogueEvidence=(entry:ChatEntry)=>{
+    const ev=entry.catalogueEvidence;
+    return visible && !panel && ev?.authority===catalogueAuthority && !entry.privateScopes?.length ? ev : undefined;
+  };
+  const validateCatalogueRows=async(entry:ChatEntry,ev:CatalogueEvidence,rows:readonly CatalogueEvidenceItem[])=>{
+    const valid=()=>actionsMounted.current&&sessionIdRef.current===sessionId&&evidenceView.current.visible&&!evidenceView.current.panel&&
+      !branchTicket.current&&evidenceView.current.entries.some(e=>e.id===entry.id&&e.catalogueEvidence===ev)&&
+      eligibleCatalogueResult(rows,sources,latestMusic.current.isBlocked);
+    if(!valid())return false;
+    const base=activeBase.current,epoch=evidenceEpoch.current;
+    try{
+      const [settings,config,raw]=await Promise.all([loadAiPlatformSettings(),customProviderConfigRepository.load(),readCataloguePrefs()]);
+      await assertAiDjSessionCurrent(sessionId,base);
+      const now=aiDjAuthorityAtCommit(settings,config),policy=cataloguePolicyAtDisplay(raw);
+      return valid() && epoch===evidenceEpoch.current && sameAiDjSession(base,activeBase.current) &&
+        chatRunAuthority(now.settings,now.config)===ev.authority && eligibleCatalogueResult(rows,policy.allowed,policy.blocked);
+    }catch{return false;}
+  };
+  const searchEvidenceFor=(entry:ChatEntry)=>{
+    const ev=visibleCatalogueEvidence(entry);
+    if(!ev)return;
+    const validStep=(ordinal:number)=>eligibleCatalogueResult(ev.byStep.get(ordinal),sources,latestMusic.current.isBlocked);
+    return {revision:entry.id+':'+evidenceEpoch.current+':'+[...ev.byStep.keys()].filter(validStep).join(','),
+      selected:entry.proposal?.tracks.map(editionKey),canOpen:validStep,read:async(ordinal:number)=>{
+        const rows=ev.byStep.get(ordinal);
+        if(rows && await validateCatalogueRows(entry,ev,rows))return rows.map(r=>r.row);
+      }};
+  };
+  const sharedResultsFor=(entry:ChatEntry,previousText:string)=>{
+    const ev=visibleCatalogueEvidence(entry);
+    if(!ev?.phrases || !entry.messageOnly || !entry.pickerAuthority)return null;
+    const incomplete=new Set(entry.trace?.steps.filter(step=>step.outcome==='partial'||step.outcome==='unavailable').map(step=>step.ordinal));
+    const groups=sharedSearchGroups(ev,incomplete).filter(group=>!group.items.length||
+      eligibleCatalogueResult(group.items,sources,isBlocked));
+    const current=entry.proposal;
+    const editable=()=>!turnScope.current && !branchTicket.current && liveActionView.current.entries.includes(entry) &&
+      (!current || (!current.timedMix && !current.libraryTrackIds?.length && !selectingSaves.current.has(current) &&
+        (['save','play','queue'] as const).every(mode=>confirmationGate.status(current,mode)==='ready')));
+    const imported=readSharedMusicMessage(previousText);
+    return <DjSharedSearchResults vi={vi} groups={groups} tracks={current?.tracks??[]}
+      active={!busy && !branchBusy && editable()}
+      revise={imported&&!shareDraft&&!busy&&!pickedItem&&!branchBusy ? ()=>openShareReview(imported) : undefined}
+      validate={track=>{
+        const row=groups.flatMap(group=>group.items).find(item=>item.track===track);
+        return row ? validateCatalogueRows(entry,ev,[row]) : Promise.resolve(false);
+      }}
+      choose={async(group,track)=>{
+        if(!editable())return false;
+        const tracks=chooseSharedRecording(current?.tracks??[],group,track);
+        if(!tracks)return false;
+        const rows=[...ev.byStep.values()].flat().filter(row=>tracks.includes(row.track));
+        if(tracks.some(t=>!rows.some(row=>row.track===t)) || !await validateCatalogueRows(entry,ev,rows) || !editable())return false;
+        const updated={...entry,proposal:{proposalId:nextId(),tracks}};
+        const replace=(items:ChatEntry[])=>items.map(e=>e===entry?updated:e);
+        liveActionView.current={...liveActionView.current,entries:replace(liveActionView.current.entries)};
+        setEntries(replace);
+        return true;
+      }}/>;
+  };
+  const recordingComparisonFor=(entry:ChatEntry)=>{
+    const ev=visibleCatalogueEvidence(entry),comparison=ev?.comparison;
+    if(!ev || !comparison || !eligibleCatalogueResult(comparison.rows,sources,isBlocked))return null;
+    return <DjRecordingComparison vi={vi} active={!busy && !branchBusy} comparison={comparison}
+      validate={track=>comparison.rows.some(row=>row.track===track) ? validateCatalogueRows(entry,ev,comparison.rows) : Promise.resolve(false)}/>;
+  };
+  const queueScopeCurrent=(scope:QueueScope)=>{
+    const m=latestMusic.current;
+    return scope.queue===m.queue && scope.currentIndex===(m.currentTrack?m.queueIndex:-1) && scope.token===queuePlaybackToken();
+  };
+  const queueTimingCurrent=(e:QueueTimingEvidence,blocked=latestMusic.current.isBlocked)=>{
+    const m=latestMusic.current;
+    if(!queueScopeCurrent(e.scope) || e.timing.variableOrder!==(m.shuffle||m.repeatMode!=='OFF'))return false;
+    const timing=upcomingTiming(m.queue,e.scope.currentIndex,t=>!blocked(t)&&!m.isBlocked(t)&&canCountUpcoming(t,m.isOnline,m.downloads));
+    return timing.known===e.timing.known && timing.unknown===e.timing.unknown && timing.skipped===e.timing.skipped;
+  };
+  const queueEvidenceCurrent=(e:QueueEvidence)=>{
+    const m=latestMusic.current;
+    return queueScopeCurrent(e.scope) &&
+      e.matches.every(({index})=>!m.isBlocked(m.queue[index])&&canCountUpcoming(m.queue[index],m.isOnline,m.downloads));
+  };
+  const openQueueMatch=async(entry:ChatEntry,index?:number)=>{
+    const evidence=index===undefined?entry.queueTimingEvidence:entry.queueEvidence;
+    if(!evidence)return;
+    const owned=()=>actionsMounted.current && sessionId===sessionIdRef.current && evidenceView.current.visible &&
+      !evidenceView.current.panel && !branchTicket.current && evidenceView.current.entries.includes(entry);
+    try {
+      const [settings,config,raw]=await Promise.all([loadAiPlatformSettings(),customProviderConfigRepository.load(),readCataloguePrefs()]);
+      if(!owned())return;
+      if(evidence.authority!==chatRunAuthority(settings,config) || !queueScopeCurrent(evidence.scope))throw Error('Changed queue');
+      const policy=cataloguePolicyAtDisplay(raw);
+      if (index===undefined) {
+        if(!entry.queueTimingEvidence || !queueTimingCurrent(entry.queueTimingEvidence,policy.blocked))throw Error('Changed queue');
+        PlayerPaneBus.request('queue');
+      } else {
+        const m=latestMusic.current,t=m.queue[index];
+        if(!entry.queueEvidence || !queueEvidenceCurrent(entry.queueEvidence) ||
+          !t || policy.blocked(t) || m.isBlocked(t) || !canCountUpcoming(t,m.isOnline,m.downloads))throw Error('Changed queue');
+        PlayerPaneBus.request({kind:'queue',focus:{...evidence.scope,index}});
       }
       setIsPlayerOpen(true);
       onClose();
+    } catch {
+      if(owned())setError(vi?'Hàng chờ hoặc quyền đã đổi. Hãy tìm lại trong hàng chờ.':'Queue or permissions changed. Search the queue again.');
+    }
+  };
+  const ownsPicker=(entryId:string,proposal:AiDjAgentProposal)=>actionsMounted.current && !branchTicket.current &&
+    !turnScope.current && liveActionView.current.visible && liveActionView.current.sessionId===sessionIdRef.current &&
+    liveActionView.current.entries.some(e=>e.id===entryId && e.proposal===proposal) &&
+    !(['play','queue','save'] as const).some(m=>confirmationGate.status(proposal,m)==='busy');
+  const validatePicker=async(entry:ChatEntry,p:AiDjAgentProposal,tracks:readonly Track[],needsCatalogue=false)=>{
+    if(!ownsPicker(entry.id,p))return false;
+    try{
+      const [settings,config]=await Promise.all([loadAiPlatformSettings(),customProviderConfigRepository.load()]);
+      if(!entry.pickerRecipient || config?.baseUrl!==entry.pickerRecipient || !checkAiDjReadiness({settings,config,
+        policyVersion:AI_DJ_POLICY_VERSION,...aiDjConversationRequirements(AI_DJ_AGENT_FEATURE_ID,AI_DJ_SEARCH_FEATURE_ID,{needsCatalogue})}).ready)return false;
+      const priv=!!(p.libraryTrackIds?.length||p.libraryTrackOrigins?.length);
+      if(priv){if(!p.libraryRecipient)return false;await checkAiDjLibraryAccess(p.libraryRecipient);}
+      await assertAiDjSessionCurrent(sessionId,sessions.find(s=>s.id===sessionId));
+      return ownsPicker(entry.id,p) && !resolveAiDjConfirmedTracks({...p,tracks},{...liveActionView.current,allowLibrary:priv}).omitted;
+    }catch{return false;}
+  };
+  // A row choice is a local occurrence; the provider never receives the selected list.
+  // Check the actual route, policy and transcript, not the fact that an editor is still visible.
+  const copyMatchesNow=(proof:SavedDraftCopy)=>{
+    try{return savedCopyMatches(proof,Platform.OS==='web'?JSON.parse(window.localStorage.getItem(PLAYLIST_KEY)??'[]'):latestMusic.current.playlists);}
+    catch{return false;}
+  };
+  const retireCopy=(entry:ChatEntry)=>{
+    if(!entry.copyProof)return;
+    setEntries(es=>es.map(e=>e.id===entry.id&&e.playlistReceipt?.id===entry.playlistReceipt?.id&&e.proposal===entry.proposal&&(!e.copyProof||e.copyProof===entry.copyProof)?{...e,copyExpired:true,copyProof:undefined,proposal:undefined}:e));
+    setReceiptHint({id:entry.copyProof.receipt.id,text:vi?'Playlist hoặc quyền đã đổi. Bản gốc không bị sửa.':'The playlist or access changed. The original was not modified.'});
+  };
+  const checkCopy=async(entry:ChatEntry)=>{
+    const proof=entry.copyProof;if(!proof)return true;
+    try{const bytes=await AsyncStorage.getItem(PLAYLIST_KEY);
+      if(savedCopyMatches(proof,JSON.parse(bytes??'[]'))&&copyMatchesNow(proof))return true;
+    }catch{/* Missing or ambiguous records cannot be opened as a fresh public draft. */}
+    retireCopy(entry);return false;
+  };
+  const validateCollab=async(entry:ChatEntry,p:AiDjAgentProposal,tracks:readonly Track[],remote=false,route?:AiTransferBinding)=>{
+    const base=activeBase.current,priv=new Set([...(p.libraryTrackIds??[]),...(p.libraryTrackOrigins??[]).map(o=>o.trackId)]);
+    if(!base||!entry.pickerAuthority||!visible||panel||!evidenceView.current.visible||evidenceView.current.panel||
+      !await validatePicker(entry,p,tracks,remote)||!await checkCopy(entry)||!storedChatAtCommit(base))return false;
+    try{
+      const [settings,cfg,observed]=await Promise.all([loadAiPlatformSettings(),customProviderConfigRepository.load(),readCataloguePrefs()]);
+      const now=aiDjAuthorityAtCommit(settings,cfg),policy=cataloguePolicyAtDisplay(observed);
+      return ownsPicker(entry.id,p)&&evidenceView.current.visible&&!evidenceView.current.panel&&sameAiDjSession(activeBase.current,base)&&
+        storedChatAtCommit(base)&&(!entry.copyProof||copyMatchesNow(entry.copyProof))&&entry.pickerAuthority===chatRunAuthority(now.settings,now.config)&&(!route||chatRouteMatches(route,now.config))&&
+        tracks.every(t=>!policy.blocked(t)&&(priv.has(t.id)||policy.allowed.some(a=>a===t.source)));
+    }catch{return false;}
+  };
+  const discardPartialBeforeEdit=async(entryId:string,old:AiDjAgentProposal)=>{
+    if(!ownsPicker(entryId,old))return false;
+    const source=activeBase.current;
+    if(source?.goalCheckpoint && liveActionView.current.entries.at(-1)?.proposal===old){
+      try{await persist(liveActionView.current.entries,source,source.id);}
+      catch{await reconcileRef.current().catch(()=>{});return false;}
+    }
+    return ownsPicker(entryId,old);
+  };
+  const dismissPreview=async(entry:ChatEntry)=>{
+    if(!entry.proposal||!await discardPartialBeforeEdit(entry.id,entry.proposal))return;
+    setEntries(items=>items.map(e=>e.id===entry.id?{...e,proposal:undefined,partialGoal:undefined}:e));
+  };
+  const applyPicker=async(entryId:string,old:AiDjAgentProposal,tracks:readonly Track[])=>{
+    if(!await discardPartialBeforeEdit(entryId,old))return;
+    const updated={...old,tracks,note:undefined};
+    const patch=(items:ChatEntry[])=>items.map(e=>e.id===entryId&&e.proposal===old?{...e,proposal:updated}:e);
+    // Claim the exact rendered version immediately. Never persist executable preview edits.
+    liveActionView.current={...liveActionView.current,entries:patch(liveActionView.current.entries)};
+    setEntries(patch);return updated;
+  };
+  const prepareTimedMix=async(entry:ChatEntry,closer:AiDjAgentProposal['tracks'][number],min:number,max:number)=>{
+    const original=entry.proposal;
+    if(!original)return;
+    const owned=()=>ownsPicker(entry.id,original);
+    try{
+      if(!await validatePicker(entry,original,[closer]))throw Error('unavailable_closer');
+      const current=liveActionView.current;
+      const pool=[...original.tracks,...(entry.pickerCandidates??[])];
+      const safe=resolveAiDjConfirmedTracks({...original,tracks:pool},{...current,allowLibrary:true}).tracks;
+      const plan=planAiDjTimedMix(safe,closer,min,max);
+      if(!plan)throw Error('unavailable_closer');
+      const ids=new Set(plan.tracks.map(t=>t.id));
+      const revised={...original,tracks:plan.tracks,note:undefined,timedMix:plan.spec,
+        libraryTrackIds:original.libraryTrackIds?.filter(id=>ids.has(id)),
+        libraryTrackOrigins:original.libraryTrackOrigins?.filter(o=>ids.has(o.trackId))};
+      if(!owned()||!await discardPartialBeforeEdit(entry.id,original))return;
+      const patch=(items:ChatEntry[])=>items.map(e=>e.id===entry.id&&e.proposal===original?{...e,proposal:revised}:e);
+      liveActionView.current={...liveActionView.current,entries:patch(liveActionView.current.entries)};
+      setEntries(patch);setError('');
+    }catch{if(owned())setError(vi?'Không thể dùng bài kết hoặc bản xem trước này. Hãy chọn lại từ đề xuất mới.':'This closer or preview is no longer available. Choose from a fresh proposal.');}
+  };
+  const acceptProposal = async (proposal: AiDjAgentProposal, mode: AiDjConfirmAction,restored?:{base:AiDjSession;ticket:DjPartialGoal},
+      selection?:{entry:ChatEntry;parent:AiDjAgentProposal;indices:readonly number[]}) => {
+    const anchor=selection?.parent??proposal;
+    if(selection&&(mode!=='save'||!selection.entry.pickerAuthority||selectionFor(anchor,selection.indices)!==proposal||
+      undecidedSaves.current.has(anchor)))return;
+    if(selectingSaves.current.has(anchor))return;
+    const owner = sessionId, cardBase=sessions.find(x=>x.id===sessionId);
+    const expectedQueue = {queue:liveActionView.current.queue,index:queueIndex,token:queuePlaybackToken()};
+    if(restored&&(!recoveredVisible||recovered!==restored||goalRead!==restored.ticket||mode!=='save'||
+        proposal!==restored.ticket.proposal||proposal.tracks.length!==restored.ticket.target))return;
+    const ownsCard = () => !turnScope.current&&!branchTicket.current && actionsMounted.current && liveActionView.current.visible && sessionIdRef.current === owner &&
+      liveActionView.current.sessionId === owner && (restored?evidenceView.current.visible&&!evidenceView.current.panel:liveActionView.current.entries.some((entry) => entry.proposal === anchor && (!selection||entry.id===selection.entry.id)));
+    if (!ownsCard()) return;
+    const sourceEntry = liveActionView.current.entries.find(e => e.proposal === anchor);
+    if (sourceEntry?.fromSharedMusic) {
+      if (!await validateCollab(sourceEntry, anchor, proposal.tracks, true)) {
+        if (ownsCard()) setError(vi ? 'Quyền hoặc nguồn nhạc đã đổi. Chưa áp dụng bản nháp.' :
+          'Permissions or music sources changed. The draft was not applied.');
+        return;
+      }
+      if (!ownsCard() || selectingSaves.current.has(anchor)) return;
+    }
+    const complete = confirmationGate.begin(proposal, mode);
+    if (!complete) return;
+    if(mode==='save')selectingSaves.current.add(anchor);
+    refreshConfirmation((n) => n + 1);
+    let applied = false;
+    try {
+      if(restored&&(!await validateRecovered(restored.base)||!storedChatAtCommit(restored.base))){
+        setError(vi?'Bản đã giữ không còn hợp lệ; chưa lưu playlist.':'This retained draft changed. No playlist saved.');return;}
+      if(proposal.timedMix){
+        const entry=liveActionView.current.entries.find(e=>e.proposal===anchor);
+        const [settings,config]=await Promise.all([loadAiPlatformSettings(),customProviderConfigRepository.load()]);
+        if(!entry?.pickerRecipient||entry.pickerRecipient!==config?.baseUrl||!checkAiDjReadiness({settings,config,
+          policyVersion:AI_DJ_POLICY_VERSION,...aiDjConversationRequirements(AI_DJ_AGENT_FEATURE_ID,AI_DJ_SEARCH_FEATURE_ID)}).ready){
+          if(ownsCard())setError(vi?'Quyền DJ đã đổi. Hãy tạo đề xuất mới.':'DJ permissions changed. Ask for a new preview.');return;
+        }
+      }
+      const isPrivate = !!(proposal.libraryTrackIds?.length || proposal.libraryTrackOrigins?.length);
+      if (isPrivate) {
+        try {
+          if (!proposal.libraryRecipient) throw new Error('missing_library_recipient');
+          await checkAiDjLibraryAccess(proposal.libraryRecipient);
+        } catch {
+          if (ownsCard()) setError(vi ? 'Quyền đọc nhạc đã lưu đã thay đổi. Hãy tạo đề xuất mới.' : 'Access to saved music has changed. Ask for a new proposal.');
+          return;
+        }
+      }
+      if (!ownsCard()) return;
+      await assertAiDjSessionCurrent(owner,cardBase); if(!ownsCard())return;
+      const current = liveActionView.current;
+      const { tracks: safe, omitted } = resolveAiDjConfirmedTracks(proposal, { ...current, allowLibrary: isPrivate });
+      const timed=proposal.timedMix;
+      if(timed&&(mode==='queue'||safe[safe.length-1]?.id!==timed.closingId||
+        JSON.stringify(aiDjMixTiming(safe))!==JSON.stringify(aiDjMixTiming(proposal.tracks)))){
+        setError(vi?'Thời lượng hoặc bài kết đã thay đổi. Hãy lập lại bản xem trước.':'The timing or closer changed. Prepare a fresh preview.');return;
+      }
+      if (!safe.length || omitted) {
+        setError(vi ? 'Danh sách bài hợp lệ đã thay đổi. Hãy tạo đề xuất mới; chưa có thay đổi nào được thực hiện.' : 'The eligible tracks changed. Ask for a new proposal; nothing was changed.');
+        return;
+      }
+      if (mode === 'save') {
+        const originalEntry=selection?.entry??liveActionView.current.entries.find(e=>e.proposal===anchor);
+        const origin=originalEntry?.copyProof;
+        const title=(originalEntry?.fromSharedMusic ? (vi?'Gửi cho DJ':'Send to DJ') + ' · ' + safe[0].title :
+          origin?(vi?'Bản sao · ':'Copy · ')+origin.name:
+          (sessions.find((entry) => entry.id === owner)?.title || '').trim() || (vi ? 'Gợi ý từ DJ' : 'From the DJ')).slice(0,80);
+        // Claim a stable local result before touching the Library. A recovered/ambiguous
+        // claim only supports inspection of this ID; it never redelivers the playlist write.
+        const claim=newChatPlaylistReceipt(safe.length);
+        const receipt:ChatEntry={id:nextId(),role:'assistant',text:'Saved playlist receipt',playlistReceipt:claim,messageOnly:true,scopeVersion:1,
+          ...(isPrivate?{privateScopes:['library'],privateRecipient:proposal.libraryRecipient}:{})};
+        const currentEntries=liveActionView.current.entries;
+        if(currentEntries.length>=aiDjLocalMessageCap(cardBase)){
+          setError(vi?'Hội thoại không còn chỗ lưu xác nhận. Chưa tạo playlist.':'This chat has no room for a receipt. No playlist was created.');return;
+        }
+        const pending=[...currentEntries,receipt],recorded=await persist(pending,cardBase,owner);
+        if(!ownsCard())return;
+        setEntries(pending);setError('');applied=true;
+        const saved=await saveChatPlaylist(claim,title.slice(0,80),vi?`AI DJ · ${safe.length} bài, bạn đã duyệt`:
+          `AI DJ · ${safe.length} tracks, reviewed by you`,proposal,()=>playlistGuard(recorded,receipt,ownsCard,restored?.base,selection?{entry:selection.entry,proposal}:undefined),origin?rows=>savedCopyMatches(origin,rows):undefined);
+        if(!ownsCard())return;
+        if(saved==='not_applied'){
+          // The same locked transaction verified the primary stayed unchanged; no ambiguity.
+          try{await persist(currentEntries,recorded,owner,cardBase?.goalCheckpoint,cardBase?.goalExhausted);if(ownsCard()){setEntries(currentEntries);applied=false;
+            setError(vi?'Không lưu được playlist trên thiết bị. Chưa có thay đổi; bạn có thể thử lại.':
+              'Could not save this playlist on your device. Nothing changed; you can try again.');}}
+          catch{await reconcileRef.current().catch(()=>undefined);}
+          return;
+        }
+        if(saved==='unknown'){undecidedSaves.current.add(proposal);if(selection)undecidedSaves.current.add(anchor);setReceiptHint({id:claim.id,text:vi?'Hãy kiểm tra, không cần lưu lại.':'Check the result without saving again.'});return;}
+        // Only verified public proposals mint a local digest. It neither embeds the
+        // contents of the playlist nor confers permission to use any provider later.
+        const publicCopyV1=!isPrivate&&!originalEntry?.privateScopes?.length&&originalEntry?.pickerAuthority&&
+          !proposal.timedMix?publicCopyDigest(claim,title,safe):undefined;
+        const done={...claim,status:'saved' as const,...(publicCopyV1?{publicCopyV1}:{})};
+        const settled=pending.map(e=>e===receipt?{...e,playlistReceipt:done}:e);
+        try{await persist(settled,recorded,owner);if(ownsCard()){setEntries(settled);setReceiptHint(undefined);}}
+        catch{await reconcileRef.current().catch(()=>undefined);}
+        scrollToEnd();
+      } else if (mode === 'play') {
+        // Modes belong to the listener; don't turn them off or start a sequence that can't honor its pinned closer.
+        const live=liveActionView.current;
+        if(timed&&(live.shuffle||live.repeatMode==='ONE')){
+          const modes=[live.shuffle?(vi?'phát ngẫu nhiên':'Shuffle'):'',live.repeatMode==='ONE'?(vi?'lặp một bài':'Repeat One'):''].filter(Boolean).join(vi?' và ':' and ');
+          setError(vi?`Hãy tắt ${modes} để phát đúng thứ tự và đến bài kết. Bạn vẫn có thể lưu playlist.`:
+            `Turn off ${modes} to play in order and reach the closer. You can still save the playlist.`);return;
+        }
+        const outcome = await playTrack(safe[0], safe);
+        applied = outcome === 'started';
+        if (!ownsCard()) return;
+        if (!applied) { setError(vi ? 'Không phát được bài này. Hãy thử lại.' : 'Could not start playback. Try again.'); return; }
+        setError(''); setIsPlayerOpen(true); onClose();
+      } else {
+        const existing = new Set(expectedQueue.queue.map(aiDjTrackIdentity));
+        const append = safe.filter((track) => {
+          const id = aiDjTrackIdentity(track); if (existing.has(id)) return false;
+          existing.add(id); return true;
+        });
+        if (!append.length) {
+          setError(vi ? 'Tất cả bài trong đề xuất đã có trong hàng chờ.' : 'Every track in this proposal is already queued.'); return;
+        }
+        const queueReceipt: QueueAppendReceipt = {id:createSession().id,count:append.length,status:'unknown'};
+        const receipt: ChatEntry = {id:nextId(),role:'assistant',text:'Queue receipt',queueReceipt,messageOnly:true};
+        const pending = [...liveActionView.current.entries,receipt];
+        const recorded = await persist(pending,cardBase,owner);
+        if (!ownsCard()) return;
+        setEntries(pending);
+        setError('');
+        let authorized = false;
+        try {
+          if (isPrivate) await checkAiDjLibraryAccess(proposal.libraryRecipient!);
+          const settings = await loadAiPlatformSettings();
+          await assertAiDjSessionCurrent(owner,recorded);
+          const eligible = resolveAiDjConfirmedTracks(proposal,{...liveActionView.current,allowLibrary:isPrivate});
+          authorized = settings.masterEnabled && settings.enabledFeatureIds.includes('ai-dj') && !eligible.omitted;
+        } catch { /* The operation was never handed to the queue. */ }
+        if (!ownsCard()) return;
+        // This operation may already affect playback once handed to the queue owner.
+        // An uncertain receipt must never unlock a second write from the same button.
+        applied = true;
+        const status = authorized ? await appendReviewedQueue(queueReceipt.id,expectedQueue,append) : 'not_applied';
+        applied = status!=='not_applied';
+        if (!ownsCard() || status==='unknown') return;
+        const settled = pending.map(entry=>entry===receipt?{...receipt,queueReceipt:{...queueReceipt,status}}:entry);
+        try {
+          await persist(settled,recorded,owner);
+          if (ownsCard()) setEntries(settled);
+        } catch { await reconcileRef.current().catch(()=>undefined); }
+        scrollToEnd();
+      }
+    } catch {
+      if (ownsCard()) setError(vi ? 'Không hoàn thành được thao tác. Hãy kiểm tra và thử lại.' : 'Could not complete this action. Check it and try again.');
+    } finally {
+      if(mode==='save')selectingSaves.current.delete(anchor);
+      complete(applied);
+      if (ownsCard()) refreshConfirmation((n) => n + 1);
+    }
+  };
+
+  const playlistGuard=async(base:AiDjSession,e:ChatEntry,stillHere:()=>boolean,restoreBase?:AiDjSession,selection?:{entry:ChatEntry;proposal:AiDjAgentProposal})=>{
+    const [initial,config]=await Promise.all([loadAiPlatformSettings(),customProviderConfigRepository.load()]);
+    const observed=restoreBase||selection?await readCataloguePrefs():null;
+    if(!await storedChatStillMatches(base))throw Error('Changed chat');
+    const version=sessionsVersion;
+    return ()=>{
+      if(!stillHere()||!branchVisible.current||branchTicket.current||!aiDjStorageCurrent('sessions',version)||
+        !sameAiDjSession(base,activeBase.current)||!storedChatAtCommit(base))return false;
+      const live=aiDjAuthorityAtCommit(initial,config);
+      if(!live.settings.masterEnabled||!live.settings.enabledFeatureIds.includes(AI_DJ_AGENT_FEATURE_ID))return false;
+      if(selection){try{
+        const p=cataloguePolicyAtDisplay(observed),privateIds=new Set([...(selection.proposal.libraryTrackIds??[]),...(selection.proposal.libraryTrackOrigins??[]).map(o=>o.trackId)]);
+        if((selection.entry.copyProof&&!copyMatchesNow(selection.entry.copyProof))||selection.entry.pickerAuthority!==chatRunAuthority(live.settings,live.config)||
+            selection.proposal.tracks.some(t=>p.blocked(t)||(!privateIds.has(t.id)&&!p.allowed.some(a=>a===t.source))))return false;
+      }catch{return false;}}
+      if(restoreBase){
+        try{const cp=restoreBase.goalCheckpoint, p=cataloguePolicyAtDisplay(observed);
+          if(!cp||!restoreDjGoalCheckpoint(cp,{sessionId:restoreBase.id,requestIndex:cp.requestIndex,
+            request:restoreBase.turns[cp.requestIndex]?.text??'',authority:JSON.stringify([chatRunAuthority(live.settings,live.config),p.revision??'']),
+            sources:p.allowed,blocked:t=>p.blocked(t)||latestMusic.current.isBlocked(t)}))return false;}catch{return false;}
+      }
+      if(!e.privateScopes?.length)return true; // An already-saved local playlist never requires a provider call.
+      return e.privateScopes.length===1&&e.privateScopes[0]==='library'&&!!e.privateRecipient&&
+        live.config?.baseUrl===e.privateRecipient&&live.settings.modelId===live.config.modelId&&
+        live.settings.remoteDataCategories.includes('library')&&live.settings.consents.some(r=>
+        r.providerId===live.settings.providerProfileId&&r.featureId===AI_DJ_AGENT_FEATURE_ID&&r.policyVersion===AI_DJ_POLICY_VERSION&&r.categories.includes('library'));
+    };
+  };
+
+  // Only application of an actually reviewed revision updates an eligible public
+  // recovery checkpoint. Marking songs or opening/comparing a suggestion never writes.
+  const applyCollaborative=async(entry:ChatEntry,p:AiDjAgentProposal,rows:readonly Track[])=>{
+    const binding=revisionOwner.current.get(rows),base=activeBase.current;
+    if(!base||!binding||binding.p!==p||!sameAiDjSession(binding.base,base)||p.timedMix||
+       rows.length!==p.tracks.length||!await validateCollab(entry,p,[...p.tracks,...rows])||!sameAiDjSession(activeBase.current,base))return;
+    const updated:AiDjAgentProposal={...p,tracks:rows,note:undefined};
+    let resultingBase=base;
+    const last=liveActionView.current.entries.at(-1),cp=base.goalCheckpoint;
+    if(!entry.copyProof&&cp&&last?.proposal===p){
+      const ticket=await validateRecovered(base),policy=cataloguePolicyAtDisplay(await readCataloguePrefs());
+      if(!ticket||ticket.authority!==entry.pickerAuthority||ticket.proposal.tracks.length!==p.tracks.length||
+        !ticket.proposal.tracks.every((t,i)=>t.id===p.tracks[i].id)||!await validateCollab(entry,p,rows)||!storedChatAtCommit(base)||
+        !sameAiDjSession(activeBase.current,base))return;
+      const nextCp=encodeDjGoalCheckpoint({...ticket,proposal:updated,authority:JSON.stringify([ticket.authority,policy.revision??''])},base.id,cp.requestIndex);
+      if(!nextCp)return; // Do not report a durable Apply if the new selection cannot safely replace the old checkpoint.
+      try{resultingBase=await persist(liveActionView.current.entries,base,base.id,nextCp,base.goalExhausted);}
+      catch{await reconcileRef.current().catch(()=>{});return;}
+    }
+    if(!ownsPicker(entry.id,p)||!sameAiDjSession(resultingBase,activeBase.current))return;
+    revisionOwner.current.set(p.tracks,{p:updated,base:resultingBase}); // Undo is bound to the new revision.
+    const patch=(items:ChatEntry[])=>items.map(e=>e.id===entry.id&&e.proposal===p?{...e,proposal:updated,
+      partialGoal:e.partialGoal?{...e.partialGoal,proposal:updated}:undefined}:e);
+    liveActionView.current={...liveActionView.current,entries:patch(liveActionView.current.entries)};
+    setEntries(patch);return updated;
+  };
+  const collaborativeEditor=(entry:ChatEntry,close:()=>void)=>{
+    const p=entry.proposal!;
+    const validate=async(rows:readonly Track[],remote=false,route?:AiTransferBinding)=>{
+      const ok=await validateCollab(entry,p,rows,remote,route);
+      if(!ok&&entry.copyProof&&ownsPicker(entry.id,p))retireCopy(entry);
+      return ok;
+    };
+    return <DjCollaborativeDraft vi={vi} active={visible&&!panel&&!branchBusy&&!busy&&!pickedItem} proposal={p} close={close}
+      canRevise={!p.timedMix&&!!sources.length}
+      validateReplacement={async(track,plan)=>{
+        const binding=revisionOwner.current.get(plan.tracks);
+        const exact=plan.changes.some(c=>c.after===track&&plan.tracks[c.index]===track&&p.tracks[c.index]===c.before);
+        if(!binding||binding.p!==p||!exact||p.libraryTrackIds?.includes(track.id)||p.libraryTrackOrigins?.some(o=>o.trackId===track.id)||
+           !sameAiDjSession(binding.base,activeBase.current))return false;
+        return await validate([track])&&sameAiDjSession(binding.base,activeBase.current);
+      }}
+      validateSample={async track=>p.tracks.includes(track)&&!p.libraryTrackIds?.includes(track.id)&&
+        !p.libraryTrackOrigins?.some(o=>o.trackId===track.id)&&await validate([track])}
+      saveState={indices=>{
+        const sel=selectionFor(p,indices);
+        return !sel?'none':undecidedSaves.current.has(p)||undecidedSaves.current.has(sel)?'unknown':
+          selectingSaves.current.has(p)?'busy':confirmationGate.status(sel,'save');
+      }}
+      save={async indices=>{
+        const sel=selectionFor(p,indices);if(!sel)return;
+        if(!await validate(sel.tracks)){setError(vi?'Lựa chọn hoặc nguồn đã đổi. Chưa lưu playlist.':'Selection or sources changed. No playlist saved.');return;}
+        await acceptProposal(sel,'save',undefined,{entry,parent:p,indices});
+      }}
+      revise={async(keepIndices,text,signal)=>{
+        const start=activeBase.current;
+        const validateRoute=async(route?:AiTransferBinding)=>{
+          if(signal.aborted||!sameAiDjSession(start,activeBase.current)||!await validate(p.tracks,true,route)||!sameAiDjSession(start,activeBase.current))throw Error('Expired draft');
+        };
+        const retained=!!(!entry.copyProof&&start?.goalCheckpoint&&liveActionView.current.entries.at(-1)?.proposal===p);
+        // Retainable drafts must not offer a change that can only be applied by
+        // dropping their recovery record. Respect all existing source permissions.
+        const result=await requestDjDraftRevision({proposal:p,keepIndices,text,vi,sources:retained?sources.filter(s=>s==='itunes'):sources,signal,validate:validateRoute,
+          search:searchAiDjCatalog,isBlocked:t=>latestMusic.current.isBlocked(t)||(retained&&!isRetainableDjRecording(t)),uniqueArtists:entry.originalUniqueArtists});
+        if(start&&result.changes.length&&!signal.aborted&&sameAiDjSession(activeBase.current,start))revisionOwner.current.set(result.tracks,{p,base:start});
+        return result;
+      }}
+      apply={async(expected,tracks)=>{
+        if(expected!==p||p.timedMix||tracks.length!==p.tracks.length||!await validate([...p.tracks,...tracks]))return;
+        return applyCollaborative(entry,p,tracks);
+      }}
+    />;
+  };
+  // Adopt only the local projection of a grounded checkpoint. This does not reissue its
+  // request, add an event to the provider history, or create a playlist. Explicitly
+  // applied edits replace that same grounded public checkpoint, with the original grant.
+  const editRecovered=async()=>{
+    const r=recovered;if(!r||!recoveredVisible||goalRead!==r.ticket||!await validateRecovered(r.base)||
+      !storedChatAtCommit(r.base)||!evidenceView.current.visible||evidenceView.current.panel||
+      sessionIdRef.current!==r.base.id||turnScope.current||branchTicket.current||activeBase.current?.revision!==r.base.revision)return;
+    const p=r.ticket.proposal,cfg=await customProviderConfigRepository.load();
+    if(!cfg||!storedChatAtCommit(r.base)||!evidenceView.current.visible||evidenceView.current.panel||
+       turnScope.current||branchTicket.current||sessionIdRef.current!==r.base.id||!sameAiDjSession(r.base,activeBase.current))return;
+    const newEntry:ChatEntry={id:nextId(),role:'assistant',text:vi?'Bản nháp đã giữ trên máy.':'Draft retained on this device.',
+      messageOnly:true,scopeVersion:1,proposal:p,pickerCandidates:p.tracks,pickerRecipient:cfg.baseUrl,
+      initiallyEditing:true,pickerAuthority:r.ticket.authority,originalUniqueArtists:aiDjQueueGoal(r.ticket.request)?.uniqueArtists};
+    setEntries(es=>es.at(-1)?.proposal?es:[...es,newEntry]);
+  };
+  // Resolve only an app-owned receipt by ID in the already loaded Library. No catalogue
+  // lookup, source text or automatic sharing. Opening the editor does the primary read.
+  const eligibleCopyRows=useMemo(()=>{
+    const result=new Map<string,typeof playlists[number]>();
+    if(!catalogueAuthority||!chatRecipient)return result;
+    for(const e of entries){if(e.copyExpired||e.privateScopes?.length||!e.playlistReceipt?.publicCopyV1)continue;
+      const row=publicCopyRow(e.playlistReceipt,playlists);
+      if(row&&row.tracks.every(t=>sources.some(s=>s===t.source)&&!isBlocked(t)))result.set(e.id,row);
+    }return result;
+  },[catalogueAuthority,chatRecipient,entries,playlists,sources,isBlocked,prefs.blacklist]);
+  const copyCanShow=(e:ChatEntry)=>eligibleCopyRows.has(e.id)&&(!e.copyProof||e.copyProof.authority===catalogueAuthority);
+  const openSavedCopy=async(entry:ChatEntry)=>{
+    const row=eligibleCopyRows.get(entry.id),r=entry.playlistReceipt,base=activeBase.current,ticket=++receiptInspections.current;
+    if(!row||!r||!catalogueAuthority||!chatRecipient)return;
+    const proof:SavedDraftCopy={receipt:r,name:row.name,tracks:row.tracks,authority:catalogueAuthority,recipient:chatRecipient};
+    const binding={...entry,copyProof:proof};
+    const owns=()=>ticket===receiptInspections.current&&actionsMounted.current&&evidenceView.current.visible&&!evidenceView.current.panel&&
+      sameAiDjSession(activeBase.current,base)&&!turnScope.current&&!branchTicket.current&&!searchState.current.shown&&liveActionView.current.entries.includes(entry);
+    if(!proof||!base||!owns()||!copyCanShow(entry))return;
+    try{
+      const [cfg,settings,raw]=await Promise.all([customProviderConfigRepository.load(),loadAiPlatformSettings(),readCataloguePrefs()]);
+      await assertAiDjSessionCurrent(base.id,base);
+      if(!owns()||!await checkCopy(binding)||!owns())return;
+      const now=aiDjAuthorityAtCommit(settings,cfg),policy=cataloguePolicyAtDisplay(raw);
+      if(chatRunAuthority(now.settings,now.config)!==proof.authority||!storedChatAtCommit(base)||!copyMatchesNow(proof)||
+          proof.tracks.some(t=>policy.blocked(t)||!policy.allowed.some(a=>a===t.source))){retireCopy(binding);return;}
+      const copy:AiDjAgentProposal={proposalId:'copy:'+entry.id,tracks:[...proof.tracks]};
+      setEntries(es=>es.map(e=>e===entry?{...e,copyProof:proof,proposal:copy,pickerAuthority:proof.authority,pickerRecipient:proof.recipient}:e));
+      setReceiptHint(undefined);
+    }catch{if(owns())retireCopy(binding);}
+  };
+  const closeSavedCopy=(entry:ChatEntry)=>{
+    ++receiptInspections.current;
+    setEntries(es=>es.map(e=>e.id===entry.id&&e.proposal===entry.proposal?{...e,proposal:undefined,copyProof:undefined}:e));
+  };
+  const inspectSavedPlaylist=async(entry:ChatEntry)=>{
+    const receipt=entry.playlistReceipt,base=activeBase.current,owner=sessionIdRef.current;
+    if(!receipt||!base||turnScope.current||branchTicket.current)return;
+    const ticket=++receiptInspections.current;
+    const here=()=>ticket===receiptInspections.current&&actionsMounted.current&&liveActionView.current.visible&&
+      !turnScope.current&&!branchTicket.current&&!evidenceView.current.panel&&!searchState.current.shown&&owner===sessionIdRef.current&&liveActionView.current.entries.includes(entry);
+    try{
+      const guard=await playlistGuard(base,entry,here),open=receipt.status==='saved';
+      const outcome=await inspectDjPlaylist(receipt,open,guard);
+      if(!here())return;
+      if(outcome==='verified'&&open){setReceiptHint(undefined);onClose();return;}
+      if(outcome==='verified'){
+        const next=liveActionView.current.entries.map(e=>e===entry?{...e,playlistReceipt:{...receipt,status:'saved' as const}}:e);
+        const saved=await persist(next,base,owner);if(here()&&sameAiDjSession(activeBase.current,saved)){setEntries(next);setReceiptHint(undefined);}
+        return;
+      }
+      setReceiptHint({id:receipt.id,text:outcome==='missing'?(vi?'Không tìm thấy playlist này trong Thư viện.':'This playlist is not in your Library.'):
+        (vi?'Chưa thể mở đúng playlist. Không có thay đổi nào.':'Could not verify this playlist. Nothing was changed.')});
+    }catch{if(here())setReceiptHint({id:receipt.id,text:vi?'Chưa thể kiểm tra playlist này.':'Could not check this playlist.'});}
+  };
+
+  const inspectQueueReceipt = async (entry: ChatEntry) => {
+    const receipt = entry.queueReceipt;
+    if (!receipt || receipt.status!=='unknown') return;
+    const status = readQueueAppendReceipt(receipt.id);
+    if (status==='unknown') {
+      setNoteLine(vi?'Không còn xác nhận của lần xếp này. Bạn có thể mở hàng chờ hiện tại để kiểm tra.'
+        :'No confirmation is available for this action. Open the current queue to check.');
       return;
     }
-    const existing = new Set(queue.map(aiDjTrackIdentity));
-    const append = safe.filter((track) => !existing.has(aiDjTrackIdentity(track)));
-    if (!append.length) {
-      // Everything in the proposal is already queued; saying "added 0" reads like a bug.
-      setError(vi ? 'Tất cả bài trong đề xuất đã có trong hàng chờ.' : 'Every track in this proposal is already queued.');
-      return;
-    }
-    queueTracks(append);
-    const skipped = safe.length - append.length;
-    setEntries((current) => {
-      const next = [
-        ...current,
-        {
-          id: nextId(),
-          role: 'assistant' as const,
-          text: vi
-            ? `Đã thêm ${append.length} bài vào hàng chờ${skipped ? `, bỏ qua ${skipped} bài đã có` : ''}.`
-            : `Added ${append.length} tracks to the queue${skipped ? `, skipped ${skipped} already queued` : ''}.`,
-        },
-      ];
-      persist(next);
-      return next;
-    });
-    scrollToEnd();
+    const base = activeBase.current, owner = sessionId;
+    const current = liveActionView.current.entries;
+    if (!base || !current.includes(entry)) return;
+    const next = current.map(item=>item===entry?{...entry,queueReceipt:{...receipt,status}}:item);
+    try {
+      const saved = await persist(next,base,owner);
+      if (sessionIdRef.current===owner && sameAiDjSession(activeBase.current,saved)) setEntries(next);
+    } catch { await reconcileRef.current().catch(()=>undefined); }
   };
 
   /**
@@ -654,7 +2030,9 @@ export const AiDjChatModal: React.FC<{
    * returned silently, which reads as a broken button. The first is now a truncated note that says
    * so, the second says the note already exists.
    */
-  const rememberMessage = (text: string) => {
+  const rememberMessage = async (text: string) => {
+    try{await assertAiDjSessionCurrent(sessionId,sessions.find(s=>s.id===sessionId));}
+    catch{await reconcileRef.current().catch(()=>undefined);return;}
     const whole = text.trim();
     const clipped = whole.length > AI_DJ_MEMORY_MAX_NOTE_LENGTH
       ? whole.slice(0, AI_DJ_MEMORY_MAX_NOTE_LENGTH).trimEnd()
@@ -664,19 +2042,7 @@ export const AiDjChatModal: React.FC<{
       setNoteLine(vi ? 'Không lưu được câu này.' : 'That message cannot be kept.');
       return;
     }
-    if (notes.some((existing) => existing.text.toLocaleLowerCase() === note.text.toLocaleLowerCase())) {
-      setNoteLine(vi ? 'Câu này đã có trong điều DJ nhớ.' : 'That is already in what the DJ remembers.');
-      return;
-    }
-    if (notes.length >= AI_DJ_MEMORY_MAX_NOTES) {
-      setNoteLine(vi
-        ? `Đã đủ ${AI_DJ_MEMORY_MAX_NOTES} ghi chú — xoá bớt một cái trước đã.`
-        : `${AI_DJ_MEMORY_MAX_NOTES} notes is the limit — delete one first.`);
-      return;
-    }
-    const next = [...notes, note];
-    setNotes(next);
-    void saveAiDjMemoryNotes(next);
+    if (!(await saveNotes({kind:'add', note, baseNotes:notes}))) return;
     // Say the note was shortened, at the moment it is shortened. Quietly keeping 160 of 400
     // characters is a quiet lie about what the DJ will remember.
     setNoteLine(clipped.length < whole.length
@@ -687,57 +2053,287 @@ export const AiDjChatModal: React.FC<{
   };
 
   const suggestions = vi
-    ? ['Đang phát gì thế?', 'Nhạc nhẹ cho buổi tối', 'Tìm gì đó giống bài này nhưng ít nổi tiếng hơn']
-    : ['What is playing?', 'Something mellow for the evening', 'Find me something like this but less obvious'];
+    ? ['Nhạc nhẹ cho buổi tối', 'Đang phát gì thế?', 'Tìm gì đó giống bài này nhưng ít nổi tiếng hơn']
+    : ['Something mellow for the evening', 'What is playing?', 'Find me something like this but less obvious'];
 
-  const activityLabel = ((): string | null => {
-    if (!activity) return null;
-    if (activity.kind === 'thinking') return vi ? 'Đang nghĩ…' : 'Thinking…';
-    if (activity.kind === 'reading_now_playing') return vi ? 'Đang xem bài đang phát…' : 'Checking what is playing…';
-    if (activity.kind === 'searching') {
-      const queries = activity.queries.join(' · ');
-      return vi ? `Đang tìm: ${queries}` : `Searching: ${queries}`;
+  const localCap=aiDjLocalMessageCap(activeBase.current);
+  const threadFull=!aiDjThreadHasRoom(entries.length,false,localCap);
+  const extendLocalHistory=async()=>{
+    const base=activeBase.current;if(!base || base.localMessageCap || turnScope.current || branchTicket.current || !sessionWritable)return;
+    try{
+      const all=await mutateAiDjSession(base.id,base,{...base,localMessageCap:100},sessionsVersion);
+      if(sessionIdRef.current!==base.id || !sameAiDjSession(activeBase.current,base))return;
+      activeBase.current=all.find(s=>s.id===base.id);setSessions(all);
+    }catch{await reconcileRef.current().catch(()=>undefined);setError(vi?'Không đổi được giới hạn lưu. Hãy kiểm tra lại.':'Could not change local storage limit. Check this conversation.');}
+  };
+  const applyMode=async(next:ConversationMode)=>{
+    const id=sessionIdRef.current,base=activeBase.current;
+    if(modeWriting.current||turnScope.current||branchTicket.current||!hydrated||!sessionWritable||pickedItem)return false;
+    modeWriting.current=true;
+    try{
+      if((base?.responseMode??'standard')===next){await assertAiDjSessionCurrent(id,base);return true;}
+      // Dropping the only customization on an untouched blank chat must not consume a hidden history slot.
+      const emptyReset=next==='standard'&&base&&!base.turns.length&&!base.rewound;
+      const all=await mutateAiDjSession(id,base,emptyReset?undefined:{...(base??{...createSession(),id,title:deriveSessionTitle([],vi)}),responseMode:next,updatedAt:Date.now()},sessionsVersion);
+      if(id!==sessionIdRef.current||!sameAiDjSession(activeBase.current,base))return false;
+      activeBase.current=all.find(s=>s.id===id);setSessions(all);return true;
+    }catch{await reconcileRef.current().catch(()=>undefined);return false;}
+    finally{modeWriting.current=false;}
+  };
+  const libraryFull=!activeBase.current && sessions.length>=AI_DJ_SESSION_MAX_COUNT;
+  const copyEntry=async(entry:ChatEntry,index:number)=>{
+    const owner=sessionId,base=activeBase.current,expected=base?.turns[index],epoch=aiDjStorageVersion('sessions');
+    const stillHere=()=>branchVisible.current&&!searchState.current.shown&&menuId.current===entry.id&&
+      sessionIdRef.current===owner&&activeBase.current===base&&aiDjStorageCurrent('sessions',epoch);
+    const stale=vi?'Tin nhắn đã thay đổi; không sao chép.':'Message changed; nothing copied.';
+    if(!base||!expected||expected.role!==entry.role||expected.text!==entry.text||
+      !canReuseChatText(expected)||!canReuseChatText(entry)||!(await storedChatStillMatches(base))){
+      if(stillHere()){closeOptions();setNoteLine(stale);}return;
     }
-    if (activity.kind === 'proposing') {
-      return vi ? `Đang chuẩn bị ${activity.trackCount} bài…` : `Preparing ${activity.trackCount} tracks…`;
+    if(!stillHere())return;
+    try{
+      const text=entry.role==='user' ? readSharedMusicMessage(entry.text) ?? entry.text : entry.text;
+      // Expo's web legacy fallback can report success if execCommand returns false.
+      // Prefer an acknowledged write or an honest selectable-text fallback.
+      if(Platform.OS==='web'){
+        if(typeof navigator==='undefined'||typeof navigator.clipboard?.writeText!=='function')throw new Error('Clipboard unavailable');
+        await navigator.clipboard.writeText(text);
+      }else if(!await Clipboard.setStringAsync(text))throw new Error('Clipboard unavailable');
+      if(stillHere()){closeOptions();setNoteLine(vi?'Đã sao chép văn bản.':'Text copied.');}
+    }catch{if(stillHere()){closeOptions();setNoteLine(vi?'Không thể sao chép. Hãy chọn văn bản để sao chép thủ công.':'Could not copy. Select the text to copy it manually.');}}
+  };
+  const localActionsAllowed = !messageOnly && !pickedItem && !editPending;
+  // Only the visibly labelled manual shortcuts remain; no natural-language memory
+  // request is consumed in front of the provider when Chat is available.
+  const memoryAction=localActionsAllowed ? chatMemoryAction(draft,{online:readiness?.ready===true}) : undefined;
+  const playerAction = localActionsAllowed ? chatPlayerAction(draft) : undefined;
+  const canUsePlayerAction = localActionsAllowed && hydrated && !panel && !busy && !branchBusy;
+  const runPlayerAction = (action: ChatPlayerAction) => {
+    if (!canUsePlayerAction) return;
+    const timing = upcomingTiming(queue, currentTrack ? queueIndex : -1, track =>
+      !isBlocked(track) && canCountUpcoming(track, isOnline, downloads)
+    );
+    if (playerAction) setDraft('');
+    setLastContext({phase:'local', history:0, notes:0});
+    setNoteLine(queueTimingReply(timing, shuffle, repeatMode, vi));
+  };
+  const finderAction = !pickedItem && !editPending ? listeningFinderRequest(draft) : undefined;
+  const [finderClues,setFinderClues]=useState<ListeningClues>();
+  useEffect(()=>{if(!visible && panel==='listening-finder'){setPanel(null);setFinderClues(undefined);}},[visible,panel]);
+  const historyAction = localActionsAllowed ? scheduleHistoryRequest(draft) : undefined;
+  const scheduleAction = localActionsAllowed && musicScheduleRequest(draft);
+  const composerDisabled = !!panel || busy || branchBusy || !hydrated || !draft.trim() ||
+    (!finderAction && !memoryAction && !playerAction && !scheduleAction && !historyAction && (threadFull || libraryFull || !sessionWritable || !readiness?.ready ||
+      (!!pickedItem && pickedGrant?.item !== pickedItem)));
+  const localActionLabel = finderAction ? (vi?'Tìm trên máy':'Find on device') : historyAction ? (vi?'Tra kết quả lịch':'Find schedule results') : scheduleAction ? (vi ? 'Duyệt lịch' : 'Review schedule') : playerAction
+    ? (vi ? 'Tính trên máy' : 'Check on device')
+    : memoryAction?.kind === 'draft'
+    ? (vi ? 'Xem lại ghi chú' : 'Review note')
+    : (vi ? 'Mở ghi chú' : 'Open notes');
+  const submitComposer = () => {
+    if (composerDisabled) return;
+    if (finderAction) {
+      if(messageOnly || omittedSources.has('listening')){setNoteLine(vi?'Lịch sử nghe đang tắt cho tin này.':'Listening history is off for this message.');return;}
+      setFinderClues(finderAction);setPanel('listening-finder');return;
     }
-    return null;
-  })();
-
+    if (historyAction) {
+      setHistoryFromSchedule(false);setScheduleHistory(historyAction);
+      setDraft('');
+      setNoteLine('');
+        setPanel('schedule-history');
+      return;
+    }
+    if (scheduleAction) { setScheduleEdit(undefined);setScheduleRequest(draft); setPanel('schedules'); return; }
+    if (playerAction) { runPlayerAction(playerAction); return; }
+    if (!memoryAction) { void send(undefined, undefined, !!pickedItem); return; }
+    if (memoryAction.kind === 'draft') {
+      if (memoryAction.text.length > AI_DJ_MEMORY_MAX_NOTE_LENGTH) {
+        setNoteLine(vi ? `Rút gọn ghi chú còn tối đa ${AI_DJ_MEMORY_MAX_NOTE_LENGTH} ký tự.`
+          : `Shorten the note to ${AI_DJ_MEMORY_MAX_NOTE_LENGTH} characters.`);
+        return;
+      }
+      if (editingNoteId || noteDraft.trim()) {
+        setNoteLine(vi ? 'Bạn còn một ghi chú đang soạn. Câu vừa gõ vẫn ở ô chat.' : 'Finish the open note first. Your message is still in chat.');
+        setPanel('memory');
+        return;
+      }
+      newDraftBase.current = notes; setNoteDraft(memoryAction.text);
+    }
+    setDraft('');
+    setNoteLine(memoryAction.kind==='draft'?(vi?'Bản nháp trên máy. Kiểm tra nội dung rồi bấm Thêm ghi chú để lưu.':'Local draft. Review the text, then choose Add note to save.'):'');
+    setPanel('memory');
+  };
+  const undoSemanticNote=async(entry:ChatEntry)=>{
+    const receipt=entry.semanticReceipt;
+    if(!receipt||typeof receipt==='string'||noteWriteBusy.current)return;
+    const owner=sessionIdRef.current;noteWriteBusy.current=true;
+    try{
+      const latest=await mutateAiDjMemoryNote({kind:'remove',base:receipt.row},receipt.version);
+      if(owner!==sessionIdRef.current)return;
+      setNotes(latest);setEntries(rows=>rows.map(e=>e.id===entry.id?{...e,reviewedNoteSaved:undefined,semanticReceipt:'undone'}:e));
+    } catch(e){
+      if(owner!==sessionIdRef.current)return;
+      if(e instanceof AiDjMemoryConflict)setEntries(rows=>rows.map(r=>r.id===entry.id?{...r,reviewedNoteSaved:undefined,semanticReceipt:'changed'}:r));
+      else setError(vi?'Chưa hoàn tác được trên máy. Hãy kiểm tra Bộ nhớ.':'Undo could not be confirmed. Check Memory.');
+    } finally {noteWriteBusy.current=false;}
+  };
+  const {width:windowWidth,height:windowHeight}=useWindowDimensions();
+  const [morePrompts,setMorePrompts]=useState(false);
+  useEffect(()=>setMorePrompts(false),[visible,sessionId]);
+  const currentStyle=activeBase.current?.responseMode??'standard';
+  const exceptionLabel=messageOnly?(vi?'Chỉ dùng tin này':'This message only'):(vi?'Bỏ '+omittedSources.size+' nguồn cho tin này':'Excluded sources for this message: '+omittedSources.size);
+  const backToChat=()=>{
+    setPanel(null);
+    if(panel==='style')requestAnimationFrame(()=>contextButton.current?.focus());
+  };
+  const showContext=!threadFull&&!libraryFull&&!!readiness?.ready;
+  const shortcutHint = vi ? 'Ctrl/⌘ + Enter để gửi' : 'Ctrl/⌘ + Enter to send';
+  const privacyDetails=(<Tap style={styles.privacyNote} accessibilityRole="button" accessibilityLabel={vi?'Cài đặt AI & Quyền riêng tư':'AI & Privacy settings'} onPress={()=>onOpenSettings(readiness?.blockedBy==='consent_required'?'privacy':undefined)}>
+            <Ionicons name="shield-checkmark-outline" size={16} color={UI.text2}/>
+            <View style={{flex:1,minWidth:0,gap:3}}>
+              <Text style={styles.privacyTitle}>{vi?'Cài đặt AI & Quyền riêng tư':'AI & Privacy settings'}</Text>
+              {readiness?.ready && <Text testID="dj-chat-disclosure" style={styles.privacyText}>{lastContext?describeChatDisclosure(vi,lastContext):
+               (vi?'Tin nhắn gửi tới endpoint bạn chọn.':'Messages go to your chosen endpoint.')}</Text>}
+            </View><Ionicons name="chevron-forward" size={13} color={UI.text2}/>
+          </Tap>);
   return (
     <SheetModal
       visible={visible}
       onClose={onClose}
+      canGestureClose={()=>{if(contextOpen){closeContext();return false;}if(menuId.current){closeOptions();return false;}if(panel){backToChat();return false;}return true;}}
       title={vi ? 'Nói với DJ' : 'Talk to the DJ'}
+      subtitle={busy?(vi?'DJ đang trả lời. Bạn có thể đóng và quay lại; bấm Dừng để huỷ.':'The DJ is working. You can leave and return; press Stop to cancel.'):undefined}
       closeLabel={vi ? 'Đóng' : 'Close'}
-    >
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
-        {/* Which conversation you are in, and the two things you can do about it. */}
-        <View style={styles.sessionBar}>
-          <Tap
-            onPress={() => setHistoryOpen((open) => !open)}
+      headerContent={<View style={styles.sessionBar} testID="dj-header">
+          {panel==='shared-music' ? <>
+            <Tap onPress={backToChat} style={styles.headerIcon} accessibilityRole="button"
+              accessibilityLabel={vi?'Về hội thoại':'Back to conversation'}>
+              <Ionicons name="chevron-back" size={23} color={UI.gold}/>
+            </Tap>
+            <Text style={[styles.sessionTitle,{flex:1,textAlign:'center',color:UI.text,fontSize:16}]}>{vi?'Gửi cho DJ':'Send to DJ'}</Text>
+            <Tap onPress={discardSharedDraft} accessibilityRole="button" style={styles.headerIcon}
+              accessibilityLabel={vi?'Bỏ đoạn nhập':'Discard shared text'}>
+              <Ionicons name="trash-outline" color={UI.text2} size={19}/>
+            </Tap>
+          </> : <>
+          <Tap onPress={onClose} style={styles.headerIcon} accessibilityRole="button" accessibilityLabel={vi?'Đóng':'Close'}>
+            <Ionicons name="chevron-down" size={20} color={UI.text}/>
+          </Tap>
+          {panel ? <Tap accessibilityRole="button" accessibilityLabel={vi?'Về hội thoại':'Back to conversation'} onPress={backToChat} style={styles.sessionTitleWrap}>
+            <Ionicons name="chevron-back" size={16} color={UI.gold}/><Text style={styles.sessionTitle}>{vi?'Về hội thoại':'Back to chat'}</Text>
+          </Tap> : <Tap
+            onPress={() => {setHistoryNotice('');setPanel(v=>v==='history'?null:'history');}}
             style={styles.sessionTitleWrap}
             accessibilityRole="button"
-            accessibilityState={{ expanded: historyOpen }}
+            aria-expanded={historyOpen} accessibilityState={{ expanded: historyOpen }}
             accessibilityLabel={vi ? 'Danh sách cuộc trò chuyện' : 'Conversations'}
             hitSlop={4}
           >
-            <Ionicons name="chatbubbles-outline" size={13} color={UI.gold} />
+            <View style={{flex:1,minWidth:0}}>
+            <Text style={styles.brand}>{vi?'Nói với DJ':'Talk to the DJ'}</Text>
             <Text numberOfLines={1} style={styles.sessionTitle}>
               {sessions.find((entry) => entry.id === sessionId)?.title || (vi ? 'Cuộc trò chuyện mới' : 'New conversation')}
-            </Text>
+            </Text></View>
             <Ionicons name={historyOpen ? 'chevron-up' : 'chevron-down'} size={13} color={UI.text3} />
+          </Tap>}
+          <Tap onPress={() => setPanel(v=>v==='memory'?null:'memory')} style={styles.memoryButton} accessibilityRole="button" aria-expanded={memoryOpen} accessibilityState={{ expanded: memoryOpen }} accessibilityLabel={vi ? 'Điều DJ nhớ' : 'What the DJ remembers'}>
+            <Ionicons name={memoryOpen ? 'chevron-back' : 'bookmark-outline'} size={15} color={UI.gold} />
+            {windowWidth>=370 && <Text style={styles.memoryButtonText}>{memoryOpen ? (vi ? 'Về chat' : 'Back to chat') : (vi ? 'Bộ nhớ' : 'Memory')}</Text>}
           </Tap>
-          <Tap onPress={() => setMemoryOpen((open) => !open)} style={styles.sessionIcon} hitSlop={8} accessibilityRole="button" accessibilityState={{ expanded: memoryOpen }} accessibilityLabel={vi ? 'Điều DJ nhớ' : 'What the DJ remembers'}>
-            <Ionicons name="bookmark-outline" size={15} color={notes.length ? UI.gold : UI.text3} />
+          <Tap onPress={newSession} style={styles.headerIcon} accessibilityRole="button" accessibilityLabel={vi ? 'Cuộc trò chuyện mới' : 'New conversation'}>
+            <Ionicons name="create-outline" size={19} color={UI.text} />
           </Tap>
-          <Tap onPress={newSession} style={styles.sessionIcon} hitSlop={8} accessibilityRole="button" accessibilityLabel={vi ? 'Cuộc trò chuyện mới' : 'New conversation'}>
-            <Ionicons name="add" size={17} color={UI.text} />
-          </Tap>
-        </View>
+          {!panel&&!pickedItem&&<Tap ref={contextButton} testID="dj-context-menu" accessibilityRole="button"
+            accessibilityLabel={vi?'Tuỳ chọn Chat':'Chat options'} aria-expanded={contextOpen} accessibilityState={{expanded:contextOpen}}
+            onPress={()=>setContextOpen(v=>!v)} style={styles.headerIcon}><Ionicons name="ellipsis-horizontal" size={21} color={contextOpen?UI.gold:UI.text2}/></Tap>}
+          </>}
+        </View>}
+    >
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.column}>
+        {!panel&&!pickedItem&&contextOpen&&<ScrollView testID="dj-chat-options" style={[styles.moreSheet,{maxHeight:Math.max(110,Math.min(315,windowHeight*.39))}]}
+          keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingHorizontal:16,paddingVertical:5}}>
+          {!busy&&<>
+          {showContext&&<Tap testID="dj-context-isolate" accessibilityRole="button"
+            accessibilityLabel={messageOnly?(vi?'Dùng lại ngữ cảnh thường':'Use normal context again'):(vi?'Chỉ dùng tin này':'Use only this message')}
+            accessibilityHint={vi?'Không dùng tin cũ, ghi chú, trạng thái phát hoặc thư viện cho lượt này. Không đổi quyền đã lưu.':'Leaves out earlier messages, notes, playback and library for this turn. Does not change saved permissions.'}
+            onPress={()=>{setMessageOnly(!messageOnly);retryable.current=null;closeContext();}} style={styles.optionRow}>
+            <Ionicons name="chatbubble-outline" size={17} color={UI.text2}/><Text style={styles.optionLabel}>{messageOnly?(vi?'Dùng lại cách gửi thường':'Use normal context again'):(vi?'Chỉ dùng tin này':'This message only')}</Text>
+          </Tap>}
+          {showContext&&!messageOnly&&<><Tap testID="dj-context-sources" accessibilityRole="button" aria-expanded={sourceOptions} accessibilityState={{expanded:sourceOptions}}
+            onPress={()=>setSourceOptions(v=>!v)} style={styles.optionRow}><Ionicons name="layers-outline" size={17} color={UI.text2}/>
+            <Text style={styles.optionLabel}>{vi?'Nguồn cho tin này':'Sources for this message'}</Text><Ionicons name={sourceOptions?'chevron-up':'chevron-down'} size={14} color={UI.text2}/></Tap>
+            {sourceOptions&&<View><Text style={styles.panelHint}>{vi?'Chỉ bỏ bớt nguồn cho lượt này. Không cấp quyền mới.':'Exclude sources for this turn. This never grants new sharing.'}</Text>
+                <View style={{flexDirection:'row',flexWrap:'wrap',columnGap:12}}>
+                {([
+                  ['history',vi?'Lịch sử Chat':'Chat history'],['notes',vi?'Ghi chú':'Notes'],
+                  ['player',vi?'Đang phát và hàng chờ':'Player and queue'],
+                  ['library',vi?'Thư viện':'Library'],['listening',vi?'Lịch sử nghe':'Listening history'],
+                ] as const).map(([source,label])=><Tap key={source} accessibilityRole="checkbox"
+                  accessibilityLabel={(vi?'Bỏ ':'Exclude ')+label} accessibilityState={{checked:omittedSources.has(source)}}
+                  style={{minHeight:44,justifyContent:'center'}} onPress={()=>{
+                    retryable.current=null;
+                    setOmittedSources(previous=>{
+                      const next=new Set(previous);
+                      if (next.has(source)) next.delete(source); else next.add(source);
+                      return next;
+                    });
+                  }}><Text style={{color:UI.text}}>{omittedSources.has(source)?'☑':'☐'} {label}</Text></Tap>)}
+                </View>
+            </View>}</>}
+          <Tap accessibilityRole="button" accessibilityLabel={(vi?'Cách DJ trả lời: ':'DJ response style: ')+responseStyleLabel(vi,currentStyle)}
+            disabled={branchBusy||!hydrated||!sessionWritable} onPress={()=>{setContextOpen(false);setPanel('style');}} style={styles.optionRow}>
+            <Ionicons name="options-outline" size={17} color={UI.text2}/><Text style={styles.optionLabel}>{vi?'Cách DJ trả lời':'Response style'}</Text><Text style={styles.panelHint}>{responseStyleLabel(vi,currentStyle)}</Text></Tap>
+          {!pickedItem&&<Tap accessibilityRole="button" testID="dj-share-open" accessibilityLabel={vi?'Gửi cho DJ':'Send to DJ'} style={styles.optionRow}
+            onPress={()=>openShareReview()}>
+            <Ionicons name="share-outline" size={17} color={UI.text2}/><Text style={styles.optionLabel}>{vi?'Gửi cho DJ':'Send to DJ'}</Text>
+          </Tap>}
+          {localActionsAllowed&&<Tap accessibilityRole="button" accessibilityLabel={vi?'Lịch DJ':'DJ schedules'} style={styles.optionRow}
+            onPress={()=>{setContextOpen(false);setScheduleEdit(undefined);setScheduleRequest('');setPanel('schedules');}}><Ionicons name="calendar-outline" size={17} color={UI.text2}/><Text style={styles.optionLabel}>{vi?'Lịch nghe':'Listening schedules'}</Text></Tap>}
+          {Platform.OS==='web'&&windowWidth>=650&&<Text style={styles.panelHint}>{shortcutHint}</Text>}
+          </>}
+          {readiness?.ready&&privacyDetails}
+        </ScrollView>}
+        {Platform.OS!=='ios'&&<Text testID="dj-auto-memory-announcer" aria-live="polite" accessibilityLiveRegion="polite"
+          style={{position:'absolute',width:1,height:1,overflow:'hidden',fontSize:1}}>{visible&&!panel?autoAnnouncement:''}</Text>}
+        {panel==='style'&&<AiDjConversationMode key={sessionId} vi={vi} mode={currentStyle}
+          disabled={busy||branchBusy||!hydrated||!sessionWritable} apply={applyMode} onClose={backToChat}/>}
 
-        {historyOpen ? (
+        {visible&&replayId&&activeReplay&&visibleEvidence.has(replayId)&&!panel?
+          <ScrollView style={{flex:1,minHeight:0}} keyboardShouldPersistTaps="handled"><ListeningDayReplay key={replayId} day={activeReplay.date} onClose={closeReplay}
+            assertCurrent={()=>guardReplay(replayId,activeReplay,sessionId,replayEpoch,replayTicket)}/></ScrollView> : historyOpen ? (
+          <ScrollView ref={historyScroll} testID="dj-history-panel" style={{flex:1,minHeight:0}} contentContainerStyle={styles.panel} keyboardShouldPersistTaps="handled">
+        {renameFor ? (
           <View style={styles.panel}>
+            <Text style={styles.panelHint}>{vi ? 'Tên mới cho cuộc trò chuyện:' : 'New name for this conversation:'}</Text>
+            <View style={styles.noteRow}>
+              <TextInput
+                value={renameDraft}
+                onChangeText={setRenameDraft}
+                placeholder={vi ? 'Tên cuộc trò chuyện' : 'Conversation name'}
+                placeholderTextColor={UI.text3}
+                accessibilityLabel={vi?'Tên mới cho cuộc trò chuyện':'New conversation name'}
+                autoFocus
+                maxLength={60}
+                style={styles.noteInput}
+              />
+              <Tap
+                onPress={() => {
+                  const was=sessions.find(s=>s.id===renameFor);
+                  if(was)void mutateAiDjSession(was.id,was,renameSession(was,renameDraft),sessionsVersion).then(all=>{
+                    setSessions(all);if(sessionIdRef.current===was.id)activeBase.current=all.find(x=>x.id===was.id);
+                  }).catch(()=>void reconcileRef.current());
+                  setRenameFor(null);
+                  setRenameDraft('');
+                }}
+                style={styles.noteAdd}
+                accessibilityLabel={vi?'Lưu tên mới':'Save new name'} accessibilityRole="button"
+              >
+                <Ionicons name="checkmark" size={16} color={UI.bg} />
+              </Tap>
+            </View>
+          </View>
+        ) : null}
+
             {/* The cap is real: normalizeSessions keeps 30, so say it here instead of letting the
                 oldest conversation disappear without a word the day the 31st is created. */}
             <Text style={styles.panelHint}>
@@ -745,24 +2341,34 @@ export const AiDjChatModal: React.FC<{
                 ? `Cuộc trò chuyện không mở lại trong ${AI_DJ_SESSION_MAX_AGE_DAYS} ngày sẽ tự bị xoá khỏi máy.`
                 : `Conversations left untouched for ${AI_DJ_SESSION_MAX_AGE_DAYS} days are removed from this device.`}
             </Text>
-            {listSessions(sessions).length >= AI_DJ_SESSION_MAX_COUNT ? (
+            <Text style={styles.panelHint}>{vi
+              ? `Trên máy: ${sessions.length}/${AI_DJ_SESSION_MAX_COUNT} cuộc trò chuyện. Cuộc hiện tại: ${entries.length}/${localCap} tin nhắn. Giới hạn này không quyết định nội dung gửi cho AI. Không thể khôi phục tin cũ đã bị cắt.`
+              : `On device: ${sessions.length}/${AI_DJ_SESSION_MAX_COUNT} conversations; ${entries.length}/${localCap} messages in this one. This is not the AI context limit. Previously discarded messages cannot be recovered.`}</Text>
+            {!!activeBase.current && localCap===40 && sessionWritable && <Tap testID="dj-extend-history" accessibilityRole="button" disabled={busy||branchBusy} style={styles.settingsLink} onPress={()=>void extendLocalHistory()}><Text style={styles.settingsLinkText}>{vi?'Cho phép lưu tới 100 tin trên máy cho riêng cuộc này (vẫn 30 ngày, không tăng nội dung gửi AI)':'Keep up to 100 messages on this device for this chat only (still 30 days; no extra AI context)'}</Text></Tap>}
+            {listedSessions.length > 0 ? <TextInput style={styles.noteInput}
+              value={historyQuery} onChangeText={q=>{setHistoryNotice('');setHistoryQuery(q);}} maxLength={80}
+              placeholder={vi ? 'Tìm trong cuộc trò chuyện trên máy' : 'Find a conversation on this device'}
+              placeholderTextColor={UI.text3} accessibilityLabel={vi ? 'Tìm hội thoại' : 'Search conversations'} /> : null}
+            {listedSessions.length >= AI_DJ_SESSION_MAX_COUNT ? (
               <Text style={styles.panelHint}>
                 {vi
-                  ? `Đang giữ ${AI_DJ_SESSION_MAX_COUNT} cuộc gần nhất — tạo cuộc mới sẽ bỏ cuộc cũ nhất.`
-                  : `Keeping the newest ${AI_DJ_SESSION_MAX_COUNT} conversations — a new one drops the oldest.`}
+                  ? `Đã đủ ${AI_DJ_SESSION_MAX_COUNT} cuộc. Để lưu cuộc mới, hãy chọn xoá một cuộc trước.`
+                  : `All ${AI_DJ_SESSION_MAX_COUNT} slots are occupied. Delete a conversation yourself to save a new one.`}
               </Text>
             ) : null}
-            {listSessions(sessions).length === 0 ? (
-              <Text style={styles.panelEmpty}>{vi ? 'Chưa có cuộc trò chuyện nào.' : 'No conversations yet.'}</Text>
+            {!!historyNotice&&<Text accessibilityLiveRegion="polite" style={styles.panelHint}>{historyNotice}</Text>}
+            {historyQuery.trim()&&!verifiedSearch?<Text style={styles.panelHint}>{vi?'Đang tìm trên máy…':'Searching on this device…'}</Text>:verifiedSearch?.failed?<Text style={styles.panelHint}>{vi?'Không đọc được lịch sử trên máy.':'Local history could not be read.'}</Text>:matchingSessions.length === 0 ? (
+              <Text style={styles.panelEmpty}>{historyQuery.trim() ? (vi ? 'Không tìm thấy cuộc trò chuyện.' : 'No matching conversations.') : (vi ? 'Chưa có cuộc trò chuyện nào.' : 'No conversations yet.')}</Text>
             ) : (
-              <ScrollView style={styles.panelScroll} nestedScrollEnabled>
-                {listSessions(sessions).map((session) => (
+              <View>
+                {matchingSessions.map(({session,turn:hit}) => (
                   <View key={session.id} style={styles.sessionRow}>
                     <View style={styles.sessionRowInner}>
-                    <Tap onPress={() => openSession(session)} style={styles.sessionRowMain} accessibilityRole="button">
+                    <Tap onPress={() => void openHit({session,turn:hit})} style={styles.sessionRowMain} accessibilityRole="button">
                       <Text numberOfLines={1} style={[styles.sessionRowTitle, session.id === sessionId && { color: UI.gold }]}>
                         {session.title || (vi ? 'Không tiêu đề' : 'Untitled')}
                       </Text>
+                      {hit&&<Text testID="dj-search-snippet" numberOfLines={2} style={styles.panelHint}>{hit.snippet}</Text>}
                       <Text style={styles.sessionRowMeta}>
                         {session.turns.length} {vi ? 'lượt' : 'turns'} · {new Date(session.updatedAt).toLocaleDateString()}
                       </Text>
@@ -773,7 +2379,7 @@ export const AiDjChatModal: React.FC<{
                         // and the draft is separate so a half-written note is never borrowed.
                         setRenameDraft(session.title);
                         setRenameFor(session.id);
-                        setHistoryOpen(false);
+                        requestAnimationFrame(()=>historyScroll.current?.scrollTo({y:0,animated:false}));
                       }}
                       style={styles.sessionIcon} hitSlop={8}
                       accessibilityRole="button"
@@ -806,18 +2412,11 @@ export const AiDjChatModal: React.FC<{
                           </Tap>
                           <Tap
                             onPress={() => {
-                              // Read the list in the updater, not from the render: two quick deletes
-                              // used to write back a list that still contained the first one.
-                              setSessions((current) => {
-                                const remaining = current.filter((entry) => entry.id !== session.id);
-                                void saveAiDjSessions(remaining);
-                                // Deleting the conversation on screen means the running turn has no
-                                // transcript left to write into.
-                                if (session.id === sessionIdRef.current) abandonTurn();
-                                return remaining;
-                              });
+                              if(session.id===sessionIdRef.current)abandonTurn();
+                              void mutateAiDjSession(session.id,session,undefined,sessionsVersion).then(all=>{
+                                setSessions(all);if(sessionIdRef.current===session.id)newSession();
+                              }).catch(()=>void reconcileRef.current());
                               setDeleteFor(null);
-                              if (session.id === sessionIdRef.current) newSession();
                             }}
                             style={styles.confirmDanger}
                             accessibilityRole="button"
@@ -829,78 +2428,107 @@ export const AiDjChatModal: React.FC<{
                     ) : null}
                   </View>
                 ))}
-              </ScrollView>
+              </View>
             )}
-          </View>
+          </ScrollView>
         ) : null}
 
+        {visible && panel==='shared-music' && shareDraft && <DjSharedMusicReview vi={vi}
+          value={shareDraft.text} onChange={text=>setShareDraft({...shareDraft,text})}
+          truncated={shareDraft.trimmed} omitted={shareDraft.omitted} recipient={chatRecipient}
+          ready={!!catalogueAuthority} hasSources={!!sources.length} disabled={busy||branchBusy||!hydrated||!sessionWritable||threadFull||libraryFull}
+          error={error} onSettings={()=>onOpenSettings(aiDjSetupDoor(readiness?.blockedBy??'consent_required'))}
+          onSend={()=>{
+            const outgoing=makeSharedMusicMessage(shareDraft.text);
+            if(!outgoing || !catalogueAuthority || !sources.length || turnScope.current || modeWriting.current || noteWriteBusy.current || branchTicket.current)return;
+            discardSharedDraft();
+            void send(outgoing);
+          }}/>}
+        {visible && panel==='listening-finder' && localActionsAllowed && finderClues && <ListeningFinder initial={finderClues} onClose={()=>setPanel(null)}/>}
+        {visible && panel==='schedules' && localActionsAllowed ? <MusicSchedulePanel vi={vi} request={scheduleRequest} editIntent={scheduleEdit} onRetireEdit={()=>{setEntries(es=>es.map(e=>scheduleEdit&&e.scheduleEdit===scheduleEdit?{...e,scheduleEdit:undefined}:e));setScheduleEdit(undefined);}} onBrowseHistory={()=>{
+          setHistoryFromSchedule(true);setScheduleHistory({range:'week'}); setPanel('schedule-history');
+        }}/> : null}
+        {visible && panel==='schedule-history' && localActionsAllowed ?
+          <MusicScheduleHistory vi={vi} initial={scheduleHistory} onClose={()=>setPanel(historyFromSchedule?'schedules':null)}/> : null}
         {memoryOpen ? (
-          <View style={styles.panel}>
+          <ScrollView testID="dj-memory-panel" style={{flex:1,minHeight:0}} contentContainerStyle={styles.panel} keyboardShouldPersistTaps="handled">
             <Text style={styles.panelTitle}>
               {(vi ? 'Điều DJ nhớ' : 'What the DJ remembers') + ` · ${notes.length}/${AI_DJ_MEMORY_MAX_NOTES}`}
             </Text>
             <Text style={styles.panelHint}>
               {shareMemory
-                ? vi ? 'Những ghi chú này được gửi kèm yêu cầu khi bạn chat. Quyền được kiểm lại trước mỗi lần gửi.' : 'These notes are sent with your requests. Permission is re-checked before every send.'
+                ? vi ? 'DJ có thể gửi ghi chú phù hợp nếu còn chỗ trong ngữ cảnh. Quyền được kiểm lại trước mỗi lần gửi.' : 'Relevant notes may be shared if they fit the context budget. Permission is checked before each send.'
                 : vi ? 'Đang tắt: ghi chú không được gửi đi. Bật trong AI & Quyền riêng tư.' : 'Off: notes are not sent. Enable in AI & Privacy.'}
             </Text>
             <View style={styles.noteRow}>
               <TextInput
-                value={noteDraft}
-                onChangeText={setNoteDraft}
+                accessibilityLabel={vi?'Nội dung ghi chú':'Note text'} value={noteDraft}
+                editable={!noteSaving} onChangeText={text => { if (!noteDraft && !editingNote) newDraftBase.current=notes; setNoteDraft(text); }}
                 placeholder={vi ? 'Ví dụ: thích Ngọt, không thích rap nhanh' : 'e.g. likes Ngọt, dislikes fast rap'}
                 placeholderTextColor={UI.text3}
                 maxLength={160}
                 style={styles.noteInput}
               />
               <Tap
-                onPress={() => {
+                onPress={async () => {
                   const note = createMemoryNote(noteDraft);
-                  if (!note) return;
-                  // The stored list is capped at 20 from the front, so a note appended past the cap
-                  // would be saved and then silently dropped on read. Refuse it out loud instead.
-                  if (notes.length >= AI_DJ_MEMORY_MAX_NOTES) {
-                    setNoteLine(vi
-                      ? `Đã đủ ${AI_DJ_MEMORY_MAX_NOTES} ghi chú — xoá bớt một cái trước đã.`
-                      : `${AI_DJ_MEMORY_MAX_NOTES} notes is the limit — delete one first.`);
-                    return;
-                  }
-                  const next = [...notes, note];
-                  setNotes(next);
-                  setNoteDraft('');
-                  void saveAiDjMemoryNotes(next);
+                  if (!note || noteConflict) return;
+                  if (!(await saveNotes(editingNote ? {kind:'edit',base:editingNote,text:note.text} : {kind:'add',note,baseNotes:newDraftBase.current ?? notes}))) return;
+                  setEditingNote(null); setNoteDraft('');
+                  setNoteLine(vi ? 'Đã lưu ghi chú trên máy.' : 'Note saved on this device.');
                 }}
-                disabled={!noteDraft.trim()}
-                style={[styles.noteAdd, !noteDraft.trim() && { opacity: 0.4 }]}
+                disabled={!noteDraft.trim() || !!noteConflict || noteSaving}
+                style={[styles.noteAdd, (!noteDraft.trim() || !!noteConflict || noteSaving) && { opacity: 0.4 }]}
                 accessibilityRole="button"
-                accessibilityLabel={vi ? 'Thêm ghi chú' : 'Add note'}
+                accessibilityLabel={editingNoteId ? (vi ? 'Lưu sửa đổi' : 'Save note changes') : (vi ? 'Thêm ghi chú' : 'Add note')}
               >
-                <Ionicons name="add" size={16} color={UI.bg} />
+                <Ionicons name={editingNoteId ? "checkmark" : "add"} size={16} color={UI.bg} />
               </Tap>
             </View>
+            {noteConflict ? <View style={{gap:4}}>
+              <Text style={styles.panelHint}>{noteConflict.latest
+                ? ((vi ? 'Bản đang lưu: ' : 'Currently saved: ') + noteConflict.latest.text)
+                : noteConflict.cleared ? (vi ? 'Danh sách ghi chú đã được xoá. Bản nháp của bạn chưa được lưu.' : 'Your notes were cleared. Your draft is not saved.')
+                : (vi ? 'Ghi chú cũ đã bị xoá. Bản nháp của bạn chưa được lưu.' : 'The earlier note was deleted. Your draft is not saved.')}</Text>
+              <Tap accessibilityRole="button" onPress={() => {
+                newDraftBase.current=notes; setEditingNote(noteConflict.latest ?? null); setNoteConflict(null);
+                setNoteLine(vi ? 'Kiểm tra bản nháp rồi bấm Lưu nếu bạn muốn giữ.' : 'Review your draft, then save it if you want to keep it.');
+              }}><Text style={styles.settingsLinkText}>{noteConflict.latest
+                ? (vi ? 'Sửa từ bản đang lưu' : 'Edit from current version')
+                : (vi ? 'Dùng bản nháp làm ghi chú mới' : 'Use draft as a new note')}</Text></Tap>
+            </View> : null}
+            {editingNoteId || noteDraft ? <Tap disabled={noteSaving} onPress={() => { setEditingNote(null); setNoteConflict(null); setNoteDraft(''); setNoteLine(''); }} accessibilityRole="button">
+              <Text style={styles.panelHint}>{vi ? 'Huỷ sửa' : 'Cancel edit'}</Text>
+            </Tap> : null}
             {notes.length === 0 ? (
-              <Text style={styles.panelEmpty}>{vi ? 'Chưa có ghi chú nào.' : 'No notes yet.'}</Text>
+              <Text style={styles.panelEmpty}>{!aiDjNotesReadable(notes) ? (vi ? 'Không đọc được ghi chú trên máy. Đóng rồi mở lại để thử lại.' : 'Could not read notes. Close and reopen to retry.') : (vi ? 'Chưa có ghi chú nào.' : 'No notes yet.')}</Text>
             ) : null}
             {(() => {
               // Count what is actually sent, not what is stored: the block has its own character cap.
-              const sent = selectMemoryNotes(notes, AI_DJ_MEMORY_BLOCK_MAX_CHARS, vi ? 'vi' : 'en');
-              return notes.length && sent.length < notes.length ? (
+              const eligible=notes.filter(n=>!n.autoLocalOnly);
+              const sent = selectMemoryNotes(eligible, AI_DJ_MEMORY_BLOCK_MAX_CHARS, vi ? 'vi' : 'en');
+              return shareMemory && sent.length < eligible.length ? (
                 <Text style={styles.panelHint}>
                   {vi
-                    ? `Chỉ ${sent.length}/${notes.length} ghi chú vừa giới hạn ${AI_DJ_MEMORY_BLOCK_MAX_CHARS} ký tự — bớt bớt để gửi hết.`
-                    : `Only ${sent.length}/${notes.length} notes fit the ${AI_DJ_MEMORY_BLOCK_MAX_CHARS}-character limit — trim some to send them all.`}
+                    ? `Chỉ ${sent.length}/${eligible.length} ghi chú được phép gửi vừa giới hạn ${AI_DJ_MEMORY_BLOCK_MAX_CHARS} ký tự — bớt bớt để gửi hết.`
+                    : `Only ${sent.length}/${eligible.length} shareable notes fit the ${AI_DJ_MEMORY_BLOCK_MAX_CHARS}-character limit — trim some to send them all.`}
                 </Text>
               ) : null;
             })()}
             {notes.length === 0 ? null : (
               notes.map((note) => (
                 <View key={note.id} style={styles.noteRowItem}>
-                  <Text style={styles.noteText}>{note.text}</Text>
+                  <View style={{flex:1}}><Text style={styles.noteText}>{note.text}</Text><Text style={styles.panelHint}>{note.autoLocalOnly?(vi?'Tự ghi · chỉ trên máy · ':'Auto-saved · device only · '):''}{describeAiDjMemoryDate(note,vi?'vi':'en')}</Text></View>
+                  <Tap disabled={noteSaving || (!!noteDraft.trim() && editingNoteId !== note.id)} onPress={() => { setEditingNote(note); setNoteDraft(note.text); setNoteConflict(null); setNoteLine(''); }}
+                    style={styles.sessionIcon} hitSlop={8} accessibilityRole="button"
+                    accessibilityLabel={vi ? 'Sửa ghi chú' : 'Edit note'}>
+                    <Ionicons name="pencil" size={13} color={UI.text3} />
+                  </Tap>
                   <Tap
-                    onPress={() => {
-                      const next = notes.filter((entry) => entry.id !== note.id);
-                      setNotes(next);
-                      void saveAiDjMemoryNotes(next);
+                    onPress={async () => {
+                      if (!(await saveNotes({kind:'remove',base:note}))) return;
+                      setNoteLine(vi ? 'Đã xoá ghi chú trên máy.' : 'Note deleted from this device.');
+                      if (editingNoteId === note.id) { setEditingNote(null); setNoteConflict(null); setNoteDraft(''); }
                     }}
                     style={styles.sessionIcon} hitSlop={8}
                     accessibilityRole="button"
@@ -911,172 +2539,249 @@ export const AiDjChatModal: React.FC<{
                 </View>
               ))
             )}
-          </View>
+            {!!noteLine&&<Text accessibilityLiveRegion="polite" style={styles.panelHint}>{noteLine}</Text>}
+          </ScrollView>
         ) : null}
 
-        {renameFor ? (
-          <View style={styles.panel}>
-            <Text style={styles.panelHint}>{vi ? 'Tên mới cho cuộc trò chuyện:' : 'New name for this conversation:'}</Text>
-            <View style={styles.noteRow}>
-              <TextInput
-                value={renameDraft}
-                onChangeText={setRenameDraft}
-                placeholder={vi ? 'Tên cuộc trò chuyện' : 'Conversation name'}
-                placeholderTextColor={UI.text3}
-                autoFocus
-                maxLength={60}
-                style={styles.noteInput}
-              />
-              <Tap
-                onPress={() => {
-                  const next = sessions.map((entry) => (entry.id === renameFor ? renameSession(entry, renameDraft) : entry));
-                  setSessions(next);
-                  void saveAiDjSessions(next);
-                  setRenameFor(null);
-                  setRenameDraft('');
-                }}
-                style={styles.noteAdd}
-                accessibilityRole="button"
-              >
-                <Ionicons name="checkmark" size={16} color={UI.bg} />
-              </Tap>
-            </View>
-          </View>
-        ) : null}
-
-        <ScrollView ref={scroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-          {/* The same sentence the composer shows, built from the same two flags: what leaves the
-              device, and what does not. The conversation was the one screen with no privacy line. */}
-          {readiness?.ready ? (
-            <View style={styles.privacyNote} accessibilityRole="summary">
-              <Ionicons name="lock-closed-outline" size={12} color={UI.text3} />
-              <Text style={styles.privacyText}>
-                {vi
-                  // In this path the search result really does go to the model — that is what a tool
-                  // call is. Only stream URLs stay here, so only that is claimed.
-                  ? `Tin nhắn và ${Math.max(1, turnHistoryLength)} lượt gần nhất được gửi tới endpoint bạn chọn${shareMemory ? `, kèm ${Math.min(notes.length, AI_DJ_MEMORY_MAX_NOTES)} ghi chú` : ''}. Các bài DJ tìm thấy được gửi lại cho model để nó chọn; stream URL thì không.`
-                  : `Your message and up to ${Math.max(1, turnHistoryLength)} recent turns go to your chosen endpoint${shareMemory ? `, with ${Math.min(notes.length, AI_DJ_MEMORY_MAX_NOTES)} notes` : ''}. Tracks the DJ looks up are sent back to the model so it can choose; stream URLs are not.`}
-              </Text>
-            </View>
-          ) : null}
-
+        <View style={panel?{display:'none'}:{flex:1,minHeight:0,position:'relative'}}>
+        <ScrollView testID="dj-transcript" ref={scroll} style={{flex:1,minHeight:0}}
+          scrollEventThrottle={16} onScroll={({nativeEvent:e})=>{
+            const y=Math.max(0,e.contentOffset.y),gap=e.contentSize.height-e.layoutMeasurement.height-y;
+            if(!panel&&branchVisible.current){if(gap<=36)follow(true);else if(y<previousOffset.current-1)follow(false);}
+            previousOffset.current=y;
+          }} onContentSizeChange={()=>{
+            if(panel||(!entries.length&&!busy))return;
+            const tail=sessionId+':'+(entries.at(-1)?.id??'');
+            const changed=tail!==measuredTail.current;measuredTail.current=tail;
+            if(busy||changed)scrollToEnd();
+          }} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+          {!sessionWritable ? <Text accessibilityLiveRegion="polite" style={styles.panelHint}>{vi
+            ? 'Chỉ đọc hội thoại trên trình duyệt này. Muốn gửi hoặc sửa, hãy mở bằng HTTPS trong trình duyệt hỗ trợ Web Locks. Bạn vẫn có thể xoá dữ liệu trong Cài đặt.'
+            : 'Conversations are read-only here. To send or edit, use HTTPS in a browser with Web Locks. You can still erase local data in Settings.'}</Text> : null}
+          {(!readiness?.ready||!!pickedItem)&&privacyDetails}
           {readiness && !readiness.ready ? (
             <View style={styles.blockCard}>
               <View style={styles.blockTop}>
-                <Ionicons name="alert-circle-outline" size={16} color={UI.gold} />
-                <Text style={styles.blockTitle}>{vi ? 'Chưa chat được' : 'Not ready yet'}</Text>
+                <Ionicons name={readiness.blockedBy==='consent_required'?'chatbubble-outline':'alert-circle-outline'} size={16} color={UI.gold} />
+                <Text style={styles.blockTitle}>{readiness.blockedBy==='consent_required'?(vi?'Gửi tin nhắn đến DJ':'Send messages to the DJ'):(vi?'Chưa chat được':'Not ready yet')}</Text>
               </View>
+              {readiness.blockedBy==='consent_required'&&chatRecipient ? <>
+                <Text style={styles.blockBody}>{vi?'Khi bạn bấm Gửi, endpoint này nhận tin nhắn và phần hội thoại được chọn. Cho phép một lần, không cần duyệt từng lượt.':'When you press Send, this endpoint receives your message and eligible conversation context. Allow once, not for every turn.'}</Text>
+                <Text selectable style={styles.sessionTitle} testID="dj-prompt-recipient">{chatRecipient}</Text>
+                <Tap accessibilityRole="button" disabled={granting} testID="dj-allow-chat-only"
+                  accessibilityLabel={(vi?'Cho phép gửi tin nhắn đến ':'Allow Chat messages to ')+chatRecipient}
+                  onPress={()=>void allowChatMessages()} style={styles.blockButton}>
+                  <Text style={styles.blockButtonText}>{granting?(vi?'Đang lưu…':'Saving…'):(vi?'Cho phép gửi tin nhắn':'Allow Chat messages')}</Text>
+                </Tap>
+                <Text style={styles.panelHint}>{vi?'Không gửi ngay, không cấp thêm quyền cho thư viện, ghi chú hay tra cứu nhạc.':'Nothing sends now. This grants no new access to your library, notes, or catalogue searches.'}</Text>
+                {!!grantLine&&<Text accessibilityLiveRegion="polite" style={styles.panelHint}>{grantLine}</Text>}
+              </> : <>
               <Text style={styles.blockBody}>{aiDjBlockMessage(readiness.blockedBy ?? 'master_off', vi)}</Text>
-              <Tap onPress={onOpenSettings} style={styles.blockButton} accessibilityRole="button">
+              <Tap onPress={()=>readiness?.blockedBy==='read_unavailable'?void refreshReadiness():onOpenSettings(aiDjSetupDoor(readiness?.blockedBy))} style={styles.blockButton} accessibilityRole="button">
                 <Text style={styles.blockButtonText}>
-                  {readiness.action === 'grant_consent'
+                  {readiness.blockedBy==='read_unavailable'?(vi?'Đọc lại cài đặt':'Check settings again'):readiness.action === 'grant_consent'
                     ? vi ? 'Mở AI & Quyền riêng tư để đồng ý' : 'Open AI & Privacy to allow'
                     : vi ? 'Mở cài đặt AI' : 'Open AI settings'}
                 </Text>
               </Tap>
+              </>}
             </View>
           ) : null}
 
           {entries.length === 0 ? (
             <View style={styles.intro}>
-              <View style={styles.introIcon}><Ionicons name="sparkles" size={22} color={UI.gold} /></View>
-              <Text style={styles.introTitle}>{vi ? 'Nói chuyện với DJ' : 'Talk to the DJ'}</Text>
-              <Text style={styles.introBody}>
-                {vi
-                  ? 'DJ tự tìm trong catalogue, tự xem đang phát gì, rồi gợi ý bài. Bạn quyết định phát hay không.'
-                  : 'The DJ searches the catalogue and checks what is playing on its own, then offers tracks. You decide whether to play them.'}
-              </Text>
+              <DjChatInvite vi={vi}/>
               <Tap onPress={onOpenComposer} style={styles.otherDoor} accessibilityRole="button">
                 <Ionicons name="list-outline" size={14} color={UI.gold} />
-                <Text style={styles.otherDoorText}>
-                  {vi ? 'Hoặc mô tả một mix để xem trước từng bài' : 'Or describe a mix and preview every track'}
-                </Text>
+                <View style={{flex:1,gap:3}}>
+                  <Text style={styles.otherDoorText}>{vi?'Soạn một bản mix':'Design a mix'}</Text>
+                  <Text style={styles.launchHelp}>{vi?'Hoặc mô tả một mix để xem trước từng bài':'Or describe a mix and preview every track'}</Text>
+                </View>
                 <Ionicons name="chevron-forward" size={13} color={UI.text3} />
               </Tap>
+              {canUsePlayerAction && (!!currentTrack || queue.length>0) && <View style={styles.suggestionWrap}>
+                <Tap accessibilityRole="button" style={styles.suggestion} onPress={() => runPlayerAction({kind:'queue-time'})}>
+                  <Text style={styles.suggestionText}>{vi ? 'Hàng chờ còn bao lâu?' : 'How long is the queue?'}</Text>
+                </Tap>
+
+              </View>}
               <View style={styles.suggestionWrap}>
-                {suggestions.map((suggestion) => (
+                {!pickedItem && !draft.trim() && readiness?.ready && suggestions.slice(0,morePrompts?undefined:1).map((suggestion) => (
                   <Tap
                     key={suggestion}
-                    onPress={() => {
-                      // A suggestion tapped while the gate is shut must explain itself; doing nothing
-                      // reads as a broken button.
-                      if (readiness?.ready) { void send(suggestion); return; }
-                      setError(aiDjBlockMessage(readiness?.blockedBy ?? 'master_off', vi));
-                      setErrorFix(true);
-                    }}
-                    style={[styles.suggestion, !readiness?.ready && { opacity: 0.6 }]}
+                    onPress={() => void send(suggestion)}
+                    style={styles.suggestion}
                     accessibilityRole="button"
-                    accessibilityState={{ disabled: !readiness?.ready }}
                   >
-                    <Text style={styles.suggestionText}>{suggestion}</Text>
+                    <Ionicons name="chatbubble-outline" size={16} color={UI.text2}/><Text style={styles.suggestionText}>{suggestion}</Text><Ionicons name="arrow-up-outline" size={15} color={UI.text2}/>
                   </Tap>
                 ))}
+                {!pickedItem && !draft.trim() && readiness?.ready && <Tap accessibilityRole="button" aria-expanded={morePrompts} accessibilityState={{expanded:morePrompts}} style={styles.morePrompts} onPress={()=>setMorePrompts(v=>!v)}>
+                  <Ionicons name={morePrompts?'remove':'add'} size={15} color={UI.gold}/><Text style={styles.moreText}>{morePrompts?(vi?'Thu gọn':'Fewer ideas'):(vi?'Thêm gợi ý':'More ideas')}</Text>
+                </Tap>}
               </View>
             </View>
           ) : null}
 
-          {entries.map((entry) => (
-            <View key={entry.id} style={entry.role === 'user' ? styles.userRow : styles.djRow}>
-              {entry.role === 'assistant' ? <View style={styles.djAvatar}><Ionicons name="sparkles" size={12} color={UI.gold} /></View> : null}
+          {entries.map((entry, entryIndex) => (
+            <View key={entry.id+(anchor===entry.id?':hit'+anchorPass:'')} ref={anchor===entry.id?anchoredRow:undefined}
+              tabIndex={anchor===entry.id&&Platform.OS==='web'?-1:undefined} testID={anchor===entry.id?'dj-search-anchor':undefined}
+              onLayout={anchor===entry.id?({nativeEvent:{layout}})=>{
+                if(pendingAnchor.current!==entry.id||!layout.height||!branchVisible.current||panel)return;
+                const y=layout.y;
+                requestAnimationFrame(()=>{if(pendingAnchor.current===entry.id&&branchVisible.current){
+                  if(Platform.OS==='web')anchoredRow.current?.focus?.();
+                  scroll.current?.scrollTo({y:Math.max(0,y-8),animated:false});pendingAnchor.current=undefined;
+                }});
+              }:undefined}
+              style={[entry.role === 'user' ? styles.userRow : styles.djRow,anchor===entry.id&&{borderLeftColor:UI.gold,borderLeftWidth:2,paddingLeft:5}]}>
+              {entry.role === 'assistant' ? <View style={styles.djAvatar}><Ionicons name="musical-notes" size={12} color={UI.gold} /></View> : null}
               <View style={entry.role === 'user' ? styles.userBubble : styles.djBubble}>
-                <Text style={entry.role === 'user' ? styles.userText : styles.djText}>{entry.text}</Text>
-                {entry.role === 'user' ? (
-                  <Tap
-                    onPress={() => rememberMessage(entry.text)}
-                    style={styles.rememberTap} hitSlop={6}
-                    accessibilityRole="button"
-                    accessibilityLabel={vi ? 'Lưu câu này vào điều DJ nhớ' : 'Keep this as a note'}
-                  >
-                    <Ionicons name="bookmark-outline" size={11} color={UI.text3} />
-                    <Text style={styles.rememberText}>{vi ? 'Nhớ điều này' : 'Remember this'}</Text>
+                {entry.playlistReceipt ? <View testID="dj-playlist-receipt">
+                  {(!entry.privateScopes?.length||(!!receiptLibrary&&entry.privateRecipient===receiptLibrary))&&readiness&&
+                    !['master_off','feature_off','read_unavailable'].includes(readiness.blockedBy??'') ? <>
+                    <Text style={styles.noteText}>{entry.playlistReceipt.status==='saved'
+                      ?(vi?`Đã tạo playlist gồm ${entry.playlistReceipt.count} bài.`:`Created a playlist with ${entry.playlistReceipt.count} tracks.`)
+                      :(vi?'Chưa xác nhận đã lưu playlist.':'Playlist save unconfirmed.')}</Text>
+                    <Tap testID="dj-open-saved-playlist" accessibilityRole="button" style={styles.retryButton} disabled={busy||branchBusy}
+                      onPress={()=>void inspectSavedPlaylist(entry)}><Text style={styles.settingsLinkText}>{entry.playlistReceipt.status==='saved'
+                        ?(vi?'Mở playlist vừa lưu':'Open saved playlist'):(vi?'Kiểm tra playlist':'Check playlist')}</Text></Tap>
+                    {copyCanShow(entry)&&(entry.proposal?<View testID="dj-saved-copy-board">
+                      <Text style={styles.panelHint}>{vi?'Đang chỉnh bản sao. Playlist gốc vẫn nguyên.':'Editing a copy. The original playlist stays unchanged.'}</Text>
+                      {collaborativeEditor(entry,()=>closeSavedCopy(entry))}
+                    </View>:<Tap testID="dj-edit-saved-copy" accessibilityRole="button" style={styles.retryButton} disabled={busy||branchBusy}
+                      onPress={()=>void openSavedCopy(entry)}><Text style={styles.settingsLinkText}>{vi?'Chỉnh bản sao':'Edit a copy'}</Text></Tap>)}
+                    {receiptHint?.id===entry.playlistReceipt.id&&<Text accessibilityLiveRegion="polite" style={styles.panelHint}>{receiptHint.text}</Text>}
+                  </>:<Text style={styles.panelHint}>{vi?'Xác nhận trên máy đang ẩn.':'Local receipt unavailable.'}</Text>}
+                </View> : entry.queueReceipt ? <View testID="dj-queue-receipt">
+                  <Text style={styles.noteText}>{entry.queueReceipt.status==='applied'
+                    ? vi ? `Đã thêm ${entry.queueReceipt.count} bài vào hàng chờ.` : `Added ${entry.queueReceipt.count} tracks to the queue.`
+                    : entry.queueReceipt.status==='not_applied' ? vi?'Chưa thêm bài. Hãy xem lại đề xuất và hàng chờ.':'No tracks were added. Review the proposal and queue.'
+                    : vi?'Chưa xác nhận đã xếp.':'Queue change unconfirmed.'}</Text>
+                  {entry.queueReceipt.status==='unknown' && <Tap style={styles.retryButton} accessibilityRole="button"
+                    onPress={()=>void inspectQueueReceipt(entry)}>
+                    <Text style={styles.settingsLinkText}>{vi?'Kiểm tra lại':'Check again'}</Text>
+                  </Tap>}
+                  <Tap style={styles.retryButton} accessibilityRole="button" onPress={()=>{
+                    PlayerPaneBus.request('queue');setIsPlayerOpen(true);onClose();
+                  }}><Text style={styles.settingsLinkText}>{vi?'Mở hàng chờ':'Open queue'}</Text></Tap>
+                </View> : entry.interrupted ? <>
+                  <Text style={styles.panelHint} accessibilityLiveRegion="polite">{vi?'Phản hồi bị ngắt · Chưa hoàn tất':'Interrupted · Incomplete reply'}</Text>
+                  <Text selectable style={styles.noteText}>{entry.text}</Text>
+                </> : entry.role === 'user' ? null : <AiDjMarkdown text={(entry.dayEvidence&&!visibleEvidence.has(entry.id))||(entry.privateScopes?.includes('listening_history')&&(!evidenceRecipient||entry.privateRecipient!==evidenceRecipient))?(vi?'Để bảo vệ lịch sử nghe, nội dung này đang ẩn.':'This private listening reply is hidden.'):entry.text} />}
+                {entry.delivery === 'unconfirmed' && <>
+                  <Text style={styles.panelHint}>{entry.taskOutcome==='stopped'?(vi?'Đã dừng chờ. Yêu cầu có thể đã tới mô hình.':'Stopped waiting. The request may have reached the model.'):recoveredVisible&&activeGoalSession?.goalCheckpoint?.requestIndex===entryIndex?
+                    (vi?'Chưa nhận được câu trả lời cuối.':'Final reply not received.'):(vi?'Chưa xác nhận':'Delivery unconfirmed')}</Text>
+                  {!busy && !draft.trim() && !pickedItem && !(entryIndex===entries.length-1&&recoveredVisible) && <Tap accessibilityRole="button" style={styles.retryButton} onPress={()=>{
+                    const imported=readSharedMusicMessage(entry.text);
+                    if(imported)openShareReview(imported);
+                    else {setDraft(entry.text);setMessageOnly(!!entry.messageOnly);setError('');}
+                  }}><Text style={styles.settingsLinkText}>{vi?'Soạn lượt mới với câu này':'Draft a new turn with this question'}</Text></Tap>}
+                </>}
+                {(entry.role==='user'||canReuseChatText(entry))&&<AiDjMessageOptions vi={vi} user={entry.role==='user'} leading={entry.role==='user'?<Text selectable style={styles.userText}>{readSharedMusicMessage(entry.text)??entry.text}</Text>:entry.trace?.total?<DjToolReceipt vi={vi} log={entry.trace} outcome={entry.taskOutcome} evidence={searchEvidenceFor(entry)}/>:undefined}
+                  expanded={branchMenu===entry.id} disabled={branchBusy} count={entries.length-entryIndex}
+                  toggle={restore=>{
+                    if(menuId.current===entry.id){closeOptions();return;}
+                    menuFocus.current=restore;menuId.current=entry.id;setBranchMenu(entry.id);
+                  }}
+                  copy={canReuseChatText(entry)?()=>void copyEntry(entry,entryIndex):undefined}
+                  remember={entry.role==='user'&&!readSharedMusicMessage(entry.text)?()=>{closeOptions();void rememberMessage(entry.text);}:undefined}
+                  edit={entry.role==='user'&&sessionWritable&&(!readSharedMusicMessage(entry.text)||!shareDraft)?()=>void rewindAt(entry.id,'edit'):undefined}
+                  rewind={entry.role==='user'&&sessionWritable?()=>void rewindAt(entry.id,'rewind'):undefined}/>}
+                {entry.dayEvidence&&visibleEvidence.has(entry.id) ? <View style={styles.proposalCard}>
+                  <Text style={styles.sessionTitle}>{vi ? 'Lịch sử đang lưu trên máy' : 'Listening history stored on this device'} · {entry.dayEvidence.date}</Text>
+                  <Text style={styles.panelHint}>{vi ? `Tìm thấy ${entry.dayEvidence.countExact ? '' : 'ít nhất '}${entry.dayEvidence.playCount} lượt nghe đủ thời lượng.` :
+                    `Found ${entry.dayEvidence.countExact ? '' : 'at least '}${entry.dayEvidence.playCount} qualifying recorded plays.`}</Text>
+                  {entry.dayEvidence.sample.map((title,i)=><Text key={i} style={styles.noteText}>{title}</Text>)}
+                  <Tap accessibilityRole="button" accessibilityLabel={vi?'Xem ngày nghe trên máy':'Open local listening day'} onPress={()=>void openReplay(entry)} style={styles.retryButton}>
+                    <Text style={styles.settingsLinkText}>{vi?'Xem đầy đủ ngày này trên máy':'See the full day on this device'}</Text>
                   </Tap>
-                ) : null}
-                {entry.proposal ? (
-                  <View style={styles.proposalCard}>
-                    {entry.proposal.note ? <Text style={styles.proposalNote}>{entry.proposal.note}</Text> : null}
-                    {entry.proposal.tracks.slice(0, 12).map((track, index) => (
-                      <View key={`${track.id}:${index}`} style={styles.proposalRow}>
-                        {track.artworkUrl
-                          ? <Image source={{ uri: track.artworkUrl }} style={styles.proposalArt} resizeMode="cover" accessibilityIgnoresInvertColors />
-                          : <View style={[styles.proposalArt, styles.proposalArtFallback]}><Ionicons name="musical-note" size={14} color={UI.text3} /></View>}
-                        <View style={styles.proposalCopy}>
-                          <Text numberOfLines={1} style={styles.proposalTitle}>{track.title}</Text>
-                          <Text numberOfLines={1} style={styles.proposalArtist}>{track.artist}</Text>
-                        </View>
-                      </View>
-                    ))}
-                    <Text style={styles.proposalQueueNote}>
-                      {queue.length
-                        ? vi ? `Hàng chờ hiện có ${queue.length} bài — thêm vào sẽ nối tiếp sau đó.` : `${queue.length} tracks queued — adding appends after them.`
-                        : vi ? 'Hàng chờ đang trống.' : 'The queue is empty.'}
-                    </Text>
-                    <View style={styles.proposalActions}>
-                      <Tap onPress={() => void acceptProposal(entry.proposal!, 'play')} style={styles.primaryButton} accessibilityRole="button">
-                        <Ionicons name="play" size={13} color={UI.bg} />
-                        <Text style={styles.primaryText}>{vi ? 'Phát' : 'Play'}</Text>
+                </View> : null}
+                {entry.trace?.total && (entry.role==='user'||!canReuseChatText(entry)) ? <DjToolReceipt vi={vi} log={entry.trace} outcome={entry.taskOutcome} evidence={searchEvidenceFor(entry)}/> : null}
+                {recordingComparisonFor(entry)}
+                {sharedResultsFor(entry,entries[entryIndex-1]?.text??'')}
+                {entry.queueTimingEvidence && entry.queueTimingEvidence.authority===queueAuthority && visible && !panel &&
+                  queueTimingCurrent(entry.queueTimingEvidence) &&
+                  <DjQueueTimingCard vi={vi} timing={entry.queueTimingEvidence.timing}
+                    onOpen={currentTrack?()=>void openQueueMatch(entry):undefined}/>}
+                {entry.queueEvidence && entry.queueEvidence.authority===queueAuthority && visible && !panel && queueEvidenceCurrent(entry.queueEvidence) &&
+                  <View testID="dj-queue-matches" style={styles.proposalCard}>
+                    <Text style={styles.sessionTitle}>{vi?'Mở đúng bài trong hàng chờ':'Locate in the queue'}</Text>
+                    {entry.queueEvidence.matches.map(({row,index})=>
+                      <Tap key={index} testID="dj-locate-queue-match" accessibilityRole="button" style={styles.retryButton}
+                        onPress={()=>void openQueueMatch(entry,index)}>
+                        <Text style={styles.settingsLinkText}>{[row.position+'. '+row.track.title,row.track.artist,row.track.album].filter(Boolean).join(' · ')}</Text>
+                        <Ionicons name="chevron-forward" size={14} color={UI.gold}/>
                       </Tap>
-                      <Tap onPress={() => void acceptProposal(entry.proposal!, 'queue')} style={styles.secondaryButton} accessibilityRole="button">
-                        <Text style={styles.secondaryText}>{vi ? 'Thêm vào hàng chờ' : 'Add to queue'}</Text>
-                      </Tap>
-                      <Tap onPress={() => void acceptProposal(entry.proposal!, 'save')} style={styles.secondaryButton} accessibilityRole="button">
-                        <Text style={styles.secondaryText}>{vi ? 'Lưu playlist' : 'Save playlist'}</Text>
-                      </Tap>
-                    </View>
-                  </View>
+                    )}
+                  </View>}
+                {entry.scheduleEdit && visible && !panel && localActionsAllowed && <Tap accessibilityRole="button" testID="dj-schedule-edit-door" style={styles.retryButton}
+                  onPress={()=>{setScheduleRequest('');setScheduleEdit(entry.scheduleEdit);setPanel('schedules');}}><Text style={styles.settingsLinkText}>{vi?'Duyệt thay đổi lịch':'Review schedule change'}</Text></Tap>}
+                {entry.noteLookup && visible && !panel && <DjLocalNoteRecall receipt={entry.noteLookup} vi={vi} manage={()=>setPanel('memory')}/>}
+                {entry.reviewedNoteSaved && !entry.semanticReceipt && <View testID="dj-memory-saved" style={styles.memoryReceipt}>
+                  <Ionicons name="checkmark-circle-outline" size={18} color={UI.gold}/>
+                  <Text style={styles.receiptText}>{vi?'Đã lưu trên máy':'Saved on this device'}</Text>
+                  <Tap accessibilityRole="button" accessibilityLabel={vi?'Xem bộ nhớ đã lưu':'View saved memory'} onPress={()=>setPanel('memory')} style={styles.receiptLink}><Text style={styles.receiptLinkText}>{vi?'Xem bộ nhớ':'View memory'}</Text><Ionicons name="chevron-forward" size={13} color={UI.gold}/></Tap>
+                </View>}
+                {entry.reviewedNoteSaved && entry.semanticReceipt && typeof entry.semanticReceipt!=='string' && <View testID="dj-auto-memory-receipt" style={styles.autoReceipt}>
+                  <Tap accessibilityRole="button" accessibilityLabel={vi?'Đã nhớ. Xem bộ nhớ trên máy':'Remembered. View local memory'} accessibilityHint={vi?'Mở ghi chú đã lưu':'Open saved notes'}
+                    onPress={()=>setPanel('memory')} style={styles.autoReceiptTap}>
+                    <Ionicons name="bookmark-outline" size={13} color={UI.text2}/><Text style={styles.autoReceiptText}>{vi?'Đã nhớ':'Remembered'}</Text>
+                  </Tap>
+                  <Tap accessibilityRole="button" accessibilityLabel={vi?'Hoàn tác lưu ghi chú':'Undo saved note'} style={styles.autoReceiptTap}
+                    onPress={()=>void undoSemanticNote(entry)}><Text style={styles.autoReceiptUndo}>{vi?'Hoàn tác':'Undo'}</Text></Tap>
+                </View>}
+                {entry.semanticReceipt==='undone'&&<Text accessibilityLiveRegion="polite" style={styles.panelHint}>{vi?'Đã hoàn tác lưu ghi chú.':'Note save undone.'}</Text>}
+                {entry.semanticReceipt==='changed'&&<Text accessibilityLiveRegion="polite" style={styles.panelHint}>{vi?'Ghi chú đã thay đổi hoặc không còn; không xoá.':'The note changed or is gone. Nothing was removed.'}</Text>}
+                {entry.localNotesDoor && <Tap accessibilityRole="button" style={styles.retryButton}
+                  onPress={()=>setPanel('memory')}><Text style={styles.settingsLinkText}>{vi?'Xem hoặc viết ghi chú trên máy':'View or write a local note'}</Text></Tap>}
+                {entry.suggestion ? <AiDjMemorySuggestionCard key={entry.id} suggestion={entry.suggestion} vi={vi} assertCurrent={()=>assertAiDjSessionCurrent(sessionId,sessions.find(s=>s.id===sessionId))}
+                  onReviewDraft={value => {
+                    setPanel('memory');
+                    if (noteDraft.trim() || editingNote) { setNoteLine(vi ? 'Hãy hoàn tất bản nháp đang mở trước. Đề nghị vẫn còn trong Chat.' : 'Finish the open draft first. The suggestion is still in Chat.'); return; }
+                    newDraftBase.current=undefined; setNoteDraft(value); setNoteLine(vi ? 'Đây là bản nháp mới. Chỉ lưu nếu bạn vẫn muốn giữ.' : 'This is a new draft. Save only if you still want it.');
+                    setEntries(items => items.map(e => e.id === entry.id ? {...e,suggestion:undefined} : e));
+                  }}
+                  onDismiss={() => setEntries(items => items.map(e => e.id === entry.id ? {...e,suggestion:undefined} : e))}
+                  onSaved={saved => { setNotes(saved); setEntries(items => items.map(e => e.id === entry.id ? {...e,suggestion:undefined,reviewedNoteSaved:true} : e));
+                    setNoteLine(''); }} /> : null}
+                {entry.partialGoal && entry.partialGoal.proposal===entry.proposal && entryIndex===entries.length-1 &&
+                  !busy && !branchBusy && !pickedItem && !messageOnly && !omittedSources.size && !draft.trim() &&
+                  <DjGoalProgress vi={vi} ready={entry.proposal!.tracks.length} target={entry.partialGoal.target}
+                    onContinue={()=>void send(undefined,undefined,false,undefined,entry.partialGoal)}/>}
+                {entry.proposal && !entry.playlistReceipt ? (
+                  <AiDjMixCard vi={vi} sharedPreview={!!readSharedMusicMessage(entries[entryIndex-1]?.text??'')} proposal={entry.proposal} status={action=>action==='save'&&undecidedSaves.current.has(entry.proposal!)?'unknown':confirmationGate.status(entry.proposal!,action)} accept={action=>void acceptProposal(entry.proposal!,action)}
+                    dismiss={()=>void dismissPreview(entry)} initiallyEditing={entry.initiallyEditing} editor={entry.pickerAuthority?(close)=>collaborativeEditor(entry,close):undefined}>
+                    <AiDjPreviewSwap id={entry.id} proposal={entry.proposal} rows={entry.pickerCandidates??[]} vi={vi}
+                      lockedLast={'timedMix' in entry.proposal && !!entry.proposal.timedMix} blocked={isBlocked}
+                      validate={(p,tracks)=>validatePicker(entry,p,tracks)} apply={(p,tracks)=>applyPicker(entry.id,p,tracks)}
+                      search={async(q,signal)=>{
+                        const p=entry.proposal!;if(signal.aborted || !await validatePicker(entry,p,p.tracks,true))throw new Error('Expired preview');
+                        const found=await searchAiDjCatalog([q],['itunes'],signal,8_000,undefined,true);
+                        if(signal.aborted||found.cancelled||!await validatePicker(entry,p,p.tracks,true))throw new Error('Expired preview');
+                        return found.candidates.map(c=>c.track).filter(t=>!liveActionView.current.isBlocked(t)).slice(0,24);
+                      }}/>
+                    <AiDjTimedMix proposal={entry.proposal} vi={vi} prepare={(closer,min,max)=>prepareTimedMix(entry,closer,min,max)} />
+                  </AiDjMixCard>
                 ) : null}
               </View>
             </View>
           ))}
 
+          {!entries.at(-1)?.proposal&&activeGoalSession?.goalCheckpoint&&!busy&&!panel&&!pickedItem&&!messageOnly&&
+            (recoveredVisible&&recovered?<DjGoalProgress vi={vi} recovered onEdit={goalRead===recovered.ticket?()=>void editRecovered():undefined} ready={recovered.ticket.proposal.tracks.length}
+              target={recovered.ticket.target} onReview={()=>void reviewRecovered()}
+              tracks={goalRead===recovered.ticket?recovered.ticket.proposal.tracks:undefined}
+              onSave={!branchBusy&&!draft.trim()&&recovered.ticket.target===recovered.ticket.proposal.tracks.length&&goalRead===recovered.ticket?
+                ()=>void acceptProposal(recovered.ticket.proposal,'save',recovered):undefined}
+              onContinue={!activeGoalSession.goalExhausted&&!branchBusy&&!omittedSources.size&&!draft.trim()?()=>void send(undefined,undefined,false,undefined,recovered.ticket):undefined}/>:
+              goalUnavailable===activeGoalSession.revision?<DjGoalProgress vi={vi} unavailable/>:null)}
           {busy ? (
             <View style={styles.djRow}>
-              <View style={styles.djAvatar}><Ionicons name="sparkles" size={12} color={UI.gold} /></View>
+              <View style={styles.djAvatar}><Ionicons name="musical-notes" size={12} color={UI.gold} /></View>
               <View style={styles.djBubble}>
-                {streamedText ? <Text style={styles.djText}>{streamedText}</Text> : null}
-                {activityLabel ? <ActivityLine label={activityLabel} vi={vi} /> : null}
-                <Tap onPress={stop} style={styles.stopButton} accessibilityRole="button" accessibilityLabel={vi ? 'Dừng' : 'Stop'}>
-                  <Text style={styles.stopText}>{vi ? 'Dừng' : 'Stop'}</Text>
-                </Tap>
+                <LiveDjResponse source={stream} vi={vi} log={liveActivity} phase={livePhase} summary={publicSummary}/>
+
               </View>
             </View>
           ) : null}
@@ -1085,19 +2790,20 @@ export const AiDjChatModal: React.FC<{
             <View style={styles.errorRow}>
               <Text style={styles.error}>{error}</Text>
               {errorFix ? (
-                <Tap onPress={onOpenSettings} style={styles.retryButton} accessibilityRole="button">
+                <Tap onPress={()=>onOpenSettings(failureDoor.current)} style={styles.retryButton} accessibilityRole="button">
                   <Ionicons name="settings-outline" size={13} color={UI.gold} />
                   <Text style={styles.retryText}>{vi ? 'Mở cài đặt' : 'Open settings'}</Text>
                 </Tap>
               ) : null}
-              {aiDjRetryMessage(retryable.current, sessionId) ? (
+              {retryable.current && retryable.current.revision===activeBase.current?.revision && draft.trim()===aiDjRetryMessage(retryable.current, sessionId) ? (
                 <Tap
+                  testID="dj-retry-failed" accessibilityLabel={vi?'Thử lại tin nhắn này':'Retry this message'}
                   onPress={() => {
                     const pending = retryable.current;
                     retryable.current = null;
                     setError('');
                     const message = aiDjRetryMessage(pending, sessionId);
-                    if (message) void send(message);
+                    if (message&&pending) void send(message,undefined,false,pending);
                   }}
                   style={styles.retryButton}
                   accessibilityRole="button"
@@ -1108,36 +2814,58 @@ export const AiDjChatModal: React.FC<{
               ) : null}
             </View>
           ) : null}
-          <View style={styles.footerRow}>
-            <Tap onPress={onOpenSettings} style={styles.settingsLink} accessibilityRole="button">
-              <Text style={styles.settingsLinkText}>{vi ? 'Cài đặt AI & Quyền riêng tư' : 'AI & Privacy settings'}</Text>
-            </Tap>
-            {entries.length ? (
-              <Tap
-                onPress={newSession}
-                style={styles.settingsLink}
-                accessibilityRole="button"
-              >
-                <Text style={styles.settingsLinkText}>{vi ? 'Cuộc trò chuyện mới' : 'New conversation'}</Text>
-              </Tap>
-            ) : null}
-          </View>
         </ScrollView>
 
-        {noteLine || turnNote ? (
-          <View style={styles.trimNote}>
+        {/* Jumping back to the tail must not resize the transcript or move the
+            control a listener is pressing when a disclosure opens near the bottom. */}
+        {away&&!panel&&<Tap testID="dj-latest" accessibilityRole="button"
+          accessibilityLabel={vi?'Đến tin nhắn mới nhất':'Jump to latest'} onPress={latest}
+          style={{position:'absolute',bottom:5,alignSelf:'center',minHeight:44,minWidth:44,borderRadius:22,
+            alignItems:'center',justifyContent:'center',backgroundColor:UI.bg,borderWidth:1,borderColor:UI.gold+'65'}}>
+          <Ionicons name="arrow-down" size={18} color={UI.gold}/></Tap>}
+        </View>
+        {!panel&&!!noteLine ? (
+          <View style={styles.trimNote} accessibilityLiveRegion="polite">
             <Ionicons name="information-circle-outline" size={13} color={UI.text3} />
-            <Text style={styles.trimNoteText}>{[noteLine, turnNote].filter(Boolean).join(' · ')}</Text>
+            <Text style={styles.trimNoteText}>{noteLine}</Text>
           </View>
         ) : null}
 
-        <View style={styles.composer}>
+        {pickedItem&&!panel ? <View testID="ai-dj-picked-chip" style={{paddingHorizontal:16,paddingVertical:8,borderTopWidth:1,borderColor:UI.text3}}>
+          <Text style={{color:UI.text,fontWeight:'600'}}>{pickedItem.kind==='track'?(vi?'Bài hát':'Track'):'Playlist'}: {pickedItem.title}{pickedItem.artist?' · '+pickedItem.artist:''}</Text>
+          <Text style={{color:UI.text2,fontSize:12}}>{vi?'Chỉ gửi câu hỏi và ':'Send only your question and '}{pickedItem.kind==='playlist'?(vi?'tên playlist (không gửi các bài)':'the playlist name (not its tracks)'):(vi?'tên bài và nghệ sĩ':'the displayed track title and artist')}{vi?' đến ':' to '}{pickedGrant?.item===pickedItem?pickedGrant.recipient:(vi?'(chưa có nơi nhận)':'(no recipient)')}. {vi?'Không tra catalogue.':'No catalogue lookup.'}</Text>
+          <Tap accessibilityRole="button" testID="ai-dj-remove-picked" disabled={busy} onPress={clearPickedItem} style={{minHeight:44,justifyContent:'center'}}><Text style={{color:UI.gold}}>{vi?'Bỏ mục đính kèm':'Remove item'}</Text></Tap>
+        </View>:null}
+        {!panel && !busy && (threadFull||libraryFull) && <Text accessibilityLiveRegion="polite" style={styles.panelHint}>{libraryFull
+          ? (vi?'Đã đủ 30 cuộc trò chuyện. Mở lịch sử và xoá một cuộc để có chỗ.':'All 30 conversation slots are occupied. Open history and delete one to make room.')
+          : (vi?`Đã tới giới hạn ${localCap} tin. Hãy bắt đầu cuộc mới${localCap===40?' hoặc tăng giới hạn trong Lịch sử':''}; cuộc này vẫn còn.`:`At the ${localCap}-message limit. Start a new chat${localCap===40?' or increase its limit in History':''}; this chat stays saved.`)}</Text>}
+        {!panel&&!pickedItem&&!busy&&!contextOpen&&(messageOnly||omittedSources.size>0)&&
+          <Tap accessibilityRole="button" accessibilityLabel={exceptionLabel} testID="dj-context-exception" style={styles.exception}
+            onPress={()=>{setContextOpen(true);setSourceOptions(!messageOnly);}}>
+            <Ionicons name="options-outline" size={13} color={UI.gold}/><Text style={styles.exceptionText}>{exceptionLabel}</Text>
+          </Tap>}
+        <View style={[styles.composer,panel&&!busy&&{display:'none'}]}>
+          {!busy&&!pickedItem&&!panel&&!editPending&&!contextOpen&&!draft.trim()&&<Tap testID="dj-share-shortcut"
+            accessibilityRole="button" accessibilityLabel={vi?'Gửi cho DJ':'Send to DJ'}
+            accessibilityHint={vi?'Dán một đoạn để tìm bài hát':'Paste text to find tracks'}
+            style={styles.shareShortcut} onPress={()=>openShareReview()}>
+            <Ionicons name={shareDraft?'document-text-outline':'attach-outline'} size={23} color={shareDraft?UI.gold:UI.text2}/>
+          </Tap>}
           <TextInput
+            ref={branchInput}
+            onKeyPress={Platform.OS==='web' ? event=>{
+              const key=event.nativeEvent as unknown as KeyboardEvent;
+              if(key.key!=='Enter' || !(key.ctrlKey || key.metaKey) || key.shiftKey || key.altKey || key.isComposing || key.keyCode===229)return;
+              // Item disclosure requires its labelled button; a shortcut must not approve sharing.
+              if(pickedItem || panel)return;
+              event.preventDefault();
+              if(!key.repeat) submitComposer();
+            }:undefined}
             value={draft}
-            onChangeText={setDraft}
+            onChangeText={value=>{retryable.current=null;setDraft(value);}}
             placeholder={
               readiness && !readiness.ready
-                ? vi ? 'Cần bật AI DJ trong cài đặt trước' : 'Enable AI DJ in settings first'
+                ? vi ? 'Gõ “xem ghi chú DJ” để mở trên máy' : 'Type “show my DJ notes” to open them here'
                 : vi ? 'Nói gì đó với DJ…' : 'Say something to the DJ…'
             }
             placeholderTextColor={UI.text3}
@@ -1145,65 +2873,63 @@ export const AiDjChatModal: React.FC<{
             maxLength={2000}
             style={styles.input}
             accessibilityLabel={vi ? 'Tin nhắn cho DJ' : 'Message to the DJ'}
-            editable={!busy && !!readiness?.ready}
+            editable={hydrated && !busy && !branchBusy}
           />
-          <Tap
-            onPress={() => void send()}
-            disabled={busy || !draft.trim() || !readiness?.ready}
-            style={[styles.sendButton, (busy || !draft.trim() || !readiness?.ready) && { opacity: 0.4 }]}
+          {busy?<Tap testID="dj-stop-run" accessibilityRole="button" accessibilityLabel={vi?'Dừng':'Stop'} onPress={stop}
+            style={{minWidth:56,minHeight:44,borderRadius:12,backgroundColor:UI.gold,justifyContent:'center',alignItems:'center',paddingHorizontal:8}}>
+            <Text style={styles.primaryText}>{vi?'Dừng':'Stop'}</Text></Tap>:<Tap
+            onPress={submitComposer}
+            disabled={composerDisabled}
+            style={[styles.sendButton, (editPending || finderAction || memoryAction || playerAction || scheduleAction || historyAction) && {width: 'auto', paddingHorizontal:12}, composerDisabled && { opacity: 0.4 }]}
             accessibilityRole="button"
-            accessibilityLabel={vi ? 'Gửi' : 'Send'}
+            accessibilityLabel={finderAction || memoryAction || playerAction || scheduleAction || historyAction ? localActionLabel : pickedItem?(vi?'Gửi câu hỏi kèm mục này':'Send question with this item'):editPending ? (vi ? 'Gửi bản sửa' : 'Send edit') : (vi ? 'Gửi' : 'Send')}
           >
-            <Ionicons name="arrow-up" size={18} color={UI.bg} />
-          </Tap>
+            {finderAction || memoryAction || playerAction || scheduleAction || historyAction ? <Text style={styles.primaryText}>{localActionLabel}</Text> : editPending ? <Text style={styles.primaryText}>{vi ? 'Gửi bản sửa' : 'Send edit'}</Text> : <Ionicons name="arrow-up" size={18} color={UI.bg} />}
+          </Tap>}
         </View>
       </KeyboardAvoidingView>
     </SheetModal>
   );
 };
 
-/** The "…is working" line: a small pulsing dot and what the agent is doing right now. */
-const ActivityLine: React.FC<{ label: string; vi: boolean }> = ({ label }) => {
-  const pulse = useRef(new Animated.Value(0.35)).current;
-  const [reduce, setReduce] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    AccessibilityInfo.isReduceMotionEnabled?.().then((on) => alive && setReduce(!!on)).catch(() => {});
-    return () => { alive = false; };
-  }, []);
-  useEffect(() => {
-    if (reduce) return;
-    const loop = Animated.loop(Animated.sequence([
-      Animated.timing(pulse, { toValue: 1, duration: 700, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
-      Animated.timing(pulse, { toValue: 0.35, duration: 700, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
-    ]));
-    loop.start();
-    return () => loop.stop();
-  }, [pulse, reduce]);
-  return (
-    <View style={styles.activityRow}>
-      <Animated.View style={[styles.activityDot, { opacity: pulse }]} />
-      <Text style={styles.activityText}>{label}</Text>
-    </View>
-  );
-};
+const LiveDjResponse=React.memo(function LiveDjResponse({source,vi,log,phase,summary}:{source:ReturnType<typeof chatStreamPresentation>;vi:boolean;log:DjTurnActivity;phase:DjLivePhase;summary:string}){
+  const raw=useSyncExternalStore(source.subscribe,source.get,source.get);
+  const text=useMemo(()=>safeDjVisibleStream(streamedReplyText(raw)),[raw]);
+  return <>{text?<AiDjMarkdown text={text} streaming/>:null}
+    <DjToolReceipt vi={vi} log={log} live phase={text&&phase!=='tool'?'writing':phase} summary={summary}/></>;
+});
 
 const styles = themedSheet(() => ({
-  content: { paddingHorizontal: 16, paddingTop: 6, paddingBottom: 18, gap: 12 },
-  intro: { alignItems: 'center', gap: 9, paddingVertical: 26, paddingHorizontal: 10 },
+  column: {flex:1,minHeight:0,width:'100%',maxWidth:760,alignSelf:'center'},
+  content: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 20, gap: 14 },
+  autoReceipt:{flexDirection:'row',alignItems:'center',flexWrap:'wrap',columnGap:8,alignSelf:'flex-start'},
+  autoReceiptTap:{minHeight:44,minWidth:44,flexDirection:'row',alignItems:'center',gap:4},
+  autoReceiptText:{fontSize:12,color:UI.text2},autoReceiptUndo:{fontSize:12,color:UI.gold},
+  memoryReceipt:{flexDirection:'row',alignItems:'center',flexWrap:'wrap',gap:6,borderTopWidth:1,borderTopColor:UI.fg(.12)},
+  receiptText:{color:UI.text2,fontSize:13,fontWeight:'600'},receiptLink:{flexDirection:'row',alignItems:'center',gap:4,minHeight:44},receiptLinkText:{fontSize:13,color:UI.gold,fontWeight:'600'},
+  brand:{color:UI.text,fontWeight:'800',fontSize:16,lineHeight:21,letterSpacing:-.35},
+  moreSheet:{flexGrow:0,backgroundColor:UI.surface('#18181E'),borderBottomWidth:1,borderColor:UI.fg(.12)},
+  optionRow:{flexDirection:'row',minHeight:44,alignItems:'center',gap:10},
+  optionLabel:{flex:1,color:UI.text,fontSize:14,fontWeight:'600'},
+  exception:{alignSelf:'flex-start',flexDirection:'row',alignItems:'center',gap:6,paddingHorizontal:14,minHeight:44},
+  exceptionText:{fontSize:12,color:UI.gold},
+  headerIcon:{width:44,minHeight:44,alignItems:'center',justifyContent:'center'},
+  morePrompts:{minHeight:44,flexDirection:'row',gap:6,alignSelf:'flex-start',alignItems:'center',paddingHorizontal:6},
+  moreText:{color:UI.text2,fontSize:13,fontWeight:'600'},
+  intro: {gap:7,alignItems:'stretch',paddingBottom:4},
   introIcon: { width: 46, height: 46, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: UI.gold + '18', borderWidth: 1, borderColor: UI.gold + '38' },
   introTitle: { color: UI.text, fontSize: 20, fontWeight: '900', letterSpacing: -0.3 },
   introBody: { color: UI.text2, fontSize: 12.5, lineHeight: 18, textAlign: 'center' },
-  suggestionWrap: { gap: 7, alignSelf: 'stretch', paddingTop: 10 },
-  suggestion: { paddingHorizontal: 13, paddingVertical: 11, borderRadius: 13, borderWidth: 1, borderColor: UI.fg(0.1), backgroundColor: UI.fg(0.03) },
-  suggestionText: { color: UI.text2, fontSize: 12.5 },
+  suggestionWrap: {alignSelf:'stretch'},
+  suggestion:{minHeight:44,flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:7,paddingVertical:8,borderBottomWidth:1,borderBottomColor:UI.fg(.10)},
+  suggestionText:{flex:1,color:UI.text,fontSize:14,lineHeight:20},
 
   userRow: { alignItems: 'flex-end' },
   djRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
   djAvatar: { width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: UI.gold + '1E', marginTop: 3 },
-  userBubble: { maxWidth: '84%', paddingHorizontal: 13, paddingVertical: 10, borderRadius: 16, backgroundColor: UI.gold + '22', borderWidth: 1, borderColor: UI.gold + '3A' },
-  djBubble: { flex: 1, paddingHorizontal: 13, paddingVertical: 10, borderRadius: 16, backgroundColor: UI.fg(0.05), borderWidth: 1, borderColor: UI.fg(0.08), gap: 8 },
-  userText: { color: UI.text, fontSize: 13.5, lineHeight: 19 },
+  userBubble:{maxWidth:'90%',minWidth:110,paddingLeft:13,paddingRight:3,paddingVertical:3,borderRadius:18,borderBottomRightRadius:5,backgroundColor:UI.gold+'18'},
+  djBubble:{flex:1,minWidth:0,paddingTop:3,paddingBottom:3,gap:7},
+  userText:{color:UI.text,fontSize:15,lineHeight:23,paddingTop:6,paddingBottom:5},
   djText: { color: UI.text, fontSize: 13.5, lineHeight: 20 },
 
   activityRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
@@ -1220,11 +2946,13 @@ const styles = themedSheet(() => ({
   proposalCopy: { flex: 1, gap: 1 },
   proposalTitle: { color: UI.text, fontSize: 12.5, fontWeight: '700' },
   proposalArtist: { color: UI.text2, fontSize: 11.5 },
+  branchPanel: { gap: 3, marginTop: 6, marginBottom: 3 },
   rememberTap: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 6, paddingVertical: 2, alignSelf: 'flex-start' },
   rememberText: { color: UI.text3, fontSize: 10 },
   proposalQueueNote: { color: UI.text3, fontSize: 10.5, marginTop: 6 },
-  privacyNote: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginBottom: 10, paddingHorizontal: 2 },
-  privacyText: { color: UI.text3, fontSize: 10.5, lineHeight: 15, flex: 1 },
+  privacyNote:{flexDirection:'row',alignItems:'center',gap:9,paddingHorizontal:3,minHeight:44},
+  privacyTitle:{color:UI.text2,fontWeight:'600',fontSize:12.5,lineHeight:17},
+  privacyText:{color:UI.text2,fontSize:12,lineHeight:17,flex:1},
   proposalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 3 },
   primaryButton: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 13, paddingVertical: 9, borderRadius: 11, backgroundColor: UI.gold },
   primaryText: { color: UI.bg, fontSize: 12, fontWeight: '800' },
@@ -1241,12 +2969,14 @@ const styles = themedSheet(() => ({
   // ── session bar and panels: who you are talking to, and what the DJ keeps ──
   sessionBar: {
     flexDirection: 'row', alignItems: 'center', gap: 6,
-    paddingHorizontal: 14, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: UI.fg(0.07),
+    width:'100%',maxWidth:760,alignSelf:'center',paddingHorizontal:8,paddingBottom:7,borderBottomWidth:1,borderBottomColor:UI.fg(.12),
   },
-  sessionTitleWrap: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 8 },
-  sessionTitle: { flex: 1, color: UI.text, fontSize: 12.5, fontWeight: '600' },
+  sessionTitleWrap:{minWidth:0,flex:1,minHeight:44,flexDirection:'row',alignItems:'center',gap:5,paddingRight:3},
+  sessionTitle:{color:UI.text2,fontSize:12,lineHeight:17,fontWeight:'500'},
   // 30pt glyph with 8pt of slop: the visual stays quiet, the touch target is ~46pt.
-  sessionIcon: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  memoryButton: { minWidth:44,justifyContent:'center',minHeight: 44, paddingHorizontal: 6, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  memoryButtonText: { color: UI.text2, fontSize: 13 },
+  sessionIcon: { width: 44, height: 44, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
   panel: {
     marginHorizontal: 12, marginTop: 8, padding: 12, borderRadius: 14,
     borderWidth: 1, borderColor: UI.fg(0.09), backgroundColor: UI.fg(0.035), gap: 8,
@@ -1300,14 +3030,17 @@ const styles = themedSheet(() => ({
 
   // ── the other door, inside the intro ──
   otherDoor: {
-    flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 16, paddingVertical: 11,
+    flexDirection: 'row', alignItems: 'center', gap: 9, minHeight:44,marginTop:5,paddingVertical:11,
     paddingHorizontal: 13, borderRadius: 13, borderWidth: 1, borderColor: UI.fg(0.1),
     backgroundColor: UI.fg(0.035),
   },
-  otherDoorText: { flex: 1, color: UI.text2, fontSize: 12.5 },
+  otherDoorText: {color:UI.text,fontWeight:'700',fontSize:15},launchHelp:{fontSize:12,lineHeight:17,color:UI.text2},
   settingsLinkText: { color: UI.text3, fontSize: 11, textDecorationLine: 'underline' },
 
-  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 9, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 22, borderTopWidth: 1, borderTopColor: UI.fg(0.08) },
-  input: { flex: 1, minHeight: 42, maxHeight: 120, paddingHorizontal: 13, paddingTop: 11, paddingBottom: 11, borderRadius: 14, borderWidth: 1, borderColor: UI.fg(0.14), backgroundColor: UI.fg(0.045), color: UI.text, fontSize: 13.5, lineHeight: 19 },
-  sendButton: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: UI.gold },
+  composerTools:{paddingHorizontal:16,borderTopWidth:1,borderTopColor:UI.fg(.12),backgroundColor:UI.surface('#15151A')},
+  composerTool: {flexShrink:1,flexDirection:'row',alignItems:'center',gap:4,minHeight:44,paddingHorizontal:3},
+  shareShortcut:{width:44,height:44,borderRadius:22,backgroundColor:UI.fg(.06),justifyContent:'center',alignItems:'center'},
+  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 9, backgroundColor:UI.surface('#15151A'),paddingHorizontal:14,paddingTop:3,paddingBottom:12 },
+  input: { flex: 1, minHeight: 44, maxHeight: 120, paddingHorizontal: 13, paddingTop: 11, paddingBottom: 11, borderRadius: 14, borderWidth: 1, borderColor: UI.fg(0.14), backgroundColor: UI.fg(0.045), color:UI.text,fontSize:16,lineHeight:22 },
+  sendButton: { width: 44, height: 44, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: UI.gold },
 }));

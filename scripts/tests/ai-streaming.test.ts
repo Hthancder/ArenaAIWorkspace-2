@@ -13,6 +13,7 @@
 import assert from 'node:assert/strict';
 import { createCustomOpenAiCompatibleAdapter } from '../../src/services/ai/providers/customOpenAiCompatible';
 import { streamedReplyText, aiDjAgentActivity } from '../../src/services/ai-dj/agent';
+import { chatPlayerAction } from '../../src/services/ai-dj/chatPlayerAction';
 
 const pass: string[] = [];
 const fail: string[] = [];
@@ -47,6 +48,67 @@ const generateArgs = {
   maxOutputBytes: 8_000,
   attempt: 1,
 };
+
+test('only opt-in Chat emits a bounded public Responses summary; no raw/private/foreign item or repeat request',async()=>{
+  const field=(type:string,props:Record<string,unknown>)=>'event: '+type+'\ndata: '+JSON.stringify({type,...props})+'\n\n';
+  const base={item_id:'item-1',output_index:0,summary_index:0}, secret='DO_NOT_SHOW_PRIVATE_REASONING';
+  const done=field('response.completed',{response:{id:'resp-1',status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"reply":"music"}'}]}]}});
+  for (const mode of ['on','off','foreign-schema','rejected'] as const){
+    const events:any[]=[],requests:any[]=[];
+    const content=field('response.created',{response:{id:'resp-1'}})+field('response.output_item.added',{output_index:0,item:{type:'reasoning',id:'item-1',encrypted_content:secret}})+
+      field('response.reasoning_summary_text.delta',{...base,delta:secret})+ // no registered part
+      field('response.reasoning_summary_part.added',{...base,part:{type:'summary_text',text:''}})+
+      field('response.reasoning_text.delta',{...base,delta:secret})+
+      field('response.reasoning_summary_text.delta',{...base,item_id:'wrong',delta:secret})+
+      field('response.reasoning_summary_text.delta',{...base,response_id:'wrong',delta:secret})+
+      field('response.reasoning_summary_text.delta',{...base,delta:'Compare two recordings.'})+
+      field('response.reasoning_summary_text.delta',{...base,delta:'a'.repeat(2100)})+
+      field('response.reasoning_summary_part.done',{...base,part:{type:'summary_text'}})+
+      field('response.reasoning_summary_text.delta',{...base,delta:secret})+done;
+    const adapter=createCustomOpenAiCompatibleAdapter({load:async()=>({...CONFIG,apiFormat:'responses' as const,...(mode!=='off'?{requestPublicSummary:true as const}:{})})},{getApiKey:async()=>'fixture'},
+      (async(_u:unknown,init:RequestInit)=>{requests.push(JSON.parse(String(init.body)));return mode==='rejected'?new Response('{}',{status:400}):new Response(content,{status:200,headers:{'content-type':'text/event-stream'}});}) as never);
+    const call=adapter.generate({schemaId:mode==='foreign-schema'?'other':'ai-dj-agent-output',schemaVersion:1,responseSchema:{type:'object'},messages:[{role:'user',content:'music'}],dataCategories:['prompt'],maxOutputBytes:8000},
+      {...generateArgs,signal:new AbortController().signal,onStreamEvent:e=>events.push(e)});
+    if(mode==='rejected')await assert.rejects(call);else assert.deepEqual((await call as any).output,{reply:'music'});
+    assert.equal(requests.length,1);assert.equal(requests[0].reasoning?.summary,mode==='on'||mode==='rejected'?'auto':undefined);
+    const result=events.filter(e=>e.type==='public_summary_delta').map(e=>e.delta).join('');
+    assert.equal(result,mode==='on'?('Compare two recordings.'+'a'.repeat(2100)).slice(0,1600):'');
+    assert.ok(!JSON.stringify(events).includes(secret));assert.ok(!JSON.stringify(requests).includes(secret));
+  }
+});
+
+test('OpenAI recovery reads one completed snapshot and never reissues generation',async()=>{
+  const responses = {...CONFIG,baseUrl:'https://api.openai.com/v1',apiFormat:'responses' as const};
+  const sse = 'event: response.created\ndata: {"response":{"id":"resp_fixture"}}\n\n' +
+    'event: response.output_text.delta\ndata: {"delta":"started"}\n\n';
+  for (const kind of ['text','wrong_id','tool','revoked'] as const) {
+    const seen: string[]=[];
+    let permitted = true;
+    const adapter=createCustomOpenAiCompatibleAdapter({load:async()=>responses},{getApiKey:async()=> 'fixture'},
+      (async (url:unknown, options:RequestInit)=>{
+        seen.push(options.method+' '+String(url));
+        assert.equal(options.redirect,'error');
+        if (options.method==='POST') return new Response(sse,{headers:{'Content-Type':'text/event-stream'}});
+        assert.equal(options.body,undefined);
+        if (kind==='revoked') permitted=false;
+        return Response.json({id:kind==='wrong_id'?'resp_other':'resp_fixture',status:'completed',
+          output:kind==='tool'?[{type:'function_call',call_id:'call_1',name:'dj-search-catalogue',arguments:'{}'}]
+            :[{type:'message',content:[{type:'output_text',text:'{"reply":"Recovered exactly"}'}]}]});
+      }) as typeof fetch);
+    const run=adapter.generate(generationRequest(),{...generateArgs,signal:new AbortController().signal,onStreamEvent:()=>{},beforeTransfer:async()=>{
+      if (!permitted) throw Object.assign(new Error('revoked'),{code:'cancelled'});
+    }});
+    if(kind==='text') assert.deepEqual(await run,{status:'completed',output:{reply:'Recovered exactly'}});
+    else await assert.rejects(run,{code:kind==='revoked'?'cancelled':'incomplete_response'});
+    assert.deepEqual(seen,['POST https://api.openai.com/v1/responses','GET https://api.openai.com/v1/responses/resp_fixture']);
+  }
+});
+
+test('removed session requests no longer open a player pane',()=>{
+  assert.equal(chatPlayerAction('So sánh bản thu 15 phút'),undefined);
+  assert.equal(chatPlayerAction('Soạn 15 phút sau bài này'),undefined);
+  assert.equal(chatPlayerAction('So sánh bài thứ hai ở màn khác'),undefined);
+});
 
 function generationRequest(extra: Record<string, unknown> = {}) {
   return {
@@ -145,9 +207,37 @@ test('a stream that dies before finishing is an error, not a half answer', async
   const adapter = adapterWith(sse);
   await assert.rejects(
     () => adapter.generate(generationRequest(), generateArgs as never),
-    (error: any) => error?.code === 'invalid_response',
+    (error: any) => error?.code === 'incomplete_response',
     'a truncated answer must not be presented as complete'
   );
+});
+
+test('complete text and tool arguments still need a terminal for the requested choice', async () => {
+  const text = { delta: { content: '{"reply":"Đã xong"}' } };
+  const tool = { delta: { tool_calls: [{ index: 0, id: 'call_1',
+    function: { name: 'dj-read-queue', arguments: '{}' } }] } };
+  for (const choice of [text, tool]) {
+    const partial = 'data: ' + JSON.stringify({ choices: [{ index: 0, ...choice }] }) + '\n\n';
+    const wrongChoice = 'data: {"choices":[{"index":1,"finish_reason":"stop"}]}\n\n';
+    const adapter = adapterWith(partial + wrongChoice + 'data: [DONE]\n\n');
+    await assert.rejects(() => adapter.generate(generationRequest(), generateArgs as never),
+      (error: any) => error?.code === 'incomplete_response');
+  }
+});
+
+test('SSE is recognized when the first field spans chunks', async () => {
+  const event = JSON.stringify({ choices: [{ delta: { content: '{"reply":"OK"}' } }] });
+  const chunks = ['d', 'ata: ' + event + '\n\n',
+    'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'];
+  const body = new ReadableStream<Uint8Array>({start(controller) {
+    for (const piece of chunks) controller.enqueue(new TextEncoder().encode(piece));
+    controller.close();
+  }});
+  const fetchImpl = (async () => new Response(body)) as typeof fetch;
+  const adapter = createCustomOpenAiCompatibleAdapter({load: async () => CONFIG},
+    {getApiKey: async () => 'k'}, fetchImpl);
+  const result = await adapter.generate(generationRequest(), generateArgs as never);
+  assert.equal(result.status, 'completed');
 });
 
 test('a provider that answers plain JSON to a stream request still works', async () => {
@@ -163,6 +253,35 @@ test('a JSON body served with the wrong content type is read as JSON, not lost',
   const adapter = adapterWith(body, 'text/event-stream');
   const result = await adapter.generate(generationRequest(), { ...generateArgs, onStreamEvent: () => {} } as never);
   assert.equal(result.status, 'completed');
+});
+
+test('a plain JSON reply can offer a memory tool only for the completed requested choice', async () => {
+  const call = { type:'function', id:'m1', function:{name:'dj-suggest-memory',arguments:'{}'} };
+  const message = {tool_calls:[call]};
+  for (const choice of [{message}, {message,finish_reason:'stop'}, {message,finish_reason:'tool_calls',index:1},
+    {message:{tool_calls:[call,call]},finish_reason:'tool_calls'}]) {
+    const ad = adapterWith(JSON.stringify({choices:[choice]}),'application/json');
+    await assert.rejects(() => ad.generate(generationRequest(),generateArgs as never));
+  }
+  const ad = adapterWith(JSON.stringify({choices:[
+    {index:1,message:{content:'{"wrong":true}'},finish_reason:'stop'},
+    {index:0,message,finish_reason:'tool_calls'},
+  ]}),'application/json');
+  assert.equal((await ad.generate(generationRequest(),generateArgs as never)).status,'tool_calls');
+});
+
+test('Responses JSON never dispatches an unfinished or failed memory tool even when its arguments parse', async () => {
+  const call = {type:'function_call',call_id:'m1',name:'dj-suggest-memory',arguments:'{}'};
+  const read = (raw:unknown) => createCustomOpenAiCompatibleAdapter(
+    {load:async()=>({...CONFIG,apiFormat:'responses' as const})},
+    {getApiKey:async()=>undefined},async()=>new Response(JSON.stringify(raw),{headers:{'Content-Type':'application/json'}})
+  ).generate(generationRequest(),generateArgs as never);
+  for (const status of [undefined,'queued','in_progress','failed','cancelled'])
+    await assert.rejects(() => read({status,output:[call]}));
+  await assert.rejects(()=>read({status:'completed',output:[{...call,status:'in_progress'}]}));
+  await assert.rejects(()=>read({status:'completed',output:[call,call]}));
+  assert.equal((await read({status:'completed',output:[call,{type:'message',content:[{type:'refusal',refusal:'no'}]}]})).status,'refused');
+  assert.equal((await read({status:'completed',output:[call]})).status,'tool_calls');
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

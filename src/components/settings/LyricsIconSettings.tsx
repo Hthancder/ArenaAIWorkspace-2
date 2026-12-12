@@ -996,7 +996,8 @@ const LyricsSourcesCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) =>
               feedback="opacity"
               hitSlop={8}
               onPress={async () => {
-                const n = await clearSavedLyrics();
+                let n:number;
+                try{n=await clearSavedLyrics();}catch{showToast(vi?'Không thể xoá toàn bộ lời offline. Hãy kiểm tra bộ nhớ.':'Could not clear all offline lyrics. Check device storage.');return;}
                 haptic('light');
                 showToast(
                   vi ? `Đã xoá lời offline của ${n} bài` : `Removed offline lyrics of ${n} songs`

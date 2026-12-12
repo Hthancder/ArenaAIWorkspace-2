@@ -45,6 +45,7 @@ const NON_RETRYABLE = new Set<AiErrorCode>([
   'invalid_output',
   'incomplete_response',
   'provider_refused',
+  'context_too_small',
   'policy_rejected',
   'cancelled',
 ]);
@@ -102,10 +103,19 @@ export function describeAiDjFailure(code: AiErrorCode | undefined, vi: boolean):
       return vi ? 'Endpoint từ chối API key.' : 'The endpoint rejected the API key.';
     case 'rate_limited':
       return vi ? 'Bị giới hạn tần suất. Chờ một lát rồi thử lại.' : 'Rate limited. Wait a moment and retry.';
+    case 'provider_error':
+      return vi?'Endpoint tạm thời không trả lời. Hãy thử lại sau.':'The endpoint is temporarily unavailable. Try again later.';
+    case 'provider_request_rejected':
+      return vi?'Endpoint không nhận yêu cầu. Kiểm tra model và định dạng API.':'The endpoint rejected the request. Check the model and API format.';
+    case 'storage_error':
+      return vi?'Không đọc hoặc lưu được dữ liệu trên máy. Kiểm tra dung lượng rồi thử lại.':'Device storage could not be read or written. Check available space, then try again.';
     case 'offline':
       return vi ? 'Không có kết nối mạng.' : 'No network connection.';
     case 'tool_error':
       return vi ? 'Một bước tra cứu thất bại. Thử lại.' : 'A lookup step failed. Try again.';
+    case 'context_too_small':
+      return vi ? 'Yêu cầu hoặc kết quả tra cứu không vừa giới hạn hội thoại. Hãy rút ngắn tin nhắn hoặc tăng giới hạn ngữ cảnh và số token dành cho câu trả lời.'
+        : 'The request or lookup is too large for this context window. Shorten the message or increase the context size and answer reserve.';
     case 'policy_rejected':
       // Two very different causes share this code, and only one is about data policy. Saying
       // "blocked by the data policy" when the agent simply used up its tool rounds sends the person
@@ -157,4 +167,10 @@ export function makeAiServiceError(
     providerStatus,
     validationPath,
   });
+}
+
+/** Only repeatable transport/output failures offer a direct replay; consent, refusal, Stop
+ * and retention changes require a new, reviewed send. */
+export function retryableAiDjFailure(code:AiErrorCode|undefined):boolean {
+ return ['offline','timeout','rate_limited','provider_error','tool_error','incomplete_response','invalid_response','invalid_output'].includes(code??'');
 }

@@ -1,8 +1,9 @@
+import {useQueueDj} from '../../hooks/useQueueDj';
 // Full-Screen HolySic Player Modal — Flagship, Turntable, iPod, Poster & Bedside Presets + Queue, Lyrics, Sleep Timer & Diagnostics
 
 import { SignalPathList } from '../audio/SignalPathList';
 import { useSignalPath } from '../audio/useSignalPath';
-import { PlayerPaneBus } from '../../services/ui/playerPaneBus';
+import { PlayerPaneBus, type QueueFocus } from '../../services/ui/playerPaneBus';
 import { usePositionSecWhile } from '../../services/audio/playbackClock';
 import { useOnScreen } from '../../services/appActivity';
 import { formatSleepLeft, SleepClock, useSleepRemaining } from '../../services/audio/sleepClock';
@@ -131,8 +132,9 @@ export const FullPlayerModal: React.FC = () => {
     ambient,
     haptic,
   } = useHolySic();
+  const queueDj=useQueueDj();
   const bitPath = useSignalPath();
-  const playerVisible = usePresentGate(isPlayerOpen, 'player');
+  const playerVisible = usePresentGate(isPlayerOpen && !!currentTrack, 'player');
   useModalLayer('player', playerVisible);
   const ambientColors = useAmbientColors();
   // Hooks must run before the early return below
@@ -144,6 +146,8 @@ export const FullPlayerModal: React.FC = () => {
   const [nudge, setNudge] = useState({ back: 0, fwd: 0 });
 
   const [pane, setPane] = useState<SubPane>('artwork');
+  const [queueFocus, setQueueFocus] = useState<QueueFocus>();
+
   // sleep pane: the custom hours/minutes picker replaces the presets while open
   const [sleepCustom, setSleepCustom] = useState(false);
   useEffect(() => {
@@ -162,13 +166,14 @@ export const FullPlayerModal: React.FC = () => {
   const tinyDeck = winW < 350; // iPhone SE 1st gen / 320pt
   // 4" screens: while lyrics/queue/sleep are open, drop the volume row to give the pane room
   // (landscape: panes open on the left, so the right column only drops it when really short)
-  const roomyPane = landscape ? winH < 350 : winH < 640 && pane !== 'artwork';
+  const compactQueue = pane === 'queue' && !landscape && winH - insets.top - insets.bottom < 750;
+  const roomyPane = compactQueue || (landscape ? winH < 350 : winH < 640 && pane !== 'artwork');
   // the music video, full screen (a layer over the player)
   const [mvFull, setMvFull] = useState(false);
   // a full-screen editor or the video full screen covers the player: its parts rest
   const onScreen = useOnScreen();
   useEffect(() => {
-    if (!isPlayerOpen) setMvFull(false);
+    if (!isPlayerOpen) { setQueueFocus(undefined); setMvFull(false); }
   }, [isPlayerOpen]);
   // the player may turn with the phone while it is open; the rest of the app stays portrait
   const rotate = isPlayerOpen && prefs.playerRotate !== false;
@@ -179,7 +184,9 @@ export const FullPlayerModal: React.FC = () => {
   useEffect(
     () =>
       PlayerPaneBus.subscribe((p) => {
-        setPane(p);
+        setQueueFocus(typeof p !== 'string' && p.kind === 'queue' ? p.focus : undefined);
+        if (typeof p === 'string') setPane(p);
+        else if (p.kind === 'queue') setPane('queue');
         PlayerPaneBus.consume();
       }),
     []
@@ -194,10 +201,14 @@ export const FullPlayerModal: React.FC = () => {
   const { height: screenH } = useWindowDimensions();
   // shared with App.tsx: the app behind recedes / returns as the sheet is dragged (card stack)
   const dragY = PlayerStack.drag;
+  const closePlayer = () => {
+    PlayerCover.set(false);
+    setIsPlayerOpen(false);
+  };
   // the sheet only becomes a moving (transformed, rounded) layer while it's being dragged
   const [dragging, setDragging] = useState(false);
   const swipeRef = useRef({
-    close: () => setIsPlayerOpen(false),
+    close: closePlayer,
     h: screenH,
     next: playNext,
     prev: playPrevious,
@@ -206,7 +217,7 @@ export const FullPlayerModal: React.FC = () => {
     skip: prefs.swipeToSkip !== false,
   });
   swipeRef.current = {
-    close: () => setIsPlayerOpen(false),
+    close: closePlayer,
     h: screenH,
     next: playNext,
     prev: playPrevious,
@@ -215,9 +226,13 @@ export const FullPlayerModal: React.FC = () => {
     skip: prefs.swipeToSkip !== false,
   };
   useEffect(() => {
-    if (isPlayerOpen) dragY.setValue(0);
-    PlayerStack.setOpen(isPlayerOpen);
-  }, [isPlayerOpen, dragY]);
+    PlayerStack.setOpen(playerVisible);
+    if (playerVisible) {
+      dragY.stopAnimation();
+      dragY.setValue(0);
+      setDragging(false);
+    }
+  }, [playerVisible, dragY]);
   // presented, slid in and resting: nothing of the app behind can be seen
   const restingOpen = playerVisible && isPlayerOpen && !dragging;
   useEffect(() => {
@@ -288,9 +303,9 @@ export const FullPlayerModal: React.FC = () => {
             toValue: swipeRef.current.h,
             duration: 220,
             useNativeDriver: true,
-          }).start(() => {
-            swipeRef.current.close();
-            setDragging(false);
+          }).start(({finished}) => {
+            if (finished) swipeRef.current.close();
+            else setDragging(false);
           });
         } else {
           Animated.spring(dragY, { toValue: 0, useNativeDriver: true, bounciness: 4 }).start(() =>
@@ -896,7 +911,7 @@ export const FullPlayerModal: React.FC = () => {
         )}
         <Tap
           hitSlop={10}
-          onPress={() => setIsPlayerOpen(false)}
+          onPress={closePlayer}
           style={[styles.topIconBtn, minimal && styles.quietBtn]}
           accessibilityLabel={vi ? 'Thu nhỏ trình phát' : 'Close the player'}
         >
@@ -1071,7 +1086,7 @@ export const FullPlayerModal: React.FC = () => {
         {pane === 'lyrics' ? (
           <LyricsView />
         ) : pane === 'queue' ? (
-          <QueuePane onDone={() => setPane('artwork')} />
+          <QueuePane focus={queueFocus} dj={queueDj} onDone={() => setPane('artwork')} />
         ) : pane === 'tools' ? (
           // minimal ⋯ without a native menu (web): the hidden buttons as one card of tiles
           <View style={styles.centerStage}>
@@ -1634,6 +1649,8 @@ export const FullPlayerModal: React.FC = () => {
         pane !== 'artwork' ||
         twoCol) && (
         <View style={styles.controlsBlock}>
+          {/* On short screens the queue already identifies the playing track. */}
+          {!compactQueue && <>
           {/* Song Info + LikeBurst Heart */}
           <View
             style={[styles.songInfoRow, landTight && styles.songInfoTight]}
@@ -1721,12 +1738,13 @@ export const FullPlayerModal: React.FC = () => {
             onHaptic={() => haptic('selection')}
           />
 
+          </>}
           {/* Primary Transport Row */}
           <View
             style={[
               styles.transportRow,
               !keep('shuffleRepeat') && styles.transportMin,
-              landTight && styles.transportTight,
+              (landTight || compactQueue) && styles.transportTight,
             ]}
           >
             {keep('shuffleRepeat') && (
@@ -1772,7 +1790,7 @@ export const FullPlayerModal: React.FC = () => {
               style={[
                 styles.bigPlayBtn,
                 minimal && styles.bigPlayMin,
-                landTight && styles.bigPlayTight,
+                (landTight || compactQueue) && styles.bigPlayTight,
                 { backgroundColor: palette.accent, shadowColor: palette.accent },
               ]}
             >
@@ -2160,7 +2178,7 @@ export const FullPlayerModal: React.FC = () => {
       statusBarTranslucent
       // iOS: a modal only turns to orientations listed here (Orientation decides when it may)
       supportedOrientations={PLAYER_ORIENTATIONS}
-      onRequestClose={() => (mvFull ? setMvFull(false) : setIsPlayerOpen(false))}
+      onRequestClose={() => (mvFull ? setMvFull(false) : closePlayer())}
     >
       {/* while swiping down, the app shows through (dimmed) behind the player */}
       <Animated.View
@@ -2195,7 +2213,9 @@ export const FullPlayerModal: React.FC = () => {
               }
             : null),
           // web preview: drags must not turn into text selection
-          ...(Platform.OS === 'web' ? ({ userSelect: 'none' } as object) : null),
+          ...(Platform.OS === 'web' ? ({
+            userSelect: 'none',
+          } as object) : null),
         }}
       >
         <LinearGradient

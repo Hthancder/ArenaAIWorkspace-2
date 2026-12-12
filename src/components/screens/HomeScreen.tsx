@@ -1,3 +1,13 @@
+import { useSharedMusicInbox } from '../../services/ai-dj/useSharedMusicInbox';
+import { MusicSchedulePanel } from './MusicSchedulePanel';
+import { SheetModal } from '../ui/SheetModal';
+import { readMusicSchedules, watchMusicSchedules } from '../../services/ai-dj/musicScheduleStore';
+import { musicSchedulingEnabled } from '../../services/ai-dj/useMusicScheduleRunner';
+import { readCurrentScheduleDraft } from '../../services/ai-dj/scheduleHistoryRead';
+import { scheduleSourceTracks, SCHEDULE_DRAFT_TTL, type MusicSchedule } from '../../services/ai-dj/musicSchedule';
+import { aiSettingsRepository } from '../../services/ai/appRuntime';
+import { useAiDjEntries, withAiDjEntry } from '../../services/ai-dj/entryVisibility';
+import { type AiDjPickedItem } from '../../services/ai-dj/itemPicker';
 // HolySic Home — preview 52, "Apple Music × Halo Noir". Opens on you: the date, a serif greeting,
 // one line about what you have actually been playing (only with enough history), mood tabs and up to
 // four shortcuts pinned from ⋯. Then the blocks you chose, in your order — each in its own form:
@@ -11,8 +21,10 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Animated,
   LayoutAnimation,
+  Platform,
   RefreshControl,
   ScrollView,
   Text,
@@ -42,6 +54,9 @@ import { useTabScrollToTop } from '../../services/ui/tabBus';
 import { Tap } from '../ui/Tap';
 import { perfCount } from '../../services/perfProbe';
 import { AiDjComposerModal } from './AiDjComposerModal';
+import {mixWorkbench} from '../../services/ai-dj/mixWorkbench';
+import {mixHomeLabel,readMixHomeStatus,type MixHomeKind} from '../../services/ai-dj/mixHomeStatus';
+import { AiDjMixWorkbench } from './AiDjMixWorkbench';
 import { AiDjChatModal } from './AiDjChatModal';
 import { openSettingsPage } from './SettingsScreen';
 import {
@@ -137,7 +152,10 @@ function useHour(): number {
   return h;
 }
 
-export const HomeScreen: React.FC = () => {
+export const HomeScreen: React.FC<{
+  pickedItem?:AiDjPickedItem;clearPickedItem:()=>void;onDjRunning?:(running:boolean)=>void;
+  alertDraft?:{id:string;at:number;anchor:number};clearAlertDraft?:()=>void;
+}> = ({pickedItem,clearPickedItem,onDjRunning,alertDraft,clearAlertDraft}) => {
   perfCount('render:Home');
   const {
     prefs,
@@ -160,7 +178,7 @@ export const HomeScreen: React.FC = () => {
     openCollection,
     setIsRecapOpen,
     setIsPlayerOpen,
-    setActiveTab,
+    setActiveTab,activeTab,
     searchTracks,
     fetchChart,
     openCharts,
@@ -170,6 +188,7 @@ export const HomeScreen: React.FC = () => {
     currentTrack,
     ambient,
     likedTracks,
+    isBlocked,
     downloads,
     playlists,
     showToast,
@@ -177,8 +196,111 @@ export const HomeScreen: React.FC = () => {
   const openDoor = useOpenDoor();
   const insets = useSafeAreaInsets();
   const vi = prefs.language === 'vi';
+  const djEntries = useAiDjEntries();
   const [aiDjVisible, setAiDjVisible] = useState(false);
+  const [workbenchOpen,setWorkbenchOpen]=useState(false);
+  const [mixState,setMixState]=useState<MixHomeKind>('idle');
+  useEffect(()=>{
+    if(!djEntries||activeTab!=='home'||workbenchOpen)return;
+    let closed=false,seq=0,timer:ReturnType<typeof setTimeout>|undefined;
+    setMixState('idle');
+    const refresh=()=>{
+      const n=++seq;clearTimeout(timer);
+      void readMixHomeStatus().then(s=>{
+        if(closed||n!==seq)return;
+        setMixState(s.kind);
+        if(s.refreshAt)timer=setTimeout(refresh,Math.max(1,s.refreshAt-Date.now()+1));
+      });
+    };
+    const off=mixWorkbench.subscribe(refresh);
+    const sub=AppState.addEventListener('change',state=>{if(state==='active')refresh();});
+    refresh();
+    return ()=>{closed=true;clearTimeout(timer);off();sub.remove();};
+  },[djEntries,activeTab,prefs.blacklist,workbenchOpen]);
+  const [scheduleRows,setScheduleRows] = useState<MusicSchedule[]>([]);
+  const [scheduleOpen,setScheduleOpen] = useState<{id:string;at:number;anchor?:number}>();
+  useEffect(()=>{
+    if (!alertDraft) return;
+    if (djEntries && activeTab==='home') setScheduleOpen(alertDraft);
+    clearAlertDraft?.();
+  },[alertDraft,clearAlertDraft,djEntries,activeTab]);
+  const [scheduleReadAt,setScheduleReadAt] = useState(0);
+  useEffect(() => {
+    if (!djEntries || activeTab !== 'home') { setScheduleRows([]); setScheduleOpen(undefined); return; }
+    let generation = 0;
+    let active = true;
+    let refreshAt: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      const current = ++generation;
+      clearTimeout(refreshAt);
+      setScheduleRows([]);
+      if (Platform.OS==='web' && document.hidden) return;
+      try {
+        if (!await musicSchedulingEnabled()) {
+          if (active && generation===current) { setScheduleRows([]); setScheduleOpen(undefined); }
+          return;
+        }
+        const stored = await readMusicSchedules();
+        if (!active || generation!==current) return;
+        const now = Date.now();
+        const candidates=stored.filter(row=>!row.paused && row.receipt?.state==='ready' && row.receipt.at+SCHEDULE_DRAFT_TTL>now);
+        const eligible=await Promise.all(candidates.map(async row=>
+          await readCurrentScheduleDraft(row,isBlocked).catch(()=>undefined) ? row : undefined));
+        if (!await musicSchedulingEnabled() || !active || generation!==current) return;
+        setScheduleRows(eligible.filter((row):row is MusicSchedule=>!!row));
+        setScheduleReadAt(now);
+        const nextExpiry = Math.min(...stored.flatMap(item => item.receipt && item.receipt.at+SCHEDULE_DRAFT_TTL>now
+          ? [item.receipt.at+SCHEDULE_DRAFT_TTL] : []));
+        if (Number.isFinite(nextExpiry)) refreshAt=setTimeout(() => void refresh(),nextExpiry-now);
+      } catch { if (active && generation===current) { setScheduleRows([]); setScheduleOpen(undefined); } }
+    };
+    const off = watchMusicSchedules(() => void refresh());
+    const settings = aiSettingsRepository.subscribe(() => void refresh());
+    const foreground = AppState.addEventListener('change', event => { if (event==='active') void refresh(); else {generation++;setScheduleRows([]);} });
+    const storage=(event:StorageEvent)=>{if(!event.key || /^@holysic\/(liked_tracks|playlists|preferences|ai\/settings)/.test(event.key)) void refresh();};
+    const visibility=()=>void refresh();
+    // React Native aliases window to global without browser storage events.
+    if(Platform.OS==='web'){
+      window.addEventListener('storage',storage);
+      document.addEventListener('visibilitychange',visibility);
+    }
+    void refresh();
+    return () => { active=false; clearTimeout(refreshAt); off(); settings(); foreground.remove();
+      if(Platform.OS==='web'){
+        window.removeEventListener('storage',storage);
+        document.removeEventListener('visibilitychange',visibility);
+      }
+    };
+  },[djEntries,activeTab,likedTracks,playlists,isBlocked]);
+  const latestScheduledDraft = scheduleRows.reduce<{id:string;at:number}|undefined>((latest,row) => {
+    const receipt = row.receipt;
+    const usable = receipt?.state==='ready' ?
+      new Set(scheduleSourceTracks(row,likedTracks,playlists)?.filter(track=>!isBlocked(track)).map(track=>track.id)) : undefined;
+    if (row.paused || receipt?.state!=='ready' || receipt.at+SCHEDULE_DRAFT_TTL<=scheduleReadAt ||
+        !receipt.trackIds.length || receipt.trackIds.some(id=>!usable?.has(id)) || (latest && latest.at>=receipt.at)) return latest;
+    return {id:row.id,at:receipt.at};
+  },undefined);
+  const mixStatus=mixHomeLabel(mixState,vi);
+  const mixEntryTitle=vi?'Công thức & bản mix nháp':'Mix recipes & drafts';
   const [aiDjChatVisible, setAiDjChatVisible] = useState(false);
+  const {incoming:musicShare,dismiss:dismissMusicShare}=useSharedMusicInbox();
+  const openedMusicShare=useRef<number|undefined>(undefined);
+  const [chatWorking,setChatWorking]=useState(false);
+  const [composerWorking,setComposerWorking]=useState(false);
+  useEffect(()=>{onDjRunning?.(chatWorking||composerWorking);},[chatWorking,composerWorking,onDjRunning]);
+  useEffect(()=>()=>{onDjRunning?.(false);},[onDjRunning]);
+  useEffect(()=>{
+    if(!djEntries){setAiDjChatVisible(false);setAiDjVisible(false);setWorkbenchOpen(false);setChatWorking(false);setComposerWorking(false);}
+    else if(pickedItem){setWorkbenchOpen(false);setAiDjChatVisible(true);}
+  },[djEntries,pickedItem]);
+  useEffect(()=>{
+    if(!djEntries || !musicShare || openedMusicShare.current===musicShare.id ||
+      pickedItem || chatWorking || aiDjVisible || composerWorking || workbenchOpen || scheduleOpen)return;
+    openedMusicShare.current=musicShare.id;
+    setIsPlayerOpen(false);
+    setActiveTab('home');
+    setAiDjChatVisible(true);
+  },[djEntries,musicShare,pickedItem,chatWorking,aiDjVisible,composerWorking,workbenchOpen,scheduleOpen,setActiveTab,setIsPlayerOpen]);
   const L = prefs.homeLayout || DEFAULT_HOME;
   const shown = (id: HomeBlockId) => !L.hidden.includes(id);
   const isFolded = (id: HomeBlockId) => L.folded.includes(id);
@@ -634,7 +756,7 @@ export const HomeScreen: React.FC = () => {
         ? `Bạn hay nghe lúc ${peak.hour}–${peakEnd}h`
         : `You listen most at ${peak.hour}–${peakEnd}h`
       : 'Mix It',
-    kicker: vi ? 'Mix It · DJ tự động' : 'Mix It · auto DJ',
+    kicker: vi ? 'Mix It · Phối nhạc' : 'Mix It · Auto mix',
     title: peak
       ? vi
         ? 'Nhạc của giờ này'
@@ -652,15 +774,15 @@ export const HomeScreen: React.FC = () => {
     art: { kind: 'icon', icon: 'sparkles', colors: ['#5A4118', '#140E07'] },
     tint: '#2A1E0C',
     onPress: () => (peakTracks.length >= 5 ? play(peakTracks) : startInstantMix()),
-    secondaryAction: {
+    secondaryAction: djEntries ? {
       label: vi ? 'Mô tả mix' : 'Describe a mix',
-      onPress: () => setAiDjVisible(true),
-    },
+      onPress: () => void withAiDjEntry(()=>setAiDjVisible(true)),
+    } : undefined,
     // the conversational entry: a different door, not a replacement for the form
-    tertiaryAction: {
+    tertiaryAction: djEntries ? {
       label: vi ? 'Nói với DJ' : 'Talk to the DJ',
-      onPress: () => setAiDjChatVisible(true),
-    },
+      onPress: () => void withAiDjEntry(()=>setAiDjChatVisible(true)),
+    } : undefined,
   });
   if (!taste && chartLocal.length >= 4) {
     picks.push({
@@ -1175,16 +1297,16 @@ export const HomeScreen: React.FC = () => {
               </Text>
               {/* The conversation is the primary door; the form is one tap inside it. Two
                   half-width buttons in the masthead made neither findable. */}
-              <Tap
-                onPress={() => setAiDjChatVisible(true)}
+              {djEntries && <Tap
+                onPress={() => void withAiDjEntry(()=>setAiDjChatVisible(true))}
                 style={styles.aiDjEntry}
                 hitSlop={8}
                 accessibilityRole="button"
                 accessibilityLabel={vi ? 'Nói với AI DJ' : 'Talk to AI DJ'}
               >
                 <Ionicons name="sparkles" size={13} color={UI.gold} />
-                <Text style={styles.aiDjEntryText}>{vi ? 'Hỏi DJ' : 'Ask DJ'}</Text>
-              </Tap>
+                <Text style={styles.aiDjEntryText}>{chatWorking ? (vi?'DJ đang trả lời…':'DJ is working…') : (vi ? 'Hỏi DJ' : 'Ask DJ')}</Text>
+              </Tap>}
               <Tap
                 onPress={HomeEditorStore.open}
                 style={styles.iconBtn}
@@ -1223,6 +1345,22 @@ export const HomeScreen: React.FC = () => {
                 {line[2]}
               </Text>
             ) : null}
+            {djEntries && <Tap testID="ai-dj-workbench-open" accessibilityRole="button" accessibilityLabel={[mixEntryTitle,mixStatus].filter(Boolean).join('. ')}
+              feedback="opacity" onPress={()=>void withAiDjEntry(()=>setWorkbenchOpen(true))} style={{alignSelf:'flex-start',maxWidth:'100%',flexDirection:'row',alignItems:'center',gap:7,minHeight:44}}>
+              <Ionicons name="albums-outline" size={16} color={UI.gold}/>
+              <View style={{flexShrink:1}}>
+                <Text style={{color:UI.text2,fontSize:13,fontWeight:'600'}}>{mixEntryTitle}</Text>
+                {!!mixStatus&&<Text testID="mix-home-status" style={{color:UI.text2,fontSize:12}}>{mixStatus}</Text>}
+              </View>
+              <Ionicons name="chevron-forward" size={12} color={UI.text3}/>
+            </Tap>}
+            {djEntries && latestScheduledDraft && <Tap testID="schedule-home-draft" accessibilityRole="button" feedback="opacity"
+              onPress={() => void withAiDjEntry(() => setScheduleOpen(latestScheduledDraft))}
+              style={{alignSelf:'flex-start',flexDirection:'row',alignItems:'center',gap:7,minHeight:44,maxWidth:'100%'}}>
+              <Ionicons name="calendar-outline" size={16} color={UI.gold}/>
+              <Text style={{color:UI.text2,fontSize:13,fontWeight:'600',flexShrink:1}}>{vi?'Bản nháp từ Lịch DJ':'Scheduled DJ draft'}</Text>
+              <Ionicons name="chevron-forward" size={12} color={UI.text3}/>
+            </Tap>}
           </Animated.View>
 
           {L.moods && (
@@ -1327,30 +1465,39 @@ export const HomeScreen: React.FC = () => {
           to={130}
           fontFamily={DISPLAY_SERIF}
         />
+        {djEntries && scheduleOpen && <SheetModal visible title={vi?'Lịch DJ':'DJ schedules'}
+          closeLabel={vi?'Đóng':'Close'} onClose={()=>setScheduleOpen(undefined)}>
+          <MusicSchedulePanel key={scheduleOpen.id+':'+scheduleOpen.at+':'+scheduleOpen.anchor} vi={vi} request="" initialDraft={scheduleOpen}/>
+        </SheetModal>}
+        {djEntries && <>
+        {workbenchOpen && <AiDjMixWorkbench vi={vi} onClose={()=>setWorkbenchOpen(false)}
+          onOpenSettings={()=>{setWorkbenchOpen(false);openSettingsPage('ai',undefined,{source:'workbench',open:()=>{setActiveTab('home');setWorkbenchOpen(true);}});setActiveTab('settings');}}/>}
         <AiDjChatModal
-          visible={aiDjChatVisible}
-          onClose={() => setAiDjChatVisible(false)}
-          onOpenSettings={() => {
-            setAiDjChatVisible(false);
+          visible={aiDjChatVisible} onBusyChange={setChatWorking}
+          pickedItem={pickedItem} clearPickedItem={clearPickedItem}
+          incomingMusicShare={musicShare} dismissMusicShare={dismissMusicShare}
+          onClose={() => {clearPickedItem();setAiDjChatVisible(false);}}
+          onOpenSettings={(door) => {
+            clearPickedItem();setAiDjChatVisible(false);
             // land on the AI page itself, not whichever settings page was last open
-            openSettingsPage('ai');
+            openSettingsPage('ai',door,{source:'chat',open:()=>{setActiveTab('home');setAiDjChatVisible(true);}});
             setActiveTab('settings');
           }}
           onOpenComposer={() => {
-            setAiDjChatVisible(false);
+            clearPickedItem();setAiDjChatVisible(false);
             setAiDjVisible(true);
           }}
         />
         <AiDjComposerModal
-          visible={aiDjVisible}
+          visible={aiDjVisible} onRunningChange={setComposerWorking}
           onClose={() => setAiDjVisible(false)}
           onUseStandardMix={() => {
             setAiDjVisible(false);
             void startInstantMix();
           }}
-          onOpenSettings={() => {
+          onOpenSettings={(door) => {
             setAiDjVisible(false);
-            openSettingsPage('ai');
+            openSettingsPage('ai',door,{source:'composer',open:()=>{setActiveTab('home');setAiDjVisible(true);}});
             setActiveTab('settings');
           }}
           onOpenChat={() => {
@@ -1358,6 +1505,7 @@ export const HomeScreen: React.FC = () => {
             setAiDjChatVisible(true);
           }}
         />
+        </>}
       </View>
     </RevealProvider>
   );

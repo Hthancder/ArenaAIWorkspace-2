@@ -1,3 +1,5 @@
+import { useAiDjEntries, withAiDjEntry, aiDjEntryTicket } from '../../services/ai-dj/entryVisibility';
+import { askAiDjAboutTrack } from '../../services/ai-dj/itemPickerActions';
 // The song menu as a native iOS menu (touch and hold a row, or its "…" button) — the everyday
 // actions with SF Symbols, sections and an "Add to Playlist" submenu, like Music. The rarer ones
 // (block, save to Files …) stay in the full in-app sheet behind "More Options…".
@@ -34,6 +36,7 @@ export function useTrackMenu() {
     startInstantMix,
     showToast,
   } = useHolySic();
+  const djEntries = useAiDjEntries();
   const vi = prefs.language === 'vi';
   const requestDownload = useDownloadRequest();
   // the menu shows a song's tags: rebuild items when tags change
@@ -142,6 +145,7 @@ export function useTrackMenu() {
           section: 2,
         });
       }
+      if(djEntries)items.push({id:'ask-dj', title:vi?'Hỏi DJ về bài này':'Ask DJ about this track', icon:'bubble.left', section:2});
       items.push(
         {
           id: 'radio',
@@ -165,12 +169,13 @@ export function useTrackMenu() {
       return items;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [isLiked, downloads, playlists, vi, tagsVersion]
+    [isLiked, downloads, playlists, vi, tagsVersion, djEntries]
   );
 
   const select = useCallback(
     (track: Track, id: string) => {
       const later = (fn: () => void) => setTimeout(fn, AFTER_MENU);
+      if(id==='ask-dj'){const ticket=aiDjEntryTicket();later(()=>void withAiDjEntry(()=>askAiDjAboutTrack(track),ticket));return;}
       if (id.startsWith('pl:')) {
         const plId = id.slice(3);
         const pl = playlists.find((p) => p.id === plId);

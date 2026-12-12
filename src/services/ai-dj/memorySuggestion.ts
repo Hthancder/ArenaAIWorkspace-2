@@ -1,0 +1,114 @@
+// A proposed memory is not a write. Only an explicit tap may turn one of the user's own
+// musical preferences into a local note. Do not give the provider the note list or rejection reason.
+import { boundedNoteText, groundedMemoryEvidence,canAutoRemember,hasDistinctSaveEvidence,readMemoryDecision, type DjMemoryDecision } from './memoryDecision';
+import { aiDjStorageCurrent, aiDjStorageVersion } from './erasure';
+import { createMemoryNote, AI_DJ_MEMORY_MAX_NOTES, type AiDjMemoryNote } from './memoryNotes';
+
+export interface AiDjMemorySuggestion {
+  readonly text: string;
+  readonly notesVersion: number;
+  readonly sessionsVersion: number;
+}
+interface ReviewGate {
+  getMemorySuggestionVersion(): number;
+  whileMemorySuggestionsAllowed<T>(version: number, save: () => Promise<T>, mode?:'review'|'explicit'): Promise<T | undefined>;
+}
+const issued = new WeakMap<AiDjMemorySuggestion, { gate: ReviewGate; version: number; base: readonly AiDjMemoryNote[];direct?:DjMemoryDecision }>();
+const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/đ/g, 'd').replace(/[’‘]/g, "'").replace(/[-‐‑]/g, ' ').replace(/\s+/g, ' ').trim();
+const key = (s: string) => fold(s).replace(/[.!]+$/, '').trim();
+
+// Editor validity is structural, never a dictionary of what the listener may prefer.
+export const validAiDjSuggestedPreference=boundedNoteText;
+
+export function createAiDjMemorySuggestionSession(injectedGate?: ReviewGate) {
+  // Lazy resolution keeps this pure preview usable without native providers in unit tests.
+  const gate = injectedGate ?? (require('../ai/appRuntime') as typeof import('../ai/appRuntime')).aiSettingsRepository;
+  const seen = new Set<string>();
+  let turn = 0;
+  return {
+    openTurn(userMessage: string, existingNotes: readonly AiDjMemoryNote[]) {
+      const mine = ++turn;
+      const version = gate.getMemorySuggestionVersion();
+      const notesVersion = aiDjStorageVersion('notes'), sessionsVersion = aiDjStorageVersion('sessions');
+      let proposed = false;
+      return (value:unknown): AiDjMemorySuggestion | undefined => {
+        const decision=readMemoryDecision(value);
+        if(!decision)return;
+        const direct=hasDistinctSaveEvidence(userMessage,decision)||canAutoRemember(userMessage,decision);
+        if(decision.action==='save_requested' && !direct && !groundedMemoryEvidence(userMessage,decision.requestEvidence))return;
+        const quote=decision.quote;
+        if (mine !== turn || proposed || (decision.action!=='save_requested'&&seen.size>=24) || !validAiDjSuggestedPreference(quote) ||
+            !aiDjStorageCurrent('notes', notesVersion) || !aiDjStorageCurrent('sessions', sessionsVersion) ||
+            existingNotes.length >= AI_DJ_MEMORY_MAX_NOTES) return;
+        // Exact, complete utterance. Do not turn "I like jazz tonight" into an everlasting
+        // "I like jazz", or extract somebody else's words from a quotation or example.
+        if(!direct&&!groundedMemoryEvidence(userMessage,quote))return;
+        const literal=quote;
+        const k = key(quote);
+        if ((decision.action!=='save_requested'&&seen.has(k)) || existingNotes.some(n => key(n.text) === k)) return;
+        proposed = true; if(decision.action!=='save_requested')seen.add(k);
+        const suggestion = Object.freeze({ text: literal, notesVersion, sessionsVersion });
+        issued.set(suggestion, { gate, version, base: existingNotes,...(direct?{direct:decision}:{}) });
+        return suggestion;
+      };
+    },
+  };
+}
+
+export function isExplicitAiDjMemoryReview(s:AiDjMemorySuggestion){return !!issued.get(s)?.direct;}
+export function dismissAiDjMemorySuggestion(suggestion: AiDjMemorySuggestion): void {
+  issued.delete(suggestion);
+}
+export type AiDjSuggestionSave =
+  | { ok: true; notes: readonly AiDjMemoryNote[] }
+  | { ok: false; reason: 'invalid' | 'duplicate' | 'full' | 'changed' | 'expired' | 'storage' };
+let writes: Promise<unknown> = Promise.resolve();
+export function confirmAiDjMemorySuggestion(suggestion: AiDjMemorySuggestion, edited: string, assertConversation?: () => Promise<void>, direct?:DjMemoryDecision): Promise<AiDjSuggestionSave> {
+  const current = () => issued.has(suggestion) && aiDjStorageCurrent('notes', suggestion.notesVersion) &&
+    aiDjStorageCurrent('sessions', suggestion.sessionsVersion);
+  async function run(): Promise<AiDjSuggestionSave> {
+    if (!current()) return { ok: false, reason: 'expired' };
+    const proof=issued.get(suggestion)?.direct;
+    if(direct && (!proof || proof.action!==direct.action || direct.quote!==suggestion.text || edited!==suggestion.text ||
+       direct.requestEvidence!==proof.requestEvidence || direct.category!==proof.category || direct.subject!==proof.subject || direct.horizon!==proof.horizon))return {ok:false,reason:'invalid'};
+    if (!validAiDjSuggestedPreference(edited)) return { ok: false, reason: 'invalid' };
+    try {
+      const { mutateAiDjMemoryNote, AiDjMemoryConflict } = require('./memoryStore') as typeof import('./memoryStore');
+      const fresh=createMemoryNote(edited);
+      // Keep a grounded category for an unchanged, user-reviewed preference as well.
+      // If they edit its meaning, the model's old classification does not survive.
+      const topic=proof?.action==='remember_stated'&&edited===suggestion.text?proof.category:undefined;
+      const note=fresh?Object.freeze({...fresh,...(topic?{topic}:{}),...(direct?{id:('nauto-'+fresh.id.slice(1)).slice(0,40),autoLocalOnly:true as const}:{})}):fresh;
+      const lease = issued.get(suggestion);
+      if (!note || !lease) return { ok: false, reason: 'expired' };
+      let expired = false;
+      try {
+        const saved = await mutateAiDjMemoryNote({kind:'add',note}, suggestion.notesVersion, {
+          base: lease.base, equivalent: (a, b) => key(a) === key(b),
+          authorizedWrite: async write => {
+            try { await assertConversation?.(); }
+            catch (error) {
+              if (!(error instanceof Error) || error.message !== 'Conversation changed') throw error;
+              expired = true; return undefined;
+            }
+            const saved = await lease.gate.whileMemorySuggestionsAllowed(lease.version, async () => current() ? write() : undefined,direct?'explicit':'review');
+            expired = !saved;
+            return saved;
+          },
+        });
+        issued.delete(suggestion);
+        return { ok: true, notes: saved };
+      } catch (e) {
+        if (e instanceof AiDjMemoryConflict) {
+          const reason = expired || !current() ? 'expired' : e.reason;
+          if (reason === 'changed' || reason === 'expired') issued.delete(suggestion);
+          return {ok:false, reason};
+        }
+        throw e;
+      }
+    } catch { return { ok: false, reason: 'storage' }; }
+  }
+  const pending = writes.then(run, run);
+  writes = pending.catch(() => undefined);
+  return pending;
+}

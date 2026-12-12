@@ -1,13 +1,14 @@
 import type { Track } from '../../types/music';
+import { verifiedPrimaryArtist } from './queueGoal';
 
 export const AI_DJ_CATALOG_SOURCES = ['itunes', 'jiosaavn', 'monochrome', 'innertube', 'zing'] as const;
 export type AiDjCatalogSource = (typeof AI_DJ_CATALOG_SOURCES)[number];
 
 export function enabledAiDjCatalogSources(
-  modules: { jiosaavn?: boolean; monochrome?: boolean; innertube?: boolean; zing?: boolean },
+  modules: { itunes?: boolean; jiosaavn?: boolean; monochrome?: boolean; innertube?: boolean; zing?: boolean },
   platform: string
 ): readonly AiDjCatalogSource[] {
-  const enabled: AiDjCatalogSource[] = ['itunes'];
+  const enabled: AiDjCatalogSource[] = modules.itunes===false?[]:['itunes'];
   if (modules.jiosaavn === true) enabled.push('jiosaavn');
   if (modules.monochrome === true) enabled.push('monochrome');
   if (modules.innertube === true) enabled.push('innertube');
@@ -42,6 +43,15 @@ export interface AiDjCatalogSearchResult {
   readonly timedOut: boolean;
 }
 
+/** A filtered shortlist is not proof that a failed catalogue had no matches. Never
+ * dispatch a result from a cancelled search, even if another job finished earlier. */
+export function aiDjCatalogueToolStatus(result:AiDjCatalogSearchResult|undefined,eligibleCount:number):'ok'|'partial'|'empty'|'unavailable'{
+  if(result?.cancelled)throw Object.assign(new Error('Catalogue search cancelled'),{code:'cancelled'});
+  const incomplete=!result||!result.sources.length||result.timedOut||
+    result.sources.some(s=>s.status==='failed'||s.status==='partial'||s.status==='timed_out'||s.status==='cancelled');
+  return incomplete?(eligibleCount>0?'partial':'unavailable'):(eligibleCount>0?'ok':'empty');
+}
+
 export interface AiDjCatalogSearchProgress {
   readonly sourceId: AiDjCatalogSource;
   readonly query: string;
@@ -64,6 +74,8 @@ export interface AiDjCatalogSearchOptions {
   readonly maxConcurrency?: number;
   readonly timeoutMs?: number;
   readonly maxCandidates?: number;
+  /** Chat must preserve the particular playable edition each search returned. Other callers keep their existing curation. */
+  readonly exactEditions?: boolean;
   readonly onProgress?: (event: AiDjCatalogSearchProgress) => void;
   readonly now?: () => number;
 }
@@ -161,6 +173,8 @@ export async function searchAiDjCatalog(options: AiDjCatalogSearchOptions): Prom
         const search = options.searchers[job.sourceId];
         if (!search) throw new Error('searcher unavailable');
         const tracks = await search(job.query, controllers[index].signal);
+        // Cancellation/deadline already published a terminal for an unfinished job.
+        if(cancelled || timedOut || results[index])return;
         const latencyMs = Math.max(0, now() - began);
         results[index] = {
           ...job,
@@ -170,6 +184,7 @@ export async function searchAiDjCatalog(options: AiDjCatalogSearchOptions): Prom
         };
         report({ sourceId: job.sourceId, query: job.query, status: tracks.length ? 'success' : 'empty', resultCount: Math.min(10, tracks.length), latencyMs });
       } catch {
+        if(cancelled || timedOut || results[index])return;
         const status = controllers[index].signal.aborted ? (timedOut ? 'timed_out' : 'cancelled') : 'failed';
         const latencyMs = Math.max(0, now() - began);
         results[index] = { ...job, status, tracks: [], latencyMs };
@@ -193,6 +208,7 @@ export async function searchAiDjCatalog(options: AiDjCatalogSearchOptions): Prom
     }
   }
 
+  const perQuery = new Map(queries.map(query => [query, new Set<string>()]));
   const byIdentity = new Map<string, { track: Track; matches: AiDjCatalogMatch[] }>();
   for (const result of results as JobResult[]) {
     result.tracks.forEach((track, rank) => {
@@ -205,16 +221,33 @@ export async function searchAiDjCatalog(options: AiDjCatalogSearchOptions): Prom
           return;
         }
       }
-      const identity = identityOf(track);
+      let identity = options.exactEditions ? JSON.stringify([result.sourceId, track.id]) : identityOf(track);
+      // Preserve canonical homonyms even when both the track and the display artist have the same name.
+      const earlier=byIdentity.get(identity)?.track, artist=verifiedPrimaryArtist(track);
+      const priorArtist=earlier && verifiedPrimaryArtist(earlier);
+      if(!options.exactEditions && artist && priorArtist && artist!==priorArtist)identity+='|'+artist;
+      if (options.exactEditions) perQuery.get(result.query)?.add(identity);
       const existing = byIdentity.get(identity);
       const match = Object.freeze({ sourceId: result.sourceId, query: result.query, rank: rank + 1 });
       if (existing) existing.matches.push(match);
       else byIdentity.set(identity, { track, matches: [match] });
     });
-    if (byIdentity.size >= maxCandidates) break;
+    if (!options.exactEditions && byIdentity.size >= maxCandidates) break;
   }
 
-  const candidates = [...byIdentity.values()].slice(0, maxCandidates).map(({ track, matches }) =>
+  // Chat has two independent limits (candidate count and serialized tool bytes).
+  // Interleave phrases before either limit so a popular first title can't starve the rest.
+  let ranked = [...byIdentity.values()];
+  if (options.exactEditions && queries.length > 1) {
+    const lanes = [...perQuery.values()].map(keys => [...keys]);
+    const ordered = new Set<string>();
+    for (let rank = 0; rank < Math.max(...lanes.map(lane => lane.length)); rank++) {
+      for (const lane of lanes) if (lane[rank]) ordered.add(lane[rank]);
+      if (ordered.size >= maxCandidates) break;
+    }
+    ranked = [...ordered].map(key => byIdentity.get(key)!);
+  }
+  const candidates = ranked.slice(0, maxCandidates).map(({ track, matches }) =>
     Object.freeze({ track, matches: Object.freeze(matches) })
   );
   const sourceStatuses = sources.map((sourceId) => {
