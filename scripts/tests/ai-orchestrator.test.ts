@@ -533,6 +533,27 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     },
   ],
   [
+    'tool timeline distinguishes rejected, started, failed and verified completion without rendering raw error text',
+    async () => {
+      const steps:any[]=[];
+      const tool:AiToolDefinition<string,string>={id:'safe-read',version:1,description:'Read from an approved source',permission:'read_local',
+        argsSchema:stringSchema,resultSchema:stringSchema,dataAccess:{localCategories:[],transfers:[]},timeoutMs:500,maxCallsPerRequest:3,
+        async execute(q){if(q==='missing')throw Error('PRIVATE SOURCE VALUE');return 'verified';}};
+      const feature=testFeature(async(_input,runtime)=>{
+        runtime.reportBlockedTool?.('safe-read');runtime.reportBlockedTool?.('private-unknown');
+        await assert.rejects(runtime.executeTool('safe-read','missing'));
+        const answer=await runtime.executeTool('safe-read','present') as string;
+        return {answer};
+      },{tools:['safe-read'],budget:{maxCallsPerTool:3}});
+      const {orchestrator}=makeOrchestrator(feature,undefined,undefined,new Map([[tool.id,tool]]));
+      const r=await orchestrator.run({featureId:'test-feature',input:{prompt:'hello'},onStreamEvent:e=>steps.push(e)});
+      assert.deepEqual(r.value,{answer:'verified'});assert.deepEqual(steps.map(e=>e.type),['tool_failed','tool_started','tool_failed','tool_started','tool_completed']);
+      assert.deepEqual(steps[0],{type:'tool_failed',toolId:'safe-read',code:'policy_rejected'});
+      assert.deepEqual(steps[2],{type:'tool_failed',toolId:'safe-read',code:'tool_error'});
+      assert.ok(!JSON.stringify(steps).includes('PRIVATE SOURCE VALUE')&&!JSON.stringify(steps).includes('private-unknown'));
+    }
+  ],
+  [
     'unlisted tools and invalid tool arguments cannot execute',
     async () => {
       let executions = 0;

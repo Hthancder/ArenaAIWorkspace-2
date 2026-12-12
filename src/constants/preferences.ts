@@ -6,7 +6,7 @@ import { DEFAULT_HOME, HomeLayout } from '../services/home/homeLayout';
 
 export type MainTab = 'home' | 'search' | 'library' | 'settings';
 
-export type PlayerStyle = 'FLAGSHIP' | 'TURNTABLE' | 'IPOD' | 'POSTER' | 'BEDSIDE';
+export type PlayerStyle = 'FLAGSHIP' | 'TURNTABLE' | 'IPOD' | 'POSTER' | 'BEDSIDE' | 'GALLERY' | 'CINEMATIC' | 'LIQUID' | 'TYPOGRAPHY';
 
 /** what the minimal player may keep besides cover, title, seek bar and ⏮ ⏯ ⏭ */
 export type MinimalItem =
@@ -89,19 +89,16 @@ export type BackdropVisualizer = 'bars' | 'mirror' | 'wave';
 export type DockVisualizer = 'off' | 'bars' | 'glow';
 /** how the synced lyrics come alive */
 export type LyricsEffect =
-  | 'glow'
+  | import('../services/lyrics/lyricStyle').WordMotion
   | 'wave'
-  | 'depth'
   | 'minimal'
-  // Phase 20 — from lyric-video typography (focus pull, typewriter, marker, RGB split)
-  | 'focus'
+  // Phase 20 — from lyric-video typography (typewriter, marker, RGB split)
   | 'typewriter'
   | 'marker'
   | 'glitch'
-  // Phase 22 — word by word: bloom, spectrum, falling words, Apple-style lift
+  // Phase 22 — word by word: bloom, spectrum and lift
   | 'bloom'
   | 'spectrum'
-  | 'rain'
   | 'lift'
   // Phase 25 — each with an idea of its own: letters decoding like a cipher, the sing-along
   // bouncing ball, a pen writing the line, and the lyrics as a chat conversation
@@ -113,7 +110,11 @@ export type LyricsEffect =
 /** effects taken out (Phase 24, 25) → the closest one still there (saved settings, PiP choice) */
 const RETIRED_EFFECTS: Record<string, LyricsEffect> = {
   karaoke: 'ball',
-  neon: 'glow',
+  neon: 'lift',
+  glow: 'lift',
+  depth: 'lift',
+  focus: 'lift',
+  rain: 'wave',
   dissolve: 'bloom',
   // Phase 25: too ordinary — replaced by effects with a concept
   slide: 'pen',
@@ -122,7 +123,7 @@ const RETIRED_EFFECTS: Record<string, LyricsEffect> = {
   cinema: 'bubble',
 };
 export function liveLyricsEffect<T extends string>(e: T | undefined): T | LyricsEffect | undefined {
-  return e && RETIRED_EFFECTS[e] ? RETIRED_EFFECTS[e] : e;
+  return e && Object.prototype.hasOwnProperty.call(RETIRED_EFFECTS, e) ? RETIRED_EFFECTS[e] : e;
 }
 export type LyricsSize = 'S' | 'M' | 'L';
 
@@ -237,6 +238,8 @@ export interface HolySicPreferences {
   enableBlur: boolean;
   fontStyle: AppFontStyle;
   playerStyle: PlayerStyle;
+  playerPresets: Record<string,{name:string;look:import('../services/playback/playerLook').Look}>;
+  playerLooks: Record<string,import('../services/playback/playerLook').Look>;
   playerBackground: PlayerBackgroundStyle;
   ipodTheme: IpodTheme;
   bedsideClockFace: BedsideClockFace;
@@ -265,6 +268,8 @@ export interface HolySicPreferences {
   /** iOS: prefer sources that start instantly; Monochrome FLAC (needs a one-time download) goes after them */
   preferInstantStart: boolean;
   enabledModules: Record<ModuleId, boolean>;
+  /** Invalidates a local public DJ draft even after a blocked source is enabled again. */
+  djCatalogueRevision?:string;
 
   // ── Background & effects (behind the tabs) ──
   appBackdrop: AppBackdrop;
@@ -306,6 +311,12 @@ export interface HolySicPreferences {
   // ── Lyrics & icon ──
   lyricsEffect: LyricsEffect;
   lyricsSize: LyricsSize;
+  lyricFamily: import('../services/lyrics/lyricStyle').LyricFamily;
+  lyricPoints: number;
+  lyricTransition: import('../services/lyrics/lyricStyle').LineTransition;
+  songLyricTypes: Record<string, import('../services/lyrics/lyricStyle').LyricType>;
+  hiddenLyricEffects: LyricsEffect[];
+  lyricFontNames: Record<string, string>;
   /** lyrics sources that may be asked (LyricsSourceId → on) */
   lyricsSources: Record<string, boolean>;
   /** keep lyrics on the device for downloaded and on-device songs (offline listening) */
@@ -357,6 +368,7 @@ export interface HolySicPreferences {
   mvFullLyrics: boolean;
   /** full-screen video: fit the whole picture ('contain') or fill the screen ('cover') */
   mvFullFit: 'contain' | 'cover';
+  mvLandscapeFit: 'inherit' | 'contain' | 'cover';
   /** the full player turns with the phone (two-column landscape layout); off = always portrait */
   playerRotate: boolean;
 
@@ -505,6 +517,8 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   enableBlur: true,
   fontStyle: 'inter',
   playerStyle: 'FLAGSHIP',
+  playerLooks: {},
+  playerPresets: {},
   playerBackground: 'AMBIENT',
   ipodTheme: 'BLACK',
   bedsideClockFace: 'BIG',
@@ -560,8 +574,14 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   sleepCustomMin: 90,
   keepAwakeLyrics: false,
   openPlayerOnPlay: false,
-  lyricsEffect: 'glow',
+  lyricsEffect: 'lift',
   lyricsSize: 'M',
+  lyricFamily: 'app',
+  lyricPoints: 0,
+  lyricTransition: 'cascade',
+  songLyricTypes: {},
+  hiddenLyricEffects: [],
+  lyricFontNames: {},
   lyricsSources: {},
   lyricsKeepOffline: true,
   appIcon: 'default',
@@ -586,6 +606,7 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   mvLyrics: true,
   mvFullLyrics: true,
   mvFullFit: 'contain',
+  mvLandscapeFit: 'inherit',
   playerRotate: true,
   downloadAsk: true,
   downloadLyrics: true,
@@ -651,7 +672,7 @@ export const PREF_ENUMS: {
   language: ['vi', 'en'],
   themeMode: ['dark', 'light', 'auto'],
   fontStyle: ['inter', 'system', 'rounded', 'mono', 'serif'],
-  playerStyle: ['FLAGSHIP', 'TURNTABLE', 'IPOD', 'POSTER', 'BEDSIDE'],
+  playerStyle: ['FLAGSHIP', 'TURNTABLE', 'IPOD', 'POSTER', 'BEDSIDE', 'GALLERY', 'CINEMATIC', 'LIQUID', 'TYPOGRAPHY'],
   playerBackground: ['APPLE_MUSIC', 'COVER_GRADIENT', 'AMBIENT', 'DARK_GRADIENT', 'SOLID'],
   ipodTheme: ['SILVER', 'BLACK', 'U2', 'TRUE_DARK'],
   bedsideClockFace: ['BIG', 'STACKED', 'COVER'],
@@ -666,8 +687,10 @@ export const PREF_ENUMS: {
   visualizerFps: [30, 60],
   haptics: ['off', 'subtle', 'full'],
   lyricsSize: ['S', 'M', 'L'],
+  lyricTransition: ['cascade', 'spring', 'horizon', 'cinema', 'cross', 'none'],
   videoQuality: [360, 480, 720, 1080],
   mvFullFit: ['contain', 'cover'],
+  mvLandscapeFit: ['inherit', 'contain', 'cover'],
   motionFx: ['off', 'low', 'medium', 'high'],
   motionTabLevel: ['low', 'medium', 'high'],
   motionRecenter: ['fast', 'normal', 'slow'],
@@ -696,6 +719,10 @@ export const PLAYER_STYLE_META: {
   descEn: string;
   badge: string;
 }[] = [
+  {id:'GALLERY',titleVi:'Gallery',titleEn:'Gallery',descVi:'Bìa đĩa như bản in',descEn:'Printed album sleeve',badge:'01'},
+  {id:'CINEMATIC',titleVi:'Cinematic',titleEn:'Cinematic',descVi:'Khung hình điện ảnh',descEn:'Wide frame',badge:'02'},
+  {id:'LIQUID',titleVi:'Liquid',titleEn:'Liquid',descVi:'Kính và ánh sáng',descEn:'Glass and light',badge:'03'},
+  {id:'TYPOGRAPHY',titleVi:'Typography',titleEn:'Typography',descVi:'Lời ở trung tâm',descEn:'Lyrics first',badge:'04'},
   {
     id: 'FLAGSHIP',
     titleVi: 'Flagship',

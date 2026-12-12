@@ -7,16 +7,19 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import React, { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
-import { resolveFontFamily } from '../../constants/theme';
+import { lyricType, vocalLayout } from '../../services/lyrics/lyricStyle';
+import { useLyricFont } from './lyricFonts';
+import { QuietLyrics, useSingingVoices } from './LyricMotion';
 import { useHolySic } from '../../context/HolySicContext';
 import { LrcRow } from '../../services/lyrics/lrcEdit';
 import { lyricsFromText } from '../../services/lyrics/lyricsService';
 import { LyricLine } from '../../types/music';
 import { Tap } from '../ui/Tap';
-import { effectOf, LYRIC_SIZES, LyricPreviewRow, LYRICS_EFFECTS } from './LyricsView';
-import { useTimeEdge } from './useLyricNow';
+import { effectOf, LyricPreviewRow, LYRICS_EFFECTS } from './LyricsView';
+import {useSettledLyricText} from './useSettledLyricText';
+import { useStableTimeEdge } from './useLyricNow';
 
 const noop = () => {};
 
@@ -59,11 +62,11 @@ export const LyricsDraftPreview = React.memo<{
   onHide,
   compact,
 }) {
-  const { palette, prefs, haptic } = useHolySic();
+  const { palette, prefs, haptic, currentTrack, ambient } = useHolySic();
   const vi = prefs.language === 'vi';
   // the whole song through the parser takes a moment: it follows the settled text, after the
   // screen has answered the finger (a fast run of taps never waits for it)
-  const text = useDeferredValue(liveText);
+  const text = useSettledLyricText(liveText);
   // an effect just for the preview (null = the one in Settings)
   const [fx, setFx] = useState<string | null>(null);
   const effect = effectOf(fx ?? prefs.lyricsEffect);
@@ -104,9 +107,10 @@ export const LyricsDraftPreview = React.memo<{
   }, [lines, row]);
   // the sung line changes only when the music reaches another line's start
   const starts = useMemo(() => lines.map((l) => l.startSec - 0.05), [lines]);
-  const edge = useTimeEdge(starts, offset, isPlaying);
-  let sung = -1;
-  if (isPlaying) for (let i = 0; i < lines.length && starts[i] <= edge; i++) sung = i;
+  const edge = useStableTimeEdge(starts, offset, isPlaying);
+  let lo=0,hi=isPlaying?starts.length:0;
+  while(lo<hi){const m=(lo+hi)>>>1;if(starts[m]<=edge)lo=m+1;else hi=m;}
+  const sung=lo-1;
   const mid = isPlaying && sung >= 0 ? sung : edited >= 0 ? edited : Math.max(0, sung);
   const shown = lines.slice(Math.max(0, mid - 1), mid + 2);
   const first = Math.max(0, mid - 1);
@@ -115,7 +119,10 @@ export const LyricsDraftPreview = React.memo<{
 
   // the card fills the room its parent gives it; a short card draws the lines a bit smaller
   const [boxH, setBoxH] = useState(0);
-  const size = LYRIC_SIZES[prefs.lyricsSize || 'M'] ?? LYRIC_SIZES.M;
+  const voices = useMemo(() => vocalLayout(lines), [lines]);
+  const singing = useSingingVoices(voices, mid, offset, isPlaying, isPlaying);
+  const type = lyricType(prefs, currentTrack?.id);
+  const size = {font:type.size, line:type.size*1.4};
   const scale = compact || (boxH > 0 && boxH < 110) ? 0.62 : boxH > 200 ? 0.82 : 0.74;
   const font = Math.round(size.font * scale);
   const lineH = Math.round(size.line * scale);
@@ -125,10 +132,11 @@ export const LyricsDraftPreview = React.memo<{
       : prefs.lyricsPosition === 'RIGHT'
         ? 'right'
         : 'left';
-  const fontFamily = resolveFontFamily(prefs.fontStyle);
+  const {fontFamily} = useLyricFont(type.family, prefs.fontStyle);
   const g = palette.gradient || ['#1a1a24', '#101018', '#0A0A0E'];
 
   return (
+    <QuietLyrics.Provider value={ambient.lowPower || ambient.reduceMotion}>
     <View
       onLayout={(e) => setBoxH(Math.round(e.nativeEvent.layout.height))}
       style={{
@@ -190,8 +198,9 @@ export const LyricsDraftPreview = React.memo<{
           hitSlop={6}
           onPress={() => {
             haptic('selection');
-            const i = LYRICS_EFFECTS.findIndex((e) => e.id === effect);
-            const next = LYRICS_EFFECTS[(i + 1) % LYRICS_EFFECTS.length].id;
+            const choices = LYRICS_EFFECTS.filter(e => !prefs.hiddenLyricEffects.includes(e.id));
+            const i = choices.findIndex(e => e.id === effect);
+            const next = choices[(i + 1) % choices.length]?.id ?? prefs.lyricsEffect;
             setFx(next === prefs.lyricsEffect ? null : next);
           }}
           style={{
@@ -243,7 +252,7 @@ export const LyricsDraftPreview = React.memo<{
         {shown.length ? (
           shown.map((line, k) => {
             const idx = first + k;
-            const active = idx === mid;
+            const active = singing.includes(idx);
             return (
               <View
                 key={line.id}
@@ -260,8 +269,10 @@ export const LyricsDraftPreview = React.memo<{
                   idx={idx}
                   isActive={active}
                   isPast={idx < mid}
-                  dist={effect === 'depth' ? Math.abs(idx - mid) : 0}
-                  endSec={line.endSec ?? lines[idx + 1]?.startSec}
+                  endSec={voices.ends[idx]}
+                  voiceSide={voices.sides[idx]}
+                  distance={voices.cues[idx] - voices.cues[mid]}
+                  transition={isPlaying && !ambient.lowPower && !ambient.reduceMotion ? prefs.lyricTransition : 'none'}
                   effect={effect}
                   accent={palette.accent}
                   offset={offset}
@@ -294,5 +305,6 @@ export const LyricsDraftPreview = React.memo<{
         />
       </View>
     </View>
+    </QuietLyrics.Provider>
   );
 });

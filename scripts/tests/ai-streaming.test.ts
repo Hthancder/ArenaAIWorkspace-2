@@ -13,6 +13,7 @@
 import assert from 'node:assert/strict';
 import { createCustomOpenAiCompatibleAdapter } from '../../src/services/ai/providers/customOpenAiCompatible';
 import { streamedReplyText, aiDjAgentActivity } from '../../src/services/ai-dj/agent';
+import { chatPlayerAction } from '../../src/services/ai-dj/chatPlayerAction';
 
 const pass: string[] = [];
 const fail: string[] = [];
@@ -47,6 +48,67 @@ const generateArgs = {
   maxOutputBytes: 8_000,
   attempt: 1,
 };
+
+test('only opt-in Chat emits a bounded public Responses summary; no raw/private/foreign item or repeat request',async()=>{
+  const field=(type:string,props:Record<string,unknown>)=>'event: '+type+'\ndata: '+JSON.stringify({type,...props})+'\n\n';
+  const base={item_id:'item-1',output_index:0,summary_index:0}, secret='DO_NOT_SHOW_PRIVATE_REASONING';
+  const done=field('response.completed',{response:{id:'resp-1',status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"reply":"music"}'}]}]}});
+  for (const mode of ['on','off','foreign-schema','rejected'] as const){
+    const events:any[]=[],requests:any[]=[];
+    const content=field('response.created',{response:{id:'resp-1'}})+field('response.output_item.added',{output_index:0,item:{type:'reasoning',id:'item-1',encrypted_content:secret}})+
+      field('response.reasoning_summary_text.delta',{...base,delta:secret})+ // no registered part
+      field('response.reasoning_summary_part.added',{...base,part:{type:'summary_text',text:''}})+
+      field('response.reasoning_text.delta',{...base,delta:secret})+
+      field('response.reasoning_summary_text.delta',{...base,item_id:'wrong',delta:secret})+
+      field('response.reasoning_summary_text.delta',{...base,response_id:'wrong',delta:secret})+
+      field('response.reasoning_summary_text.delta',{...base,delta:'Compare two recordings.'})+
+      field('response.reasoning_summary_text.delta',{...base,delta:'a'.repeat(2100)})+
+      field('response.reasoning_summary_part.done',{...base,part:{type:'summary_text'}})+
+      field('response.reasoning_summary_text.delta',{...base,delta:secret})+done;
+    const adapter=createCustomOpenAiCompatibleAdapter({load:async()=>({...CONFIG,apiFormat:'responses' as const,...(mode!=='off'?{requestPublicSummary:true as const}:{})})},{getApiKey:async()=>'fixture'},
+      (async(_u:unknown,init:RequestInit)=>{requests.push(JSON.parse(String(init.body)));return mode==='rejected'?new Response('{}',{status:400}):new Response(content,{status:200,headers:{'content-type':'text/event-stream'}});}) as never);
+    const call=adapter.generate({schemaId:mode==='foreign-schema'?'other':'ai-dj-agent-output',schemaVersion:1,responseSchema:{type:'object'},messages:[{role:'user',content:'music'}],dataCategories:['prompt'],maxOutputBytes:8000},
+      {...generateArgs,signal:new AbortController().signal,onStreamEvent:e=>events.push(e)});
+    if(mode==='rejected')await assert.rejects(call);else assert.deepEqual((await call as any).output,{reply:'music'});
+    assert.equal(requests.length,1);assert.equal(requests[0].reasoning?.summary,mode==='on'||mode==='rejected'?'auto':undefined);
+    const result=events.filter(e=>e.type==='public_summary_delta').map(e=>e.delta).join('');
+    assert.equal(result,mode==='on'?('Compare two recordings.'+'a'.repeat(2100)).slice(0,1600):'');
+    assert.ok(!JSON.stringify(events).includes(secret));assert.ok(!JSON.stringify(requests).includes(secret));
+  }
+});
+
+test('OpenAI recovery reads one completed snapshot and never reissues generation',async()=>{
+  const responses = {...CONFIG,baseUrl:'https://api.openai.com/v1',apiFormat:'responses' as const};
+  const sse = 'event: response.created\ndata: {"response":{"id":"resp_fixture"}}\n\n' +
+    'event: response.output_text.delta\ndata: {"delta":"started"}\n\n';
+  for (const kind of ['text','wrong_id','tool','revoked'] as const) {
+    const seen: string[]=[];
+    let permitted = true;
+    const adapter=createCustomOpenAiCompatibleAdapter({load:async()=>responses},{getApiKey:async()=> 'fixture'},
+      (async (url:unknown, options:RequestInit)=>{
+        seen.push(options.method+' '+String(url));
+        assert.equal(options.redirect,'error');
+        if (options.method==='POST') return new Response(sse,{headers:{'Content-Type':'text/event-stream'}});
+        assert.equal(options.body,undefined);
+        if (kind==='revoked') permitted=false;
+        return Response.json({id:kind==='wrong_id'?'resp_other':'resp_fixture',status:'completed',
+          output:kind==='tool'?[{type:'function_call',call_id:'call_1',name:'dj-search-catalogue',arguments:'{}'}]
+            :[{type:'message',content:[{type:'output_text',text:'{"reply":"Recovered exactly"}'}]}]});
+      }) as typeof fetch);
+    const run=adapter.generate(generationRequest(),{...generateArgs,signal:new AbortController().signal,onStreamEvent:()=>{},beforeTransfer:async()=>{
+      if (!permitted) throw Object.assign(new Error('revoked'),{code:'cancelled'});
+    }});
+    if(kind==='text') assert.deepEqual(await run,{status:'completed',output:{reply:'Recovered exactly'}});
+    else await assert.rejects(run,{code:kind==='revoked'?'cancelled':'incomplete_response'});
+    assert.deepEqual(seen,['POST https://api.openai.com/v1/responses','GET https://api.openai.com/v1/responses/resp_fixture']);
+  }
+});
+
+test('removed session requests no longer open a player pane',()=>{
+  assert.equal(chatPlayerAction('So sánh bản thu 15 phút'),undefined);
+  assert.equal(chatPlayerAction('Soạn 15 phút sau bài này'),undefined);
+  assert.equal(chatPlayerAction('So sánh bài thứ hai ở màn khác'),undefined);
+});
 
 function generationRequest(extra: Record<string, unknown> = {}) {
   return {
@@ -98,6 +160,96 @@ test('a writing event still maps to text, so the chat knows to stream', () => {
 // 2. SSE parsing: completed answers, tool calls, truncation
 // ─────────────────────────────────────────────────────────────────────────────
 
+// All text compatibility is scoped to a successful DJ answer. Test the streaming reader
+// and the buffered fallback used by runtimes without a fetch body reader.
+function wireRequest(format: 'responses' | 'chat_completions', body: string, buffered = false,
+                     overrides: Record<string, unknown> = {}, seen: string[] = []) {
+  const adapter = createCustomOpenAiCompatibleAdapter(
+    {load: async () => ({...CONFIG, apiFormat: format})}, {getApiKey: async () => undefined},
+    (async () => {
+      const response = new Response(body, {headers: {'Content-Type': 'text/event-stream'}});
+      return buffered ? {ok: true, status: 200, headers: response.headers, text: async () => body} as Response : response;
+    }) as typeof fetch,
+  );
+  return adapter.generate(generationRequest(overrides), {...generateArgs, deadlineAt: performance.now() + 5_000,
+    signal: new AbortController().signal, onStreamEvent: event => {
+      if (event.type === 'text_delta') seen.push(event.delta);
+    }});
+}
+
+const frame = (payload: unknown) => 'data: ' + JSON.stringify(payload) + '\n\n';
+const terminalMessage = (text: string) => ({
+  id:'resp_1', status:'completed',
+  output:[{type:'message', role:'assistant', status:'completed', content:[{type:'output_text',text}]}],
+});
+test('Responses data-only events deliver typed deltas, terminal replies and real calls without a second POST', async () => {
+  const content = JSON.stringify({reply:'Hòa âm 🎶'});
+  const start = frame({type:'response.created', response:{id:'resp_1'}});
+  const delta = 'event: message\n' + frame({type:'response.output_text.delta', delta:content});
+  const done = frame({type:'response.completed', response:terminalMessage(content)});
+  for (const buffered of [true, false]) {
+    const seen: string[] = [];
+    const actual = await wireRequest('responses', start+delta+done, buffered, {}, seen);
+    assert.deepEqual(actual, {status:'completed', output:{reply:'Hòa âm 🎶'}});
+    assert.deepEqual(seen, [content]);
+    const tool = {type:'function_call', call_id:'call_1', name:'dj-now-playing', arguments:'{}'};
+    assert.deepEqual(await wireRequest('responses', start + frame({type:'response.completed',
+      response:{id:'resp_1',status:'completed',output:[tool]}}), buffered), {
+      status:'tool_calls', calls:[{callId:'call_1',toolId:'dj-now-playing',args:{}}],
+    });
+    await assert.rejects(wireRequest('responses', start+delta+'data: [DONE]\n\n', buffered), {code:'incomplete_response'});
+    await assert.rejects(wireRequest('responses', start+'event: response.failed\n'+done, buffered));
+    await assert.rejects(wireRequest('responses', start+done.replace('resp_1','resp_elsewhere'), buffered));
+    await assert.rejects(wireRequest('chat_completions', done, buffered), {code:'provider_format_mismatch'});
+    await assert.rejects(wireRequest('responses', frame({choices:[]}), buffered), {code:'provider_format_mismatch'});
+  }
+});
+
+test('only terminal ordinary DJ prose and a single valid fenced reply may use the text compatibility path', async () => {
+  const chat = (text:string) => frame({choices:[{delta:{role:'assistant',content:text},finish_reason:'stop'}]});
+  const resp = (text:string) => frame({type:'response.completed', response:terminalMessage(text)});
+  const reply = 'Nhịp swing có độ nảy.';
+  const fence = '```json\n'+JSON.stringify({reply})+'\n```';
+  for (const format of ['chat_completions','responses'] as const) {
+    const wire = format === 'responses' ? resp : chat;
+    for (const text of [reply, fence]) {
+      const body = format === 'responses' ? terminalMessage(text)
+        : {choices:[{message:{role:'assistant',content:text},finish_reason:'stop'}]};
+      for (const payload of [wire(text),JSON.stringify(body)]) {
+        assert.deepEqual(await wireRequest(format,payload),{status:'completed',output:{reply,searched:false,toolCallCount:0}});
+      }
+      await assert.rejects(wireRequest(format, wire(text), true, {schemaId:'music-intent'}));
+      await assert.rejects(wireRequest(format, wire(text), false, {toolChoice:'required'}));
+    }
+    for (const text of ['{"reply":"cut', '<think>not a reply</think>', 'draft {"tool_calls":', 'x'.repeat(4001)]) {
+      await assert.rejects(wireRequest(format,wire(text)), {code:'invalid_response'});
+    }
+  }
+  await assert.rejects(wireRequest('chat_completions',frame({choices:[{delta:{content:reply}}]})+'data: [DONE]\n\n'));
+  await assert.rejects(wireRequest('chat_completions',JSON.stringify({choices:[{message:{content:reply}}]})));
+  await assert.rejects(wireRequest('responses',JSON.stringify({output_text:reply})));
+  await assert.rejects(wireRequest('responses',frame({type:'response.output_item.added',item:{type:'function_call'}})+resp(reply)));
+  const primary = {index:0,delta:{content:reply},finish_reason:'stop'};
+  await assert.rejects(wireRequest('chat_completions',frame({choices:[primary,primary]})));
+  for (const type of ['response.refusal.delta','response.refusal.done']) {
+    assert.deepEqual(await wireRequest('responses',frame({type,delta:'no'}) + resp(reply)),{status:'refused'});
+  }
+});
+
+test('a fetch abort is not numeric DOM code 20; explicit Stop still wins over the timer', async () => {
+  for (const stop of [false,true]) {
+    const caller = new AbortController();
+    const adapter = createCustomOpenAiCompatibleAdapter({load:async()=>CONFIG}, {getApiKey:async()=>undefined},
+      (async () => {
+        if (stop) caller.abort();
+        throw new DOMException('not for display','AbortError');
+      }) as typeof fetch);
+    await assert.rejects(adapter.generate(generationRequest(), {...generateArgs,signal:caller.signal,
+      deadlineAt:performance.now()+5000}), {code: stop ? 'cancelled':'timeout'});
+  }
+});
+
+
 test('a normal SSE reply streams deltas and completes', async () => {
   // The envelope is split across deltas exactly as a provider splits it: half-way through a word.
   const sse = [
@@ -145,9 +297,37 @@ test('a stream that dies before finishing is an error, not a half answer', async
   const adapter = adapterWith(sse);
   await assert.rejects(
     () => adapter.generate(generationRequest(), generateArgs as never),
-    (error: any) => error?.code === 'invalid_response',
+    (error: any) => error?.code === 'incomplete_response',
     'a truncated answer must not be presented as complete'
   );
+});
+
+test('complete text and tool arguments still need a terminal for the requested choice', async () => {
+  const text = { delta: { content: '{"reply":"Đã xong"}' } };
+  const tool = { delta: { tool_calls: [{ index: 0, id: 'call_1',
+    function: { name: 'dj-read-queue', arguments: '{}' } }] } };
+  for (const choice of [text, tool]) {
+    const partial = 'data: ' + JSON.stringify({ choices: [{ index: 0, ...choice }] }) + '\n\n';
+    const wrongChoice = 'data: {"choices":[{"index":1,"finish_reason":"stop"}]}\n\n';
+    const adapter = adapterWith(partial + wrongChoice + 'data: [DONE]\n\n');
+    await assert.rejects(() => adapter.generate(generationRequest(), generateArgs as never),
+      (error: any) => error?.code === 'incomplete_response');
+  }
+});
+
+test('SSE is recognized when the first field spans chunks', async () => {
+  const event = JSON.stringify({ choices: [{ delta: { content: '{"reply":"OK"}' } }] });
+  const chunks = ['d', 'ata: ' + event + '\n\n',
+    'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'];
+  const body = new ReadableStream<Uint8Array>({start(controller) {
+    for (const piece of chunks) controller.enqueue(new TextEncoder().encode(piece));
+    controller.close();
+  }});
+  const fetchImpl = (async () => new Response(body)) as typeof fetch;
+  const adapter = createCustomOpenAiCompatibleAdapter({load: async () => CONFIG},
+    {getApiKey: async () => 'k'}, fetchImpl);
+  const result = await adapter.generate(generationRequest(), generateArgs as never);
+  assert.equal(result.status, 'completed');
 });
 
 test('a provider that answers plain JSON to a stream request still works', async () => {
@@ -163,6 +343,35 @@ test('a JSON body served with the wrong content type is read as JSON, not lost',
   const adapter = adapterWith(body, 'text/event-stream');
   const result = await adapter.generate(generationRequest(), { ...generateArgs, onStreamEvent: () => {} } as never);
   assert.equal(result.status, 'completed');
+});
+
+test('a plain JSON reply can offer a memory tool only for the completed requested choice', async () => {
+  const call = { type:'function', id:'m1', function:{name:'dj-suggest-memory',arguments:'{}'} };
+  const message = {tool_calls:[call]};
+  for (const choice of [{message}, {message,finish_reason:'stop'}, {message,finish_reason:'tool_calls',index:1},
+    {message:{tool_calls:[call,call]},finish_reason:'tool_calls'}]) {
+    const ad = adapterWith(JSON.stringify({choices:[choice]}),'application/json');
+    await assert.rejects(() => ad.generate(generationRequest(),generateArgs as never));
+  }
+  const ad = adapterWith(JSON.stringify({choices:[
+    {index:1,message:{content:'{"wrong":true}'},finish_reason:'stop'},
+    {index:0,message,finish_reason:'tool_calls'},
+  ]}),'application/json');
+  assert.equal((await ad.generate(generationRequest(),generateArgs as never)).status,'tool_calls');
+});
+
+test('Responses JSON never dispatches an unfinished or failed memory tool even when its arguments parse', async () => {
+  const call = {type:'function_call',call_id:'m1',name:'dj-suggest-memory',arguments:'{}'};
+  const read = (raw:unknown) => createCustomOpenAiCompatibleAdapter(
+    {load:async()=>({...CONFIG,apiFormat:'responses' as const})},
+    {getApiKey:async()=>undefined},async()=>new Response(JSON.stringify(raw),{headers:{'Content-Type':'application/json'}})
+  ).generate(generationRequest(),generateArgs as never);
+  for (const status of [undefined,'queued','in_progress','failed','cancelled'])
+    await assert.rejects(() => read({status,output:[call]}));
+  await assert.rejects(()=>read({status:'completed',output:[{...call,status:'in_progress'}]}));
+  await assert.rejects(()=>read({status:'completed',output:[call,call]}));
+  assert.equal((await read({status:'completed',output:[call,{type:'message',content:[{type:'refusal',refusal:'no'}]}]})).status,'refused');
+  assert.equal((await read({status:'completed',output:[call]})).status,'tool_calls');
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

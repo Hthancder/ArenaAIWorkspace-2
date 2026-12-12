@@ -33,7 +33,8 @@ interface Props<Id extends string> {
 
 export function TabBar<Id extends string>({ tabs, active, onSelect, fontFamily }: Props<Id>) {
   perfCount('render:TabBar');
-  const { palette, haptic, prefs } = useHolySic();
+  const { palette, haptic, prefs, ambient } = useHolySic();
+  const still = ambient.reduceMotion || ambient.lowPower;
   const labels = prefs.tabLabels !== false;
   const [width, setWidth] = useState(0);
   const index = Math.max(
@@ -47,7 +48,7 @@ export function TabBar<Id extends string>({ tabs, active, onSelect, fontFamily }
   const placed = useRef(false);
   useEffect(() => {
     if (!slot) return;
-    if (!placed.current) {
+    if (!placed.current || still) {
       x.setValue(index * slot);
       placed.current = true;
       return;
@@ -58,13 +59,13 @@ export function TabBar<Id extends string>({ tabs, active, onSelect, fontFamily }
       speed: 18,
       bounciness: 7,
     }).start();
-  }, [index, slot, x]);
+  }, [index, slot, x, still]);
 
   // icon pop on selection
   const pops = useRef(tabs.map(() => new Animated.Value(1))).current;
   const pop = (i: number) => {
     const v = pops[i];
-    if (!v) return;
+    if (!v || still) return;
     v.setValue(0.78);
     Animated.spring(v, { toValue: 1, useNativeDriver: true, speed: 16, bounciness: 14 }).start();
   };
@@ -115,7 +116,7 @@ export function TabBar<Id extends string>({ tabs, active, onSelect, fontFamily }
               accessibilityState={{ selected }}
               accessibilityLabel={tab.label}
             >
-              <Animated.View style={{ transform: [{ scale: pops[i] ?? 1 }] }}>
+              <Animated.View style={{ transform: [{ scale: still ? 1 : pops[i] ?? 1 }] }}>
                 {tab.isBrandMark ? (
                   <HolySicMarkIcon size={23} color={tint} filled={selected} />
                 ) : (

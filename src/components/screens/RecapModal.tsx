@@ -6,7 +6,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Dimensions, Modal, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHolySic } from '../../context/HolySicContext';
-import { buildListeningReplayStats } from '../../services/home/listeningReplay';
+import { buildListeningReplayStats, replayHistory } from '../../services/home/listeningReplay';
 import { useModalLayer, SheetSlot } from '../overlay/ModalLayers';
 import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
@@ -34,7 +34,7 @@ const dateLabel = (timestamp: number, vi: boolean) => timestamp ? new Date(times
 
 export const RecapModal: React.FC = () => {
   const insets = useSafeAreaInsets();
-  const { isRecapOpen, setIsRecapOpen, history, darkPalette: palette, prefs, haptic, playTrack, setIsPlayerOpen } = useHolySic();
+  const { recapYear, isRecapOpen, setIsRecapOpen, history, darkPalette: palette, prefs, haptic, playTrack, setIsPlayerOpen } = useHolySic();
   useModalLayer('recap', isRecapOpen);
   const vi = prefs.language === 'vi';
   const [page, setPage] = useState(0);
@@ -42,7 +42,10 @@ export const RecapModal: React.FC = () => {
   const dimensions = Dimensions.get('window');
   const cardWidth = Math.min(dimensions.width - 36, 560);
   const cardHeight = Math.max(390, dimensions.height - insets.top - insets.bottom - 206);
-  const stats = useMemo(() => buildListeningReplayStats(history), [history]);
+  const previous = new Date().getFullYear() - 1;
+  const annual = useMemo(() => isRecapOpen ? replayHistory(history, recapYear ?? previous) : [],
+    [history, previous, recapYear, isRecapOpen]);
+  const stats = useMemo(() => buildListeningReplayStats(recapYear ? annual : history), [annual, recapYear, history]);
   useEffect(() => {
     if (!isRecapOpen) {
       setPage(0);
@@ -69,13 +72,13 @@ export const RecapModal: React.FC = () => {
     const summary = vi
       ? `Thẻ nghe nhạc HolySic của mình · ${durationLabel(stats.totalSeconds, true)} nghe nhạc · ${stats.events.length} lượt nghe · ${stats.activeDays} ngày hoạt động${stats.topArtists[0] ? ` · nghệ sĩ đồng hành: ${stats.topArtists[0].name}` : ''}${topSong ? ` · bài nghe nhiều: ${topSong.track.title} — ${topSong.track.artist}` : ''}.`
       : `My HolySic listening recap · ${durationLabel(stats.totalSeconds, false)} listening · ${stats.events.length} plays · active on ${stats.activeDays} days${stats.topArtists[0] ? ` · top artist: ${stats.topArtists[0].name}` : ''}${topSong ? ` · most played: ${topSong.track.title} — ${topSong.track.artist}` : ''}.`;
-    try { await Share.share({ message: summary }); } catch { /* share sheet dismissed */ }
+    try { await Share.share({ message: recapYear ? `${recapYear} · ${summary}` : summary }); } catch { /* share sheet dismissed */ }
   };
   const playTopTracks = async () => {
     if (!stats.topSongs.length) return;
     const queue = stats.topSongs.map((item) => item.track);
     // `playTrack` reports its own failures and returns an outcome rather than throwing.
-    if (await playTrack(queue[0], queue) === 'started') setIsPlayerOpen(true);
+    if (await playTrack(queue[0], queue) === 'started') { setIsRecapOpen(false); setIsPlayerOpen(true); }
   };
 
   const slideBase = () => [styles.story, { width: cardWidth, height: cardHeight, paddingHorizontal: 18 }];
@@ -102,8 +105,8 @@ export const RecapModal: React.FC = () => {
           <View style={styles.heroOrb} />
         </View>
         <View style={styles.coverCopy}>
-          <Text style={styles.coverOverline}>{vi ? 'ÂM NHẠC CỦA BẠN' : 'YOUR SOUND, LATELY'}</Text>
-          <Text style={styles.coverTitle}>{vi ? 'Một bản replay\nchỉ của riêng bạn.' : 'A replay,\nall your own.'}</Text>
+          <Text style={styles.coverOverline}>{recapYear ? 'HOLYSIC · ' + recapYear : vi ? 'ÂM NHẠC CỦA BẠN' : 'YOUR SOUND, LATELY'}</Text>
+          <Text style={styles.coverTitle}>{recapYear ? (vi ? 'Một năm cùng bạn.' : 'A year with you.') : vi ? 'Một bản replay\nchỉ của riêng bạn.' : 'A replay,\nall your own.'}</Text>
           <Text style={styles.coverRange}>{rangeLabel}</Text>
         </View>
         <View style={styles.coverStats}>
@@ -165,7 +168,20 @@ export const RecapModal: React.FC = () => {
     <Modal visible={isRecapOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setIsRecapOpen(false)}>
       <View style={[styles.root, { paddingTop: Math.max(insets.top, 12), paddingBottom: Math.max(insets.bottom, 12) }]}>
         <View style={styles.topBar}>
-          <View style={{ flex: 1 }}><Text style={styles.brand}>{vi ? 'HOLYSIC · REPLAY' : 'HOLYSIC · REPLAY'}</Text><Text style={styles.pageTitle}>{vi ? 'Dấu ấn nghe nhạc' : 'Your listening story'}</Text></View>
+          <View style={{flex: 1}}>
+            <Text style={styles.brand}>HOLYSIC · REPLAY</Text>
+            {annual.length || recapYear ? <Tap accessibilityRole="button"
+              accessibilityLabel={recapYear ? (vi ? 'Xem toàn bộ lịch sử' : 'View all time') : (vi ? 'Xem năm ' : 'View ') + previous}
+              onPress={() => {
+                setPage(0);
+                pager.current?.scrollTo({x: 0, animated: false});
+                setIsRecapOpen(true, recapYear ? undefined : previous);
+              }} style={{flexDirection:'row',alignItems:'center',gap:8,minHeight:44}}>
+              <Text style={styles.pageTitle}>{recapYear ?? (vi ? 'Tất cả' : 'All time')}</Text>
+              <Ionicons name="swap-horizontal" size={16} color="#E8C67E"/>
+              <Text style={{color:'#E8C67E'}}>{recapYear ? (vi ? 'Tất cả' : 'All time') : previous}</Text>
+            </Tap> : <Text style={styles.pageTitle}>{vi ? 'Dấu ấn nghe nhạc' : 'Your listening story'}</Text>}
+          </View>
           <Tap onPress={() => void shareRecap()} style={styles.topButton} accessibilityRole="button" accessibilityLabel={vi ? 'Chia sẻ bản replay' : 'Share recap'}><Ionicons name="share-outline" size={18} color="#F5F0E8" /></Tap>
           <Tap onPress={() => { setPage(0); setIsRecapOpen(false); }} style={styles.topButton} accessibilityRole="button" accessibilityLabel={vi ? 'Đóng' : 'Close'}><Ionicons name="close" size={21} color="#F5F0E8" /></Tap>
         </View>

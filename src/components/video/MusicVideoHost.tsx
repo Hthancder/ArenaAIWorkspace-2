@@ -5,15 +5,17 @@
 //  • "Tự phát MV" off: nothing loads until the camera button asks for this song
 //  • follows the audio: play / pause, seeks (with the seek's own delay measured and allowed
 //    for), drift (two gentle speed steps with hysteresis, a seek if far off), holds while the
-//    audio buffers; 4 checks a second while a view shows it, 1 otherwise
+//    audio buffers; no polling without a visible surface
 //  • moves only while a "live" view shows it (the player's video / ambient); everywhere else —
 //    menus, the app behind the player — the picture rests on the last scene
 //  • looks up the next song's video ahead of time so the audio can start from it directly
 
+import { createMvSync } from '../../services/video/mvSync';
 import NetInfo from '@react-native-community/netinfo';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { Platform } from 'react-native';
 import React, { useEffect, useRef } from 'react';
+import { privateDeviceTrack } from '../../services/audio/devicePlayback';
 import { useHolySic } from '../../context/HolySicContext';
 import { PlaybackClock } from '../../services/audio/playbackClock';
 import {
@@ -52,12 +54,8 @@ export const MusicVideoHost: React.FC = () => {
     queueIndex,
     resolvedStream,
     switchToVideoAudio,
-    audioLab,
     isBuffering,
   } = useHolySic();
-  // Audio Lab speed (0.75–1.5×) and bit-perfect mode, so the picture runs at the music's pace
-  const audioRate =
-    audioLab.enabled && !prefs.bitPerfect && audioLab.playbackRate > 0 ? audioLab.playbackRate : 1;
   const player = useVideoPlayer(null, (p) => {
     p.muted = true;
     // picture only: never take the audio session from the music engine
@@ -79,15 +77,11 @@ export const MusicVideoHost: React.FC = () => {
   VideoStore.player = player;
   const { videoId, requested, attempt, status: vStatus, trackId: vTrack } = useVideoState();
 
-  const live = useRef({
-    isPlaying,
-    isBuffering,
-    resolvedStream,
-    switchToVideoAudio,
-    prefs,
-    audioRate,
-  });
-  live.current = { isPlaying, isBuffering, resolvedStream, switchToVideoAudio, prefs, audioRate };
+  const live = useRef({ isPlaying, isBuffering, prefs });
+  live.current = { isPlaying, isBuffering, prefs };
+  const loaded = useRef(false);
+  const sync = useRef<ReturnType<typeof createMvSync> | null>(null);
+  const wake = useRef<(() => void) | null>(null);
 
   const switched = useRef<Set<string>>(new Set());
   const lastAttempt = useRef(0);
@@ -117,6 +111,8 @@ export const MusicVideoHost: React.FC = () => {
   // ── find + load the video for the playing song ──
   useEffect(() => {
     let cancelled = false;
+    loaded.current = false;
+    try { player.pause(); } catch { /* no previous item */ }
     const tr = currentTrack;
     const off = (patch: Partial<VideoState>) => {
       VideoStore.set({ synced: false, local: false, height: undefined, ...patch });
@@ -155,21 +151,14 @@ export const MusicVideoHost: React.FC = () => {
         return false;
       }
       if (cancelled) return false;
-      VideoStore.set({ label: meta.label, height: meta.height, local: meta.local });
-      // the player may already report "ready" for the new item before (or without) a
-      // statusChange event reaching us — e.g. a song change while the full-screen video shows
-      // the old one: don't leave the views waiting on "loading"
-      try {
-        if (player.status === 'readyToPlay' && VideoStore.get().status === 'loading')
-          VideoStore.set({ status: 'ready' });
-      } catch {
-        // no status on this platform
-      }
-      try {
-        player.currentTime = Math.max(0, PlaybackClock.get() + mvShift(live.current.prefs, tr.id));
-      } catch {
-        // not ready yet; the sync loop catches up
-      }
+      // Ignore readiness events from the old source while resolving its replacement.
+      sync.current = createMvSync();
+      loaded.current = true;
+      const status = player.status;
+      VideoStore.set({
+        label: meta.label, height: meta.height, local: meta.local,
+        status: status === 'readyToPlay' ? 'ready' : status === 'error' ? 'error' : 'loading',
+      });
       return true;
     };
     /** the saved copy, if it may be used: offline, or at least the quality asked for */
@@ -191,7 +180,7 @@ export const MusicVideoHost: React.FC = () => {
       const own = MvCache.byTrack(tr.id);
       const direct = await savedCopy(
         own && (!pick || pick.id === own.videoId) ? own : undefined,
-        isOnline
+        isOnline && !privateDeviceTrack(tr)
       );
       if (cancelled) return;
       if (direct) {
@@ -204,8 +193,8 @@ export const MusicVideoHost: React.FC = () => {
         await open(direct.uri, {}, { label: direct.m.label, height: direct.m.height, local: true });
         return;
       }
-      if (!isOnline) {
-        off({ status: 'offline', trackId: tr.id, videoId: null });
+      if (!isOnline || privateDeviceTrack(tr)) {
+        off({ status: isOnline ? 'none' : 'offline', trackId: tr.id, videoId: null });
         return;
       }
       if (live.current.prefs.videoWifiOnly) {
@@ -263,10 +252,11 @@ export const MusicVideoHost: React.FC = () => {
   useEffect(() => {
     const subs = [
       player.addListener('statusChange', ({ status }) => {
+        if (!loaded.current) return;
         const st = VideoStore.get();
         if (status === 'readyToPlay' && (st.status === 'loading' || st.status === 'error'))
           VideoStore.set({ status: 'ready' });
-        else if (status === 'error' && st.status === 'loading') VideoStore.set({ status: 'error' });
+        else if (status === 'error' && (st.status === 'loading' || st.status === 'ready')) VideoStore.set({ status: 'error' });
       }),
       player.addListener('videoTrackChange', ({ videoTrack }) => {
         const w = videoTrack?.size?.width || 0;
@@ -326,178 +316,72 @@ export const MusicVideoHost: React.FC = () => {
       }
       return;
     }
-    let lastClock = PlaybackClock.get();
-    let lastClockAt = Date.now();
-    const unsubClock = PlaybackClock.subscribe(() => {
-      lastClock = PlaybackClock.get();
-      lastClockAt = Date.now();
-    });
-    let seekedAt = 0;
-    // how long a seek takes to show (the video keeps moving meanwhile): learned from each seek
-    // and added to the next one, so it lands where the music will be, not where it was
-    let seekLead = 0.15;
-    let checkSeekAt = 0;
-    // iOS: when one of the views sharing the player goes (the card's picture, hidden by the
-    // camera button), the views left behind — the blurred background — could stop on the last
-    // frame although the music went on. A fresh seek a moment later makes every remaining layer
-    // draw again, and a stalled clock (time not moving while it should) is caught the same way.
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let nudgeAt = 0;
-    let stallT = -1;
-    let stallSince = 0;
-    // speed correction: 0 none, 1 gentle (±3 %), 2 firmer (±6 %) — with hysteresis, so the rate
-    // isn't flipped back and forth (each change re-applies AVPlayer.rate)
-    let level = 0;
-    let dir = 0;
-    // the timing the user set (MV options): a change seeks at once instead of being eased in
-    let lastShift = Number.NaN;
-    const setRate = (r: number) => {
-      if (Math.abs(player.playbackRate - r) > 0.001) player.playbackRate = r;
-    };
-    const seekTo = (t: number, moving: boolean, rate: number) => {
-      player.currentTime = Math.max(0, t + (moving ? seekLead * rate : 0));
-      seekedAt = Date.now();
-      checkSeekAt = moving ? seekedAt + 450 : 0;
-      level = 0;
-    };
-    const tick = () => {
-      const st = VideoStore.get();
-      if (st.status !== 'ready') return;
-      const { isPlaying: playing, isBuffering: buffering, audioRate: rate } = live.current;
-      const shown = VideoLive.get();
-      // nobody sees it: nothing to do (it catches up the moment a view shows it)
-      if (!shown) {
-        if (player.playing) player.pause();
-        stallT = -1;
-        return;
-      }
-      const moving = playing && !buffering;
-      const shift = mvShift(live.current.prefs, st.trackId);
-      const shiftChanged = !Number.isNaN(lastShift) && shift !== lastShift;
-      lastShift = shift;
-      // the clock reports 4×/s; between reports the music moves on (≤ 1 s: a stalled report
-      // never runs the picture ahead)
-      const target =
-        lastClock + shift + (moving ? Math.min(1, (Date.now() - lastClockAt) / 1000) * rate : 0);
-      if (shiftChanged) {
-        try {
-          seekTo(target, moving, rate);
-          setRate(rate);
-        } catch {
-          // player busy
-        }
-        return;
-      }
-      try {
-        if (!moving) {
-          stallT = -1;
-          // (no playbackRate here: on iOS setting a rate starts AVPlayer again)
-          if (player.playing) player.pause();
-          // a resting picture still shows the right scene
-          if (Math.abs(player.currentTime - target) > 0.5 && Date.now() - seekedAt > 800)
-            seekTo(target, false, rate);
-          return;
-        }
-        const dur = player.duration || 0;
-        if (dur > 0 && target > dur - 0.2) {
-          // the song runs past the video's end: hold the last frame
-          if (player.playing) player.pause();
-          return;
-        }
-        const now = Date.now();
-        if (nudgeAt && now >= nudgeAt) {
-          nudgeAt = 0;
-          seekTo(target, true, rate);
-          if (!player.playing) player.play();
-          return;
-        }
-        // the picture's clock stuck while it should run (and no seek in flight)
-        const ct = player.currentTime;
-        if (Math.abs(ct - stallT) > 0.05 || player.status === 'loading') {
-          stallT = ct;
-          stallSince = now;
-        } else if (
-          now - stallSince > 1600 &&
-          now - seekedAt > 6000 &&
-          player.status === 'readyToPlay'
-        ) {
-          stallSince = now;
-          try {
-            player.pause();
-          } catch {
-            // ignore
-          }
-          seekTo(target, true, rate);
-          player.play();
-          return;
-        }
-        const drift = player.currentTime - target;
-        // where did the last seek really land? learn its delay
-        if (checkSeekAt && Date.now() >= checkSeekAt) {
-          checkSeekAt = 0;
-          if (Math.abs(drift) < 1.5) seekLead = Math.max(0, Math.min(1, seekLead - drift * 0.6));
-        }
-        const ad = Math.abs(drift);
-        // video still buffering after a seek: give it time instead of seeking again
-        const settling = Date.now() - seekedAt < 1200 || player.status === 'loading';
-        if (ad > 0.6 && !(settling && ad < 3)) {
-          seekTo(target, true, rate);
-          setRate(rate);
-        } else {
-          const wanted = ad > 0.3 ? 2 : ad > 0.12 ? 1 : 0;
-          // start past 0.12 s; once correcting, keep at it (gently) until within 0.04 s
-          if (level === 0 || ad < 0.04 || Math.sign(drift) !== dir) level = wanted;
-          else level = Math.max(wanted, 1);
-          dir = Math.sign(drift);
-          const k = level === 2 ? 0.06 : level === 1 ? 0.03 : 0;
-          setRate(rate * (1 - dir * k));
-        }
-        if (!player.playing) player.play();
-      } catch {
-        // player busy loading
-      }
-    };
-    // 4×/s while the picture moves on screen, once a second otherwise
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let wasMoving = false;
+    let resumePosition = 0;
+    let resumeTime = 0;
     const loop = () => {
-      tick();
-      const fast = VideoLive.get() && live.current.isPlaying && VideoStore.get().status === 'ready';
-      timer = setTimeout(loop, fast ? 250 : 1000);
+      clearTimeout(timer);
+      const st = VideoStore.get();
+      if (!loaded.current || st.status !== 'ready' || !VideoLive.get()) {
+        nudgeAt = 0;
+        try { if (player.playing) player.pause(); } catch { /* no item */ }
+        return;
+      }
+      const { isPlaying, isBuffering, prefs } = live.current;
+      const moving = isPlaying && !isBuffering;
+      const now = Date.now();
+      const nudge = !!nudgeAt && now >= nudgeAt;
+      if (nudge) nudgeAt = 0;
+      try {
+        // The last clock sample can predate a long pause. Do not extrapolate
+        // paused time into a one-second jump on resume.
+        const position = PlaybackClock.get();
+        if (moving && !wasMoving) {
+          resumePosition = position;
+          resumeTime = now;
+        }
+        wasMoving = moving;
+        const rate = PlaybackClock.rate();
+        const audio = moving && position === resumePosition && now - resumeTime < 500
+          ? position + (now - resumeTime) / 1000 * rate : PlaybackClock.now(moving);
+        sync.current?.(player, {
+          now, audio, rate,
+          shift: mvShift(prefs, st.trackId), moving, nudge,
+        });
+      } catch { /* player changing source */ }
+      timer = setTimeout(loop, moving ? 250 : 1000);
     };
-    loop();
-    const unsubLive = VideoLive.subscribe(tick);
+    wake.current = loop;
+    const unsubLive = VideoLive.subscribe(loop);
+    const unsubStore = VideoStore.subscribe(loop);
     const unsubDrop = VideoLive.onDrop(() => {
-      nudgeAt = Date.now() + 250;
+      if (Platform.OS === 'ios') nudgeAt = Date.now() + 250;
     });
-    const unsubStore = VideoStore.subscribe(tick);
+    loop();
     return () => {
-      if (timer) clearTimeout(timer);
-      unsubClock();
+      wake.current = null;
+      clearTimeout(timer);
       unsubLive();
       unsubDrop();
       unsubStore();
     };
   }, [enabled, player, appActive]);
 
-  // pause / play at once when the audio does (and hold while the audio buffers)
   useEffect(() => {
-    if (!enabled || VideoStore.get().status !== 'ready') return;
-    try {
-      if (!isPlaying || isBuffering) player.pause();
-      else if (VideoLive.get()) player.play();
-    } catch {
-      // ignore
-    }
-  }, [isPlaying, isBuffering, enabled, player]);
+    wake.current?.();
+  }, [isPlaying, isBuffering, prefs.mvOffsets, prefs.mvOffsetAll]);
 
   // ── look up the next song's video ahead of time ──
   const nextTrack = queue[queueIndex + 1];
   useEffect(() => {
-    if (!enabled || !autoPlay || !isOnline || !nextTrack) return;
+    if (!enabled || !autoPlay || !isOnline || !nextTrack || privateDeviceTrack(nextTrack) || privateDeviceTrack(currentTrack)) return;
     const t = setTimeout(() => {
       findMusicVideo(nextTrack).catch(() => {});
     }, 8000);
     return () => clearTimeout(t);
-  }, [enabled, autoPlay, isOnline, nextTrack]);
+  }, [enabled, autoPlay, isOnline, nextTrack,currentTrack]);
 
   // web: the browser player only loads into an attached <video>, so keep a hidden 1px one
   if (Platform.OS === 'web' && enabled)

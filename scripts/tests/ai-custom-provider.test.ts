@@ -1,3 +1,4 @@
+import {chatRouteMatches} from '../../src/services/ai-dj/chatRunOwner';
 import assert from 'node:assert/strict';
 import {
   CUSTOM_PROVIDER_ID,
@@ -24,6 +25,26 @@ const request: NormalizedGenerationRequest = {
 
 async function main() {
   const tests: Array<[string, () => Promise<void>]> = [
+    ['after a held credential read, erased day or mismatched captured destination never reaches fetch', async()=>{
+      for(const changed of ['erased','wrong-endpoint','wrong-header','wrong-model'] as const){
+        const expected=normalizeCustomProviderConfig(config())!;
+        const cap=normalizeCustomProviderConfig(config(changed==='wrong-endpoint'?{baseUrl:'https://other.invalid/v1'}:
+          changed==='wrong-header'?{customHeaderNames:['X-Scope']}:changed==='wrong-model'?{modelId:'different',models:[{id:'different',label:'Other'}]}:{}))!;
+        let release!:()=>void,started!:()=>void,headersDone=false,permitted=true,calls=0,checks=0;
+        const gate=new Promise<void>(r=>release=r),begin=new Promise<void>(r=>started=r);const c=new AbortController();
+        const a=createCustomOpenAiCompatibleAdapter({load:async()=>cap},
+          {getApiKey:async()=>{started();await gate;return 'fixture-token';},getCustomHeaders:async()=>{headersDone=true;return [{name:'X-Scope',value:'fixture-private'}];}},
+          async()=>{calls++;throw Error('Unexpected transfer');});
+        const task=a.generate({...request,messages:[{role:'user',content:'previously verified private label'}]},
+          {signal:c.signal,deadlineAt:monotonicNow()+3000,requestId:'lease-test',attempt:1,beforeTransfer:async(route)=>{
+            checks++;assert.ok(headersDone);assert.doesNotMatch(JSON.stringify(route),/fixture-token|fixture-private|previously verified/);
+            if(!permitted||!chatRouteMatches(route,expected)){c.abort();throw {code:'cancelled'};}
+          }});
+        await begin;if(changed==='erased')permitted=false;release();
+        await assert.rejects(task,(e:{code?:string})=>e.code==='cancelled');
+        assert.equal(calls,0);assert.equal(checks,1);assert.ok(c.signal.aborted);
+      }
+    }],
     ['API keys and custom header secrets stay in secure native storage and memory-only on web', async () => {
       const persisted = new Map<string, string>();
       let nativeCalls = 0;

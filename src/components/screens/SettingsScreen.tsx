@@ -1,3 +1,6 @@
+import {StyleStudio} from '../player/StyleStudio';
+import {SheetModal as LookSheet} from '../ui/SheetModal';
+import type {AiSettingsDoor} from '../../services/ai-dj/readiness';
 // HolySic Tab (Settings, Player Customizer, Source Modules, iOS Install Guide & Complete Open-Source Credits)
 // Preserves full attribution to realidkroo/Mochy-Music and all upstream open-source contributors.
 
@@ -44,6 +47,7 @@ import { CleanLookSettings } from '../settings/CleanLookSettings';
 import { LockLyricsCard, StandbyCard, TrackBannerCard } from '../settings/SystemSettings';
 import { StorageSettings } from '../settings/StorageSettings';
 import { PerformanceSettings } from '../settings/PerformanceSettings';
+import { aiDjEntryTicket, withAiDjEntry, useAiDjEntries } from '../../services/ai-dj/entryVisibility';
 import { AiPrivacySettings } from '../settings/AiPrivacySettings';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { TabBus, useTabScrollToTop } from '../../services/ui/tabBus';
@@ -60,6 +64,12 @@ import { TabBarSettings, ThemePacks, TypeSettings } from '../settings/LookPacks'
 import { perfCount } from '../../services/perfProbe';
 
 let lastSettingsPage: SettingsPageId | null = null;
+// One-time route request; not a saved preference or a grant. A mounted Settings tab and a
+// lazily-created one should land at the same destination without dropping the DJ's draft.
+let requestedAiDoor:AiSettingsDoor|null=null;
+type AiReturn={source:'chat'|'composer'|'workbench';open:()=>void};
+let requestedAiReturn:(AiReturn & {ticket:number})|undefined;
+const settingsLinks=new Set<(page:SettingsPageId,door:AiSettingsDoor|null)=>void>();
 
 /**
  * Open Settings on a specific page.
@@ -68,8 +78,9 @@ let lastSettingsPage: SettingsPageId | null = null;
  * person told "enable AI DJ in settings" landed somewhere unrelated and had to hunt for it. Deep
  * links into one feature are the difference between an error message and a fix.
  */
-export function openSettingsPage(id: SettingsPageId): void {
-  lastSettingsPage = id;
+export function openSettingsPage(id: SettingsPageId,door?:AiSettingsDoor,backTo?:AiReturn): void {
+  lastSettingsPage=id;requestedAiDoor=id==='ai'?door??null:null;requestedAiReturn=id==='ai'&&backTo?{...backTo,ticket:aiDjEntryTicket()}:undefined;
+  for(const update of settingsLinks)update(id,requestedAiDoor);
 }
 
 /** Settings shows (and changes) your saved settings — not what the automatic performance saver
@@ -98,6 +109,7 @@ const SettingsScreenInner: React.FC = () => {
   const scrollRef = useTabScrollToTop('settings');
   const scrollY = useRef(new Animated.Value(0)).current;
 
+  const [studio,setStudio]=useState(false);
   const [newServerUrl, setNewServerUrl] = useState('');
   const [invDraft, setInvDraft] = useState<string | null>(null);
   const [newServerKind, setNewServerKind] = useState<'streamer' | 'relay'>('relay');
@@ -113,7 +125,10 @@ const SettingsScreenInner: React.FC = () => {
   // kept outside the component too: changing light / dark or the title font re-mounts the UI, and
   // you should stay on the page you were changing it from
   const [page, setPageState] = useState<SettingsPageId | null>(() => lastSettingsPage);
+  const [doorRequest,setDoorRequest]=useState(()=>({door:requestedAiDoor,seq:0}));
+  useEffect(()=>{const handle=(id:SettingsPageId,door:AiSettingsDoor|null)=>{setPageState(id);setDoorRequest(prev=>({door,seq:prev.seq+1}));};settingsLinks.add(handle);return ()=>{settingsLinks.delete(handle);};},[]);
   const setPage = (id: SettingsPageId | null) => {
+    requestedAiDoor=null;requestedAiReturn=undefined;setDoorRequest(prev=>({door:null,seq:prev.seq+1}));
     lastSettingsPage = id;
     setPageState(id);
   };
@@ -133,7 +148,10 @@ const SettingsScreenInner: React.FC = () => {
       useNativeDriver: true,
     }).start();
   };
-  const back = () => openPage(null);
+  const djEntries = useAiDjEntries();
+  useEffect(()=>{if(!djEntries) requestedAiReturn=undefined;},[djEntries]);
+  const returnToAi=()=>{const target=requestedAiReturn;if(!target)return;requestedAiReturn=undefined;requestedAiDoor=null;setDoorRequest(p=>({...p,seq:p.seq+1}));void withAiDjEntry(target.open,target.ticket);};
+  const back = () => page==='ai'&&djEntries&&requestedAiReturn ? returnToAi() : openPage(null);
   // re-tapping the HolySic tab on a settings page goes back to the front page (UIKit pops to root)
   const backFn = useRef(back);
   backFn.current = back;
@@ -186,7 +204,7 @@ const SettingsScreenInner: React.FC = () => {
         })}
         automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
+        keyboardDismissMode={Platform.OS==='web'&&page==='ai'?'none':'on-drag'}
       >
         <Animated.View
           style={{
@@ -325,35 +343,13 @@ const SettingsScreenInner: React.FC = () => {
               {/* Player Style Selector */}
               <Text style={styles.sectionTitle}>{t(prefs.language, 'playerStyleTitle')}</Text>
               <View style={styles.cardGroup}>
-                {PLAYER_STYLE_META.map((meta) => {
-                  const active = prefs.playerStyle === meta.id;
-                  return (
-                    <Tap
-                      key={meta.id}
-                      onPress={() => {
-                        haptic('selection');
-                        updatePrefs({ playerStyle: meta.id as PlayerStyle });
-                      }}
-                      style={[
-                        styles.styleRow,
-                        active && {
-                          borderColor: palette.accent,
-                          backgroundColor: palette.container + '55',
-                        },
-                      ]}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.rowTitle}>{vi ? meta.titleVi : meta.titleEn}</Text>
-                        <Text style={styles.rowDesc}>{vi ? meta.descVi : meta.descEn}</Text>
-                      </View>
-                      <Ionicons
-                        name={active ? 'checkmark-circle' : 'ellipse-outline'}
-                        size={22}
-                        color={active ? palette.accent : UI.text3}
-                      />
-                    </Tap>
-                  );
-                })}
+                <Tap style={styles.styleRow} onPress={()=>setStudio(true)}>
+                  <Text style={[styles.rowTitle,{flex:1}]}>{PLAYER_STYLE_META.find(m=>m.id===prefs.playerStyle)?.[prefs.language==='vi'?'titleVi':'titleEn']}</Text>
+                  <Ionicons name="chevron-forward" size={20} color={palette.accent}/>
+                </Tap>
+                {studio&&<LookSheet visible title={vi?'Toàn ứng dụng':'Everywhere'} closeLabel={vi?'Đóng':'Close'} onClose={()=>setStudio(false)}>
+                  <StyleStudio target={{global:true}} close={()=>setStudio(false)}/>
+                </LookSheet>}
               </View>
             </>
           )}
@@ -598,7 +594,7 @@ const SettingsScreenInner: React.FC = () => {
               <MergedSettings part="look" />
             </>
           )}
-          {page === 'ai' && <AiPrivacySettings />}
+          {page === 'ai' && <AiPrivacySettings routeRequest={doorRequest} returnSource={djEntries ? requestedAiReturn?.source : undefined} onReturn={returnToAi} />}
           {page === 'tabs' && <TabBarSettings />}
           {page === 'backdrop' && <EffectsSettings fontFamily={fontFamily} part="backdrop" />}
           {page === 'motion' && <EffectsSettings fontFamily={fontFamily} part="motion" />}

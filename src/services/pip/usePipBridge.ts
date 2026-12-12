@@ -1,3 +1,4 @@
+import { isWordMotion } from '../lyrics/lyricStyle';
 // Keeps Picture in Picture in sync with playback and handles its buttons.
 //
 // Cheap on purpose: the song / lyrics are sent once per change, the play state on play / pause /
@@ -43,10 +44,11 @@ export function usePipBridge(): void {
   const style = prefs.pipStyle || 'lyrics';
   const auto = !!prefs.pipAuto;
   // the floating window follows the Lyrics screen's effect unless the user picked its own
-  const effect =
+  const requestedEffect =
     liveLyricsEffect(
       !prefs.pipEffect || prefs.pipEffect === 'app' ? prefs.lyricsEffect : prefs.pipEffect
-    ) || 'glow';
+    ) || 'lift';
+  const effect = isWordMotion(requestedEffect) ? 'lift' : requestedEffect;
   // the same light as the player: its colours, at the user's ambient strength
   const ambientList =
     ambient.level > 0 && !prefs.pureBlack

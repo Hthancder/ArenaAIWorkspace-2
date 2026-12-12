@@ -1,3 +1,5 @@
+import {FilterRail} from '../ui/FilterRail';
+import {Reveal} from '../ui/Reveal';
 // HolySic Library Hub — Playlists, Liked Songs, Offline Downloads, Tags, History & Playlist Importer
 
 import { Ionicons } from '@expo/vector-icons';
@@ -7,24 +9,22 @@ import {
   KeyboardAvoidingView,
   Modal,
   Platform,
-  ScrollView,
   Text,
   TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
 import { t } from '../../constants/i18n';
-import { DISPLAY_SERIF, HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
-import { HaloGlow } from '../brand/HaloGlow';
+import { DISPLAY_SERIF, resolveFontFamily } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
 import { HISTORY_SHOWN } from '../../constants/limits';
 import { TrackRow } from '../TrackRow';
 import { LocalLibrary } from '../../services/local/localLibrary';
 import { DownloadsManager } from '../library/DownloadsManager';
+import { ListeningDayReplay,StartQueuedPlayback } from '../library/ListeningDayReplay';
 import { LibraryAll, LibSection } from '../library/LibraryAll';
 import { PlaylistShelf } from '../library/PlaylistShelf';
 import { TagShelf } from '../library/TagShelf';
-import { useLocalLibrary } from '../local/LocalLibraryScreen';
 import { LibraryNav } from '../../services/ui/libraryNav';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { useTabScrollToTop } from '../../services/ui/tabBus';
@@ -49,8 +49,6 @@ export const LibraryScreen: React.FC = () => {
     history,
     createPlaylist,
     openImport,
-    openCollection,
-    setIsRecapOpen,
     setActiveTab,
     updatePrefs,
   } = useHolySic();
@@ -65,8 +63,11 @@ export const LibraryScreen: React.FC = () => {
   }, [history]);
 
   const [tab, setTab] = useState<LibFilter>(() => LibraryNav.take() || 'all');
+  const [dayReplay,setDayReplay]=useState(false);
   const [query, setQuery] = useState('');
+  const [focused, setFocused] = useState(false);
   const searching = query.trim().length > 0;
+  useEffect(()=>{if(tab!=='history'||searching)setDayReplay(false);},[tab,searching]);
   // Settings › Storage › "Mở trong Thư viện" switches the section while the screen is mounted
   useEffect(
     () =>
@@ -87,53 +88,47 @@ export const LibraryScreen: React.FC = () => {
   const [plCreator, setPlCreator] = useState<string | null>(null);
 
   const vi = prefs.language === 'vi';
-  const local = useLocalLibrary();
   const fontFamily = resolveFontFamily(prefs.fontStyle);
-  const offlineList = Object.values(downloads);
-  // 4" phones: header pills go icon-only so the title never wraps
-  const narrow = useWindowDimensions().width < 360;
+  const {width, fontScale} = useWindowDimensions();
+  const narrow = width < 360 || fontScale > 1.25;
 
   const scrollRef = useTabScrollToTop('library');
   const scrollY = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    scrollRef.current?.scrollTo({y: 0, animated: false});
+  }, [query, scrollRef]);
   return (
     <View style={styles.container}>
-      <HaloGlow color={palette.accent} height={220} intensity={0.6} />
-      {/* Header: what you've gathered, then the serif title */}
-      <Text numberOfLines={1} style={styles.kicker}>
-        {vi
-          ? `${likedTracks.length} BÀI THÍCH · ${playlists.length} PLAYLIST · ${offlineList.length} ĐÃ TẢI`
-          : `${likedTracks.length} LIKED · ${playlists.length} PLAYLISTS · ${offlineList.length} OFFLINE`}
-      </Text>
       <View style={styles.header}>
-        <Text numberOfLines={1} style={styles.pageTitle} accessibilityRole="header">
-          {vi ? 'Thư ' : 'Your '}
-          <Text style={{ fontStyle: 'italic', color: palette.accent }}>
-            {vi ? 'viện' : 'library'}
-          </Text>
+        <Text style={styles.pageTitle} accessibilityRole="header">
+          {vi ? 'Thư viện' : 'Library'}
         </Text>
         <View style={styles.headerRight}>
           <Tap
             onPress={() => LocalLibrary.open()}
             style={styles.iconBtn}
+            accessibilityRole="button"
             accessibilityLabel={vi ? 'Nhạc trên máy' : 'Local Files'}
           >
-            <Ionicons name="folder-open-outline" size={17} color={UI.text} />
+            <Ionicons name="folder-open-outline" size={20} color={UI.text2} />
           </Tap>
           <Tap
             onPress={() => openImport('link')}
             style={styles.iconBtn}
+            accessibilityRole="button"
             accessibilityLabel={vi ? 'Nhập playlist' : 'Import playlist'}
           >
-            <Ionicons name="cloud-upload-outline" size={17} color={UI.text} />
+            <Ionicons name="cloud-upload-outline" size={20} color={UI.text2} />
           </Tap>
           <Tap
             onPress={() => setShowCreateModal(true)}
-            style={[styles.actionPill, { backgroundColor: palette.accent }]}
+            accessibilityRole="button"
+            style={styles.newAction}
             accessibilityLabel={vi ? 'Tạo playlist mới' : 'New playlist'}
           >
-            <Ionicons name="add" size={18} color={palette.onAccent} />
+            <Ionicons name="add" size={23} color={palette.accent} />
             {!narrow && (
-              <Text style={[styles.actionPillText, { color: palette.onAccent }]}>
+              <Text style={[styles.newLabel, { color: palette.accent }]}>
                 {vi ? 'Tạo mới' : 'New'}
               </Text>
             )}
@@ -142,11 +137,12 @@ export const LibraryScreen: React.FC = () => {
       </View>
 
       {/* Search the whole library */}
-      <View style={styles.searchBox}>
-        <Ionicons name="search" size={16} color={UI.text3} />
+      <View style={[styles.searchBox, focused && {borderColor: palette.accent}]}>
+        <Ionicons name="search" size={19} color={UI.text2} />
         <TextInput
           value={query}
           onChangeText={setQuery}
+          onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           placeholder={vi ? 'Tìm trong thư viện' : 'Search your library'}
           placeholderTextColor={UI.text3}
           returnKeyType="search"
@@ -158,7 +154,8 @@ export const LibraryScreen: React.FC = () => {
         {searching && (
           <Tap
             feedback="opacity"
-            hitSlop={10}
+            style={styles.iconBtn}
+            accessibilityRole="button"
             onPress={() => setQuery('')}
             accessibilityLabel={vi ? 'Xoá tìm kiếm' : 'Clear search'}
           >
@@ -167,147 +164,20 @@ export const LibraryScreen: React.FC = () => {
         )}
       </View>
 
-      {/* Top Shelf Cards */}
-      {!searching && (
-        <View style={[styles.shelfRow, narrow && styles.shelfRowNarrow]}>
-          <Tap
-            onPress={() => LocalLibrary.open()}
-            style={[
-              styles.shelfCard,
-              narrow && styles.shelfCardNarrow,
-              { backgroundColor: 'rgba(244, 114, 182, 0.14)' },
-            ]}
-            accessibilityLabel={vi ? 'Mở Nhạc trên máy' : 'Open Local Files'}
-          >
-            <Ionicons name="phone-portrait" size={22} color="#F472B6" />
-            <Text style={[styles.shelfCount, narrow && styles.shelfCountNarrow]}>
-              {local.ready ? local.files.length : '–'}
-            </Text>
-            <Text
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.75}
-              style={styles.shelfLabel}
-            >
-              {vi ? 'Trên máy' : 'Local'}
-            </Text>
-          </Tap>
-
-          <Tap
-            onPress={() => openCollection({ kind: 'liked' })}
-            style={[
-              styles.shelfCard,
-              narrow && styles.shelfCardNarrow,
-              { backgroundColor: 'rgba(255, 77, 121, 0.14)' },
-            ]}
-          >
-            <Ionicons name="heart" size={22} color={HOLYSIC_COLORS.roseLike} />
-            <Text style={[styles.shelfCount, narrow && styles.shelfCountNarrow]}>
-              {likedTracks.length}
-            </Text>
-            <Text
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.75}
-              style={styles.shelfLabel}
-            >
-              {vi ? 'Đã thích' : 'Liked'}
-            </Text>
-          </Tap>
-
-          <Tap
-            onPress={() => setTab('offline')}
-            style={[
-              styles.shelfCard,
-              narrow && styles.shelfCardNarrow,
-              { backgroundColor: 'rgba(52, 211, 153, 0.14)' },
-            ]}
-          >
-            <Ionicons name="arrow-down-circle" size={22} color={HOLYSIC_COLORS.flacEmerald} />
-            <Text style={[styles.shelfCount, narrow && styles.shelfCountNarrow]}>
-              {offlineList.length}
-            </Text>
-            <Text
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.75}
-              style={styles.shelfLabel}
-            >
-              {vi ? 'Đã tải' : 'Downloads'}
-            </Text>
-          </Tap>
-
-          <Tap
-            onPress={() => setIsRecapOpen(true)}
-            style={[
-              styles.shelfCard,
-              narrow && styles.shelfCardNarrow,
-              { backgroundColor: palette.container },
-            ]}
-          >
-            <Ionicons name="sparkles" size={22} color={palette.accent} />
-            <Text style={[styles.shelfCount, narrow && styles.shelfCountNarrow]}>
-              {history.length}
-            </Text>
-            <Text
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.75}
-              style={styles.shelfLabel}
-            >
-              Recap
-            </Text>
-          </Tap>
-        </View>
-      )}
-
-      {/* Filter Tabs */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={{ flexGrow: 0 }}
-        contentContainerStyle={styles.tabsRow}
-      >
-        {(
-          [
-            { id: 'all', label: vi ? 'Tất cả' : 'All' },
-            { id: 'playlists', label: t(prefs.language, 'playlists') },
-            { id: 'liked', label: t(prefs.language, 'likedSongs') },
-            { id: 'offline', label: vi ? 'Đã tải' : 'Downloads' },
-            { id: 'tags', label: vi ? 'Thẻ' : 'Tags' },
-            { id: 'history', label: t(prefs.language, 'history') },
-          ] as { id: LibFilter; label: string }[]
-        ).map((item) => {
-          const active = tab === item.id;
-          return (
-            <Tap
-              key={item.id}
-              onPress={() => {
-                setQuery('');
-                setTab(item.id);
-              }}
-              style={[
-                styles.tabChip,
-                active &&
-                  !searching && {
-                    backgroundColor: palette.accent,
-                    borderColor: palette.accent,
-                  },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.tabChipText,
-                  { color: active && !searching ? palette.onAccent : UI.fg(0.88) },
-                ]}
-              >
-                {item.label}
-              </Text>
-            </Tap>
-          );
-        })}
-      </ScrollView>
-
+      {!searching && <FilterRail<LibFilter> selected={tab}
+        items={[
+          {id:'all', label:vi?'Tất cả':'All'},
+          {id:'playlists', label:t(prefs.language,'playlists')},
+          {id:'liked', label:t(prefs.language,'likedSongs')},
+          {id:'offline', label:vi?'Đã tải':'Downloads'},
+          {id:'tags', label:vi?'Thẻ':'Tags'},
+          {id:'history', label:t(prefs.language,'history')},
+        ]}
+        onSelect={id=>{
+          setQuery('');
+          setTab(id);
+          scrollRef.current?.scrollTo?.({y:0,animated:false});
+        }}/>}
       {/* scroll-edge hairline under the pinned header */}
       <View style={{ zIndex: 2 }}>
         <ScrollEdgeHairline scrollY={scrollY} />
@@ -324,6 +194,7 @@ export const LibraryScreen: React.FC = () => {
           useNativeDriver: true,
         })}
       >
+        <Reveal key={searching?'search':tab}>
         {(searching || tab === 'all') && (
           <LibraryAll
             query={query}
@@ -333,7 +204,6 @@ export const LibraryScreen: React.FC = () => {
               setTab(s);
               scrollRef.current?.scrollTo?.({ y: 0, animated: false });
             }}
-            onCreate={() => setShowCreateModal(true)}
           />
         )}
         {!searching && tab === 'playlists' && playlists.length === 0 && (
@@ -385,7 +255,15 @@ export const LibraryScreen: React.FC = () => {
 
         {!searching && tab === 'history' && (
           <>
-            {history.length === 0 ? (
+            {dayReplay ? <Reveal><ListeningDayReplay onClose={()=>setDayReplay(false)}/></Reveal> :
+              <Tap testID="library-day-replay" accessibilityRole="button" style={styles.replay}
+                onPress={()=>setDayReplay(true)}>
+                <Ionicons name="calendar-outline" size={21} color={palette.accent}/>
+                <Text style={styles.replayText}>{vi?'Nghe lại theo ngày':'Replay a listening day'}</Text>
+                <Ionicons name="chevron-forward" size={17} color={UI.text2}/>
+              </Tap>}
+            {!dayReplay&&<StartQueuedPlayback/>}
+            {!dayReplay&&(history.length === 0 ? (
               <EmptyState
                 icon="time-outline"
                 accent={palette.accent}
@@ -403,9 +281,10 @@ export const LibraryScreen: React.FC = () => {
               history
                 .slice(0, historyShown)
                 .map((ev) => <TrackRow key={ev.id} track={ev.track} queueContext={historyTracks} />)
-            )}
+            ))}
           </>
         )}
+        </Reveal>
       </Animated.ScrollView>
 
       {/* Create Playlist Modal */}
@@ -512,24 +391,18 @@ const styles = themedSheet(() => ({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingTop: 2,
+    flexWrap: 'wrap',
+    paddingLeft: 16,
+    paddingRight: 10,
+    paddingTop: 12,
     paddingBottom: 12,
-  },
-  kicker: {
-    color: UI.gold,
-    fontSize: 10.5,
-    fontWeight: '800',
-    letterSpacing: 1.3,
-    paddingHorizontal: 18,
-    paddingTop: 10,
   },
   pageTitle: {
     flexShrink: 1,
     marginRight: 10,
     color: UI.text,
-    fontSize: 31,
-    lineHeight: 37,
+    fontSize: 32,
+    lineHeight: 38,
     fontWeight: '500',
     letterSpacing: -0.4,
     fontFamily: DISPLAY_SERIF,
@@ -537,101 +410,43 @@ const styles = themedSheet(() => ({
   },
   headerRight: {
     flexDirection: 'row',
-    gap: 8,
-    flexShrink: 0,
+    marginLeft: 'auto',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    maxWidth: '100%',
   },
-  actionPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 13,
-    paddingVertical: 8,
-    borderRadius: 99,
-    backgroundColor: UI.fg(0.09),
+  newAction: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    minHeight: 44, minWidth: 44, paddingHorizontal: 6, maxWidth: '100%',
   },
-  // round icon-only header buttons (UIKit bar button style) leave the large title room
   iconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: UI.fg(0.09),
   },
-  actionPillText: {
-    color: UI.text,
-    fontSize: 12.5,
-    fontWeight: '700',
-  },
-  shelfRow: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: 16,
-    marginBottom: 14,
-  },
-  shelfCard: {
-    flex: 1,
-    borderRadius: 18,
-    paddingVertical: 13,
-    paddingHorizontal: 11,
-    borderWidth: 1,
-    borderColor: UI.fg(0.08),
-  },
-  // 4" phones: 2×2 grid of horizontal tiles ("♥ 12 Đã thích") instead of four cramped columns
-  shelfRowNarrow: { flexWrap: 'wrap' },
-  shelfCardNarrow: {
-    flexBasis: '46%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 10,
-  },
-  shelfCountNarrow: { marginTop: 0, fontSize: 17 },
-  shelfLabelNarrow: { marginTop: 0, flexShrink: 1 },
-  shelfCount: {
-    color: UI.text,
-    fontSize: 21,
-    fontWeight: '800',
-    marginTop: 6,
-  },
-  shelfLabel: {
-    color: UI.text2,
-    fontSize: 11.5,
-    fontWeight: '600',
-    marginTop: 2,
-  },
+  newLabel: { fontSize: 15, fontWeight: '600', flexShrink: 1 },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
     marginHorizontal: 16,
-    marginBottom: 12,
-    paddingHorizontal: 12,
-    height: 40,
-    borderRadius: 12,
+    marginBottom: 6,
+    paddingLeft: 14,
+    paddingRight: 2,
+    minHeight: 46,
+    borderRadius: 14,
     backgroundColor: UI.fg(0.07),
     borderWidth: 1,
     borderColor: UI.fg(0.08),
   },
-  searchInput: { flex: 1, color: UI.text, fontSize: 15, paddingVertical: 0 },
-  tabsRow: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: 16,
-    marginBottom: 10,
+  searchInput: {
+    flex: 1, minWidth: 0, color: UI.text, fontSize: 16, paddingVertical: 4,
+    ...(Platform.OS === 'web' ? {outlineWidth: 0} : {}),
   },
-  tabChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 99,
-    backgroundColor: UI.fg(0.06),
-    borderWidth: 1,
-    borderColor: UI.fg(0.09),
-  },
-  tabChipText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-  },
+  replay:{flexDirection:'row',alignItems:'center',gap:12,marginHorizontal:16,marginVertical:8,
+    paddingHorizontal:15,paddingVertical:14,borderRadius:16,backgroundColor:UI.fg(.07)},
+  replayText:{flex:1,fontSize:15,fontWeight:'600',color:UI.text},
   scrollContent: {
     paddingBottom: 175,
   },

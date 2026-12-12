@@ -78,7 +78,7 @@ interface Hit {
   url: string;
 }
 
-async function searchHits(q: string): Promise<Hit[]> {
+async function searchHits(q: string, signal?: AbortSignal): Promise<Hit[]> {
   let items: any[] = [];
   const j = await json('https://bandcamp.com/api/bcsearch_public_api/1/autocomplete_elastic', {
     method: 'POST',
@@ -86,10 +86,13 @@ async function searchHits(q: string): Promise<Hit[]> {
     body: JSON.stringify({ search_text: q, search_filter: 't', full_page: false, fan_id: null }),
   });
   items = j?.auto?.results || [];
+  if (signal && Array.isArray(j?.auto?.results) && !items.length) return [];
   if (!items.length) {
+    if (signal?.aborted) throw new Error('Search cancelled');
     const j2 = await json(
       `https://bandcamp.com/api/fuzzysearch/1/app_autocomplete?q=${encodeURIComponent(q)}`
     );
+    if (signal && !Array.isArray(j2?.results)) throw new Error('Catalogue unavailable');
     items = (j2?.results || []).filter((x: any) => x?.type === 't');
   }
   return items
@@ -117,10 +120,10 @@ const toTrack = (h: Hit, durationSec = 0): Track => ({
   qualityBadge: 'MP3 128 · Bandcamp',
 });
 
-export async function searchBandcampTracks(q: string, limit = 20): Promise<Track[]> {
+export async function searchBandcampTracks(q: string, limit = 20, signal?: AbortSignal): Promise<Track[]> {
   const query = q.trim();
   if (!query || !native) return [];
-  const hits = await searchHits(query).catch(() => [] as Hit[]);
+  const hits = signal ? await searchHits(query, signal) : await searchHits(query).catch(() => [] as Hit[]);
   return hits.slice(0, limit).map((h) => toTrack(h));
 }
 

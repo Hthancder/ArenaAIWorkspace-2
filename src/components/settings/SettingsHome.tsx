@@ -664,12 +664,10 @@ export const SettingsHome: React.FC<{
       ],
     },
     {
-      title: vi ? 'AI & Quyền riêng tư' : 'AI & Privacy',
-      rows: [{ id: 'ai', detail: vi ? 'Provider tuỳ chỉnh · mặc định tắt' : 'Custom provider · off by default' }],
-    },
-    {
+
       title: vi ? 'Hệ thống' : 'System',
       rows: [
+        { id: 'ai' },
         { id: 'performance', adv: true, detail: perfDetail },
         { id: 'sources', adv: true },
         { id: 'scrobble', adv: true },

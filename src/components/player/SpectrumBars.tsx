@@ -63,8 +63,6 @@ function mix(c1: string, c2: string, t: number): string {
 }
 
 export const statusText = (s: SpectrumStatus, vi: boolean): string | null => {
-  if (s.state === 'waiting')
-    return vi ? 'Đang kết nối phổ âm thật…' : 'Connecting to the live spectrum…';
   if (s.state !== 'unsupported') return null;
   if (s.reason === 'hls')
     return vi

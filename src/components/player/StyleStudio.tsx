@@ -1,0 +1,366 @@
+import { Ionicons } from '@expo/vector-icons';
+import { Tap } from '../ui/Tap';
+import { PlayerStylePreview, StyleStrip, styleName, serif, accent } from './PlayerStylePreview';
+export { serif } from './PlayerStylePreview';
+import React,{useState,useSyncExternalStore} from 'react';
+import {Switch,StyleSheet,TextInput,View,Text,ScrollView,Platform,useWindowDimensions,Pressable} from 'react-native';
+import {useHolySic} from '../../context/HolySicContext';
+import {PlayerStyle} from '../../constants/preferences';
+import {albumRows,lookFields,snapshotLook,albumKey,Look,origin,resolveLook} from '../../services/playback/playerLook';
+import {onQueueReplacement} from '../../services/playback/queueReplacement';
+import type {AlbumSummary,Track} from '../../types/music';
+import {ArtworkImage} from '../ArtworkImage';
+
+let session:Look|undefined;
+let epoch=0;
+const subs=new Set<()=>void>();
+function setSession(next?:Look){session=next;subs.forEach(f=>f());}
+onQueueReplacement(()=>{epoch++;setSession()});
+function subscribe(f:()=>void){subs.add(f);return ()=>{subs.delete(f);};}
+export const useSessionLook=()=>useSyncExternalStore(subscribe,()=>session,()=>undefined);
+export function Sleeve({track,paper,accent,vi,tracks}:{tracks?:Track[];track:Track;paper:Look['paper'];accent:string;vi:boolean}){
+ const [back,flip]=useState(false);
+ const {isOnline,loadAlbumFull}=useHolySic();
+ const [album,setAlbum]=useState<AlbumSummary|null>(null);
+ const id=track.albumId;
+ React.useEffect(()=>{
+   if(!back||!tracks||album||!isOnline||track.source!=='itunes'||!id||!/^\d+$/.test(id))return;
+   let live=true;
+   loadAlbumFull(id).then(result=>{
+     if(live&&result?.id===id)setAlbum(result);
+   }).catch(()=>{});
+   return ()=>{live=false;};
+ },[id,track.source,back,album,isOnline,loadAlbumFull,!!tracks]);
+ const rows=React.useMemo(()=>back&&tracks?albumRows(track,album?.tracks?.length?album.tracks:tracks):[],[album,back,track,tracks]);
+ const dark=paper==='noir';
+ const ink=dark?'#f8f1e4':'#231e19';
+ const color=dark?'#201f22':paper==='album'?accent:'#f4eddd';
+ const info=[track.album,track.releaseYear||album?.year,track.artist,track.qualityBadge,track.durationSec?Math.floor(track.durationSec/60)+':'+String(Math.floor(track.durationSec%60)).padStart(2,'0'):null].filter(Boolean);
+ return <Pressable disabled={!info.length} onPress={()=>flip(!back)} accessibilityRole="button"
+  accessibilityLabel={back?(vi?'Trở về bìa':'Show cover'):(vi?'Xem thông tin bản thu':'Recording details')}
+  style={{width:294,height:322,backgroundColor:color,padding:14,borderRadius:3,justifyContent:'space-between'}}>
+  {back?<View style={{flex:1,justifyContent:'center',gap:6}}>
+    <Text style={{color:ink,fontFamily:serif,fontSize:27}} numberOfLines={2}>{track.title}</Text>
+    <ScrollView showsVerticalScrollIndicator={false} style={{flexGrow:0}} contentContainerStyle={{gap:5}}>
+    {info.map((v,i)=><Text key={i} numberOfLines={2} style={{color:ink,fontSize:15}}>{v}</Text>)}
+    {rows.length>1&&<Text style={{color:ink,fontWeight:'700'}}>{album?.tracks?.length?'Album':vi?'Cùng album trong hàng chờ':'Album in queue'}</Text>}
+    {rows.length>1&&rows.map((r,i)=><Text key={r.id} style={{color:ink}}>{i+1}. {r.title}</Text>)}
+    </ScrollView>
+    <Text style={{color:ink,paddingVertical:12}}>← {vi?'Ảnh bìa':'Cover'}</Text>
+  </View>:<>
+    {track.artworkUrl?<ArtworkImage source={{uri:track.artworkUrl}} fallbackSeed={track.title} style={{width:266,height:266}}/>:
+     <View style={{height:266,justifyContent:'center',padding:16,borderColor:ink,borderWidth:1}}>
+       <Text numberOfLines={4} style={{fontFamily:serif,fontSize:34,color:ink}}>{track.title}</Text>
+       <Text numberOfLines={2} style={{marginTop:10,color:ink}}>{track.artist}</Text>
+     </View>}
+    <View style={{flexDirection:'row',alignItems:'center',gap:10}}>
+      <Text numberOfLines={1} style={{flex:1,fontSize:11,letterSpacing:1.6,color:ink}}>{(track.qualityBadge||track.source).toUpperCase()}</Text>
+      <Text style={{fontFamily:serif,color:ink,fontSize:14}}>{track.durationSec>0?Math.floor(track.durationSec/60)+':'+String(Math.floor(track.durationSec%60)).padStart(2,'0'):'♪'}</Text>
+    </View>
+  </>}
+ </Pressable>
+}
+type Target={track?:Track;playlist?:string; global?:boolean};
+export function StyleStudio({close,target}:{close:()=>void;target?:Target}){
+ const {prefs,currentTrack,queue,queueIndex,playlists,saveAppearance,haptic,ambient}=useHolySic();
+ const vi=prefs.language==='vi', tr=(a:string,b:string)=>vi?a:b;
+ const activeSession=useSessionLook();
+ const [pin,repin]=useState(()=>{
+   const track=target&&!target.global?target.track:currentTrack;
+   const playing=queue[queueIndex];
+   const playlist=target?target.playlist:playing?.id===track?.id?origin(playing)?.playlist:undefined;
+   return {track,playlist,epoch,row:origin(playing)?.key};
+ });
+ const t=pin.track;
+ const list=playlists.find(p=>p.id===pin.playlist);
+ const album=albumKey(t);
+ const effective=resolveLook(prefs,t,list?.id,target?undefined:activeSession);
+ const song=t?'song:'+t.id:'', pl=pin.playlist?'list:'+pin.playlist:'';
+ const scopes=(target?.global?[['global',tr('Toàn ứng dụng','Everywhere')]]:target?
+   [[pl||album,list?.name||t?.album||'Album']]:
+   [['session',tr('Phiên này','Session')],[song,t?.title||''],[pl,list?.name||'Playlist'],[album,t?.album||'Album'],['global',tr('Toàn ứng dụng','Everywhere')]]).filter(([k])=>!!k);
+ const [key,select]=useState(target?scopes[0]?.[0]||'global':effective.source==='global'?song:effective.source);
+ const rules=prefs.playerLooks||{};
+ const existing=(k:string):Look=>snapshotLook(k==='session'?activeSession||{}:k==='global'?{...rules.global,style:prefs.playerStyle}:rules[k]||{});
+ const [draft,edit]=useState<Look>(()=>existing(key));
+ const [extra,more]=useState(false);
+ const [busy,wait]=useState(false);
+ const [error,fail]=useState('');
+ const [removed,remember]=useState<{id:string;value:{name:string;look:Look}}>();
+ const [name,rename]=useState('');
+ const presets=prefs.playerPresets||{};
+ const [all,expand]=useState(false);
+ const [showScopes,setShowScopes]=useState(false);
+ const [expandedSources,showSources]=useState(false);
+ const content=React.useRef<ScrollView>(null);
+ const [undo,setUndo]=useState<{key:string;before:Look}>();
+ const {height}=useWindowDimensions();
+ const expired=key==='session'&&pin.epoch!==epoch;
+ const moved=!!currentTrack&&(currentTrack.id!==t?.id||pin.row!==origin(queue[queueIndex])?.key||pin.epoch!==epoch);
+ const dead=expired||!!pl&&key===pl&&!list;
+ const short=height<640;
+ const small=extra||all||height<680;
+ const scopeName=(k:string)=>scopes.find(([v])=>v===k)?.[1]||
+   (k==='global'?tr('Toàn ứng dụng','Everywhere'):k===song?t?.title:k===album?t?.album:k===pl?list?.name:null)||tr('Mặc định','Default');
+ const shadow=key!=='session' && (effective.source==='session'||(effective.source===song&&key!==song)||(effective.source===pl&&(key===album||key==='global'))||(effective.source===album&&key==='global'));
+ const projected=resolveLook({...prefs,playerStyle:key==='global'?draft.style||prefs.playerStyle:prefs.playerStyle,
+   playerLooks:{...rules,[key]:draft}},key==='global'?null:key===song||key==='session'?t:t?{...t,id:''}:null,
+   key===album||key==='global'?undefined:list?.id,key==='session'?draft:undefined);
+ const style=projected.style;
+ const paper=projected.paper, mode=projected.text;
+ async function save(patch:Parameters<typeof saveAppearance>[0]){
+   if(busy)return false;
+   fail('');wait(true);
+   const ok=await saveAppearance(patch);
+   wait(false);
+   if(!ok)fail(tr('Không lưu được. Bản thử vẫn còn, hãy thử lại.','Save failed. Preview retained. Try again.'));
+   return ok;
+ }
+ async function write(k:string,value:Look){
+   if(dead||busy||k==='session'&&pin.epoch!==epoch)return false;
+   if(k==='session')setSession(value);
+   else {
+     const next={...rules};
+     const patch={...value};
+     if(k==='global')delete patch.style;
+     if(Object.values(patch).some(v=>v!==undefined))next[k]=patch;else delete next[k];
+     if(!await save({playerLooks:next,...(k==='global'&&value.style?{playerStyle:value.style}:{})}))return false;
+   }
+   haptic('selection');return true;
+ }
+ const btn=(name:string,chosen:boolean,press:()=>void,id=name)=>(
+  <Tap key={id} accessibilityLabel={name} disabled={busy} accessibilityRole="button"
+    onPress={press} style={[ui.button,chosen&&ui.primary]}>
+    <Text style={[ui.buttonText,chosen&&ui.dark]} numberOfLines={2}>{name}</Text>
+  </Tap>);
+ const changed=lookFields.some(k=>existing(key)[k]!==draft[k]);
+ const labels={style:tr('Bố cục','Layout'),paper:tr('Giấy','Paper'),text:tr('Chữ','Text'),tone:tr('Màu','Color'),motion:tr('Chuyển động','Motion')};
+ const preview={...projected,style,paper,text:mode};
+ const scopeType=(k:string)=> {
+   if(k===song)return tr('Bài hát','Song');
+   if(k===album)return 'Album';
+   if(k===pl)return 'Playlist';
+   return scopeName(k);
+ };
+ const scopeLabel=(k:string)=>scopeType(k)===scopeName(k)?scopeName(k):scopeType(k)+' · '+scopeName(k);
+ function changeScope(next:string) {
+   if(next!==key) {
+     const carry=lookFields.filter(f=>draft[f]!==undefined&&draft[f]!==existing(key)[f]);
+     select(next);
+     edit({...existing(next),...Object.fromEntries(carry.map(f=>[f,draft[f]]))});
+     fail('');
+   }
+   setShowScopes(false);
+ }
+ function choose(id:PlayerStyle) {
+   if(id!==style)haptic('selection');
+   edit({...draft,style:id});
+   if(all){
+     expand(false);
+     content.current?.scrollTo({y:0,animated:!ambient.reduceMotion&&projected.motion});
+   }
+ }
+ const fieldList=lookFields.filter(f=>f==='paper'?style==='GALLERY':f==='text'?style==='TYPOGRAPHY':true);
+ const separate=key!=='global' && Object.keys(existing(key)).length>0;
+ const motionLabel=tr('Chuyển động','Motion');
+ return <View style={[ui.root,target&&{paddingHorizontal:16}]}>
+  {!target&&<View style={[ui.heading,short&&{minHeight:44,marginBottom:6}]}>
+   <Text style={ui.title} numberOfLines={1}>{tr('Kiểu trình phát','Player style')}</Text>
+   <Tap accessibilityRole="button" accessibilityLabel={tr('Đóng','Close')} onPress={close} style={ui.close}>
+     <Ionicons name="close" size={21} color="#fff"/>
+   </Tap>
+  </View>}
+  <ScrollView ref={content} automaticallyAdjustKeyboardInsets showsVerticalScrollIndicator={false}
+    keyboardShouldPersistTaps="handled" style={{flex:1}} contentContainerStyle={{paddingBottom:16}}>
+   <PlayerStylePreview track={t} look={preview} compact={small} vi={vi}/>
+   <View style={[ui.line,!short&&{marginTop:8,marginBottom:6}]}>
+     <Text style={ui.section} numberOfLines={1}>{styleName(style,vi)}</Text>
+     <Tap accessibilityRole="button" accessibilityLabel={all?tr('Thu gọn','Collapse'):tr('Xem tất cả','All styles')} accessibilityState={{expanded:all}} onPress={()=>expand(!all)} style={ui.link}>
+       <Ionicons name={all?'albums-outline':'grid-outline'} size={15} color={accent}/>
+       <Text style={ui.action}>{all?tr('Thu gọn','Collapse'):tr('Xem tất cả','All styles')}</Text>
+     </Tap>
+   </View>
+   <StyleStrip track={t} look={preview} vi={vi} all={all} busy={busy} choose={choose}/>
+   {style==='GALLERY'&&<Segments names={['Paper','Noir','Album']} index={['paper','noir','album'].indexOf(paper)}
+     disabled={busy} select={i=>edit({...draft,paper:(['paper','noir','album'] as const)[i]})}/>}
+   {style==='TYPOGRAPHY'&&<Segments names={['Editorial','Poetry','Stage']} index={['editorial','poetry','stage'].indexOf(mode)}
+     disabled={busy} select={i=>edit({...draft,text:(['editorial','poetry','stage'] as const)[i]})}/>}
+   <View style={[ui.group,short&&{marginTop:8}]}>
+     <View style={[ui.row,short&&{minHeight:44,paddingVertical:0}]}>
+       <Ionicons name="pulse-outline" size={21} color={accent}/>
+       <Text style={ui.rowTitle}>{motionLabel}</Text>
+       <MotionToggle label={motionLabel} value={projected.motion} disabled={busy} reduce={ambient.reduceMotion}
+         toggle={motion=>{edit({...draft,motion});haptic('selection')}}/>
+     </View>
+     <View style={ui.rule}/>
+     <Tap accessibilityRole="button" accessibilityLabel={tr('Tùy chỉnh và mẫu','Customize & presets')} accessibilityState={{expanded:extra}} onPress={()=>more(!extra)} style={[ui.row,short&&{minHeight:44}]}>
+       <Ionicons name="options-outline" size={21} color={accent}/>
+       <Text style={ui.rowTitle}>{tr('Tùy chỉnh và mẫu','Customize & presets')}</Text>
+       <Ionicons name={extra?'chevron-up':'chevron-forward'} size={17} color="#aaa4b5"/>
+     </Tap>
+   </View>
+   {extra&&<View style={{gap:10,paddingTop:12}}>
+    <Segments names={[tr('Theo bìa','Artwork'),tr('Ấm','Warm'),tr('Lạnh','Cool')]}
+      index={['album','warm','cool'].indexOf(projected.tone)} disabled={busy}
+      select={i=>edit({...draft,tone:(['album','warm','cool'] as const)[i]})}/>
+    <Tap style={ui.line} accessibilityRole="button" accessibilityState={{expanded:expandedSources}}
+      onPress={()=>showSources(!expandedSources)}>
+      <Text style={[ui.action,{flex:1}]}>{tr('Đang dùng từ · ','Using · ')}{scopeName(effective.source)}</Text>
+      <Ionicons name={expandedSources?'chevron-up':'chevron-down'} color={accent} size={16}/>
+    </Tap>
+    {expandedSources&&fieldList.map(f=>
+      <View key={f} style={ui.line}>
+       <Text numberOfLines={2} style={{flex:1,color:'#ddd'}}>{labels[f]} · {scopeName(projected.sources[f])}</Text>
+       {draft[f]!==undefined&&btn(tr('Đặt lại','Reset'),false,()=>{
+          const next={...draft};
+          delete next[f];
+          if(f==='style'&&key==='global')next.style='FLAGSHIP';
+          edit(next);
+       })}
+      </View>)}
+    <Text style={ui.section}>{tr('Mẫu của tôi','My presets')}</Text>
+    {removed&&btn(tr('Hoàn tác xóa · ','Restore · ')+removed.value.name,false,async()=>{
+      if(await save({playerPresets:{...presets,[removed.id]:removed.value}}))remember(undefined);
+    })}
+    {Object.entries(presets).filter(([,v])=>v?.look&&typeof v.name==='string').map(([id,v])=>
+      <View key={id} style={{flexDirection:'row',gap:6}}>
+       <View style={{flex:1}}>{btn(v.name,false,()=>edit(snapshotLook(v.look)))}</View>
+       {btn(tr('Xóa','Delete'),false,async()=>{const next={...presets};delete next[id];if(await save({playerPresets:next}))remember({id,value:v})})}
+      </View>)}
+    <View style={{flexDirection:'row',gap:6}}>
+      <TextInput editable={!busy} maxLength={36} placeholder={tr('Tên mẫu mới','New preset name')} placeholderTextColor="#aaa" value={name} onChangeText={rename} style={{flex:1,borderRadius:12,padding:12,color:'white',backgroundColor:'#282631'}}/>
+      {!!name.trim()&&btn(tr('Lưu mẫu','Save preset'),true,async()=>{
+        if(Object.values(presets).some(v=>v?.name===name.trim()))return fail(tr('Tên đã dùng. Hãy chọn tên khác.','Name taken. Choose another.'));
+        if(await save({playerPresets:{...presets,[Date.now().toString(36)]:{name:name.trim(),look:snapshotLook(preview)}}}))rename('');
+      })}
+    </View>
+   </View>}
+
+   <View style={ui.line}>
+     <Text numberOfLines={2} style={ui.hint}>{tr('Đang dùng · ','Current · ')}{styleName(effective.style,vi)}</Text>
+     {(key==='global'||separate)&&<Tap style={ui.link} accessibilityRole="button" disabled={busy}
+       onPress={()=>edit(key==='global'?{style:'FLAGSHIP'}:{})}>
+       <Ionicons name="refresh-outline" size={16} color={accent}/>
+       <Text style={ui.action}>{key==='global'?tr('Mặc định','Default'):tr('Bỏ tùy chỉnh','Reset')}</Text>
+     </Tap>}
+   </View>
+   {!!shadow&&<Text style={{color:'#f3cd96'}}>{tr('Đang ưu tiên ','Overridden by ')}{scopeName(effective.source)}</Text>}
+   {shadow&&!target&&btn(tr('Xem thiết lập ưu tiên','View active settings'),false,()=>{select(effective.source);edit(existing(effective.source))})}
+   {!target&&currentTrack&&moved&&<Text style={{color:'white'}}>{tr('Đang chỉnh bài đã ghim · ','Editing pinned song · ')}{t?.title}</Text>}
+   {!target&&currentTrack&&moved&&btn(tr('Chỉnh bài đang phát','Edit current song'),false,()=>{
+    const k='song:'+currentTrack.id;
+    repin({track:currentTrack,epoch,row:origin(queue[queueIndex])?.key,playlist:origin(queue[queueIndex])?.playlist});select(k);edit(existing(k));setUndo(undefined);fail('');
+   })}
+
+  </ScrollView>
+  <View style={ui.footer}>
+    {showScopes&&<ScrollView style={{maxHeight:Math.min(300,height*.39)}} showsVerticalScrollIndicator={false}>
+     {scopes.map(([k,n])=><Tap key={k} onPress={()=>changeScope(k)} disabled={busy}
+       accessibilityRole="button" accessibilityLabel={scopeLabel(k)} accessibilityState={{selected:key===k}} style={ui.row}>
+       <View style={{flex:1,gap:3}}>
+         <Text style={{fontSize:16,color:key===k?accent:'#fff'}}>{scopeType(k)}</Text>
+         {scopeType(k)!==n&&<Text numberOfLines={2} style={{color:'#bbb6c6'}}>{n}</Text>}
+       </View>
+       {key===k&&<Ionicons name="checkmark" size={20} color={accent}/>}
+     </Tap>)}
+    </ScrollView>}
+    <Tap accessibilityRole="button" disabled={busy||scopes.length<2} accessibilityState={{expanded:showScopes}}
+      accessibilityLabel={tr('Áp dụng cho · ','Apply to · ')+scopeLabel(key)}
+      style={ui.line} onPress={()=>setShowScopes(!showScopes)}>
+      <Text style={{color:'#c1bacb',fontSize:15}}>{tr('Áp dụng cho','Apply to')}</Text>
+      <Text numberOfLines={2} style={{flex:1,textAlign:'right',color:'#fff',fontWeight:'600',fontSize:15}}>{short&&key===song?scopeName(key):scopeLabel(key)}</Text>
+      {scopes.length>1&&<Ionicons name={showScopes?'chevron-up':'chevron-expand'} color={accent} size={18}/>}
+    </Tap>
+  {!!error&&<Text accessibilityLiveRegion="polite" style={{color:'#ffbc98'}}>{error}</Text>}
+  {!showScopes&&(dead?<Text style={{color:'white'}}>{expired?tr('Phiên đã đổi. Chọn bài đang phát.','Session changed. Select current song.'):tr('Playlist đã bị xóa','Playlist deleted')}</Text>:
+   changed?btn(Object.keys(draft).length?tr('Áp dụng · ','Apply · ')+scopeName(key):tr('Bỏ tùy chỉnh · ','Reset · ')+scopeName(key),true,async()=>{const before=existing(key);if(await write(key,draft))setUndo({key,before})}):
+   undo&&undo.key===key?btn(tr('Đã áp dụng · Hoàn tác','Applied · Undo'),false,async()=>{if(await write(key,undo.before)){edit(undo.before);setUndo(undefined)}}):null)}
+  </View>
+ </View>
+}
+
+function Segments({names,index,select,disabled}:{
+  names:string[]; index:number; select:(index:number)=>void; disabled:boolean;
+}) {
+  return <View style={ui.segments}>
+    {names.map((label,i)=><Tap key={label} accessibilityRole="button" accessibilityState={{selected:i===index}}
+      disabled={disabled} style={[ui.segment,i===index&&ui.activeSegment]} onPress={()=>select(i)}>
+      <Text adjustsFontSizeToFit numberOfLines={1} style={{color:i===index?'#fff':'#c3bdcc',fontWeight:'600'}}>{label}</Text>
+    </Tap>)}
+  </View>;
+}
+
+type ToggleProps={
+  label:string; value:boolean; disabled:boolean; reduce:boolean; toggle:(next:boolean)=>void;
+};
+function MotionToggle(props:ToggleProps) {
+  if(Platform.OS==='web')return <WebToggle {...props}/>;
+  return <Switch accessibilityLabel={props.label} value={props.value} disabled={props.disabled}
+    onValueChange={props.toggle} ios_backgroundColor="#46434d" trackColor={{false:'#46434d',true:'#a67cda'}}/>;
+}
+
+// Web pointer capture keeps drags continuous outside the track. A simple click and
+// keyboard activation use the button's built-in semantics.
+function WebToggle({value, label, disabled, reduce, toggle}:ToggleProps) {
+  const [drag,setDrag]=useState<number|null>(null);
+  const start=React.useRef<number|null>(null);
+  const slid=React.useRef(false);
+  const offset=drag??(value?20:0);
+  const transition=reduce||drag!==null?'none':'transform 180ms cubic-bezier(.2,.8,.2,1)';
+  return React.createElement('button',{
+    type:'button',role:'switch','aria-checked':value,'aria-label':label,disabled,
+    style:{width:51,height:44,border:0,padding:0,display:'grid',alignItems:'center',
+      background:'transparent',cursor:'pointer',touchAction:'pan-y',borderRadius:18},
+    onPointerDown:(event:React.PointerEvent<HTMLButtonElement>)=>{
+      if(event.button!==0||!event.isPrimary)return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      start.current=event.clientX;
+      slid.current=false;
+    },
+    onPointerMove:(event:React.PointerEvent<HTMLButtonElement>)=>{
+      if(start.current===null||!event.isPrimary)return;
+      const delta=event.clientX-start.current;
+      if(Math.abs(delta)>3)slid.current=true;
+      if(slid.current)setDrag(Math.min(20,Math.max(0,(value?20:0)+delta)));
+    },
+    onPointerCancel:()=>{start.current=null;setDrag(null);slid.current=false;},
+    onPointerUp:(event:React.PointerEvent<HTMLButtonElement>)=>{
+      if(start.current===null||!event.isPrimary)return;
+      const next=(value?20:0)+event.clientX-start.current>10;
+      start.current=null;
+      setDrag(null);
+      if(slid.current&&next!==value)toggle(next);
+    },
+    onClick:(event:React.MouseEvent)=>{
+      if(!slid.current||event.detail===0)toggle(!value);
+      slid.current=false;
+    },
+  },React.createElement('span',{style:{
+    display:'block',padding:2,width:51,height:31,boxSizing:'border-box',borderRadius:16,
+    backgroundColor:offset>=10?'#a67cda':'#46434d',transition:reduce?'none':'background-color 150ms',
+  }},React.createElement('span',{style:{display:'block',width:27,height:27,borderRadius:14,
+    background:'white',boxShadow:'0 1px 4px #0005',transform:'translateX('+offset+'px)',transition}})));
+}
+
+const ui=StyleSheet.create({
+  root:{flex:1,backgroundColor:'#111015',paddingBottom:4},
+  heading:{flexDirection:'row',alignItems:'center',minHeight:52,gap:10,marginBottom:10},
+  title:{color:'white',fontSize:24,fontWeight:'700',letterSpacing:-.7,flex:1},
+  close:{width:44,height:44,borderRadius:22,alignItems:'center',justifyContent:'center',backgroundColor:'#29272f'},
+  line:{minHeight:48,flexDirection:'row',alignItems:'center',gap:9,justifyContent:'space-between'},
+  section:{fontSize:19,color:'white',fontWeight:'700',letterSpacing:-.35,flexShrink:1},
+  link:{minHeight:44,flexDirection:'row',alignItems:'center',gap:6},
+  action:{color:accent,fontSize:14,fontWeight:'600'},
+  group:{backgroundColor:'#211f28',borderRadius:20,marginTop:18,paddingHorizontal:16},
+  rule:{height:StyleSheet.hairlineWidth,backgroundColor:'#ffffff21',marginLeft:33},
+  row:{minHeight:56,gap:12,flexDirection:'row',alignItems:'center',paddingVertical:4},
+  rowTitle:{color:'#f5f2f9',flex:1,fontSize:16,fontWeight:'500'},
+  hint:{flex:1,color:'#ada6b8',fontSize:13},
+  button:{minHeight:46,paddingHorizontal:14,alignItems:'center',justifyContent:'center',borderRadius:16,backgroundColor:'#292831'},
+  buttonText:{fontSize:15,color:'#f5f2f9',fontWeight:'600',textAlign:'center'},
+  primary:{backgroundColor:accent},dark:{color:'#1c1327'},
+  footer:{borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:'#ffffff29',paddingTop:4,gap:5},
+  segments:{flexDirection:'row',marginTop:14,borderRadius:14,padding:3,backgroundColor:'#211f28'},
+  segment:{flex:1,minHeight:42,alignItems:'center',justifyContent:'center',borderRadius:11},
+  activeSegment:{backgroundColor:'#45414e'},
+});
