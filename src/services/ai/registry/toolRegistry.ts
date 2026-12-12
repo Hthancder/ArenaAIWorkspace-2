@@ -3,7 +3,7 @@ import { isPlainRecord, validateJsonValue } from '../contracts/validation';
 
 const ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const CATEGORIES = new Set<AiDataCategory>([
-  'prompt', 'local_preference', 'memory', 'catalogue_query', 'catalogue_result', 'library', 'listening_history', 'diagnostics',
+  'prompt', 'local_preference', 'memory', 'catalogue_query', 'playback_context', 'catalogue_result', 'library', 'listening_history', 'diagnostics',
 ]);
 
 function assertSchema(schema: { id: string; version: number; parse: unknown }, path: string): void {

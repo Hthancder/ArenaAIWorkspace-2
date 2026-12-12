@@ -91,6 +91,7 @@
         }
       ],
       "@bacons/apple-targets",
+      "./plugins/withDjIncomingShare",
       "./plugins/withAppIconSkins",
       "./plugins/withMutedVideoSession",
       [

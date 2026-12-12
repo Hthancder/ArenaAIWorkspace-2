@@ -85,11 +85,16 @@ export function parseLrcText(rawLrc: string): { lines: LyricLine[]; wordSynced: 
     if (content.startsWith('{bg}')) {
       isBackground = true;
       content = content.slice(4).trim();
-    } else {
+    }
+    {
       const agentMatch = content.match(/^\{agent:([^}]+)\}/);
       if (agentMatch) {
         agent = agentMatch[1];
         content = content.slice(agentMatch[0].length).trim();
+        if (content.startsWith('{bg}')) {
+          isBackground = true;
+          content = content.slice(4).trim();
+        }
       }
     }
 
@@ -155,16 +160,33 @@ export function parseLrcText(rawLrc: string): { lines: LyricLine[]; wordSynced: 
   }
 
   parsed.sort((a, b) => a.startSec - b.startSec);
-  for (let i = 0; i < parsed.length; i++) {
-    const nextStart = parsed[i + 1]?.startSec;
-    parsed[i].endSec = nextStart !== undefined ? nextStart : parsed[i].startSec + 6;
+  // Coincident singers share the next distinct boundary. A backing entry
+  // does not cut off a foreground line that carries no explicit end tag.
+  let nextLead: number | undefined;
+  let nextAny: number | undefined;
+  let groupHasLead = false;
+  for (let i = parsed.length - 1; i >= 0; i--) {
+    const after = parsed[i + 1];
+    if (after && after.startSec > parsed[i].startSec) {
+      nextAny = after.startSec;
+      if (groupHasLead) nextLead = nextAny;
+      groupHasLead = false;
+    }
+    groupHasLead ||= !parsed[i].isBackground;
+    const nextStart = parsed[i].isBackground ? nextAny : nextLead;
+    parsed[i].endSec = nextStart ?? parsed[i].startSec + 6;
     if (parsed[i].words && parsed[i].words!.length > 0) {
       const lastW = parsed[i].words![parsed[i].words!.length - 1];
       // a written end is kept as it is (it is what the singer does); a guessed one lasts ≥ 0.35 s
-      lastW.endSec = Math.min(
-        Math.max(parsed[i].endSec!, lastW.startSec + 0.05),
-        explicitEnd.has(lastW) ? lastW.endSec : Math.max(lastW.startSec + 0.35, lastW.endSec)
-      );
+      // A second singer can begin before the first one's explicit final note ends.
+      if (explicitEnd.has(lastW)) {
+        parsed[i].endSec = lastW.endSec;
+      } else {
+        lastW.endSec = Math.min(
+          Math.max(parsed[i].endSec!, lastW.startSec + 0.05),
+          Math.max(lastW.startSec + 0.35, lastW.endSec)
+        );
+      }
     }
   }
 
@@ -185,9 +207,10 @@ async function tryYouLyPlus(
   title: string,
   artist: string,
   durationSec: number,
-  album?: string
+  album?: string, signal?:AbortSignal
 ): Promise<LyricsData | null> {
   for (const srv of YOULYPLUS_SERVERS) {
+    if(signal?.aborted)return null;
     try {
       const params = new URLSearchParams({
         title,
@@ -195,7 +218,8 @@ async function tryYouLyPlus(
         duration: String(Math.round(durationSec || 200)),
       });
       if (album) params.set('album', album);
-      const res = await fetchTimeout(`${srv}/v2/lyrics/get?${params.toString()}`, 3800);
+      const url=`${srv}/v2/lyrics/get?${params.toString()}`;
+      const res=signal?await fetch(url,{signal}):await fetchTimeout(url,3800);
       if (!res.ok) continue;
       const data = await res.json();
 
@@ -277,9 +301,9 @@ export async function tryYouLyPlusLyrics(
   title: string,
   artist: string,
   durationSec: number,
-  album?: string
+  album?: string, signal?:AbortSignal
 ): Promise<LyricsData | null> {
-  return tryYouLyPlus(title, artist, durationSec, album);
+  return tryYouLyPlus(title, artist, durationSec, album, signal);
 }
 
 /**

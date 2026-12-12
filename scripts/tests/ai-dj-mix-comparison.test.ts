@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import type {Track} from '../../src/types/music';
+import {compareVerifiedMix} from '../../src/services/ai-dj/mixComparison';
+import {aiDjTrackIdentity} from '../../src/services/ai-dj/curate';
+const row=(id:string,artist:string):Track=>({id,title:id,source:'itunes',artist,durationSec:180,artworkUrl:''});
+const a=[row('A','one'),row('B','one'),row('C','two'),row('D','two')],remove=row('reject','else');
+const reserves=[remove,row('A','one'),row('E','one'),row('F','different'),row('G','three')];
+const b=compareVerifiedMix(a,reserves,new Set([0,3]),new Set([aiDjTrackIdentity(remove)]));
+assert.deepEqual(b.tracks.map(t=>t.id),['A','F','G','D']);assert.deepEqual(b.changed,[1,2]);assert.equal(b.artistsA,2);assert.equal(b.artistsB,4);
+assert.deepEqual(a.map(t=>t.id),['A','B','C','D']);assert.equal(b.tracks[0],a[0]);assert.equal(b.tracks[3],a[3]);
+for(const [r,l] of [[[],new Set()],[reserves,new Set([0,1,2,3])]] as const)assert.deepEqual(compareVerifiedMix(a,r,l as Set<number>,new Set()).tracks,a);
+const distinct=compareVerifiedMix(a,[reserves[3],{...reserves[3],id:'other-source-id'}],new Set(),new Set());assert.equal(distinct.changed.length,1);
+console.log('PASS: pinned slots and original order, eligible distinct reserves only, truthful artist counts and empty/all-locked no-op.');

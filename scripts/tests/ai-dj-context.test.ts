@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import {
   AI_CONTEXT_SIZE_PRESETS,
-  CONTEXT_WINDOW_CHOICES,
+  parseContextFields, parseAiInteger,
   DEFAULT_CONTEXT_BUDGET,
   contextSizeOf,
   describeContextPlan,
@@ -107,7 +107,7 @@ test('the budget cannot be configured into nonsense', () => {
   const greedy = normalizeContextBudget({ contextWindowTokens: 8_192, reserveForOutputTokens: 99_999, charsPerToken: 1, maxHistoryTurns: 12 });
   assert.ok(greedy.reserveForOutputTokens <= 8_192 / 2, 'the reserve can never eat the whole window');
   assert.equal(normalizeContextBudget({ charsPerToken: 100 }).charsPerToken, DEFAULT_CONTEXT_BUDGET.charsPerToken);
-  assert.ok(CONTEXT_WINDOW_CHOICES.length >= 4);
+
 });
 
 test('two presets cover the choice, and the escape hatch still bounds itself', () => {
@@ -123,9 +123,20 @@ test('two presets cover the choice, and the escape hatch still bounds itself', (
   // "Longer memory" must actually be longer, in both directions that matter.
   assert.ok(AI_CONTEXT_SIZE_PRESETS.big.maxHistoryTurns > AI_CONTEXT_SIZE_PRESETS.standard.maxHistoryTurns);
   assert.ok(AI_CONTEXT_SIZE_PRESETS.big.contextWindowTokens > AI_CONTEXT_SIZE_PRESETS.standard.contextWindowTokens);
-  // Anything hand-edited that is not the big window reads as standard, so the pill never lies.
-  assert.equal(contextSizeOf({ ...DEFAULT_CONTEXT_BUDGET, contextWindowTokens: 16_384 }), 'standard');
-  assert.equal(contextSizeOf({ ...DEFAULT_CONTEXT_BUDGET, contextWindowTokens: 999_999 }), 'standard');
+  // A hand-entered budget never masquerades as a preset.
+  assert.equal(contextSizeOf({ ...DEFAULT_CONTEXT_BUDGET, contextWindowTokens: 16_384 }), 'custom');
+  assert.equal(contextSizeOf({ ...DEFAULT_CONTEXT_BUDGET, contextWindowTokens: 999_999 }), 'custom');
+});
+
+test('exact custom budgets accept non-preset integers, reject malformed/ambiguous units, respect reserve and zero history', () => {
+  assert.deepEqual(parseContextFields('12500', '407', '0', 3).value,
+    {contextWindowTokens:12500,reserveForOutputTokens:407,maxHistoryTurns:0,charsPerToken:3});
+  for (const v of ['', '1023', '2000001', '11.25', '12k', '5e3', '-8192']) assert.equal(parseContextFields(v,'256','12',3).error,'window');
+  for (const v of ['15','5010','-20']) assert.equal(parseContextFields('10000',v,'12',3).error,'reserve');
+  for (const v of ['41','5.1','1e1','']) assert.equal(parseContextFields('8192','512',v,3).error,'turns');
+  assert.equal(contextSizeOf({...AI_CONTEXT_SIZE_PRESETS.big,maxHistoryTurns:0}), 'custom');
+  assert.equal(parseAiInteger(' 241 ', 1, 3600),241);
+  for (const v of ['0','5s','1.0','-2','3601']) assert.equal(parseAiInteger(v,1,3600),undefined);
 });
 
 test('the estimate is pessimistic on purpose, and the trim is explained to the person', () => {

@@ -361,7 +361,7 @@ export const LocalLibraryScreen: React.FC = () => {
         );
       else if (skipMsg) showToast(skipMsg.charAt(0).toUpperCase() + skipMsg.slice(1));
     } catch (e: any) {
-      showToast(String(e?.message || e));
+      showToast(fileMoveMessage(e, vi));
     }
   };
 
@@ -1714,6 +1714,17 @@ const CoverPicker: React.FC<{
   );
 };
 
+function fileMoveMessage(error: unknown, vi: boolean) {
+  const code = error instanceof Error ? error.message : String(error);
+  if (code === 'lyrics_file_exists')
+    return vi ? 'Tên này đã có tệp lời. Chọn tên khác để giữ riêng lời của từng bài.' : 'Lyrics already exist at this name. Choose another name to keep them separate.';
+  if (code === 'lyrics_file_move_failed')
+    return vi ? 'Không chuyển được tệp lời. Bài nhạc đã được trả về vị trí cũ.' : 'Could not move the lyrics. The song was restored to its original location.';
+  if (code === 'file_move_recovery_required')
+    return vi ? 'Không khôi phục được vị trí cũ. Kiểm tra cả hai thư mục trong Tệp trước khi thử lại.' : 'Could not restore the original location. Check both folders in Files before retrying.';
+  return code;
+}
+
 const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 
 const PromptBody: React.FC<{
@@ -1733,7 +1744,7 @@ const PromptBody: React.FC<{
       await o.onSubmit(v);
       close();
     } catch (e: any) {
-      showToast(String(e?.message || e));
+      showToast(fileMoveMessage(e, vi));
       setBusy(false);
     }
   };
@@ -1777,6 +1788,7 @@ const MovePicker: React.FC<{
 }> = ({ o, close, vi, accent, onAccent, showToast }) => {
   const st = useLocalLibrary();
   const [path, setPath] = useState('');
+  const [busy, setBusy] = useState(false);
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState('');
   const node = LocalLibrary.folder(path) || st.root;
@@ -1786,14 +1798,20 @@ const MovePicker: React.FC<{
   );
   const allHere = sources.size === 1 && sources.has(path);
   const doMove = async () => {
-    const n = await LocalLibrary.move(o.paths, path);
-    close();
-    o.onDone?.();
-    showToast(
-      vi
-        ? `Đã chuyển ${n} mục vào “${path ? path.split('/').pop() : 'HolySic'}”`
-        : `Moved ${n} items to “${path ? path.split('/').pop() : 'HolySic'}”`
-    );
+    if (busy) return;
+    setBusy(true);
+    try {
+      const n = await LocalLibrary.move(o.paths, path);
+      close();
+      o.onDone?.();
+      showToast(vi ? `Đã chuyển ${n} mục vào “${path ? path.split('/').pop() : 'HolySic'}”`
+        : `Moved ${n} items to “${path ? path.split('/').pop() : 'HolySic'}”`);
+    } catch (error) {
+      o.onDone?.();
+      showToast(fileMoveMessage(error, vi));
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <>
@@ -1872,8 +1890,7 @@ const MovePicker: React.FC<{
           <Text style={styles.playText}>{vi ? 'Huỷ' : 'Cancel'}</Text>
         </Tap>
         <Tap
-          onPress={doMove}
-          disabled={allHere}
+          onPress={doMove} disabled={busy || allHere}
           style={[styles.dialogBtn, { backgroundColor: accent, opacity: allHere ? 0.4 : 1 }]}
         >
           <Text style={[styles.playText, { color: onAccent }]}>

@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import { pickAiDjItem,askAiDjItem,onAskAiDjItem } from '../../src/services/ai-dj/itemPicker';
+import { aiDjSelectedSubject } from '../../src/services/ai-dj/selectedSubject';
+const by='Amber Ensemble',pl='Private Sunday List',title='Sky Lantern';
+assert.deepEqual(pickAiDjItem('playlist',pl,by),{kind:'playlist',title:pl});
+assert.deepEqual(pickAiDjItem('track',title,by),{kind:'track',title,artist:by});
+for(const bad of ['file:///secret/private','Call me at person@example.test','/Users/Music/secret','long'.repeat(40),'a\u202eb'])assert.equal(pickAiDjItem('track',bad),undefined);
+const item=pickAiDjItem('track',title,'file:///private/artist');assert.deepEqual(item,{kind:'track',title});
+assert.deepEqual(aiDjSelectedSubject({...item,recipient:'https://dj.invalid/v1'}),{...item,recipient:'https://dj.invalid/v1'});
+const events:unknown[]=[];const off=onAskAiDjItem(i=>events.push(i));askAiDjItem('playlist',pl,undefined,async()=>true);off();askAiDjItem('track',title,by,async()=>true);
+assert.deepEqual(events,[{kind:'playlist',title:pl}]);console.log('PASS: exact projection, unsafe labels, no playlist contents or rich item retention');

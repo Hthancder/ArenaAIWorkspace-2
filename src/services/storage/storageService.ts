@@ -1,3 +1,7 @@
+import {packRow,unpackRow} from '../playback/playerLook';
+import { projectQueue } from '../playback/projectQueue';
+import {playlistOwner} from './playlistOwner';
+import {mergePlaylistIntent} from './playlistMutations';
 // Persistent Storage & Offline File Download Manager for HolySic iOS
 // Uses AsyncStorage + Expo FileSystem (iOS native Document directory) + Web Cache API
 
@@ -204,7 +208,8 @@ const MIGRATIONS: Migration[] = [
         }
       };
       await fix(KEYS.LIKED, [], sanitizeLiked);
-      await fix(KEYS.PLAYLISTS, [], (raw) => sanitizePlaylists(raw));
+      if(Platform.OS!=='web'||(typeof navigator!=='undefined'&&typeof navigator.locks?.request==='function'))
+        await playlistOwner.lock(()=>fix(KEYS.PLAYLISTS, [], (raw) => sanitizePlaylists(raw)));
       await fix(KEYS.HISTORY, [], sanitizeHistory);
       await fix(KEYS.DOWNLOADS, {}, sanitizeDownloads);
       await fix(KEYS.PREFS, {}, (raw) => {
@@ -331,7 +336,7 @@ export const StorageService = {
   openLibraryWrites: () => durable.open(LIBRARY_KEYS),
 
   /** wait for every queued save */
-  flush: () => durable.flush(),
+  flush: async () => {await playlistOwner.flush();await durable.flush();},
 
   loadPreferences: async (): Promise<HolySicPreferences> => {
     await StorageService.boot();
@@ -341,6 +346,7 @@ export const StorageService = {
     return upgradePrefs(r.value, saved);
   },
 
+  savePreferencesChecked: (prefs: HolySicPreferences) => durable.writeChecked(KEYS.PREFS,prefs),
   savePreferences: (prefs: HolySicPreferences) => writeJson(KEYS.PREFS, prefs),
 
   /** Settings from a backup laid over the current ones, then checked and upgraded exactly like a
@@ -361,11 +367,27 @@ export const StorageService = {
   },
   saveLikedTracks: (tracks: Track[]) => writeJson(KEYS.LIKED, tracks),
 
-  loadPlaylists: async () => {
+  loadPlaylists: async (strict=false) => {
     await StorageService.boot();
-    return sanitizePlaylists(await readJson<unknown>(KEYS.PLAYLISTS, [])).value;
+    // Boot repair/backup recovery can write, so it participates in the owner lock, too.
+    if(Platform.OS==='web'&&(typeof navigator==='undefined'||!navigator.locks?.request)){
+      const raw=await AsyncStorage.getItem(KEYS.PLAYLISTS);
+      return sanitizePlaylists(raw?JSON.parse(raw):[]).value; // read-only compatibility
+    }
+    return playlistOwner.lock(async()=>{
+      if(strict){
+        const primary=await AsyncStorage.getItem(KEYS.PLAYLISTS);
+        const value:unknown=primary===null?[]:JSON.parse(primary);
+        if(!Array.isArray(value))throw Error('playlist_storage_unavailable');
+        return sanitizePlaylists(value).value;
+      }
+      return sanitizePlaylists(await readJson<unknown>(KEYS.PLAYLISTS, [])).value;
+    });
   },
-  savePlaylists: (playlists: Playlist[]) => writeJson(KEYS.PLAYLISTS, playlists),
+  savePlaylistsChecked: (before:Playlist[],after:Playlist[]) =>
+    playlistOwner.mutate(current=>mergePlaylistIntent(before,after,current)),
+  savePlaylists: (before:Playlist[],after:Playlist[]) =>
+    playlistOwner.mutate(current=>mergePlaylistIntent(before,after,current)),
 
   loadHistory: async () => {
     await StorageService.boot();
@@ -412,22 +434,21 @@ export const StorageService = {
   loadSession: async () => {
     const s = await readJson<PlaybackSession | null>(KEYS.SESSION, null);
     if (!s || !Array.isArray(s.queue)) return null;
-    const queue = s.queue.filter((t: any) => isPlainObject(t) && typeof t.id === 'string');
+    const {queue,index,same} = projectQueue(s.queue,s.index,(t) => isPlainObject(t) && typeof t.id === 'string');
     if (!queue.length) return null;
     return {
       ...s,
-      queue,
-      index: Number.isFinite(s.index) ? s.index : 0,
-      positionSec: Number.isFinite(s.positionSec) ? s.positionSec : 0,
+      queue:queue.map(unpackRow),
+      index,
+      positionSec: same && Number.isFinite(s.positionSec) ? s.positionSec : 0,
       shuffle: !!s.shuffle,
       repeat: (['OFF', 'ALL', 'ONE'] as const).includes(s.repeat) ? s.repeat : 'OFF',
     };
   },
-  saveSession: (s: PlaybackSession) =>
-    writeJson(KEYS.SESSION, {
-      ...s,
-      queue: s.queue.filter((t) => t.source !== 'synth').slice(0, 300),
-    }),
+  saveSession: (s: PlaybackSession) => {
+    const {queue,index,same}=projectQueue(s.queue,s.index,t=>t.source!=='synth',300);
+    return writeJson(KEYS.SESSION,{...s,queue:queue.map(packRow),index,positionSec:same?s.positionSec:0});
+  },
 
   loadDownloads: async () => {
     await StorageService.boot();

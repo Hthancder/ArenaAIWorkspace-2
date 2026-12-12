@@ -1192,7 +1192,8 @@ const FeatureRow: React.FC<{
   const cost = costOf(f, prefs);
   const imp = impactOf(cost, applies, vi);
   const v = valueOf(f, prefs);
-  const opts = optionsOf(f).map((o) => ({
+  const opts = optionsOf(f).filter(o => f.id !== 'lyricsEffect' ||
+    !prefs.hiddenLyricEffects.some(id => id === o.value)).map((o) => ({
     value: o.value,
     label: optLabel(f, o.value, vi),
     dot: f.kind === 'chips' ? costTint(o.cost) : undefined,

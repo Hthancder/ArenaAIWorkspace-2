@@ -1,6 +1,15 @@
 // Ask the full player to open a pane from outside it (widget deep links: holysic://widget/lyrics).
 
-export type RequestedPane = 'lyrics' | 'queue';
+import type { Track } from '../../types/music';
+
+export type QueueFocus = {
+  queue: readonly Track[];
+  currentIndex: number;
+  index: number;
+  token: number;
+};
+
+export type RequestedPane = 'lyrics' | 'queue' | { kind: 'queue'; focus: QueueFocus };
 
 let pending: RequestedPane | null = null;
 const subs = new Set<(p: RequestedPane) => void>();

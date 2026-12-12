@@ -59,11 +59,20 @@ export function lyricsToLrc(d: LyricsData): string {
       w.forEach((x, i) => {
         body += `<${ts(Math.max(0, x.startSec))}>${x.text}`;
         const next = i < w.length - 1 ? w[i + 1].startSec : nextLine;
-        if (x.endSec > x.startSec && (next === undefined || x.endSec < next - 0.05))
+        if (x.endSec > x.startSec && (next === undefined || x.endSec < next - 0.05 || (i === w.length - 1 && x.endSec > next)))
           body += `<${ts(x.endSec)}>`;
         body += wordSep(w, i);
       });
       return `[${ts(Math.max(0, l.startSec))}]${tag}${body}`;
     })
     .join('\n');
+}
+
+// The LRC offset is subtracted when parsing, while the player adds its own delay.
+export function copyTiming(text: string, sourceMs: number, targetMs: number) {
+  if (sourceMs === targetMs) return text;
+  const tag = /^([ \t]*)\[offset:\s*([+-]?\d+)\s*\]/im;
+  const offset = Number(text.match(tag)?.[2] || 0) + targetMs - sourceMs;
+  const value = '[offset:' + Math.round(offset) + ']';
+  return tag.test(text) ? text.replace(tag, '$1' + value) : value + (text.includes('\r\n') ? '\r\n' : '\n') + text;
 }

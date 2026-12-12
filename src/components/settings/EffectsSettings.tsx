@@ -535,8 +535,8 @@ export const EffectsSettings: React.FC<{
           <View style={styles.card}>
             <Text style={styles.rowDesc}>
               {vi
-                ? 'Từ màn hình chờ vào app: vầng hào quang toả ra từ biểu tượng, lời chào hiện lên rồi giao diện trượt vào. Chạm để bỏ qua.'
-                : 'From the splash into the app: a halo opens from the icon, a greeting rises, then the app slides in. Tap to skip.'}
+                ? 'Ở chế độ Đầy đủ, vòng vàng xoay theo rãnh đĩa và hiện lời chào. Chạm để bỏ qua. Khi tiết kiệm pin, app dùng chế độ Nhanh.'
+                : 'Full spins the halo over a record and greets you. Tap to skip. Low Power Mode uses Quick.'}
             </Text>
             {segments(
               prefs.launchAnimation || 'full',
