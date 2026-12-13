@@ -1,0 +1,60 @@
+import type {Track} from '../../types/music';
+import type {PlayerStyle,HolySicPreferences} from '../../constants/preferences';
+import {PLAYER_STYLE_META} from '../../constants/preferences';
+export type Look={style?:PlayerStyle; paper?:'paper'|'noir'|'album'; text?:'editorial'|'poetry'|'stage'; tone?:'album'|'warm'|'cool';motion?:boolean};
+const row=Symbol('playback row');
+type Origin={key:string; playlist?:string};
+type Entry=Track & {[row]?:Origin};
+let serial=0;
+export function entry(t:Track,playlist?:string):Entry {
+  return {...t,[row]:{key:Date.now().toString(36)+'-'+(++serial).toString(36),playlist}};
+}
+export function origin(t?:Entry){return t?.[row];}
+export function withOrigin(t:Track,from:Entry):Entry{return {...t,[row]:origin(from)};}
+export function packRow(t:Entry){return {...t,_playerRow:origin(t)};}
+export function unpackRow(t:Track & {_playerRow?:Origin}):Entry{
+  const {_playerRow:r,...clean}=t;
+  return r && typeof r.key==='string' && (!r.playlist||typeof r.playlist==='string') ?
+    {...clean,[row]:r}:entry(clean);
+}
+export function albumKey(t?:Track|null){
+  return t?.albumId ? 'album:'+t.source+':'+t.albumId : '';
+}
+export function resolveLook(p:Pick<HolySicPreferences,'playerStyle'|'playerLooks'>,t?:Track|null,playlist?:string,session?:Look){
+  const keys=[t?'song:'+t.id:'',playlist?'list:'+playlist:'',albumKey(t),'global'].filter(Boolean);
+  const layers=[session,...keys.map(k=>p.playerLooks?.[k])];
+  const source=(key:keyof Look)=>{
+    const i=layers.findIndex(l=>l?.[key]!==undefined);
+    return i<0?'global':i===0?'session':keys[i-1];
+  };
+  const tone=layers.find(l=>l?.tone==='warm'||l?.tone==='cool'||l?.tone==='album')?.tone??'album';
+  const motion=layers.find(l=>typeof l?.motion==='boolean')?.motion??true;
+  const at=layers.findIndex(l=>l?.style && PLAYER_STYLE_META.some(m=>m.id===l.style));
+  const paper=layers.find(l=>l?.paper)?.paper??'paper';
+  const text=layers.find(l=>l?.text)?.text??'editorial';
+  return {tone,motion,sources:{style:source("style"),text:source("text"),paper:source("paper"),tone:source("tone"),motion:source("motion")},style:at<0?p.playerStyle:layers[at]!.style!,paper,text,source:at<0?'global':at===0?'session':keys[at-1]};
+}
+export function moveLooks(looks:Record<string,Look>,map:Record<string,Track>){
+  const moved={...looks};
+  for(const [id,t] of Object.entries(map)){
+    const a='song:'+id,b='song:'+t.id;
+    if(a!==b && looks[a] && !looks[b]){moved[b]=looks[a];delete moved[a];}
+  }
+  return moved;
+}
+
+export const lookFields=['style','paper','text','tone','motion'] as const;
+export function snapshotLook(v:Look):Look {
+  const result:Look={};
+  if (PLAYER_STYLE_META.some(m=>m.id===v.style)) result.style=v.style;
+  if (v.paper && ['paper','noir','album'].includes(v.paper)) result.paper=v.paper;
+  if (v.text && ['editorial','poetry','stage'].includes(v.text)) result.text=v.text;
+  if (v.tone && ['album','warm','cool'].includes(v.tone)) result.tone=v.tone;
+  if (typeof v.motion==='boolean') result.motion=v.motion;
+  return result;
+}
+export function albumRows(t:Track,tracks:Track[]){
+  const id=albumKey(t);
+  if(!id)return [];
+  return [...new Map(tracks.filter(r=>albumKey(r)===id).map(r=>[r.id,r])).values()];
+}

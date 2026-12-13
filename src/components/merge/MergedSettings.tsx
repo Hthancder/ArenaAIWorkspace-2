@@ -1,3 +1,4 @@
+import { MusicColorsEditor } from '../home/MusicColorsEditor';
 // Settings sections for the merged features:
 //   Look (Musike accent + OpenSpot capsule + Home sections) · Playback (Cog normalisation, Musike
 //   resume / autoplay / suggestions) · Scrobbling (Cog / Spotube) · Library backup (Musike) and
@@ -122,12 +123,13 @@ export const MergedSettings: React.FC<{
         <>
           {/* ───────── Look ───────── */}
           <Text style={styles.sectionTitle}>{vi ? 'Màu sắc & Trang chủ' : 'Colours & Home'}</Text>
+          <MusicColorsEditor value={prefs} accent={prefs.accentColor} vi={vi} onChange={settings=>updatePrefs({...settings})} />
           <View style={styles.card}>
             <Text style={styles.rowTitle}>{vi ? 'Màu nhấn' : 'Accent colour'}</Text>
             <Text style={styles.rowDesc}>
               {vi
-                ? '"Theo bìa" là màu động của HolySic. Màu tự chọn được tự chỉnh độ sáng để chữ luôn dễ đọc.'
-                : '"From artwork" is HolySic’s dynamic colour. Custom colours are auto-adjusted for readability.'}
+                ? prefs.musicColorMode!=='legacy' ? 'Màu gốc dùng cho Kết hợp, Theo giao diện và Tùy chỉnh.' : '"Theo bìa" là màu động của HolySic. Màu tự chọn được tự chỉnh độ sáng để chữ luôn dễ đọc.'
+                : prefs.musicColorMode!=='legacy' ? 'Base accent for Blend, Theme and Custom.' : '"From artwork" is HolySic’s dynamic colour. Custom colours are auto-adjusted for readability.'}
             </Text>
             <View style={styles.swatches}>
               {ACCENT_PRESETS.map((a) => {
@@ -142,7 +144,7 @@ export const MergedSettings: React.FC<{
                     style={{ alignItems: 'center', width: 58 }}
                     accessibilityRole="radio"
                     accessibilityState={{ selected: active }}
-                    accessibilityLabel={vi ? a.vi : a.en}
+                    accessibilityLabel={a.color==='dynamic' && prefs.musicColorMode!=='legacy' ? (vi?'Mặc định':'Default') : vi ? a.vi : a.en}
                   >
                     <View
                       style={[
@@ -163,7 +165,7 @@ export const MergedSettings: React.FC<{
                       adjustsFontSizeToFit
                       minimumFontScale={0.8}
                     >
-                      {vi ? a.vi : a.en}
+                      {a.color==='dynamic' && prefs.musicColorMode!=='legacy' ? (vi?'Mặc định':'Default') : vi ? a.vi : a.en}
                     </Text>
                   </Tap>
                 );
@@ -868,11 +870,6 @@ export const MergedSettings: React.FC<{
                 {vi ? 'Chưa chặn gì.' : 'Nothing blocked.'}
               </Text>
             )}
-            <Tap onPress={() => updatePrefs({ onboarded: false })} style={{ marginTop: 14 }}>
-              <Text style={{ color: palette.accent, fontWeight: '700', fontSize: 12 }}>
-                {vi ? 'Xem lại màn hình chào mừng' : 'Show the welcome tour again'}
-              </Text>
-            </Tap>
           </View>
         </>
       )}

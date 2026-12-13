@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import type {Track} from '../../src/types/music';
+import type {AiDjAgentProposal} from '../../src/services/ai-dj/agent';
+import {createDraftSelectionCache,keptDraftTracks} from '../../src/services/ai-dj/draftSelection';
+const row=(id:string,album:string):Track=>({id,source:'itunes',title:'One title',artist:'One artist',album,artworkUrl:'',durationSec:150});
+const [a,b,c]=[row('itunes-10','Studio'),row('itunes-12','Live'),row('itunes-14','Then')];
+const p:AiDjAgentProposal={proposalId:'fixture-1',tracks:[a,b,c,b],libraryTrackIds:[c.id],libraryRecipient:'https://dj.invalid'};
+const selection=createDraftSelectionCache();
+assert.deepEqual(keptDraftTracks(p,[2,0]),[a,c]);assert.deepEqual(keptDraftTracks(p,[3,1]),[b,b]);
+for(const invalid of [[],[-1],[4],[1,1],[1.1],[Infinity]])assert.equal(selection(p,invalid),undefined);
+assert.equal(selection(p,[0,1,2,3]),p);
+const duo=selection(p,[1,2]);assert.equal(duo,selection(p,[2,1]));assert.deepEqual(duo?.tracks,[b,c]);
+assert.deepEqual(duo?.libraryTrackIds,[c.id]);assert.equal(duo?.libraryRecipient,p.libraryRecipient);
+const onlyLive=selection(p,[1]);assert.deepEqual(onlyLive?.tracks,[b]);assert.equal(onlyLive?.libraryRecipient,undefined);
+assert.notEqual(selection({...p,proposalId:'fixture-2'},[1]),onlyLive);
+console.log('PASS exact subset by occurrence, ordering, scope, saved-action identity');

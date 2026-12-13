@@ -1,12 +1,23 @@
+import { pinChoices } from '../../services/home/playlistPins';
+import { isFolderDoor } from '../../services/home/folderPins';
+import { LocalLibrary } from '../../services/local/localLibrary';
+import { useLocalLibrary } from '../local/LocalLibraryScreen';
+import { useFolderPins } from './useFolderPins';
+import { savedAlbums } from '../../services/home/savedAlbum';
+import { MusicColorsEditor } from './MusicColorsEditor';
+import { MusicSettings } from '../../theme/musicColors';
+import { FeaturedCover } from './FeaturedCover';
+import { coverStyle, coverStyles, homeFeature } from '../../services/home/homeFeature';
+import { resumeOf } from '../../services/home/tasteSignals';
 // The ⋯ sheet of Home — "Lối tắt & tuỳ chỉnh". Everything that customises Home lives here, out of
 // the way of the music:
 //  • Lối tắt: all twelve shortcuts. Tap one to open it; tap its pin to put it on Home (up to four —
-//    a fifth takes the last slot).
+//    choose which slot to replace).
 //  • Các mục: show / hide each block, move it up / down (or hold ≡ and drag), unfold a folded one.
 //  • Đầu trang & hiệu ứng: the name it greets, the line about your listening, mood tabs, the
 //    aura behind the page (your music / accent / off), motion, and the accent colour.
 //  • Kiểu có sẵn + reset.
-// Every change applies at once.
+// Keep changes local until Done.
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
@@ -35,7 +46,7 @@ import {
   HomeLayout,
   moveBlock,
   moveBlockTo,
-  pinDoor,
+  isSourceDoor,pinnedLabels, pinDoor,
   toggleIn,
 } from '../../services/home/homeLayout';
 import { T as UI, themedSheet } from '../../theme/ui';
@@ -44,33 +55,49 @@ import { Tap } from '../ui/Tap';
 import { useDragReorder } from '../ui/useDragReorder';
 import { HomeEditorStore, useHomeEditorOpen } from './homeEditorStore';
 import { doorTint } from './HomeParts';
-import { ToastStore } from '../../services/ui/toastStore';
 import { useOpenDoor } from './useOpenDoor';
 
 const BLOCK_ROW_H = 60;
+const searchKey=(value:string)=>value.trim().toLowerCase().normalize('NFD')
+  .replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d');
+const PAGE=16;
 /** the accent swatches offered here (the full set stays in Settings › Giao diện) */
 const ACCENTS = ['dynamic', 'rose', 'violet', 'sky', 'emerald', 'amber'];
 
 export const HomeEditor: React.FC = () => {
   const open = useHomeEditorOpen();
-  const { prefs, updatePrefs, palette, haptic } = useHolySic();
+  const { prefs, saveAppearance, playlists, downloads, palette, haptic, currentTrack, featuredAlbums, history, isOnline, isBlocked } = useHolySic();
   const openDoor = useOpenDoor();
   const insets = useSafeAreaInsets();
   const winW = useWindowDimensions().width;
   // narrow phones (SE 1st gen, 320 pt): segment labels without icons so they fit
   const narrow = winW < 360;
   const vi = prefs.language === 'vi';
-  const L = prefs.homeLayout || DEFAULT_HOME;
-  const set = (next: HomeLayout) => updatePrefs({ homeLayout: next });
-  /** a change that rewrites much (reset, a preset, a swapped pin) says so with an Undo */
-  const undoable = (msg: string, prev: HomeLayout) =>
-    ToastStore.show(msg, undefined, {
-      label: vi ? 'Hoàn tác' : 'Undo',
-      onPress: () => {
-        haptic('selection');
-        updatePrefs({ homeLayout: prev });
-      },
-    });
+  const [L, writeDraft] = useState<HomeLayout>(prefs.homeLayout || DEFAULT_HOME);
+  const [music,setMusic] = useState<MusicSettings | null>(null);
+  const [accent, setAccent] = useState(prefs.accentColor);
+  const [sources,setSources]=useState(false);
+  const [query,setQuery]=useState('');
+  const [limit,setLimit]=useState(PAGE);
+  const localState=useLocalLibrary();
+  const folders=useFolderPins(open && (sources || L.doors.some(isFolderDoor)),localState);
+  const [missing,setMissing]=useState(false);
+  const [saving,setSaving]=useState(false);
+  const busy=React.useRef(false);
+  const [failed,setFailed]=useState(false);
+  const [swap, setSwap] = useState<DoorId>();
+  const [exit, setExit] = useState<DoorId | 'cancel'>();
+  const [previous, setPrevious] = useState<HomeLayout>();
+  const set = (next: HomeLayout) => {
+    if (next === L) return;
+    setMissing(false);
+    setPrevious(L);
+    writeDraft(next);
+  };
+  const albums=React.useMemo(()=>!open ? [] : !isOnline ? savedAlbums(downloads,isBlocked)
+    : prefs.enabledModules.itunes ? featuredAlbums : [],[open,isOnline,downloads,isBlocked,prefs.enabledModules.itunes,featuredAlbums]);
+  const feature = open ? homeFeature(L,currentTrack,resumeOf(history)?.track,albums,isOnline,isBlocked) : null;
+  const sample = feature?.kind === 'album' ? feature.album : feature?.track;
   // blocks: hold the grip and drag, or use the arrows (VoiceOver: adjustable up / down)
   const latest = React.useRef(L);
   latest.current = L;
@@ -81,18 +108,55 @@ export const HomeEditor: React.FC = () => {
     onMove: (from, to) => set(moveBlockTo(latest.current, from, to)),
     haptic,
   });
+  const initial = React.useRef(prefs);
   const [name, setName] = useState(prefs.profileName || '');
   useEffect(() => {
-    if (open) setName(prefs.profileName || '');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!open) return;
+    initial.current = prefs;
+    setName(prefs.profileName || '');
+    writeDraft(prefs.homeLayout || DEFAULT_HOME);
+    setMusic(null);setFailed(false);setSources(false);setMissing(false);setQuery('');setLimit(PAGE);
+    setAccent(prefs.accentColor);
+    setSwap(undefined);
+    setExit(undefined);
+    setPrevious(undefined);
+    // Snapshot only on entry. Playback updates must not replace the draft.
   }, [open]);
-  const saveName = () => {
-    const n = name.trim().slice(0, 24);
-    if (n !== (prefs.profileName || '')) updatePrefs({ profileName: n });
+  const changes = {
+    ...(music && (music.musicBase !== initial.current.musicBase || music.musicColorMode !== initial.current.musicColorMode ||
+      music.musicInfluence !== initial.current.musicInfluence) ? music : {}),
+    ...(L !== (initial.current.homeLayout || DEFAULT_HOME) ? {homeLayout:L} : {}),
+    ...(accent !== initial.current.accentColor ? {accentColor:accent} : {}),
+    ...(name.trim() !== (initial.current.profileName || '') ? {profileName:name.trim().slice(0,24)} : {}),
+  };
+  const dirty = Object.keys(changes).length > 0;
+  const leave = (target: DoorId | 'cancel') => {
+    HomeEditorStore.close();
+    if (target !== 'cancel') setTimeout(() => openDoor(target), Platform.OS === 'ios' ? 450 : 0);
   };
   const close = () => {
-    saveName();
-    HomeEditorStore.close();
+    if (busy.current)return;
+    if (exit) { setExit(undefined); return; }
+    if (swap) { setSwap(undefined); return; }
+    if (dirty) setExit('cancel');
+    else leave('cancel');
+  };
+  const done = async () => {
+    if(busy.current)return;
+    if(dirty){
+      busy.current=true;
+      setSaving(true);
+      const added=L.doors.filter(isFolderDoor)
+        .filter(id=>!initial.current.homeLayout?.doors.includes(id));
+      const resolved=await Promise.all(added.map(id=>LocalLibrary.checkPin(id)));
+      const unavailable=resolved.some(node=>!node);
+      setMissing(unavailable);
+      const ok=!unavailable && await saveAppearance(changes);
+      busy.current=false;
+      setSaving(false);
+      if(!ok){setExit(undefined);setFailed(!unavailable);return;}
+    }
+    leave(exit ?? 'cancel');
   };
   // a row drag must not read as "swipe the sheet away" (iOS reports it on release)
   const dragEndAt = React.useRef(0);
@@ -102,37 +166,51 @@ export const HomeEditor: React.FC = () => {
   }, [dragging]);
   const canGestureClose = () => drag.dragFrom === null && Date.now() - dragEndAt.current > 900;
 
+  const candidates=React.useMemo(()=>{
+    const items:Record<string,{name:string;art?:string}>={};
+    if(!open)return items;
+    for(const [id,folder] of folders.index)
+      if(sources || L.doors.includes(id))items[id]={name:folder.path};
+    for(const [key,name] of pinChoices(playlists,vi))items[key]={name};
+    if(!isOnline || prefs.enabledModules.itunes) {
+      for(const a of albums)if(isSourceDoor('album:'+a.id))items['album:'+a.id]={name:a.title,art:a.artworkUrl};
+      if(isOnline && currentTrack?.source==='itunes' && isSourceDoor('artist:'+currentTrack.artistId))
+        items['artist:'+currentTrack.artistId]={name:currentTrack.artist};
+    }
+    return items;
+  },[open,vi,playlists,albums,currentTrack,prefs.enabledModules.itunes,isOnline,folders.index,sources,L.doors]);
   const doorName = (x: DoorId) => {
     const d = DOORS.find((y) => y.id === x);
-    return d ? (vi ? d.vi : d.en) : x;
+    if(d)return vi ? d.vi : d.en;
+    if(isFolderDoor(x))return (vi?'Thư mục · ':'Folder · ')+(candidates[x]?.name ??
+      (folders.loading?(vi?'Đang tìm…':'Checking…'):(vi?'Mất kết nối':'Unavailable')));
+    const type=x.startsWith('artist:')?(vi?'Nghệ sĩ':'Artist'):x.startsWith('album:')?'Album':'Playlist';
+    return type+' · '+(candidates[x]?.name || L.sourceLabels?.[x]?.name || (vi?'Mất kết nối':'Unavailable'));
   };
-  const togglePin = (id: DoorId) => {
+  const available=React.useMemo(()=>{
+    if(!sources)return [];
+    const q=searchKey(query);
+    return Object.keys(candidates).filter(isSourceDoor).filter(id=>
+      !L.doors.includes(id) && (!q || searchKey(candidates[id].name).includes(q)));
+  },[sources,candidates,L.doors,query]);
+  const togglePin = (id: DoorId, target?: DoorId) => {
     haptic('selection');
-    const prev = L;
-    const { layout, replaced } = pinDoor(L, id);
-    set(layout);
-    const pinned = layout.doors.includes(id);
-    undoable(
-      replaced
-        ? vi
-          ? `Đã thay “${doorName(replaced)}” bằng “${doorName(id)}”`
-          : `Swapped “${doorName(replaced)}” for “${doorName(id)}”`
-        : pinned
-          ? vi
-            ? `Đã ghim “${doorName(id)}” ra trang chủ`
-            : `“${doorName(id)}” pinned to Home`
-          : vi
-            ? `Đã bỏ ghim “${doorName(id)}”`
-            : `“${doorName(id)}” unpinned`,
-      prev
-    );
+    if (!target && !L.doors.includes(id) && L.doors.length >= 4) {
+      setSwap(id);
+      return;
+    }
+    setSwap(undefined);
+    const {sourceLabels,...next}=pinDoor(L,id,target).layout;
+    set({...next,...pinnedLabels(next.doors,{...sourceLabels,...candidates})});
   };
-  // open a shortcut: the sheet goes first (iOS shows one sheet at a time)
-  const openFeature = (id: DoorId) => {
-    close();
-    setTimeout(() => openDoor(id), Platform.OS === 'ios' ? 450 : 0);
-  };
-
+  const openFeature = (id: DoorId) => dirty ? setExit(id) : leave(id);
+  const choice = (title: string, press: () => void, selected = false) => (
+    <Tap key={title} onPress={press} accessibilityRole="button" accessibilityState={{selected}}
+      style={{ minHeight:44, paddingHorizontal:10, justifyContent:'center', borderRadius:12,
+        backgroundColor:selected ? palette.accent : UI.surface('#29262e') }}>
+      <Text style={{fontSize:14,fontWeight:'600',textAlign:'center',color:selected?palette.onAccent:UI.text}}>{title}</Text>
+    </Tap>
+  );
   const HEROES: { id: HomeHero; vi: string; en: string; icon: string }[] = [
     { id: 'aura', vi: 'Theo nhạc', en: 'Your music', icon: 'color-palette' },
     { id: 'accent', vi: 'Màu nhấn', en: 'Accent', icon: 'ellipse' },
@@ -172,22 +250,84 @@ export const HomeEditor: React.FC = () => {
       visible={open}
       onClose={close}
       title={vi ? 'Lối tắt & tuỳ chỉnh' : 'Shortcuts & options'}
-      subtitle={vi ? 'Trang chủ · thay đổi áp dụng ngay' : 'Home · changes apply right away'}
+      action={!swap && !exit ? choice(vi ? 'Xong' : 'Done', done, true) : undefined}
       fontFamily={DISPLAY_SERIF}
-      closeLabel={vi ? 'Xong' : 'Done'}
+      closeLabel={vi ? 'Hủy' : 'Cancel'}
       canGestureClose={canGestureClose}
     >
-      <ScrollView
+      {missing && <Text accessibilityRole="alert" style={{padding:14,color:UI.text}}>{vi?'Chưa lưu được ghim mới. Hãy kết nối lại thư mục hoặc bỏ ghim.':'New folder unavailable. Reconnect or unpin before saving.'}</Text>}
+      {failed && <Text accessibilityRole="alert" style={{padding:14,color:UI.text}}>{vi?'Không lưu được. Bản nháp vẫn còn, hãy thử lại.':'Save failed. Draft retained. Try again.'}</Text>}
+      {saving ? <Text style={{padding:20,color:UI.text}}>{vi?'Đang lưu…':'Saving…'}</Text> : exit ? (
+        <View style={{padding:20,gap:12}}>
+          <Text style={{color:UI.text,fontSize:18,fontWeight:'600'}}>{vi?'Lưu thay đổi trang chủ?':'Save Home changes?'}</Text>
+          {choice(vi?'Lưu':'Save', done, true)}
+          {choice(vi?'Bỏ thay đổi':'Discard changes', () => leave(exit))}
+          {choice(vi?'Tiếp tục chỉnh':'Keep editing', () => setExit(undefined))}
+        </View>
+      ) : swap ? (
+        <ScrollView contentContainerStyle={{padding:20,gap:12}}>
+          <Text style={{color:UI.text,fontSize:18,fontWeight:'600'}}>{vi?`Thay mục nào bằng “${doorName(swap)}”?`:`Replace a shortcut with “${doorName(swap)}”`}</Text>
+          {L.doors.map((id,i) => choice((i+1)+'. '+doorName(id), () => togglePin(swap,id)))}
+          {choice(vi?'Hủy':'Cancel', () => setSwap(undefined))}
+        </ScrollView>
+      ) : <ScrollView
         scrollEnabled={drag.dragFrom === null}
         contentContainerStyle={{ paddingBottom: insets.bottom + 40 }}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
         showsVerticalScrollIndicator={false}
       >
-        {/* ── shortcuts ── */}
+        <Text style={styles.label}>{vi?'KIỂU BÌA CHÍNH':'FEATURED COVER'}</Text>
+        <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          <FeaturedCover vi={vi} size={L.coverSize} onQueue={feature?.kind==='album' && currentTrack && (!isOnline || prefs.enabledModules.itunes) ? ()=>{} : undefined} mode={coverStyle(L.coverStyle)} uri={sample?.artworkUrl || ''}
+            label={vi?'Xem thử':'Preview'} title={sample?.title || 'HolySic'}
+            artist={sample?.artist || (vi?'Nhạc của bạn':'Your music')} replay={feature?.kind !== 'album'}/>
+        </View>
+        <View style={{flexDirection:'row',flexWrap:'wrap',justifyContent:'center',gap:6,paddingHorizontal:10}}>
+          {coverStyles.map((id,i)=>choice((vi?['Điện ảnh','Đĩa than','Tạp chí','Gọn']:['Cinema','Vinyl','Editorial','Compact'])[i],
+            () => set({...L,coverStyle:id}), coverStyle(L.coverStyle)===id))}
+        </View>
+        {!narrow && L.coverStyle!=='compact' && <View style={{flexDirection:'row',justifyContent:'center',flexWrap:'wrap',gap:6,marginTop:10}}>
+          {(['low','medium','high'] as const).map((size,i)=>choice((vi?['Thấp','Vừa','Cao']:['Low','Medium','High'])[i],
+            ()=>set({...L,coverSize:size}),(L.coverSize??'medium')===size))}
+        </View>}
+        {narrow && <Text style={styles.label}>{vi?'Màn hình hẹp dùng kiểu Gọn tạm thời.':'Compact is used on narrow screens.'}</Text>}
+        {previous && choice(vi?'Hoàn tác thay đổi bố cục':'Undo layout change',()=>{writeDraft(previous);setPrevious(undefined);})}
         <Text style={styles.label}>
           {vi ? `LỐI TẮT · ĐÃ GHIM ${L.doors.length}/4` : `SHORTCUTS · ${L.doors.length}/4 PINNED`}
         </Text>
+        <View style={{paddingHorizontal:16,gap:8,marginBottom:14}}>
+          {L.doors.map((id,i)=><View key={id} style={{gap:4}}>
+            <Text style={{color:UI.text,fontWeight:'600'}}>{i+1}. {doorName(id)}</Text>
+            <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
+              {i>0 && choice(vi?'Lên':'Move up',()=>{
+                const doors=L.doors.slice();doors.splice(i,1);doors.splice(i-1,0,id);set({...L,doors});
+              })}
+              {choice(vi?'Bỏ ghim':'Unpin',()=>togglePin(id))}
+            </View>
+          </View>)}
+          {choice(sources?(vi?'Thu gọn':'Collapse'):(vi?'Ghim nguồn nhạc':'Pin music source'),()=>setSources(!sources))}
+          {(sources || L.doors.some(isFolderDoor)) && <>
+            {folders.loading ? <Text accessibilityLiveRegion="polite" style={{color:UI.text3}}>{vi?'Đang kiểm tra thư mục…':'Checking folders…'}</Text>
+              : (folders.failed || missing || L.doors.some(id=>isFolderDoor(id) && !folders.index.has(id))) && <>
+                <Text style={{color:UI.text3}}>{vi?'Chưa tìm thấy thư mục. Kiểm tra lại quyền truy cập rồi thử lại.':'Folder unavailable. Check access and retry.'}</Text>
+                {choice(vi?'Kết nối lại thư mục':'Reconnect folders',()=>{setMissing(false);void LocalLibrary.scan();})}
+              </>}
+          </>}
+          {sources && <>
+            <TextInput value={query} onChangeText={text=>{setQuery(text);setLimit(PAGE);}}
+              accessibilityLabel={vi?'Tìm nguồn nhạc':'Search music sources'}
+              placeholder={vi?'Tìm tên hoặc đường dẫn':'Search name or path'} placeholderTextColor={UI.text3}
+              autoCorrect={false} clearButtonMode="while-editing"
+              style={{minHeight:44,paddingHorizontal:12,borderRadius:12,color:UI.text,backgroundColor:UI.surface('#29262e')}}/>
+            {Platform.OS==='web' && folders.index.size>0 && <Text style={{color:UI.text3}}>
+              {vi?'Thư mục trên web chỉ tồn tại trong phiên này.':'Web folders are available for this session only.'}
+            </Text>}
+            {available.slice(0,limit).map(id=><View key={id}>{choice(doorName(id),()=>togglePin(id))}</View>)}
+            {available.length>limit && choice(vi?'Xem thêm nguồn':'More sources',()=>setLimit(limit+PAGE))}
+            {!available.length && !folders.loading && <Text style={{color:UI.text3}}>{vi?'Không có nguồn phù hợp để ghim.':'No matching sources to pin.'}</Text>}
+          </>}
+        </View>
         <View style={styles.feat}>
           {DOORS.map((d) => {
             const at = L.doors.indexOf(d.id);
@@ -243,8 +383,8 @@ export const HomeEditor: React.FC = () => {
         </View>
         <Text style={styles.hint}>
           {vi
-            ? 'Chạm để mở. Chạm ghim (hoặc giữ lâu) để đưa ra trang chủ, tối đa 4 — ghim cái thứ 5 sẽ thay ô số 4. Bỏ ghim hết thì hàng lối tắt biến mất.'
-            : 'Tap to open. Tap the pin (or hold) to put it on Home, up to 4 — a fifth replaces no. 4. Unpin all and the row disappears.'}
+            ? 'Chạm để mở. Chạm ghim (hoặc giữ lâu) để đưa ra trang chủ, tối đa 4 — khi đủ chỗ, chọn ô muốn thay. Bỏ ghim hết thì hàng lối tắt biến mất.'
+            : 'Tap to open. Tap the pin (or hold) to put it on Home, up to 4 — choose which slot to replace when full. Unpin all and the row disappears.'}
         </Text>
 
         {/* ── blocks ── */}
@@ -379,8 +519,6 @@ export const HomeEditor: React.FC = () => {
             <TextInput
               value={name}
               onChangeText={setName}
-              onBlur={saveName}
-              onSubmitEditing={saveName}
               placeholder={vi ? 'Tên bạn' : 'Your name'}
               placeholderTextColor={UI.text3}
               maxLength={24}
@@ -450,18 +588,19 @@ export const HomeEditor: React.FC = () => {
             (v) => set({ ...L, motion: v })
           )}
           <View style={styles.sep} />
+          <MusicColorsEditor key={String(open)} value={music ?? initial.current} accent={accent} vi={vi} onChange={setMusic} embedded />
           <Text style={[styles.rowTitle, { marginTop: 12 }]}>{vi ? 'Màu nhấn' : 'Accent'}</Text>
           <View style={styles.acc}>
             {ACCENTS.map((k) => ACCENT_PRESETS.find((a) => a.id === k)!)
               .filter(Boolean)
               .map((a) => {
-                const on = prefs.accentColor === a.color;
+                const on = accent === a.color;
                 return (
                   <Tap
                     key={a.id}
                     onPress={() => {
                       haptic('selection');
-                      updatePrefs({ accentColor: a.color });
+                      setAccent(a.color);
                     }}
                     style={[
                       styles.swatch,
@@ -472,7 +611,7 @@ export const HomeEditor: React.FC = () => {
                     ]}
                     accessibilityRole="radio"
                     accessibilityState={{ selected: on }}
-                    accessibilityLabel={vi ? a.vi : a.en}
+                    accessibilityLabel={a.color==='dynamic' && (music??prefs).musicColorMode!=='legacy' ? (vi?'Mặc định':'Default') : vi ? a.vi : a.en}
                   >
                     {a.color === 'dynamic' && (
                       <Ionicons name="color-palette" size={15} color={UI.text} />
@@ -482,7 +621,7 @@ export const HomeEditor: React.FC = () => {
               })}
           </View>
           <Text style={[styles.rowSub, { marginBottom: 12 }]}>
-            {vi
+            {(music??prefs).musicColorMode!=='legacy' ? (vi?'Ô đầu dùng màu mặc định. Chế độ Theo nhạc ưu tiên bìa.':'First swatch uses the default. Artwork mode prioritizes the cover.') : vi
               ? 'Ô đầu là “Theo bìa”. Thêm màu trong Cài đặt › Giao diện.'
               : 'The first one follows the artwork. More in Settings › Look.'}
           </Text>
@@ -501,7 +640,6 @@ export const HomeEditor: React.FC = () => {
               onPress={() => {
                 haptic('light');
                 set(applyPreset(L, p.id));
-                undoable(vi ? `Đã dùng kiểu “${p.vi}”` : `“${p.en}” applied`, L);
               }}
               style={styles.preset}
               accessibilityLabel={vi ? p.vi : p.en}
@@ -523,14 +661,13 @@ export const HomeEditor: React.FC = () => {
           onPress={() => {
             haptic('medium');
             set(DEFAULT_HOME);
-            undoable(vi ? 'Đã khôi phục trang chủ mặc định' : 'Home reset to default', L);
           }}
           style={styles.reset}
         >
           <Ionicons name="refresh" size={15} color={HOLYSIC_COLORS.roseLike} />
           <Text style={styles.resetText}>{vi ? 'Khôi phục mặc định' : 'Reset to default'}</Text>
         </Tap>
-      </ScrollView>
+      </ScrollView>}
     </SheetModal>
   );
 };

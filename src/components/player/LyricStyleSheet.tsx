@@ -1,0 +1,294 @@
+import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {Animated, Easing, ScrollView, Text, View, useWindowDimensions} from 'react-native';
+import {Ionicons} from '@expo/vector-icons';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
+import type {LyricsEffect, LyricsPosition} from '../../constants/preferences';
+import {useHolySic} from '../../context/HolySicContext';
+import {useAppActive} from '../../services/appActivity';
+import {families, lyricType, transitions, validFamily, type LyricType, type LineTransition} from '../../services/lyrics/lyricStyle';
+import type {LyricLine} from '../../types/music';
+import {T as UI, themedSheet} from '../../theme/ui';
+import {SheetModal} from '../ui/SheetModal';
+import {Tap} from '../ui/Tap';
+import {LyricTime, QuietLyrics} from './LyricMotion';
+import {importLyricFont, useLyricFont} from './lyricFonts';
+import type {PreviewRowProps} from './LyricsView';
+
+interface Props {
+  effects: {id: LyricsEffect; vi: string; en: string; descVi: string; descEn: string}[];
+  settings: boolean;
+  onClose: () => void;
+  Row: React.ComponentType<PreviewRowProps>;
+}
+
+const noop = () => {};
+const samples = ['Mây trắng về', 'Gió vẫn đợi', 'Nắng qua thềm'];
+function makeLine(text:string, index:number): LyricLine {
+  const words = text.split(' ');
+  return {id:String(index), text, startSec:0, endSec:2.3, words:words.map((word, i) => ({
+    text:word, startSec:i * 0.57, endSec:i === words.length - 1 ? 2.2 : (i + 1) * 0.57,
+  }))};
+}
+
+// A local clock lets the actual renderer run even with the player paused or empty.
+// Advancing the sample never calls seek, updates playback history or touches the queue.
+function Preview({Row, effect, mode, size, fontFamily, accent, align, quiet, duet, vi, rate}: {
+  Row: Props['Row']; effect:LyricsEffect; mode:LineTransition; size:number;
+  fontFamily?:string; accent:string; align:LyricsPosition; quiet:boolean; duet:boolean; vi:boolean; rate:number;
+}) {
+  const [index,setIndex] = useState(0);
+  const active = useAppActive();
+  const {width} = useWindowDimensions();
+  const short = (width - 78) / size < 8.5;
+  const lines = useMemo(() => {
+    const sample = short ? (vi || effect === 'tonal' ? ['Mơ về', 'Nắng', 'Vẫn đợi'] : ['Drift','We go','So far']) :
+      effect === 'tonal' ? ['Mơ về biển', 'Nắng vẫn đợi', 'Lặng giữa trời'] :
+      vi ? samples : ['Soft as rain', 'We drift home', 'Over the sea'];
+    return sample.map(makeLine);
+  }, [effect, vi, short]);
+  const period = duet || mode === 'cross' ? 1.86 : 2.34;
+  const clock = useMemo(() => {
+    const epoch = Date.now();
+    return {now:() => rate * (Date.now()-epoch)/1000, rate:() => rate, subscribe:() => noop};
+  }, [index, active, rate]);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setTimeout(() => setIndex(n => n + 1), period * 1000 / rate);
+    return () => clearTimeout(timer);
+  }, [index, active, period, rate]);
+  const font = size;
+  const [slide] = useState(() => new Animated.Value(1));
+  const [settled,setSettled] = useState(0);
+  React.useLayoutEffect(() => {
+    if (!active || !index || mode === 'none' || quiet) {slide.setValue(1);return;}
+    slide.setValue(0);
+    const run = Animated.timing(slide, {toValue:1,duration:330 / rate,easing:Easing.out(Easing.cubic),
+      useNativeDriver:true,isInteraction:false});
+    run.start(({finished}) => { if (finished) setSettled(index); });
+    return () => run.stop();
+  }, [slide, index, active, mode, quiet, rate]);
+  const lineH = Math.ceil(font * 1.4);
+  if (!active) return null;
+  return <QuietLyrics.Provider value={quiet}>
+    <LyricTime.Provider value={clock}>
+      <View pointerEvents="none" style={{height:(lineH + 26)*2, overflow:'hidden'}} accessible accessibilityLabel={lines[index%3].text}>
+        <Animated.View style={{transform:[{translateY:slide.interpolate({inputRange:[0,1],outputRange:[0,-lineH-26]})}]}}>
+        {[index-1,index,index+1].map(n => <View key={n} style={{height:lineH+26,justifyContent:'center'}}>
+          {n>=0 && (n>=index || (index!==settled && mode!=='none' && !quiet)) && <Row preview line={lines[n%3]} idx={n}
+          voiceSide={duet ? (n % 2 ? 'right' : 'left') : undefined}
+          isActive={n===index || (n<index && period<2)} isPast={n<index} endSec={2.3} effect={effect} accent={accent}
+          offset={n<index ? -period : 0} playing={n===index || (n<index && period<2)} baseAlign={align==='CENTER'?'center':align==='RIGHT'?'right':'left'}
+          fontFamily={fontFamily} font={font} lineH={lineH} onRowLayout={noop} onRowPress={noop}
+          transition={quiet ? 'none' : mode} transitionMs={320 / rate} distance={n-index}/> }
+        </View>)}
+        </Animated.View>
+      </View>
+    </LyricTime.Provider>
+  </QuietLyrics.Provider>;
+}
+
+export function LyricStyleSheet({Row, effects, settings, onClose}: Props) {
+  const {prefs, currentTrack, updatePrefs, haptic, palette, darkPalette, ambient} = useHolySic();
+  const {width, height} = useWindowDimensions();
+  const vi = prefs.language === 'vi';
+  const {bottom} = useSafeAreaInsets();
+  const [track] = useState(currentTrack);
+  const key = track ? 'song:' + track.id : '';
+  const [tab,setTab] = useState(0);
+  const [manage,setManage] = useState(false);
+  const [effect,setEffect] = useState(() => effects.find(item => item.id === prefs.lyricsEffect)?.id ?? 'lift');
+  const [hidden,setHidden] = useState(() => effects.filter(item => item.id !== effect &&
+    prefs.hiddenLyricEffects?.includes(item.id)).map(item => item.id));
+  const [mode,setMode] = useState(prefs.lyricTransition);
+  const [align,setAlign] = useState(prefs.lyricsPosition);
+  const [global,setGlobal] = useState(() => lyricType(prefs));
+  const [local,setLocal] = useState<LyricType | undefined>(() =>
+    key && prefs.songLyricTypes[key] ? lyricType(prefs, track?.id) : undefined);
+  const [perSong,setPerSong] = useState(!settings && !!local);
+  const [duet,setDuet] = useState(false);
+  const [rate,setRate] = useState(1);
+  const [epoch,restart] = useState(0);
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => {alive.current = true; return () => {alive.current = false;};}, []);
+  const type = perSong && local ? local : global;
+  const {fontFamily,missing} = useLyricFont(type.family, prefs.fontStyle);
+  const changeType = (patch: Partial<LyricType>) => {
+    const next = {...type,...patch};
+    if (perSong) setLocal(next);
+    else setGlobal(next);
+  };
+  const importFont = async () => {
+    setBusy(true);
+    setError(false);
+    try {
+      const result = await importLyricFont();
+      if (result) {
+        updatePrefs({lyricFontNames:{...prefs.lyricFontNames, [result.id]:result.name}});
+        if (alive.current) changeType({family:result.id});
+      }
+    } catch { if (alive.current) setError(true); }
+    finally { if (alive.current) setBusy(false); }
+  };
+  const apply = () => {
+    const overrides = {...prefs.songLyricTypes};
+    if (key && local) overrides[key] = local;
+    else if (key) delete overrides[key];
+    updatePrefs({
+      lyricsEffect:effect, lyricTransition:mode, lyricsPosition:align, hiddenLyricEffects:hidden,
+      lyricPoints:global.size, lyricFamily:global.family, songLyricTypes:overrides,
+      lyricsSize:global.size <= 22 ? 'S' : global.size >= 29 ? 'L' : 'M',
+      ...(prefs.pipEffect !== 'app' && hidden.includes(prefs.pipEffect) ? {pipEffect:'app' as const} : {}),
+    });
+    haptic('selection');
+    onClose();
+  };
+  const toggleHidden = (id:LyricsEffect) => {
+    if (hidden.includes(id)) {setHidden(hidden.filter(x => x !== id));return;}
+    const replacement = effects.find(e => e.id !== id && !hidden.includes(e.id));
+    if (!replacement) return;
+    if (id === effect) setEffect(replacement.id);
+    setHidden([...hidden,id]);
+  };
+  const choice = (label:string, selected:boolean, action:()=>void, id:string) =>
+    <Tap key={id} testID={'style-'+id} accessibilityRole="button" accessibilityState={{selected}}
+      onPress={action} style={[s.choice, selected && {borderColor:palette.accent,backgroundColor:UI.fg(0.09)}]}>
+      <Text style={[s.label, selected && {color:palette.accent}]}>{label}</Text>
+    </Tap>;
+  const quiet = ambient.lowPower || ambient.reduceMotion;
+  const tabs = vi ? ['Hiệu ứng', 'Chuyển câu', 'Kiểu chữ'] : ['Effects', 'Transitions', 'Text'];
+  const selected = effects.find(e => e.id === effect)!;
+  const compact = height < 550;
+  const sample = <View style={[s.stage,{backgroundColor:darkPalette.gradient?.[0] || '#181721'}]}>
+    <View style={s.row}>
+      <Tap onPress={() => setDuet(!duet)} accessibilityRole="button" accessibilityState={{selected:duet}} style={s.tool}>
+        <Ionicons name={duet?'people':'person'} size={16} color="#fff"/>
+        <Text style={s.white}>{duet ? (vi?'Song ca':'Duet') : (vi?'Đơn ca':'Solo')}</Text>
+      </Tap>
+      <View style={{flexDirection:'row'}}>
+      <Tap accessibilityRole="button" accessibilityState={{selected:rate<1}}
+        accessibilityLabel={vi?'Xem chậm một nửa':'Half speed preview'}
+        onPress={() => setRate(rate === 1 ? 0.5 : 1)} style={s.tool}>
+        <Text style={[s.white,{fontWeight:'600'}]}>{rate===1?'1×':'0.5×'}</Text>
+      </Tap>
+      <Tap accessibilityRole="button" accessibilityLabel={vi?'Xem lại':'Replay'} style={s.tool} onPress={() => restart(n => n+1)}>
+        <Ionicons name="refresh" size={18} color="#fff"/>
+      </Tap>
+      </View>
+    </View>
+    <Preview key={[epoch,effect,mode,duet,tab,rate].join('/')} Row={Row} effect={effect} mode={mode}
+      size={type.size} fontFamily={fontFamily} accent={darkPalette.accent} align={align}
+      quiet={quiet} duet={duet} vi={vi} rate={rate}/>
+  </View>;
+  return <SheetModal visible title={vi?'Kiểu lời nhạc':'Lyrics style'} onClose={onClose}
+    closeLabel={vi?'Hủy':'Cancel'} action={<Tap testID="style-save" accessibilityRole="button" style={s.tool}
+      disabled={busy} onPress={apply}><Text style={[s.label,{color:palette.accent}]}>{vi?'Lưu':'Save'}</Text></Tap>}>
+    {!compact && sample}
+    <View style={s.tabs} accessibilityRole="tablist">{tabs.map((name,i) =>
+      <Tap key={name} accessibilityRole="tab" accessibilityState={{selected:tab===i}}
+        onPress={() => {setTab(i); setManage(false);}} style={[s.tab,tab===i && {backgroundColor:UI.fg(0.12)}]}>
+        <Text style={[s.label,tab!==i && {color:UI.text2}]}>{name}</Text>
+      </Tap>)}</View>
+    <ScrollView key={tab} style={{flex:1,minHeight:0}} contentContainerStyle={{paddingHorizontal:16,paddingBottom:bottom+28}}>
+      {compact && sample}
+      {quiet && <Text style={s.note}>{vi?'Đang giảm chuyển động để phù hợp cài đặt thiết bị.':'Reduced motion is active.'}</Text>}
+      {tab===0 && <>
+        <View style={s.row}>
+          <Text style={[s.note,{flex:1}]}>{manage ? (vi?'Chọn các kiểu muốn hiện':'Choose visible effects') :
+            vi ? selected.descVi : selected.descEn}</Text>
+          <Tap style={s.tool} accessibilityRole="button" onPress={() => setManage(!manage)}>
+            <Ionicons name={manage?'checkmark':'options-outline'} size={19} color={palette.accent}/>
+            <Text style={{color:palette.accent}}>{manage ? (vi?'Xong':'Done') : (vi?'Ẩn bớt':'Manage')}</Text>
+          </Tap>
+        </View>
+        {manage && <Tap style={s.tool} onPress={() => setHidden([])}><Text style={s.label}>{vi?'Hiện tất cả':'Show all'}</Text></Tap>}
+        <View style={s.grid}>
+          {effects.filter(e => manage || !hidden.includes(e.id)).map(e => {
+            const shown = !hidden.includes(e.id);
+            const checked = manage ? shown : e.id===effect;
+            return <Tap key={e.id} testID={'lyric-'+e.id} accessibilityRole={manage?'checkbox':'button'}
+              accessibilityState={manage ? {checked} : {selected:checked}}
+              disabled={manage && shown && hidden.length===effects.length-1}
+              onPress={() => manage ? toggleHidden(e.id) : setEffect(e.id)}
+              style={[s.tile,{width:width>=520?'31%':'48%'},checked && {borderColor:palette.accent}]}>
+              <Text style={[s.label,{flexShrink:1}, !shown && {color:UI.text3}]}>{vi?e.vi:e.en}</Text>
+              {(checked || manage) && <Ionicons name={checked?'checkmark-circle':'ellipse-outline'} size={18}
+                color={checked?palette.accent:UI.text3}/>}
+            </Tap>;
+          })}
+        </View>
+      </>}
+      {tab===1 && <>
+        <Text style={s.note}>{(vi ? {
+          cascade:'Các dòng lần lượt trượt lên theo câu đang hát.',
+          spring:'Dòng mới nhún nhẹ rồi dừng đúng vị trí.',
+          horizon:'Dòng mới tiến gần khi câu trước lùi dần.',
+          cinema:'Câu mới mở rộng rồi thu lại khi vào nhịp.',
+          cross:'Câu trước còn ngân khi giọng tiếp theo vào lời.',
+          none:'Giữ cuộn theo nhạc, tắt hiệu ứng chuyển câu.',
+        } : {
+          cascade:'Lines follow each other up the screen.',
+          spring:'The next line gently bounces into place.',
+          horizon:'The new line comes forward as the last recedes.',
+          cinema:'The next line opens wide and settles on the beat.',
+          cross:'The previous line lingers as the next voice enters.',
+          none:'Follow the music without a transition.',
+        })[mode]}</Text>
+        <View style={s.grid}>
+        {transitions.map(([id,v,e]) => choice(vi?v:e,mode===id,() => setMode(id),id))}
+      </View></>}
+      {tab===2 && <>
+        {!!track && <>
+          <View style={s.grid}>
+            {choice(vi?'Tất cả bài':'All songs',!perSong,()=>setPerSong(false),'all')}
+            {choice(vi?'Riêng bài này':'This song',perSong,()=>setPerSong(true),'song')}
+          </View>
+          <Text numberOfLines={2} style={s.note}>{perSong ? track.title :
+            local ? (vi?'Bài đang nghe có kiểu chữ riêng.':'This song has its own type style.') :
+              (vi?'Áp dụng cho các bài dùng kiểu chung.':'Used for songs without overrides.')}</Text>
+          {perSong && local && <Tap style={s.tool} accessibilityRole="button" onPress={()=>setLocal(undefined)}>
+            <Text style={{color:palette.accent}}>{vi?'Dùng lại kiểu chung':'Use global style'}</Text>
+          </Tap>}
+        </>}
+        <View style={s.row}>
+          <Text style={s.label}>{vi?'Cỡ chữ':'Size'} · {type.size}</Text>
+          <View style={s.grid}>{[-1,1].map(delta => <Tap key={delta} style={s.tool}
+            accessibilityRole="button" accessibilityLabel={delta===1?(vi?'Tăng cỡ chữ':'Larger'):(vi?'Giảm cỡ chữ':'Smaller')}
+            onPress={()=>changeType({size:Math.min(42,Math.max(16,type.size+delta))})}>
+            <Ionicons name={delta===1?'add':'remove'} size={22} color={UI.text}/>
+          </Tap>)}</View>
+        </View>
+        <View style={s.grid}>
+          {families.map(([id,v,e])=>choice(vi?v:e,type.family===id,()=>changeType({family:id}),id))}
+          {Object.entries(prefs.lyricFontNames).map(([id,name])=>validFamily(id) && id.startsWith('file-') &&
+            typeof name==='string' && choice(name,type.family===id,()=>changeType({family:id}),id))}
+        </View>
+        <Tap style={s.tool} disabled={busy} accessibilityRole="button" onPress={importFont}>
+          <Ionicons name="add" color={palette.accent} size={20}/>
+          <Text style={{color:palette.accent}}>{busy?'…':vi?'Nhập phông chữ TTF hoặc OTF':'Import TTF or OTF'}</Text>
+        </Tap>
+        {(error || missing) && <Text style={s.note}>{vi?'Không mở được phông. Chọn tệp TTF hoặc OTF tối đa 12 MB.':'Cannot load font. Choose a TTF or OTF up to 12 MB.'}</Text>}
+        <Text style={s.note}>{vi?'Căn lề chung':'Global alignment'}</Text>
+        <View style={s.grid}>{(['LEFT','CENTER','RIGHT'] as const).map((id,i) =>
+          choice((vi?['Trái','Giữa','Phải']:['Left','Centre','Right'])[i],align===id,()=>setAlign(id),id))}</View>
+      </>}
+    </ScrollView>
+  </SheetModal>;
+}
+
+const s = themedSheet(()=>({
+  stage:{marginHorizontal:16,marginTop:10,paddingHorizontal:6,paddingBottom:4,borderRadius:20,overflow:'hidden'},
+  row:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:6},
+  tool:{minWidth:44,minHeight:44,paddingHorizontal:9,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:6},
+  white:{color:'#fff',fontSize:14},
+  tabs:{flexDirection:'row',margin:16,marginBottom:8,padding:3,borderRadius:14,backgroundColor:UI.fg(0.05)},
+  tab:{flex:1,borderRadius:11,minHeight:42,alignItems:'center',justifyContent:'center'},
+  grid:{flexDirection:'row',flexWrap:'wrap',gap:8,marginVertical:8},
+  choice:{flexGrow:1,maxWidth:'100%',paddingHorizontal:12,minHeight:46,alignItems:'center',justifyContent:'center',
+    borderRadius:14,borderWidth:1,borderColor:UI.fg(0.12)},
+  tile:{flexGrow:1,minHeight:48,paddingHorizontal:12,flexDirection:'row',gap:5,alignItems:'center',
+    justifyContent:'space-between',borderRadius:14,borderWidth:1,borderColor:UI.fg(0.13)},
+  label:{fontSize:14,fontWeight:'600',textAlign:'center',color:UI.text},
+  note:{color:UI.text2,fontSize:14,lineHeight:20,marginVertical:6},
+}));
