@@ -37,6 +37,46 @@ function useLive(on: boolean) {
   }, [on]);
 }
 
+// A remounted surface (including a return from full screen) may not yet have a
+// decoded frame. Keep the artwork only through the first fade, then release it.
+const StageFrame = React.memo(({ artworkUrl, accent }: { artworkUrl?: string; accent: string }) => {
+  const [visible, setVisible] = useState(false);
+  const shown = useRef(new Animated.Value(0)).current;
+  const started = useRef(false);
+  const reveal = useCallback(() => {
+    if (started.current) return;
+    started.current = true;
+    Animated.timing(shown, { toValue: 1, duration: 180, useNativeDriver: true })
+      .start(({ finished }) => { if (finished) setVisible(true); });
+  }, [shown]);
+  useEffect(() => {
+    if (visible) return;
+    const timer = setTimeout(reveal, 1200);
+    return () => clearTimeout(timer);
+  }, [reveal, visible]);
+  return (
+    <>
+      {!visible && (
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: accent + '50' }]}>
+          {!!artworkUrl && <Image source={{ uri: artworkUrl }} resizeMode="cover"
+            style={StyleSheet.absoluteFill} />}
+        </View>
+      )}
+      <Animated.View style={[StyleSheet.absoluteFill, { opacity: shown }]}>
+        <VideoView
+          player={VideoStore.player!}
+          style={styles.fill}
+          contentFit="cover"
+          nativeControls={false}
+          allowsPictureInPicture={false}
+          pointerEvents="none"
+          onFirstFrameRender={reveal}
+        />
+      </Animated.View>
+    </>
+  );
+});
+
 export const MusicVideoStage: React.FC<{
   width: number;
   accent: string;
@@ -131,17 +171,6 @@ export const MusicVideoStage: React.FC<{
   }, [landscape]);
   const aspect = Math.max(0.5, Math.min(2.4, st.aspect || 16 / 9));
   const h = Math.round(width / aspect);
-  // the picture fades in on its first frame (no black flash while the layer attaches)
-  const shown = useRef(new Animated.Value(0)).current;
-  const onFirstFrame = () =>
-    Animated.timing(shown, { toValue: 1, duration: 280, useNativeDriver: true }).start();
-  useEffect(() => {
-    if (!ready) return;
-    // safety net: a layer that never reports its first frame still appears
-    const t = setTimeout(onFirstFrame, 1200);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready]);
   // the badge: hidden until the picture is tapped, then fades out again after a few seconds
   const [chrome, setChrome] = useState(false);
   const chromeOp = useRef(new Animated.Value(0)).current;
@@ -175,20 +204,10 @@ export const MusicVideoStage: React.FC<{
   }, [ready, showChrome]);
   return (
     <View style={[styles.stage, { width, height: h }, style]}>
-      {ready ? (
-        <Animated.View style={[StyleSheet.absoluteFill, { opacity: shown }]}>
-          <VideoView
-            key={layerKey}
-            player={VideoStore.player!}
-            style={styles.fill}
-            contentFit="cover"
-            nativeControls={false}
-            allowsPictureInPicture={false}
-            pointerEvents="none"
-            onFirstFrameRender={onFirstFrame}
-          />
-        </Animated.View>
-      ) : null}
+      {ready && (
+        <StageFrame key={JSON.stringify([trackId, st.videoId, layerKey])}
+          artworkUrl={artworkUrl} accent={accent} />
+      )}
       {!ready && notice && (
         <View style={styles.wait}>
           {artworkUrl ? (

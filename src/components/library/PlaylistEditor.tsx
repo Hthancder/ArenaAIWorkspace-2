@@ -58,28 +58,25 @@ export const PlaylistEditor: React.FC = () => {
   const tg = usePlaylistEditorTarget();
   const { playlists } = useHolySic();
   const pl = tg ? playlists.find((p) => p.id === tg.id) : undefined;
-  // keep the last playlist while the sheet slides away
-  const [last, setLast] = useState<Playlist | undefined>(pl);
-  useEffect(() => {
-    if (pl) setLast(pl);
-  }, [pl]);
-  const shown = pl || last;
-  if (!shown) return null;
-  return (
-    <Modal
-      supportedOrientations={ANY_ORIENTATION}
-      visible={!!tg && !!pl}
-      transparent
-      animationType="slide"
-      onRequestClose={() => openPlaylistEditor(null)}
-    >
-      <EditorBody key={shown.id} pl={shown} focus={tg?.focus} />
-      <ToastHere visible={!!tg && !!pl} />
-    </Modal>
-  );
+  // Keep exactly the row shown when this edit began, including if another tab deletes it.
+  // Reading live props as a baseline would let an old form overwrite newer manual changes.
+  const serial=useRef(0);
+  const opening=useRef<{target:typeof tg;base:Playlist;key:number}|undefined>(undefined);
+  const cancel=useRef<()=>void>(()=>{});
+  if(!tg){opening.current=undefined;return null;}
+  if(opening.current?.target!==tg){
+    if(!pl)return null;
+    opening.current={target:tg,base:pl,key:++serial.current};
+  }
+  const session=opening.current;
+  if(!session)return null;
+  return <Modal supportedOrientations={ANY_ORIENTATION} visible transparent animationType="slide" onRequestClose={()=>cancel.current()}>
+    <EditorBody key={session.key} pl={session.base} active={()=>target===tg} cancel={cancel} focus={tg.focus}/>
+    <ToastHere visible/>
+  </Modal>;
 };
 
-const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl, focus }) => {
+const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order';active:()=>boolean;cancel:React.RefObject<()=>void> }> = ({ pl, focus, active, cancel }) => {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
@@ -93,6 +90,9 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
   const [songs, setSongs] = useState<Track[]>(pl.tracks);
   const [showArtPicker, setShowArtPicker] = useState(focus === 'cover');
   const [saving, setSaving] = useState(false);
+  const savingNow=useRef(false);const [problem,setProblem]=useState('');
+  const discardTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  useEffect(()=>()=>clearTimeout(discardTimer.current),[]);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [dragging, setDragging] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
@@ -134,13 +134,15 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
 
   const close = () => openPlaylistEditor(null);
   const requestClose = () => {
+    if(savingNow.current||!active())return;
     if (!dirty || confirmDiscard) close();
     else {
       setConfirmDiscard(true);
-      setTimeout(() => setConfirmDiscard(false), 2600);
+      clearTimeout(discardTimer.current);discardTimer.current=setTimeout(() => setConfirmDiscard(false), 2600);
     }
   };
 
+  cancel.current=requestClose;
   const pickPhoto = async () => {
     try {
       const res = await ImagePicker.launchImageLibraryAsync({
@@ -150,36 +152,45 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
         quality: 0.9,
       });
       const uri = res.canceled ? undefined : res.assets?.[0]?.uri;
-      if (uri) setCover({ ref: uri, shown: uri, from: vi ? 'Ảnh' : 'Photos' });
+      if (uri && active() && !savingNow.current) setCover({ ref: uri, shown: uri, from: vi ? 'Ảnh' : 'Photos' });
     } catch {
       showToast(vi ? 'Không mở được thư viện ảnh' : 'Couldn’t open Photos');
     }
   };
 
   const save = async () => {
-    if (!dirty) return close();
-    setSaving(true);
-    let coverRef: string | null | undefined = undefined;
-    if (cover) {
-      if (cover.ref === null) coverRef = null;
-      else if (/^https?:/i.test(cover.ref)) coverRef = cover.ref;
-      else {
-        coverRef = (await LocalLibrary.keepImage(cover.ref, pl.id)) ?? undefined;
-        if (coverRef === undefined)
-          showToast(vi ? 'Không lưu được ảnh bìa' : 'Couldn’t save cover');
+    if(savingNow.current||!active())return;
+    if(!dirty)return close();
+    savingNow.current=true;setSaving(true);setConfirmDiscard(false);setProblem('');
+    let staged:string|undefined,committed=false;
+    try{
+      let ref:string|null|undefined;
+      if(cover){
+        if(cover.ref===null||/^https?:/i.test(cover.ref))ref=cover.ref;
+        else{
+          staged=await LocalLibrary.keepImage(cover.ref,pl.id+'-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));
+          if(!staged){setProblem(vi?'Không lưu được ảnh bìa. Các thay đổi vẫn ở đây.':'Cover could not be saved. Your edits are still here.');return;}
+          ref=staged;
+        }
       }
+      if(!active())return;
+      const value=name.trim()||pl.name;
+      const ok=await updatePlaylist(pl.id,{
+        ...(value!==pl.name?{name:value}:{}),
+        ...(desc.trim()!==(pl.description||'')?{description:desc.trim()}:{}),
+        ...(creator.trim()!==(pl.creator||'')?{creator:creator.trim()||null}:{}),
+        ...(ref!==undefined?{coverUrl:ref}:{}),...(orderChanged?{tracks:songs}:{})
+      },pl);
+      if(!ok)throw Error('not_saved');
+      committed=true;
+      if(active()){haptic('light');showToast(vi?'Đã lưu playlist':'Playlist saved');close();}
+    }catch{
+      if(active())setProblem(vi?'Chưa lưu được playlist. Playlist có thể đã thay đổi ở nơi khác. Bản sửa của bạn vẫn ở đây.':'Playlist not saved. It may have changed elsewhere. Your edits are still here.');
+    }finally{
+      // Discard only our uncommitted staging file, never the existing durable cover.
+      if(!committed&&staged&&staged!==pl.coverUrl)LocalLibrary.forgetImage(staged);
+      savingNow.current=false;if(active())setSaving(false);
     }
-    updatePlaylist(pl.id, {
-      name: name.trim() || pl.name,
-      description: desc,
-      creator: creator.trim() || null,
-      ...(coverRef !== undefined ? { coverUrl: coverRef } : {}),
-      ...(orderChanged ? { tracks: songs } : {}),
-    });
-    setSaving(false);
-    haptic('light');
-    showToast(vi ? 'Đã lưu playlist' : 'Playlist saved');
-    close();
   };
 
   const sortBy = (kind: 'title' | 'artist' | 'reverse' | 'offline') => {
@@ -243,7 +254,8 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
             </Tap>
           </View>
 
-          <ScrollView
+          {!!problem&&<Text testID="playlist-editor-error" accessibilityLiveRegion="polite" style={{paddingHorizontal:16,color:c.danger}}>{problem}</Text>}
+          <ScrollView pointerEvents={saving?'none':'auto'}
             ref={scrollRef}
             scrollEnabled={!dragging}
             keyboardShouldPersistTaps="handled"
@@ -327,7 +339,7 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
             <Text style={s.label}>{vi ? 'Tên playlist' : 'Name'}</Text>
             <TextInput
               value={name}
-              onChangeText={setName}
+              editable={!saving} onChangeText={setName}
               placeholder={pl.name}
               placeholderTextColor={c.text3}
               maxLength={80}
@@ -337,7 +349,7 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
             <Text style={s.label}>{vi ? 'Mô tả' : 'Description'}</Text>
             <TextInput
               value={desc}
-              onChangeText={setDesc}
+              editable={!saving} onChangeText={setDesc}
               placeholder={vi ? 'Thêm mô tả ngắn…' : 'Add a short description…'}
               placeholderTextColor={c.text3}
               maxLength={200}
@@ -349,7 +361,7 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
             <View style={s.creatorWrap}>
               <TextInput
                 value={creator}
-                onChangeText={setCreator}
+                editable={!saving} onChangeText={setCreator}
                 placeholder={vi ? 'Tên người tạo playlist…' : 'Who made this playlist…'}
                 placeholderTextColor={c.text3}
                 maxLength={60}

@@ -1,3 +1,8 @@
+import { useMusicScheduleRunner } from './src/services/ai-dj/useMusicScheduleRunner';
+import { subscribeDjReadyTap } from './src/services/notify/djScheduleReminders';
+import { readDjReadyTap } from './src/services/ai-dj/scheduleHistoryRead';
+import { useAiDjEntries, withAiDjEntry } from './src/services/ai-dj/entryVisibility';
+import { onAskAiDjItem, type AiDjPickedItem } from './src/services/ai-dj/itemPicker';
 /**
  * HolySic — iOS music player (Expo / React Native + TypeScript)
  * Started life as an iOS port of Mochy Music by realidkroo (https://github.com/realidkroo/Mochy-Music)
@@ -10,7 +15,6 @@ import {
   Animated,
   Appearance,
   Easing,
-  Image,
   Platform,
   StyleSheet,
   useColorScheme,
@@ -68,7 +72,7 @@ const PipBridge: React.FC = () => {
   return null;
 };
 import { useQuickActions } from './src/services/shortcuts/useQuickActions';
-import { PlayerStack, usePlayerHidesApp } from './src/services/ui/playerStack';
+import { PlayerStack } from './src/services/ui/playerStack';
 import { TabSeenContext } from './src/services/ui/tabSeen';
 import {
   applyUiSchemeSilently,
@@ -83,6 +87,7 @@ import { swipeTouchOutside } from './src/components/ui/SwipeRow';
 const HolySicShell: React.FC = () => {
   const insets = useSafeAreaInsets();
   const {
+    openCollection, setIsPlayerOpen, isBlocked, likedTracks, playlists,
     activeTab,
     setActiveTab,
     prefs,
@@ -92,28 +97,49 @@ const HolySicShell: React.FC = () => {
     chartsSheet,
     closeCharts,
     isPlayerOpen,
+    currentTrack,
     prefsReady,
     isRecapOpen,
     radioOpen,
     palette,
     ambient,
   } = useHolySic();
+  useMusicScheduleRunner(isBlocked, likedTracks, playlists);
+  const [alertDraft,setAlertDraft] = useState<{id:string;anchor:number;at:number}>();
+  useEffect(() => {
+    let ticket = 0;
+    const unsubscribe = subscribeDjReadyTap(id=>{
+      const current = ++ticket;
+      void readDjReadyTap(id,isBlocked).then(draft=>{
+        if (draft && current===ticket) void withAiDjEntry(()=>{
+          if (current!==ticket) return;
+          openCollection(null);
+          setIsPlayerOpen(false);
+          LocalLibrary.close();
+          setActiveTab('home');
+          setAlertDraft(draft);
+        });
+      }).catch(()=>undefined);
+    });
+    return () => { ticket++; unsubscribe(); };
+  },[isBlocked,openCollection,setIsPlayerOpen,setActiveTab]);
+  const [djItem,setDjItem]=useState<AiDjPickedItem>();
+  const [homeDjRunning,setHomeDjRunning]=useState(false);
+  const djEntries = useAiDjEntries();
+  useEffect(()=>{ if(!djEntries)setDjItem(undefined); },[djEntries]);
+  useEffect(()=>onAskAiDjItem(item=>{
+    void withAiDjEntry(()=>{openCollection(null);setIsPlayerOpen(false);LocalLibrary.close();setActiveTab('home');setDjItem(item);});
+  }),[openCollection,setIsPlayerOpen,setActiveTab]);
   // launch intro: the app's content settles in under it (styles only while it plays)
   const reveal = useRef(new Animated.Value(0)).current;
   const [introOn, setIntroOn] = useState(true);
-  const revealStyle = introOn
-    ? {
-        opacity: reveal,
-        transform: [{ scale: reveal.interpolate({ inputRange: [0, 1], outputRange: [1.05, 1] }) }],
-      }
+  const entering = introOn && !ambient.reduceMotion && prefs.launchAnimation !== 'off';
+  // Only the veil changes opacity. Cross-fading the underlying UI as well dims the midpoint.
+  const revealStyle = entering
+    ? { transform: [{ scale: reveal.interpolate({ inputRange: [0, 1], outputRange: [0.984, 1] }) }] }
     : null;
-  const dockRevealStyle = introOn
-    ? {
-        opacity: reveal,
-        transform: [
-          { translateY: reveal.interpolate({ inputRange: [0, 1], outputRange: [36, 0] }) },
-        ],
-      }
+  const dockRevealStyle = entering
+    ? { transform: [{ translateY: reveal.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) }] }
     : null;
   const fontFamily = resolveFontFamily(prefs.fontStyle);
   useQuickActions();
@@ -146,17 +172,15 @@ const HolySicShell: React.FC = () => {
   // following the player's drag. The transform only exists while the player is open / closing.
   const { height: winH } = useWindowDimensions();
   const [stacked, setStacked] = useState(false);
+  const hasFullPlayer = isPlayerOpen && !!currentTrack;
   useEffect(() => {
-    if (isPlayerOpen) {
+    if (hasFullPlayer) {
       setStacked(true);
       return;
     }
     const t = setTimeout(() => setStacked(false), 380);
     return () => clearTimeout(t);
-  }, [isPlayerOpen]);
-  // the open player hides the app completely: its tabs and dock aren't drawn (isPlayerOpen is read
-  // too, so they are back in the very render that starts the player's closing slide)
-  const hideUnder = usePlayerHidesApp() && isPlayerOpen;
+  }, [hasFullPlayer]);
   const stackProgress = useRef(
     Animated.multiply(
       PlayerStack.open,
@@ -208,12 +232,10 @@ const HolySicShell: React.FC = () => {
     allTabs[allTabs.length - 1],
   ];
 
-  // until the saved settings are read, show the launch screen (same as the native splash) instead
-  // of a UI with default theme / language / accent that would re-mount a moment later
-  if (!prefsReady) return <LaunchScreen />;
-
+  // The launch surface survives preference hydration and theme / typeface remounts.
   return (
-    // keyed by scheme: the UI re-mounts with the new colours (playback & app state live above it)
+    <>
+    {prefsReady && (
     <View
       key={scheme + styleVariant}
       style={[styles.outerFrame, { backgroundColor: stacked ? '#000000' : bg }]}
@@ -249,7 +271,7 @@ const HolySicShell: React.FC = () => {
         </Perf>
         {prefs.musicVideo && prefs.videoAmbientApp && (
           <AppVideoAmbient
-            hidden={isPlayerOpen}
+            hidden={hasFullPlayer}
             level={prefs.videoAmbientLevel * (scheme === 'light' ? 0.45 : 0.6)}
             light={scheme === 'light'}
             whenHidden={prefs.videoAmbientWhenHidden !== false}
@@ -258,14 +280,16 @@ const HolySicShell: React.FC = () => {
         {/* Settings › Motion effects › Tab scenes: the depth scene of the tab on screen only */}
         <TabDepthScene hidden={localOpen} />
         <Perf id="tabs">
-          <Animated.View style={[{ flex: 1 }, hideUnder && styles.unseen, revealStyle]}>
+          {/* Keep the content drawable while the native modal hands the screen back. */}
+          <Animated.View testID="app-tab-content" style={[{ flex: 1 }, revealStyle]}>
             {/* tabs stay alive once visited (scroll position, search text, open filters survive a
               tab switch, like a native UITabBarController); the shown one fades in */}
             {TAB_IDS.map((id) =>
               visited.includes(id) ? (
-                <TabPane key={id} active={activeTab === id}>
+                <TabPane still={ambient.reduceMotion || ambient.lowPower} key={id} active={activeTab === id} keepLive={id==='home' && homeDjRunning}>
                   {id === 'home' ? (
-                    <HomeScreen />
+                    <HomeScreen onDjRunning={setHomeDjRunning} pickedItem={djItem} clearPickedItem={()=>setDjItem(undefined)}
+                      alertDraft={alertDraft} clearAlertDraft={()=>setAlertDraft(undefined)} />
                   ) : id === 'search' ? (
                     <SearchScreen />
                   ) : id === 'library' ? (
@@ -282,10 +306,10 @@ const HolySicShell: React.FC = () => {
 
         {/* Floating Dock: MiniPlayer + iOS Translucent Bottom Tab Bar */}
         <Animated.View
+          testID="app-bottom-dock"
           style={[
             styles.bottomDock,
             { paddingBottom: Math.max(insets.bottom, 10) },
-            hideUnder && styles.unseen,
             dockRevealStyle,
           ]}
         >
@@ -354,17 +378,20 @@ const HolySicShell: React.FC = () => {
             setActiveTab('library');
           }}
         />
-        <LaunchIntro
+      </Animated.View>
+    </View>
+    )}
+    <LaunchIntro
+          ready={prefsReady}
+          lowPower={ambient.lowPower}
           style={prefs.launchAnimation || 'full'}
           reduceMotion={ambient.reduceMotion}
-          accent={palette.accent}
           vi={prefs.language === 'vi'}
           name={prefs.profileName}
           reveal={reveal}
           onRunning={setIntroOn}
-        />
-      </Animated.View>
-    </View>
+    />
+    </>
   );
 };
 
@@ -397,17 +424,6 @@ const Perf: React.FC<{ id: string; children: React.ReactNode }> = ({ id, childre
     <>{children}</>
   );
 
-/** Same picture as the native splash, so launch is one seamless screen */
-const LaunchScreen: React.FC = () => (
-  <View style={styles.launch}>
-    <Image
-      source={require('./assets/splash-icon.png')}
-      style={styles.launchIcon}
-      resizeMode="contain"
-    />
-  </View>
-);
-
 export default function App() {
   return (
     <SafeAreaProvider>
@@ -428,8 +444,6 @@ export default function App() {
 }
 
 const styles = themedSheet(() => ({
-  launch: { flex: 1, backgroundColor: '#0A0708', alignItems: 'center', justifyContent: 'center' },
-  launchIcon: { width: 200, height: 200 },
   outerFrame: {
     flex: 1,
     alignItems: 'center',
@@ -440,7 +454,6 @@ const styles = themedSheet(() => ({
     maxWidth: Platform.OS === 'web' ? 520 : undefined,
     position: 'relative',
   },
-  unseen: { opacity: 0 },
   bottomDock: {
     position: 'absolute',
     left: 0,
@@ -454,8 +467,8 @@ const TAB_IDS: MainTab[] = ['home', 'search', 'library', 'settings'];
 /** One tab's screen: kept mounted, hidden when inactive, fades + rises in when shown. The
  *  animated layer is dropped once settled, so the idle screen is a plain view (no lingering
  *  compositing layer over the blurred glass). */
-const TabPane: React.FC<{ active: boolean; children: React.ReactNode }> = ({
-  active,
+const TabPane: React.FC<{ still: boolean; active: boolean; keepLive?: boolean; children: React.ReactNode }> = ({
+  active, still, keepLive=false,
   children,
 }) => {
   const v = useRef(new Animated.Value(1)).current;
@@ -478,7 +491,11 @@ const TabPane: React.FC<{ active: boolean; children: React.ReactNode }> = ({
       first.current = false;
       return;
     }
-    if (!active) return;
+    if (!active || still) {
+      v.setValue(1);
+      setMoving(false);
+      return;
+    }
     v.setValue(0);
     setMoving(true);
     Animated.timing(v, {
@@ -487,7 +504,7 @@ const TabPane: React.FC<{ active: boolean; children: React.ReactNode }> = ({
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start(() => setMoving(false));
-  }, [active, v]);
+  }, [active, v, still]);
   return (
     <Animated.View
       style={[
@@ -500,7 +517,8 @@ const TabPane: React.FC<{ active: boolean; children: React.ReactNode }> = ({
       ]}
     >
       <TabSeenContext.Provider value={active}>
-        <Freeze frozen={frozen && !active}>{children}</Freeze>
+        {/* Hidden DJ tools must see live blocklist/player/library refs during an authorized run. */}
+        <Freeze frozen={frozen && !active && !keepLive}>{children}</Freeze>
       </TabSeenContext.Provider>
     </Animated.View>
   );

@@ -1,3 +1,5 @@
+import { useAiDjEntries, withAiDjEntry, aiDjEntryTicket } from '../../services/ai-dj/entryVisibility';
+import { askAiDjAboutPlaylist } from '../../services/ai-dj/itemPickerActions';
 // Library → Playlists: pin to top, sort (recently played / recently added / A–Z / creator /
 // your own order) and three layouts (list, compact, grid). Pinned playlists always lead.
 
@@ -130,6 +132,7 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
     togglePinPlaylist,
     haptic,
   } = useHolySic();
+  const djEntries = useAiDjEntries();
   const vi = prefs.language === 'vi';
   // sub-lines show each playlist's tags
   useTags();
@@ -187,6 +190,7 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
   };
 
   const menuFor = (pl: Playlist): MenuItem[] => [
+    ...(djEntries?[{id:'ask-dj',title:vi?'Hỏi DJ về playlist này':'Ask DJ about this playlist',icon:'bubble.left',section:1}]:[]),
     {
       id: 'play',
       title: vi ? 'Phát' : 'Play',
@@ -245,7 +249,8 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
   ];
 
   const onMenu = (pl: Playlist, id: string) => {
-    if (id === 'play' && pl.tracks.length) {
+    if(id==='ask-dj'){const ticket=aiDjEntryTicket();setTimeout(()=>void withAiDjEntry(()=>askAiDjAboutPlaylist(pl.id,pl.name),ticket),350);}
+    else if (id === 'play' && pl.tracks.length) {
       playTrack(pl.tracks[0], pl.tracks);
       setIsPlayerOpen(true);
     } else if (id === 'shuffle' && pl.tracks.length) {

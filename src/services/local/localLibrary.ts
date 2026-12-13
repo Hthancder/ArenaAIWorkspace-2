@@ -10,6 +10,9 @@
 // and history survive app updates (iOS moves the container on reinstall) and in-app moves (ids are
 // remapped). Tags/cover art are read once and cached by size+mtime.
 
+import { HolySicShortcutsModule } from '../../../modules/holysic-shortcuts';
+import { indexFolders, verifyFolder, type FolderDoor, type FolderIndex } from '../home/folderPins';
+import { moveAudioWithSidecar } from './pairedFileMove';
 import { appDurable } from '../storage/store';
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
@@ -113,6 +116,7 @@ interface Entry {
 }
 
 interface Backend {
+  folderKeys(paths:string[]):Promise<string[]>;
   kind: 'native' | 'web';
   list(rel: string): Promise<Entry[]>;
   reader(rel: string): Promise<ByteReader & { close(): void }>;
@@ -187,6 +191,10 @@ function nativeBackend(): Backend {
   const isKept = (name: string) => /^(ed|af)-/.test(name);
   return {
     kind: 'native',
+    async folderKeys(paths) {
+      if (!HolySicShortcutsModule?.folderKeys) throw Error('Folder identity unavailable');
+      return HolySicShortcutsModule.folderKeys(paths);
+    },
     async list(rel) {
       const d = dirFor(rel);
       if (!d.exists) return [];
@@ -300,6 +308,7 @@ function nativeBackend(): Backend {
 
 function webBackend(): Backend {
   type Node = { isDir: boolean; blob?: Blob; url?: string; mtime: number };
+  const keys=new WeakMap<Node,string>();
   const fs = new Map<string, Node>([['', { isDir: true, mtime: Date.now() }]]);
   const art = new Map<string, string>();
   const children = (rel: string) =>
@@ -311,6 +320,19 @@ function webBackend(): Backend {
   };
   return {
     kind: 'web',
+    async folderKeys(paths) {
+      return paths.map(path=>{
+        const node=fs.get(path);
+        if(!node?.isDir)return '';
+        let key=keys.get(node);
+        if(!key){
+          const bytes=globalThis.crypto.getRandomValues(new Uint8Array(16));
+          key=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+          keys.set(node,key);
+        }
+        return key;
+      });
+    },
     async list(rel) {
       return children(rel).map((k) => {
         const n = fs.get(k)!;
@@ -535,6 +557,26 @@ class LocalLibraryStore {
     };
   }
 
+  // One lazy lookup per completed scan, shared by Home and its editor.
+  private pinIndex?: {root:FolderNode; value:Promise<FolderIndex>};
+  folderIndex():Promise<FolderIndex>{
+    const {root,ready,error}=this.state;
+    if(!ready || error)return Promise.resolve(new Map());
+    if(this.pinIndex?.root===root)return this.pinIndex.value;
+    const value=indexFolders(root,paths=>this.backend.folderKeys(paths));
+    this.pinIndex={root,value};
+    value.catch(()=>{if(this.pinIndex?.value===value)this.pinIndex=undefined;});
+    return value;
+  }
+  async checkPin(id:FolderDoor):Promise<FolderNode|null>{
+    const {root,ready,error,scanning}=this.state;
+    if(!ready || error || scanning)return null;
+    try{
+      const folder=await verifyFolder(await this.folderIndex(),id,paths=>this.backend.folderKeys(paths));
+      return this.state.root===root && !this.state.error && !this.state.scanning ? folder : null;
+    }catch{return null;}
+  }
+
   open(path = '') {
     this.set({ openAt: path, openNonce: this.state.openNonce + 1 });
     if (!this.state.ready && !this.state.scanning) this.scan();
@@ -685,7 +727,7 @@ class LocalLibraryStore {
       return this.scanPromise;
     }
     this.scanPromise = this.doScan()
-      .catch((e) => this.set({ error: String(e?.message || e) }))
+      .catch((e) => this.set({ scanning:false, error: String(e?.message || e) }))
       .finally(() => {
         this.scanPromise = null;
         if (this.rescanQueued) {
@@ -842,6 +884,7 @@ class LocalLibraryStore {
       return node;
     };
     const root = build(raw);
+    this.pinIndex=undefined;
     this.set({
       root,
       files,
@@ -944,19 +987,21 @@ class LocalLibraryStore {
     const renamedMeta: [string, string][] = [];
     const taken = new Set(this.namesIn(toDir));
     let n = 0;
-    for (const rel of paths) {
-      if (dirOf(rel) === toDir) continue;
-      if (toDir === rel || toDir.startsWith(rel + '/')) continue; // can't move into itself
-      const name = this.uniqueName(toDir, baseOf(rel), taken);
-      taken.add(name.toLowerCase());
-      this.backend.move(rel, toDir, name);
-      this.carrySidecar(rel, toDir, name);
-      renamedMeta.push([rel, join(toDir, name)]);
-      n++;
+    try {
+      for (const rel of paths) {
+        if (dirOf(rel) === toDir) continue;
+        if (toDir === rel || toDir.startsWith(rel + '/')) continue; // can't move into itself
+        const name = this.uniqueName(toDir, baseOf(rel), taken);
+        taken.add(name.toLowerCase());
+        this.moveWithSidecar(rel, toDir, name);
+        renamedMeta.push([rel, join(toDir, name)]);
+        n++;
+      }
+    } finally {
+      this.applyRenames(renamedMeta, remap);
+      await this.scan();
+      this.emitRemap(remap);
     }
-    this.applyRenames(renamedMeta, remap);
-    await this.scan();
-    this.emitRemap(remap);
     return n;
   }
 
@@ -971,8 +1016,7 @@ class LocalLibraryStore {
     const dir = dirOf(rel);
     const others = new Set(this.namesIn(dir).filter((x) => x !== baseOf(rel).toLowerCase()));
     const finalName = this.uniqueName(dir, target, others);
-    this.backend.move(rel, dir, finalName);
-    if (isFile) this.carrySidecar(rel, dir, finalName);
+    this.moveWithSidecar(rel, dir, finalName);
     const remap: Record<string, Track> = {};
     const to = join(dir, finalName);
     this.applyRenames([[rel, to]], remap);
@@ -1165,15 +1209,10 @@ class LocalLibraryStore {
     return out;
   }
 
-  /** Keep "Song.lrc" with "Song.mp3" when the song is moved or renamed in the app */
-  private carrySidecar(rel: string, toDir: string, newName: string) {
-    const lrc = this.lrcByBase.get(stripExt(rel).toLowerCase());
-    if (!lrc || !AUDIO_EXT.test(rel)) return;
-    try {
-      this.backend.move(lrc, toDir, stripExt(newName) + (lrc.match(/\.[^.]+$/)?.[0] || '.lrc'));
-    } catch {
-      // a same-named .lrc already there: leave it
-    }
+  /** A sidecar failure must not silently detach authored lyrics from the audio. */
+  private moveWithSidecar(rel: string, toDir: string, newName: string) {
+    const lrc = AUDIO_EXT.test(rel) ? this.lrcByBase.get(stripExt(rel).toLowerCase()) : undefined;
+    moveAudioWithSidecar(this.backend, rel, toDir, newName, lrc);
   }
 
   /** Search every local song (title, artist, album, file name — accents optional). */
@@ -1445,25 +1484,45 @@ class LocalLibraryStore {
    * Lyrics that come with a local song: a sidecar "Song.lrc" next to "Song.mp3" (synced or plain),
    * otherwise lyrics embedded in its tags. Null when there are none (→ online lyrics).
    */
-  async lyricsFor(track: Track): Promise<{ text: string; from: 'lrc' | 'tags' } | null> {
+  async lyricsFor(track: Track, requireComplete = false, exactPath = false): Promise<{ text: string; from: 'lrc' | 'tags' } | null> {
     if (!isLocalTrack(track)) return null;
     let rel = localPathOf(track);
-    if (!this.backend.exists(rel)) rel = this.byName.get(nameKey(baseOf(rel))) || rel;
-    const lrc = this.lrcByBase.get(stripExt(rel).toLowerCase());
+    if (!this.backend.exists(rel)) {
+      if (exactPath) return null;
+      rel = this.byName.get(nameKey(baseOf(rel))) || rel;
+    }
+    // A restored player can request lyrics before the initial library scan.
+    // Resolve just this sibling, including case-sensitive file systems.
+    const stem = stripExt(rel);
+    let lrc = this.lrcByBase.get(stem.toLowerCase());
+    if (!lrc && !this.state.ready && this.backend.exists(rel)) {
+      const sibling = stem + '.lrc';
+      if (this.backend.exists(sibling)) lrc = sibling;
+      else {
+        const dir = dirOf(rel);
+        const entries = await this.backend.list(dir).catch(() => []);
+        const target = baseOf(sibling).toLowerCase();
+        const match = entries.find(entry => !entry.isDir && entry.name.toLowerCase() === target);
+        if (match) lrc = join(dir, match.name);
+      }
+    }
     if (lrc) {
       try {
         const r = await this.backend.reader(lrc);
         try {
-          const text = decodeText(await r.read(0, Math.min(r.size, 512 * 1024))).trim();
-          if (text) return { text, from: 'lrc' };
+          if (requireComplete && r.size > 512 * 1024) throw Error('lyrics_sidecar_too_large');
+          const text = decodeText(await r.read(0, Math.min(r.size, 512 * 1024)));
+          // Whitespace decides emptiness, but is part of the user's source when editing.
+          if (text.trim()) return { text, from: 'lrc' };
         } finally {
           r.close();
         }
-      } catch {
+      } catch (error) {
+        if(requireComplete)throw error;
         // unreadable sidecar → try the tags
       }
     }
-    if (this.metaCache[rel]?.hasLyrics) {
+    if (this.metaCache[rel]?.hasLyrics || (!this.state.ready && !this.metaCache[rel] && this.backend.exists(rel))) {
       try {
         const r = await this.backend.reader(rel);
         try {

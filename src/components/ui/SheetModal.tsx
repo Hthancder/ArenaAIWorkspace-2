@@ -16,6 +16,8 @@ export const SheetModal: React.FC<{
   onClose: () => void;
   title: string;
   subtitle?: string;
+  /** Fully labelled alternative header; other sheets retain their default header. */
+  headerContent?: React.ReactNode;
   fontFamily?: string;
   /** right side of the header (a text button, a menu…) */
   action?: React.ReactNode;
@@ -29,6 +31,7 @@ export const SheetModal: React.FC<{
   onClose,
   title,
   subtitle,
+  headerContent,
   fontFamily,
   action,
   closeLabel,
@@ -55,7 +58,7 @@ export const SheetModal: React.FC<{
           },
         ]}
       >
-        <View style={styles.header}>
+        {headerContent ?? <View style={styles.header}>
           <Tap
             onPress={onClose}
             style={styles.iconBtn}
@@ -76,7 +79,7 @@ export const SheetModal: React.FC<{
             ) : null}
           </View>
           {action}
-        </View>
+        </View>}
         {children}
       </View>
       <ToastHere visible={visible} />

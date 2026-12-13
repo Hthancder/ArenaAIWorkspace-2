@@ -33,7 +33,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHolySic } from '../../context/HolySicContext';
 import { ScreenCover } from '../../services/appActivity';
-import { usePositionSec } from '../../services/audio/playbackClock';
+import { usePositionSecWhile } from '../../services/audio/playbackClock';
 import { Orientation } from '../../services/ui/orientation';
 import { useVideoState, VideoLive, VideoStore } from '../../services/video/videoStore';
 import { ArtworkImage } from '../ArtworkImage';
@@ -151,7 +151,10 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                     go: () => currentTrack && openMvOptions(currentTrack, 'pick'),
                   },
                 };
-  const fit = prefs.mvFullFit === 'cover' ? 'cover' : 'contain';
+  const portraitFit = prefs.mvFullFit === 'cover' ? 'cover' : 'contain';
+  const landscapeFit = prefs.mvLandscapeFit === 'cover' || prefs.mvLandscapeFit === 'contain'
+    ? prefs.mvLandscapeFit : portraitFit;
+  const fit = landscape ? landscapeFit : portraitFit;
   const lyricsOn = prefs.mvFullLyrics !== false;
   const wide = (st.aspect || 16 / 9) > 1.05;
 
@@ -175,7 +178,7 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [lock, setLock] = useState<Lock>(ready && wide ? 'landscape' : 'auto');
   const lockTouched = useRef(false);
   useEffect(() => {
-    if (ready && wide && !lockTouched.current) setLock((l) => (l === 'auto' ? 'landscape' : l));
+    if (ready && !lockTouched.current) setLock(wide ? 'landscape' : 'auto');
   }, [ready, wide]);
   useEffect(() => {
     Orientation.setTop(lock);
@@ -217,9 +220,12 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [reader, setReader] = useState(false);
   useEffect(() => {
+    let live = true;
+    const listener = AccessibilityInfo.addEventListener('screenReaderChanged', setReader);
     AccessibilityInfo.isScreenReaderEnabled()
-      .then(setReader)
+      .then(enabled => { if (live) setReader(enabled); })
       .catch(() => undefined);
+    return () => { live = false; listener?.remove(); };
   }, []);
   const playingRef = useRef(isPlaying);
   playingRef.current = isPlaying;
@@ -247,7 +253,7 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     return () => {
       if (hideTimer.current) clearTimeout(hideTimer.current);
     };
-  }, [showControls]);
+  }, [showControls, reader]);
   // paused: the controls stay; playing again: they leave after a moment
   useEffect(() => {
     if (!isPlaying) showControls(true);
@@ -367,7 +373,8 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const cycleFit = () => {
     haptic('selection');
     poke();
-    updatePrefs({ mvFullFit: fit === 'contain' ? 'cover' : 'contain' });
+    const next = fit === 'contain' ? 'cover' : 'contain';
+    updatePrefs(landscape ? { mvLandscapeFit: next } : { mvFullFit: next, mvLandscapeFit: landscapeFit });
   };
   const toggleLyrics = () => {
     haptic('selection');
@@ -384,6 +391,7 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 
   const padL = Math.max(insets.left, 16);
   const padR = Math.max(insets.right, 16);
+  const stacked = !landscape && winW - padL - padR < 460;
   const stripW = Math.min(winW - padL - padR - 24, landscape ? 760 : 520);
   // the cover while there is no picture (a little smaller in landscape: the lyrics fit under it)
   const coverSide = Math.min(winW, winH) * (landscape ? 0.5 : 0.62);
@@ -438,6 +446,11 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           ]}
           pointerEvents="none"
         >
+          <LinearGradient
+            colors={[palette.accent + '42', palette.accent + '12', '#000']}
+            start={{ x: 0, y: 0 }} end={{ x: .7, y: 1 }}
+            style={StyleSheet.absoluteFill}
+          />
           <ArtworkImage
             source={{ uri: currentTrack.artworkUrl }}
             fallbackSeed={currentTrack.title}
@@ -559,6 +572,8 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       {/* the controls */}
       <Animated.View
         pointerEvents={controls ? 'box-none' : 'none'}
+        accessibilityElementsHidden={!controls}
+        importantForAccessibility={controls ? 'auto' : 'no-hide-descendants'}
         style={[StyleSheet.absoluteFill, { opacity: fade }]}
       >
         <LinearGradient
@@ -576,6 +591,7 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         <View
           style={[
             styles.topBar,
+            stacked && { flexWrap: 'wrap' },
             { paddingTop: Math.max(insets.top, 12), paddingLeft: padL, paddingRight: padR },
           ]}
         >
@@ -587,8 +603,8 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           >
             <Ionicons name="chevron-down" size={22} color="#fff" />
           </Tap>
-          <View style={styles.titleBox}>
-            <Text numberOfLines={1} style={styles.title}>
+          <View style={[styles.titleBox, stacked ? { width: winW - padL - padR - 60 } : { flex: 1 }]}>
+            <Text numberOfLines={1} style={[styles.title, stacked && { fontSize: 19 }]}>
               {currentTrack?.title ?? ''}
             </Text>
             <Text numberOfLines={1} style={styles.artist}>
@@ -597,76 +613,79 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               {ready && st.local ? (vi ? ' · đã lưu' : ' · saved') : ''}
             </Text>
           </View>
-          <Tap
-            hitSlop={8}
-            onPress={toggleLyrics}
-            style={[styles.roundBtn, lyricsOn && { backgroundColor: palette.accent }]}
-            accessibilityRole="switch"
-            accessibilityState={{ checked: lyricsOn }}
-            accessibilityLabel={vi ? 'Phụ đề lời bài hát' : 'Lyrics subtitles'}
-          >
-            <Ionicons
-              name={lyricsOn ? 'text' : 'text-outline'}
-              size={17}
-              color={lyricsOn ? palette.onAccent : '#fff'}
-            />
-          </Tap>
-          <Tap
-            hitSlop={8}
-            onPress={cycleFit}
-            disabled={!ready}
-            style={[styles.roundBtn, !ready && { opacity: 0.4 }]}
-            accessibilityLabel={
-              fit === 'contain'
-                ? vi
-                  ? 'Phóng đầy màn hình'
-                  : 'Fill the screen'
-                : vi
-                  ? 'Xem trọn khung hình'
-                  : 'Fit the whole picture'
-            }
-          >
-            <Ionicons
-              name={fit === 'contain' ? 'scan-outline' : 'contract'}
-              size={17}
-              color="#fff"
-            />
-          </Tap>
-          {Platform.OS !== 'web' && (
+          <View style={[styles.actions, stacked && { width: '100%', paddingLeft: 44, gap: 12 }]}>
             <Tap
-              hitSlop={8}
-              onPress={cycleLock}
-              style={[styles.roundBtn, lock === 'portrait' && { backgroundColor: palette.accent }]}
+              hitSlop={4}
+              onPress={toggleLyrics}
+              style={[styles.roundBtn, lyricsOn && { backgroundColor: palette.accent }]}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: lyricsOn }}
+              accessibilityLabel={vi ? 'Phụ đề lời bài hát' : 'Lyrics subtitles'}
+            >
+              <Ionicons
+                name={lyricsOn ? 'text' : 'text-outline'}
+                size={17}
+                color={lyricsOn ? palette.onAccent : '#fff'}
+              />
+            </Tap>
+            <Tap
+              hitSlop={4}
+              onPress={cycleFit}
+              disabled={!ready}
+              accessibilityHint={vi ? 'Ghi nhớ riêng cho màn hình dọc và ngang' : 'Remembered separately for portrait and landscape'}
+              style={[styles.roundBtn, !ready && { opacity: 0.4 }, ready && fit === 'cover' && { backgroundColor: palette.accent }]}
               accessibilityLabel={
-                lock === 'portrait'
+                fit === 'contain'
                   ? vi
-                    ? 'Cho phép xoay màn hình'
-                    : 'Allow rotation'
+                    ? 'Phóng đầy màn hình'
+                    : 'Fill the screen'
                   : vi
-                    ? 'Giữ màn hình dọc'
-                    : 'Keep upright'
+                    ? 'Xem trọn khung hình'
+                    : 'Fit the whole picture'
               }
             >
               <Ionicons
-                name={lock === 'portrait' ? 'phone-portrait' : 'phone-landscape-outline'}
+                name={fit === 'contain' ? 'scan-outline' : 'contract'}
                 size={17}
-                color={lock === 'portrait' ? palette.onAccent : '#fff'}
+                color={fit === 'cover' && ready ? palette.onAccent : '#fff'}
               />
             </Tap>
-          )}
-          {!!currentTrack && (
-            <Tap
-              hitSlop={8}
-              onPress={() => {
-                poke();
-                openMvOptions(currentTrack);
-              }}
-              style={styles.roundBtn}
-              accessibilityLabel={vi ? 'Tuỳ chọn MV' : 'Video options'}
-            >
-              <Ionicons name="ellipsis-horizontal" size={18} color="#fff" />
-            </Tap>
-          )}
+            {Platform.OS !== 'web' && (
+              <Tap
+                hitSlop={4}
+                onPress={cycleLock}
+                style={[styles.roundBtn, lock === 'portrait' && { backgroundColor: palette.accent }]}
+                accessibilityLabel={
+                  lock === 'portrait'
+                    ? vi
+                      ? 'Cho phép xoay màn hình'
+                      : 'Allow rotation'
+                    : vi
+                      ? 'Giữ màn hình dọc'
+                      : 'Keep upright'
+                }
+              >
+                <Ionicons
+                  name={lock === 'portrait' ? 'phone-portrait' : 'phone-landscape-outline'}
+                  size={17}
+                  color={lock === 'portrait' ? palette.onAccent : '#fff'}
+                />
+              </Tap>
+            )}
+            {!!currentTrack && (
+              <Tap
+                hitSlop={4}
+                onPress={() => {
+                  poke();
+                  openMvOptions(currentTrack);
+                }}
+                style={styles.roundBtn}
+                accessibilityLabel={vi ? 'Tuỳ chọn MV' : 'Video options'}
+              >
+                <Ionicons name="ellipsis-horizontal" size={18} color="#fff" />
+              </Tap>
+            )}
+          </View>
         </View>
 
         {/* middle: previous · play / pause · next */}
@@ -691,7 +710,7 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               poke();
               togglePlay();
             }}
-            style={styles.playBtn}
+            style={[styles.playBtn, !isPlaying && { backgroundColor: palette.accent }]}
             accessibilityLabel={isPlaying ? (vi ? 'Tạm dừng' : 'Pause') : vi ? 'Phát' : 'Play'}
           >
             {isBuffering ? (
@@ -702,7 +721,7 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                 onIcon="pause"
                 offIcon="play"
                 size={36}
-                color="#fff"
+                color={isPlaying ? '#fff' : palette.onAccent}
                 offShiftX={3}
               />
             )}
@@ -732,6 +751,7 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           ]}
         >
           <FullSeek
+            visible={controls}
             live={!!currentTrack?.isLive}
             durationSec={durationSec}
             color={palette.accent}
@@ -748,6 +768,7 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 
 /** the seek bar + times: the only part that follows the clock (4×/s) */
 const FullSeek: React.FC<{
+  visible: boolean;
   live: boolean;
   durationSec: number;
   color: string;
@@ -755,8 +776,8 @@ const FullSeek: React.FC<{
   seekTo: (s: number) => void;
   onTouch: () => void;
   onHaptic: () => void;
-}> = React.memo(({ live, durationSec, color, vi, seekTo, onTouch, onHaptic }) => {
-  const pos = usePositionSec();
+}> = React.memo(({ visible, live, durationSec, color, vi, seekTo, onTouch, onHaptic }) => {
+  const pos = usePositionSecWhile(visible);
   const [preview, setPreview] = useState<number | null>(null);
   const shown = preview ?? pos;
   const ratio = durationSec > 0 ? Math.min(1, Math.max(0, shown / durationSec)) : 0;
@@ -838,16 +859,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  titleBox: { flex: 1, marginHorizontal: 4 },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  titleBox: { minWidth: 0, marginHorizontal: 4 },
   title: { color: '#fff', fontSize: 15.5, fontWeight: '800' },
   artist: { color: 'rgba(255,255,255,0.7)', fontSize: 12.5, fontWeight: '600', marginTop: 1 },
   roundBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.14)',
+    backgroundColor: 'rgba(12,12,16,0.5)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.23)',
   },
   middle: {
     ...StyleSheet.absoluteFillObject,

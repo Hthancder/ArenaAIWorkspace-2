@@ -1,26 +1,30 @@
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {selected, toggleSource, type Selection} from '../../services/search/sourceSelection';
+import { SheetModal } from '../ui/SheetModal';
+import { SearchNav } from '../../services/ui/searchNav';
+import {Reveal} from '../ui/Reveal';
+import {File} from 'expo-file-system';
+import {deviceIndex,deviceQueryMode,searchDeviceIndex,remainingCatalogTracks} from '../../services/search/deviceSearch';
 // Multi-Source Search & Explore Hub (InnerTube · Monochrome FLAC · JioSaavn 320k · Apple Catalog)
 
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
+  ActivityIndicator, AppState, Keyboard,
   Platform,
   Animated,
   ScrollView,
   StyleSheet,
-  useWindowDimensions,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import { ArtworkImage } from '../ArtworkImage';
 import { t } from '../../constants/i18n';
 import { DISPLAY_SERIF, resolveFontFamily } from '../../constants/theme';
-import { HALO_GOLD, HaloGlow } from '../brand/HaloGlow';
 import { Arch } from '../home/HomeParts';
 import { SearchFilter, useHolySic } from '../../context/HolySicContext';
 import { looksLikeLink } from '../../services/import/linkImport';
+import { searchSourceAccess } from '../../services/discovery/searchBroker';
 import { CHART_COUNTRIES, CHART_GENRES } from '../../services/discovery/chartsService';
 import { MOOD_CATEGORIES } from '../../data/curatedCatalog';
 import { AlbumSummary, Track } from '../../types/music';
@@ -38,9 +42,8 @@ import { TagStore, useTags } from '../../services/library/tags';
 import { TagChip } from '../tags/TagChip';
 import { tagQueryOf } from '../tags/TagSheet';
 
-const SOURCE_FILTERS: { id: SearchFilter; vi: string; en: string }[] = [
-  { id: 'all', vi: 'Tất cả', en: 'All' },
-  { id: 'video', vi: 'Video MV', en: 'Music videos' },
+const SOURCE_FILTERS: { id: keyof ReturnType<typeof searchSourceAccess>; vi: string; en: string }[] = [
+  { id: 'video', vi: 'Video nhạc', en: 'Music videos' },
   { id: 'innertube', vi: 'YouTube Music', en: 'YouTube Music' },
   { id: 'monochrome', vi: 'Lossless FLAC', en: 'Lossless FLAC' },
   { id: 'zing', vi: 'Zing MP3', en: 'Zing MP3' },
@@ -53,8 +56,6 @@ const SOURCE_FILTERS: { id: SearchFilter; vi: string; en: string }[] = [
   { id: 'radio', vi: 'Radio', en: 'Radio' },
 ];
 
-/** sources that send no CORS headers: they answer in the iPhone app only */
-const NATIVE_ONLY: SearchFilter[] = ['soundcloud', 'bandcamp', 'deezer', 'zing'];
 
 const FEATURED_ARTISTS = [
   { name: 'tlinh', tag: 'V-Pop / R&B' },
@@ -68,12 +69,13 @@ const FEATURED_ARTISTS = [
 ];
 
 export const SearchScreen: React.FC = () => {
+  const insets = useSafeAreaInsets();
   perfCount('render:Search');
-  const { width: winW } = useWindowDimensions();
+  const [allArtists, setAllArtists] = useState(false);
   const {
     prefs,
     palette,
-    searchTracks,
+    searchTracks, downloads, isBlocked, activeTab,
     searchHistory,
     addSearchHistory,
     clearSearchHistory,
@@ -94,30 +96,73 @@ export const SearchScreen: React.FC = () => {
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkMsg, setLinkMsg] = useState<string | null>(null);
 
-  const [query, setQuery] = useState('');
-  const [sourceFilter, setSourceFilter] = useState<SearchFilter>('all');
+  // Keep the text and its audience together. Regaining connectivity must not publish the
+  // draft (or later edits to it) while the user last saw “Searching on device”.
+  const [draft, setDraft] = useState({text: '', onDevice: false, libraryRequest: false});
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const query = draft.text;
+  const [deviceScope, setDeviceScope] = useState(false);
+  const onlineNow = () => isOnline && !(Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.onLine === false);
+  const pendingLink=useRef<AbortController|null>(null);
+  const cancelLink=()=>{pendingLink.current?.abort();pendingLink.current=null;setLinkBusy(false);setLinkMsg(null);};
+  const setQuery = (text:string) => {
+    cancelLink();
+    // A one-off Library request never opens up future editing of a local draft.
+    const local = deviceScope || !onlineNow() || deviceQueryMode(text, looksLikeLink(text)) === 'device';
+    setDraft(old => old.text === text ? old : {
+      text, onDevice: Boolean(text) && (old.onDevice || local), libraryRequest: false,
+    });
+  };
+  useEffect(() => {
+    if (!isOnline) setDraft(old => old.text && !old.onDevice ? {...old, onDevice:true} : old);
+    if (activeTab !== 'search' || !isOnline) { cancelLink(); setFiltersOpen(false); }
+    return () => {pendingLink.current?.abort();};
+  }, [activeTab,isOnline]);
+  useLayoutEffect(() => {
+    if (activeTab !== 'search') return;
+    const incoming = SearchNav.take();
+    if (!incoming) return;
+    cancelLink();
+    setSubmitted(incoming);
+    setSuggestions([]);
+    setFiltersOpen(false);
+    setDraft({text: incoming, onDevice: !onlineNow(), libraryRequest: true});
+  }, [activeTab]);
+  const [sourceFilter, setSourceFilter] = useState<Selection<SearchFilter>>('all');
+  const [pendingLocal, setPendingLocal] = useState(false);
+  const [pendingSources, setPendingSources] = useState<SearchFilter[]>([]);
   const [results, setResults] = useState<Track[]>([]);
   const [albumResults, setAlbumResults] = useState<AlbumSummary[]>([]);
   const [loading, setLoading] = useState(false);
-  const [searchFailed, setSearchFailed] = useState(false);
+  const [catalogStatus,setCatalogStatus]=useState<'ok'|'partial'|'unavailable'|'skipped'>('ok');
+  const [completedKey,setCompletedKey]=useState('');
   const [retryTick, setRetryTick] = useState(0);
-  const isLink = looksLikeLink(query);
+  const inferredMode = deviceQueryMode(query, looksLikeLink(query));
+  const localOnly = (deviceScope && !draft.libraryRequest) || draft.onDevice || !isOnline;
+  const mode = inferredMode === 'normal' && localOnly ? 'device' : inferredMode;
+  const deviceFilter = localOnly ? 'all' : sourceFilter;
+  const isLink=mode==='link';
   const localState = useLocalLibrary();
-  // Local Files matches show instantly, above the online results
-  const localHits = useMemo(
-    () => (isLink || query.trim().length < 2 ? [] : LocalLibrary.search(query, 30)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [query, isLink, localState.files]
-  );
-  const localTracks = useMemo(() => localHits.map((f) => f.track), [localHits]);
+  // Web exposes downloads only after cache restoration into a current blob URL, or after
+  // downloading real bytes. Native metadata alone is not proof that its file still exists.
+  const [deviceRevision,setDeviceRevision]=useState(0);
+  useEffect(()=>{if(activeTab!=='search')return;const sub=AppState.addEventListener('change',state=>{if(state==='active')setDeviceRevision(n=>n+1);});return ()=>sub.remove();},[activeTab]);
+  const index=useMemo(()=>activeTab!=='search'?[]:deviceIndex(localState.files,downloads,m=>{
+    if(Platform.OS==='web')return m.localUri.startsWith('blob:');
+    try{if(!/^file:/i.test(m.localUri))return false;const file=new File(m.localUri);return file.exists&&file.size>0;}catch{return false;}
+  },path=>Platform.OS==='web'?undefined:LocalLibrary.fileUri(path)),[downloads,localState.files,activeTab,deviceRevision]);
+  const deviceHits=useMemo(()=>mode==='normal'||mode==='device'?searchDeviceIndex(index,query,deviceFilter,isBlocked):[],
+    [index,mode,query,deviceFilter,isBlocked]);
+  const localTracks=useMemo(()=>deviceHits.map(x=>x.track),[deviceHits]);
   // your tags: "#chill" searches tags only (songs carrying them); plain words also show
   // the tags they name, as chips above the results
   const tagsVersion = useTags();
-  const tagQ = isLink ? null : tagQueryOf(query);
+  const tagQ = mode==='tag'?tagQueryOf(query):null;
   const tagHits = useMemo(
-    () => (isLink ? [] : TagStore.search(tagQ ?? (query.trim().length >= 2 ? query : ''))),
+    () => (mode!=='tag'&&mode!=='normal' ? [] : TagStore.search(tagQ ?? (query.trim().length >= 2 ? query : ''))),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [query, isLink, tagQ, tagsVersion]
+    [query, mode, tagQ, tagsVersion]
   );
   const tagTracks = useMemo(
     () => (tagQ !== null && tagHits.length ? TagStore.tracksWithAny(tagHits.map((x) => x.id)) : []),
@@ -129,227 +174,157 @@ export const SearchScreen: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [tagsVersion]
   );
-  const listCount =
-    !isLink && /[,;\n]/.test(query)
-      ? query.split(/[,;\n]/).filter((x) => x.trim().length > 1).length
-      : 0;
-
+  const listCount=mode==='bulk'?query.split(/[\r\n]+/).filter(x=>x.trim()).length:0;
+  const remoteAllowed=mode==='normal'&&isOnline&&activeTab==='search';
+  const resultKey=JSON.stringify([query,sourceFilter,retryTick]);
+  const [suggestKey,setSuggestKey]=useState('');
+  const liveResults=useMemo(()=>remoteAllowed&&completedKey===resultKey?remainingCatalogTracks(results,deviceHits):[],[remoteAllowed,completedKey,resultKey,results,deviceHits]);
+  const liveAlbums=remoteAllowed&&completedKey===resultKey?albumResults:[];
   const vi = prefs.language === 'vi';
   const fontFamily = resolveFontFamily(prefs.fontStyle);
 
   // Suggestions as you type (Musike)
   useEffect(() => {
     const q = query.trim();
-    if (q.length < 2 || isLink || listCount > 1 || q.startsWith('#') || q === submitted) {
+    if (q.length < 2 || !remoteAllowed || q === submitted) {
       setSuggestions([]);
       return;
     }
+    const controller=new AbortController();
     let cancelled = false;
     const timer = setTimeout(() => {
-      searchSuggestions(q)
+      if (!onlineNow()) return;
+      searchSuggestions(q,sourceFilter,controller.signal)
         .then((s) => {
-          if (!cancelled)
-            setSuggestions(s.filter((x) => x.toLowerCase() !== q.toLowerCase()).slice(0, 6));
+          if (!cancelled){setSuggestKey(resultKey);
+            setSuggestions(s.filter((x) => x.toLowerCase() !== q.toLowerCase()).slice(0, 6));}
         })
         .catch(() => {});
     }, 180);
     return () => {
-      cancelled = true;
+      cancelled = true;controller.abort();
       clearTimeout(timer);
     };
-  }, [query, isLink, listCount, searchSuggestions, submitted]);
+  }, [query,remoteAllowed,sourceFilter,resultKey,searchSuggestions,submitted]);
 
   const runLink = async () => {
-    setLinkBusy(true);
-    setLinkMsg(null);
-    const res = await openMusicLink(query.trim());
-    setLinkBusy(false);
-    if (res.kind === 'playlist') openCollection({ kind: 'playlist', playlistId: res.playlist.id });
-    else if (res.kind === 'none') setLinkMsg(res.message);
-    else setQuery('');
+    if (localOnly && isOnline) return;
+    if(!onlineNow()){setLinkMsg(vi?'Cần kết nối mạng để mở liên kết.':'A connection is required to open this link.');return;}
+    if(pendingLink.current)return;
+    const owner=new AbortController();pendingLink.current=owner;setLinkBusy(true);setLinkMsg(null);
+    try{
+      const res=await openMusicLink(query.trim(),undefined,owner.signal);
+      if(owner.signal.aborted)return;
+      if(res.kind==='playlist')openCollection({kind:'playlist',playlistId:res.playlist.id});
+      else if(res.kind==='none')setLinkMsg(res.message);else setDraft({text:'',onDevice:false,libraryRequest:false});
+    }catch{if(!owner.signal.aborted)setLinkMsg(vi?'Không mở được liên kết. Hãy thử lại.':'Could not open the link. Try again.');}
+    finally{if(pendingLink.current===owner){pendingLink.current=null;setLinkBusy(false);}}
   };
 
   useEffect(() => {
     const trimmed = query.trim();
-    // "#tag" is a search of your own tags, never sent online
-    if (!trimmed || looksLikeLink(trimmed) || trimmed.startsWith('#')) {
-      setResults([]);
-      setAlbumResults([]);
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
-    setSearchFailed(false);
-    // a slower, older search must never overwrite the results of what is typed now
-    let stale = false;
-    const timer = setTimeout(async () => {
-      try {
-        const res = await searchTracks(trimmed, sourceFilter);
-        if (stale) return;
-        setResults(res.tracks);
-        setAlbumResults(res.albums);
-      } catch {
-        if (stale) return;
-        setResults([]);
-        setAlbumResults([]);
-        setSearchFailed(true);
-      }
-      setLoading(false);
-    }, 320);
-
-    return () => {
-      stale = true;
-      clearTimeout(timer);
-    };
-  }, [query, searchTracks, sourceFilter, retryTick]);
+    if(!remoteAllowed){setResults([]);setAlbumResults([]);setLoading(false);setCompletedKey('');return;}
+    let stale=false;const controller=new AbortController();setLoading(true);setCompletedKey('');setCatalogStatus('ok');
+    const timer=setTimeout(async()=>{try{
+      if (!onlineNow()) { setLoading(false); return; }
+      const res=await searchTracks(trimmed,sourceFilter,controller.signal);if(stale)return;
+      setResults(res.tracks);setAlbumResults(res.albums);setCatalogStatus(res.status);setCompletedKey(resultKey);
+    }catch{if(stale)return;setResults([]);setAlbumResults([]);setCatalogStatus('unavailable');setCompletedKey(resultKey);}
+    if(!stale)setLoading(false);},320);
+    return ()=>{stale=true;controller.abort();clearTimeout(timer);};
+  }, [query,remoteAllowed,searchTracks,sourceFilter,resultKey]);
 
   const submitQuery = (q: string) => {
     setQuery(q);
     setSubmitted(q.trim());
     setSuggestions([]);
-    addSearchHistory(q);
+    if(!localOnly && onlineNow() && deviceQueryMode(q,looksLikeLink(q))==='normal')addSearchHistory(q);
   };
 
   const scrollRef = useTabScrollToTop('search');
   const scrollY = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    scrollRef.current?.scrollTo({y: 0, animated: false});
+  }, [query, localOnly, sourceFilter, scrollRef]);
+
+  const filterTitle = vi ? 'Bộ lọc tìm kiếm' : 'Search filters';
+  const access = searchSourceAccess(prefs.enabledModules, Platform.OS);
+  const source = SOURCE_FILTERS.find(f => selected(sourceFilter, f.id));
+  const multiple = typeof sourceFilter !== 'string' && sourceFilter.length > 1;
+  const sourceName = multiple ? sourceFilter.length + (vi ? ' nguồn' : ' sources') : source ? (vi ? source.vi : source.en) : '';
+  const activeFilter = localOnly ? (vi ? 'Chỉ trên máy' : 'Device only')
+    : mode === 'normal' || mode === 'empty' ? sourceName : '';
+  const privateDraft = localOnly && !!query.trim();
+  const selectLocal = () => {
+    cancelLink();
+    setDeviceScope(true);
+    setDraft(old => ({...old, onDevice: !!old.text, libraryRequest: false}));
+    setFiltersOpen(false);
+  };
+  const selectOnline = (id: Selection<SearchFilter>) => {
+    if (!onlineNow()) return;
+    setSourceFilter(current => JSON.stringify(current) === JSON.stringify(id) ? current : id);
+    setDeviceScope(false);
+    setDraft(old => ({...old, onDevice: false, libraryRequest: false}));
+    setFiltersOpen(false);
+  };
+  const filterRow = (
+    id: string, title: string, active: boolean, select: () => void, detail?: string
+  ) => (
+    <Tap key={id} testID={id} style={styles.filterRow} accessibilityRole={id.startsWith('search-source-') ? 'checkbox' : 'radio'}
+      aria-checked={active} accessibilityState={{checked: active}} onPress={select}>
+      <View style={{flex: 1}}>
+        <Text style={styles.filterName}>{title}</Text>
+        {detail && <Text style={styles.filterNote}>{detail}</Text>}
+      </View>
+      {id.startsWith('search-source-') ? (
+        <Ionicons name={active ? 'checkbox' : 'square-outline'} size={22} color={active ? palette.accent : UI.text3}/>
+      ) : <Ionicons name={active ? 'radio-button-on' : 'radio-button-off'} size={22} color={active ? palette.accent : UI.text3}/>}
+    </Tap>
+  );
   return (
     <View style={styles.container}>
-      <HaloGlow color={palette.accent} height={240} intensity={0.7} />
+
       {/* Sticky Search Input */}
       <View style={styles.searchHeader}>
-        <Text style={styles.pageKicker} numberOfLines={1}>
-          {vi ? 'BÀI HÁT · NGHỆ SĨ · LIÊN KẾT' : 'SONGS · ARTISTS · LINKS'}
-        </Text>
-        <Text style={styles.pageTitle} accessibilityRole="header">
-          {vi ? 'Tìm ' : 'Find '}
-          <Text style={[styles.pageTitleI, { color: palette.accent }]}>
-            {vi ? 'bài hát' : 'music'}
-          </Text>
-        </Text>
-
-        <View style={[styles.searchBox, { borderColor: palette.accent + '35' }]}>
+        <View style={styles.heading}>
+          <Text style={styles.pageTitle} accessibilityRole="header">{vi ? 'Tìm kiếm' : 'Search'}</Text>
+          {isOnline ? (
+            <Tap feedback="opacity" style={styles.scopeButton} testID="search-scope-menu"
+              accessibilityRole="button" accessibilityLabel={filterTitle}
+              accessibilityState={{expanded: filtersOpen}}
+              accessibilityValue={{text: activeFilter || (vi ? 'Mặc định' : 'Default')}}
+              onPress={() => { Keyboard.dismiss(); haptic('selection'); setPendingLocal(localOnly); setPendingSources(localOnly || sourceFilter === 'all' ? [] : typeof sourceFilter === 'string' ? [sourceFilter] : [...sourceFilter]); setFiltersOpen(true); }}>
+              {!!activeFilter && <Text testID="search-active-filter" style={[styles.scopeHint, {color: palette.accent}]}>{activeFilter}</Text>}
+              <Ionicons name="options-outline" size={21} color={activeFilter ? palette.accent : UI.text2}/>
+            </Tap>
+          ) : (
+            <View style={styles.scopeButton} testID="search-offline-status" accessibilityLiveRegion="polite">
+              <Ionicons name="cloud-offline-outline" size={17} color={UI.text2}/>
+              <Text style={styles.scopeHint}>{vi ? 'Ngoại tuyến' : 'Offline'}</Text>
+            </View>
+          )}
+        </View>
+        <View style={[styles.searchBox, focused && {borderColor: palette.accent}]}>
           <Ionicons name="search" size={19} color={UI.text2} />
           <TextInput
             value={query}
             onChangeText={setQuery}
             onSubmitEditing={() => submitQuery(query)}
-            placeholder={t(prefs.language, 'searchPlaceholder')}
+            accessibilityLabel={vi ? 'Tìm nhạc' : 'Search music'}
+            placeholder={localOnly ? (vi ? 'Tìm tệp và bài đã tải' : 'Search files and downloads') : t(prefs.language, 'searchPlaceholder')}
             placeholderTextColor={UI.text3}
-            returnKeyType="search"
+            onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+            returnKeyType="search" multiline numberOfLines={Platform.OS === 'web' ? 1 : undefined}
+            blurOnSubmit={Platform.OS === 'web'} submitBehavior="submit" testID="music-search-input"
             style={[styles.searchInput, { fontFamily }]}
           />
           {query.length > 0 && (
-            <Tap hitSlop={8} onPress={() => setQuery('')}>
+            <Tap style={styles.clearButton} accessibilityRole="button" accessibilityLabel={vi?'Xoá tìm kiếm':'Clear search'} onPress={() => { setQuery(''); setSubmitted(''); }}>
               <Ionicons name="close-circle" size={19} color={UI.text3} />
             </Tap>
           )}
         </View>
-
-        {/* Paste a link (Musike / OpenSpot) */}
-        {isLink && (
-          <View style={styles.linkCard}>
-            <Ionicons name="link" size={20} color={palette.accent} />
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: UI.text, fontWeight: '800' }}>
-                {vi ? 'Liên kết nhạc' : 'Music link'}
-              </Text>
-              <Text
-                style={{ color: linkMsg ? '#FCA5A5' : UI.text3, fontSize: 12 }}
-                numberOfLines={2}
-              >
-                {linkMsg ||
-                  (vi
-                    ? 'Bài hát sẽ phát ngay; playlist/album được nhập vào Thư viện'
-                    : 'Songs play now; playlists/albums are imported')}
-              </Text>
-            </View>
-            <Tap
-              onPress={runLink}
-              disabled={linkBusy}
-              style={[styles.linkBtn, { backgroundColor: palette.accent }]}
-            >
-              {linkBusy ? (
-                <ActivityIndicator size="small" color={palette.onAccent} />
-              ) : (
-                <Text style={{ color: palette.onAccent, fontWeight: '800' }}>
-                  {vi ? 'Mở' : 'Open'}
-                </Text>
-              )}
-            </Tap>
-          </View>
-        )}
-
-        {/* Several songs typed at once → "Search a list" */}
-        {listCount > 1 && (
-          <Tap onPress={() => openImport('list', query)} style={styles.linkCard}>
-            <Ionicons name="list" size={20} color="#FBBF24" />
-            <Text style={{ color: UI.text, fontWeight: '700', flex: 1 }}>
-              {vi
-                ? `Tìm từng bài trong danh sách (${listCount})`
-                : `Search each song in the list (${listCount})`}
-            </Text>
-            <Ionicons name="chevron-forward" size={16} color={UI.text3} />
-          </Tap>
-        )}
-
-        {/* Suggestions while typing */}
-        {suggestions.length > 0 && (
-          <View style={styles.suggestBox}>
-            {suggestions.map((s) => (
-              <Tap key={s} onPress={() => submitQuery(s)} style={styles.suggestRow}>
-                <Ionicons name="search-outline" size={14} color={UI.text3} />
-                <Text numberOfLines={1} style={{ color: UI.fg(0.88), flex: 1, fontSize: 14 }}>
-                  {s}
-                </Text>
-                <Tap hitSlop={8} onPress={() => setQuery(s + ' ')}>
-                  <Ionicons
-                    name="arrow-up-outline"
-                    size={14}
-                    color={UI.text3}
-                    style={{ transform: [{ rotate: '-45deg' }] }}
-                  />
-                </Tap>
-              </Tap>
-            ))}
-          </View>
-        )}
-
-        {/* Source Filter Pills */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterPillsRow}
-        >
-          {SOURCE_FILTERS.map((f) => {
-            const active = sourceFilter === f.id;
-            return (
-              <Tap
-                key={f.id}
-                onPress={() => {
-                  haptic('selection');
-                  setSourceFilter(f.id);
-                }}
-                style={[
-                  styles.filterPill,
-                  active && {
-                    backgroundColor: palette.accent,
-                    borderColor: palette.accent,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.filterPillText,
-                    { color: active ? palette.onAccent : UI.fg(0.88) },
-                  ]}
-                >
-                  {vi ? f.vi : f.en}
-                </Text>
-              </Tap>
-            );
-          })}
-        </ScrollView>
       </View>
 
       <View style={{ zIndex: 2 }}>
@@ -367,13 +342,85 @@ export const SearchScreen: React.FC = () => {
           useNativeDriver: true,
         })}
       >
+        {/* Paste a link (Musike / OpenSpot) */}
+        {isLink && (
+          <View style={styles.linkCard}>
+            <Ionicons name="link" size={20} color={palette.accent} />
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: UI.text, fontWeight: '800' }}>
+                {vi ? 'Liên kết nhạc' : 'Music link'}
+              </Text>
+              <Text
+                style={{ color: linkMsg ? '#FCA5A5' : UI.text3, fontSize: 12 }}
+              >
+                {(localOnly ? (isOnline
+                  ? (vi ? 'Bật tìm trực tuyến trong bộ lọc để mở liên kết.' : 'Allow online search in filters to open this link.')
+                  : (vi ? 'Cần kết nối mạng để mở liên kết.' : 'Connect to open this link.')) : linkMsg) ||
+                  (vi
+                    ? 'Bài hát sẽ phát ngay; playlist/album được nhập vào Thư viện'
+                    : 'Songs play now; playlists/albums are imported')}
+              </Text>
+            </View>
+            <Tap
+              onPress={runLink} testID="music-link-open" accessibilityRole="button" accessibilityLabel={vi?'Mở liên kết nhạc':'Open music link'}
+              disabled={linkBusy || localOnly}
+              style={[styles.linkBtn, { backgroundColor: palette.accent, opacity: localOnly ? 0.45 : 1 }]}
+            >
+              {linkBusy ? (
+                <ActivityIndicator size="small" color={palette.onAccent} />
+              ) : (
+                <Text style={{ color: palette.onAccent, fontWeight: '800' }}>
+                  {vi ? 'Mở' : 'Open'}
+                </Text>
+              )}
+            </Tap>
+          </View>
+        )}
+
+        {/* Several songs typed at once → "Search a list" */}
+        {listCount > 1 && (
+          <Tap testID="search-bulk-import" accessibilityRole="button" disabled={localOnly} onPress={() => {if (!localOnly && onlineNow()) openImport('list', query);}} style={styles.linkCard}>
+            <Ionicons name="list" size={20} color="#FBBF24" />
+            <Text style={{ color: UI.text, fontWeight: '700', flex: 1 }}>
+              {vi
+                ? `Tìm từng bài trong danh sách (${listCount})`
+                : `Search each song in the list (${listCount})`}
+            </Text>
+            <Ionicons name="chevron-forward" size={16} color={UI.text3} />
+          </Tap>
+        )}
+
+        {mode==='bulk'&&isOnline&&localOnly&&<Text style={{marginHorizontal:16,color:UI.text2}}>{vi?'Bật tìm trực tuyến trong bộ lọc để tìm danh sách.':'Allow online search in filters to search this list.'}</Text>}
+        {mode==='bulk'&&!isOnline&&<Text style={{marginHorizontal:16,color:UI.text2}}>{vi?'Nhập danh sách cần kết nối mạng.':'Importing the list requires a connection.'}</Text>}
+        {/* Suggestions while typing */}
+        {remoteAllowed && submitted!==query.trim() && suggestKey===resultKey && suggestions.length > 0 && (
+          <Reveal style={styles.suggestBox}>
+            {suggestions.map((s) => (
+              <Tap key={s} onPress={() => submitQuery(s)} style={styles.suggestRow}>
+                <Ionicons name="search-outline" size={14} color={UI.text3} />
+                <Text numberOfLines={1} style={{ color: UI.fg(0.88), flex: 1, fontSize: 14 }}>
+                  {s}
+                </Text>
+                <Tap hitSlop={8} onPress={() => setQuery(s + ' ')}>
+                  <Ionicons
+                    name="arrow-up-outline"
+                    size={14}
+                    color={UI.text3}
+                    style={{ transform: [{ rotate: '-45deg' }] }}
+                  />
+                </Tap>
+              </Tap>
+            ))}
+          </Reveal>
+        )}
+
         {query.trim().length > 0 ? (
           <>
-            {loading && (
+            {remoteAllowed && loading && (
               <View style={styles.loadingRow}>
                 <ActivityIndicator size="small" color={palette.accent} />
                 <Text style={styles.loadingText}>
-                  {vi ? 'Đang tìm trên các module nguồn nhạc…' : 'Searching enabled modules…'}
+                  {vi ? 'Đang tìm nhạc…' : 'Searching for music…'}
                 </Text>
               </View>
             )}
@@ -398,7 +445,7 @@ export const SearchScreen: React.FC = () => {
                       tag={tg}
                       count={TagStore.tracksWith(tg.id).length}
                       onPress={() => {
-                        addSearchHistory(`#${tg.name}`);
+                        if (!localOnly) addSearchHistory(`#${tg.name}`);
                         openCollection({ kind: 'tag', tagId: tg.id });
                       }}
                       accessibilityLabel={vi ? `Mở thẻ ${tg.name}` : `Open tag ${tg.name}`}
@@ -435,32 +482,28 @@ export const SearchScreen: React.FC = () => {
               </View>
             )}
 
-            {tagQ === null && localTracks.length > 0 && (
-              <>
+            {tagQ === null && localTracks.length > 0 && (['import', 'download'] as const).map(origin => {
+              const hits = deviceHits.filter(hit => hit.origin === origin);
+              if (!hits.length) return null;
+              const imported = origin === 'import';
+              return <View key={origin}>
                 <View style={styles.localHead}>
-                  <Ionicons name="phone-portrait-outline" size={16} color={palette.accent} />
-                  <Text style={[styles.subHeading, styles.localTitle]}>
-                    {vi
-                      ? `Trên máy (${localTracks.length})`
-                      : `On this device (${localTracks.length})`}
+                  <Text style={[styles.subHeading, styles.localTitle]} accessibilityRole="header">
+                    {imported ? (vi ? 'Tệp đã nhập' : 'Imported files') : (vi ? 'Bản tải về' : 'Downloads')}
                   </Text>
-                  <Tap
-                    onPress={() => LocalLibrary.open('')}
-                    hitSlop={8}
-                    accessibilityLabel={vi ? 'Mở Nhạc trên máy' : 'Open Local Files'}
-                  >
-                    <Text style={[styles.localMore, { color: palette.accent }]}>
-                      {vi ? 'Mở thư viện' : 'Open'}
-                    </Text>
-                  </Tap>
+                  {imported && <Tap onPress={() => LocalLibrary.open('')}
+                    style={styles.clearButton} accessibilityRole="button"
+                    accessibilityLabel={vi ? 'Mở Nhạc trên máy' : 'Open Local Files'}>
+                    <Ionicons name="folder-open-outline" size={20} color={UI.text2} />
+                  </Tap>}
                 </View>
-                {localTracks.slice(0, 6).map((song) => (
-                  <TrackRow key={song.id} track={song} queueContext={localTracks} />
-                ))}
-              </>
-            )}
+                {hits.map(hit => <View key={hit.track.id} testID={'search-device-' + origin}>
+                  <TrackRow track={hit.track} queueContext={localTracks}/>
+                </View>)}
+              </View>;
+            })}
 
-            {albumResults.length > 0 && (
+            {liveAlbums.length > 0 && (
               <>
                 <Text style={styles.subHeading}>Albums</Text>
                 <ScrollView
@@ -468,7 +511,7 @@ export const SearchScreen: React.FC = () => {
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={{ paddingHorizontal: 16, gap: 12, marginBottom: 14 }}
                 >
-                  {albumResults.map((alb) => (
+                  {liveAlbums.map((alb) => (
                     <Tap
                       key={alb.id}
                       onPress={() => openCollection({ kind: 'album', id: alb.id, summary: alb })}
@@ -493,88 +536,49 @@ export const SearchScreen: React.FC = () => {
               </>
             )}
 
-            {tagQ === null && (
+            {remoteAllowed && liveResults.length>0 && (
               <Text style={styles.subHeading}>
-                {vi ? `Kết quả bài hát (${results.length})` : `Songs (${results.length})`}
+                {vi ? `Kết quả bài hát (${liveResults.length})` : `Songs (${liveResults.length})`}
               </Text>
             )}
 
-            {results.map((song, i) => (
+            {liveResults.map((song, i) => (
               <Rise key={song.id} index={i}>
-                <TrackRow track={song} queueContext={results} />
+                <TrackRow track={song} queueContext={liveResults} />
               </Rise>
             ))}
 
-            {tagQ === null && !loading && results.length === 0 && localTracks.length === 0 && (
-              <View style={styles.emptyWrap}>
-                <Ionicons
-                  name={
-                    !isOnline
-                      ? 'cloud-offline-outline'
-                      : searchFailed
-                        ? 'warning-outline'
-                        : 'musical-notes'
-                  }
-                  size={36}
-                  color={UI.text3}
-                />
-                <Text style={styles.emptyText}>
-                  {!isOnline
-                    ? vi
-                      ? 'Bạn đang ngoại tuyến. Chỉ tìm được nhạc trên máy và bài đã tải về.'
-                      : 'You’re offline. Only music on this device and downloads can be found.'
-                    : searchFailed
-                      ? vi
-                        ? 'Không kết nối được tới nguồn nhạc.'
-                        : 'Couldn’t reach the music sources.'
-                      : NATIVE_ONLY.includes(sourceFilter) && Platform.OS === 'web'
-                        ? vi
-                          ? 'Nguồn này chỉ có trong app iPhone (trình duyệt bị chặn CORS).'
-                          : 'This source works in the iPhone app only (the browser blocks it).'
-                        : sourceFilter !== 'all'
-                          ? vi
-                            ? 'Không tìm thấy trên nguồn này. Thử chọn "Tất cả" nhé.'
-                            : 'Nothing on this source. Try "All".'
-                          : vi
-                            ? `Không tìm thấy kết quả cho “${query.trim()}”. Thử từ khoá ngắn hơn hoặc bỏ dấu.`
-                            : `No results for “${query.trim()}”. Try fewer words.`}
-                </Text>
-                {(searchFailed || sourceFilter !== 'all') && isOnline && (
-                  <Tap
-                    onPress={() => {
-                      haptic('light');
-                      if (sourceFilter !== 'all') setSourceFilter('all');
-                      else setRetryTick((n) => n + 1);
-                    }}
-                    style={[styles.emptyAction, { borderColor: palette.accent + '55' }]}
-                    accessibilityRole="button"
-                  >
-                    <Ionicons
-                      name={sourceFilter !== 'all' ? 'apps-outline' : 'refresh'}
-                      size={15}
-                      color={palette.accent}
-                    />
-                    <Text style={[styles.emptyActionText, { color: palette.accent }]}>
-                      {sourceFilter !== 'all'
-                        ? vi
-                          ? 'Tìm ở tất cả nguồn'
-                          : 'Search all sources'
-                        : vi
-                          ? 'Thử lại'
-                          : 'Try again'}
-                    </Text>
-                  </Tap>
-                )}
-              </View>
-            )}
+            {remoteAllowed&&completedKey===resultKey&&(catalogStatus==='partial'||catalogStatus==='unavailable'||
+              (catalogStatus==='skipped' && !localTracks.length))&&
+              <View style={styles.emptyWrap} testID={'search-status-'+catalogStatus}><Text style={styles.emptyText} accessibilityLiveRegion="polite">
+              {catalogStatus==='partial'?(vi?'Một số nguồn không phản hồi. Kết quả từ các nguồn khác vẫn được giữ.':'Some sources did not respond. Results from other sources are retained.'):
+                catalogStatus==='unavailable'?(vi?'Không kết nối được tới các nguồn đã chọn.':'Could not reach the selected sources.'):
+                (vi?'Nguồn đã chọn không khả dụng trên thiết bị hoặc đang tắt.':'The selected source is disabled or unavailable on this device.')}</Text>
+              {catalogStatus!=='skipped'&&<Tap testID="search-retry" accessibilityRole="button" style={styles.emptyAction} onPress={()=>setRetryTick(n=>n+1)}>
+                <Text style={[styles.emptyActionText,{color:palette.accent}]}>{vi?'Thử lại':'Try again'}</Text></Tap>}</View>}
+            {(mode==='normal'||mode==='device')&&localTracks.length===0&&(!isOnline||mode==='device'||completedKey===resultKey&&!loading&&catalogStatus==='ok'&&!liveResults.length&&!liveAlbums.length)&&
+              <View testID="search-status-empty" style={styles.emptyWrap}><Text accessibilityLiveRegion="polite" style={styles.emptyText}>
+                {!isOnline||mode==='device'?(vi?'Không có tệp hay bản tải về phù hợp.':'No matching files or downloads.'):
+                (vi?'Không tìm thấy kết quả cho từ khoá này.':'No matches for this search.')}</Text>
+                {mode === 'device' && <Tap accessibilityRole="button" onPress={() => LocalLibrary.open()} style={styles.emptyAction}>
+                  <Text style={[styles.emptyActionText,{color:palette.accent}]}>{vi?'Mở tệp trên máy':'Open local files'}</Text>
+                </Tap>}
+              </View>}
           </>
+        ) : localOnly ? (
+          <View style={styles.emptyWrap}>
+            <Text style={styles.emptyText}>{vi?'Tìm theo tên bài, nghệ sĩ hoặc tên tệp.':'Search by song, artist or filename.'}</Text>
+            <Tap accessibilityRole="button" onPress={() => LocalLibrary.open()} style={styles.emptyAction}>
+              <Text style={[styles.emptyActionText,{color:palette.accent}]}>{vi?'Mở tệp trên máy':'Open local files'}</Text>
+            </Tap>
+          </View>
         ) : (
           /* Explore Hub when query is empty */
           <>
             {searchHistory.length > 0 && (
               <View style={styles.historyBlock}>
                 <View style={styles.historyTop}>
-                  <Text style={[styles.subHeading, { marginHorizontal: 0, fontFamily }]}>
+                  <Text style={[styles.subHeading, { marginHorizontal: 0 }]}>
                     {vi ? 'Tìm kiếm gần đây' : 'Recent Searches'}
                   </Text>
                   <Tap onPress={clearSearchHistory}>
@@ -649,84 +653,17 @@ export const SearchScreen: React.FC = () => {
               </>
             )}
 
-            {/* Top Artists Quick Access */}
-            <Text style={styles.subHeading}>{t(prefs.language, 'topArtists')}</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ paddingHorizontal: 16, gap: 12, marginBottom: 18 }}
-            >
-              {FEATURED_ARTISTS.map((art) => (
-                <Tap
-                  key={art.name}
-                  onPress={() => openCollection({ kind: 'artist', id: art.name, name: art.name })}
-                  style={styles.artistPillCard}
-                >
-                  <View
-                    style={[styles.artistInitialCircle, { backgroundColor: palette.container }]}
-                  >
-                    <Text style={[styles.artistInitial, { color: palette.accent }]}>
-                      {art.name.slice(0, 1).toUpperCase()}
-                    </Text>
-                  </View>
-                  <Text numberOfLines={1} style={styles.artistName}>
-                    {art.name}
-                  </Text>
-                  <Text numberOfLines={1} style={styles.artistTag}>
-                    {art.tag}
-                  </Text>
-                </Tap>
-              ))}
-            </ScrollView>
-
-            {/* the charts, one tap away */}
-            <Tap
-              onPress={() => openCharts()}
-              style={styles.chartCard}
-              accessibilityLabel={vi ? 'Bảng xếp hạng' : 'Charts'}
-            >
-              <LinearGradient
-                colors={['#5B1A33', '#141018']}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 1 }}
-                style={StyleSheet.absoluteFill}
-              />
-              {winW >= 360 ? <Text style={styles.chartNum}>50</Text> : null}
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.chartKick}>{vi ? 'CẬP NHẬT MỖI NGÀY' : 'UPDATED DAILY'}</Text>
-                <Text style={styles.chartTitle} numberOfLines={1} adjustsFontSizeToFit>
-                  {vi ? 'Bảng ' : 'The '}
-                  <Text style={{ fontStyle: 'italic' }}>{vi ? 'xếp hạng' : 'charts'}</Text>
-                </Text>
-                <Text numberOfLines={1} style={styles.chartSub}>
-                  {vi
-                    ? `${CHART_GENRES.length - 1} dòng nhạc · ${CHART_COUNTRIES.length} quốc gia`
-                    : `${CHART_GENRES.length - 1} genres · ${CHART_COUNTRIES.length} countries`}
-                </Text>
+            <Tap onPress={()=>openCharts()} style={styles.chartCard} accessibilityRole="button"
+              accessibilityLabel={vi?'Bảng xếp hạng':'Charts'}>
+              <Ionicons name="podium-outline" size={26} color={palette.accent}/>
+              <View style={{flex:1}}>
+                <Text style={styles.chartTitle}>{vi?'Bảng xếp hạng':'Charts'}</Text>
+                <Text style={styles.chartSub}>{vi
+                  ? `${CHART_GENRES.length-1} dòng nhạc tại ${CHART_COUNTRIES.length} quốc gia`
+                  : `${CHART_GENRES.length-1} genres across ${CHART_COUNTRIES.length} countries`}</Text>
               </View>
-              <Ionicons name="chevron-forward" size={18} color="rgba(255,255,255,0.7)" />
+              <Ionicons name="chevron-forward" size={18} color={UI.text2}/>
             </Tap>
-
-            {/* Moods & Genres Bento Grid */}
-            <Text style={styles.subHeading}>{t(prefs.language, 'moodsAndGenres')}</Text>
-            <View style={styles.genreGrid}>
-              {MOOD_CATEGORIES.map((cat) => (
-                <Tap key={cat.id} onPress={() => submitQuery(cat.query)} style={styles.genreCell}>
-                  <LinearGradient
-                    colors={cat.colors}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={styles.genreGradient}
-                  >
-                    <Ionicons name={cat.icon as any} size={22} color={UI.fg(0.85)} />
-                    <Text style={[styles.genreTitle, { fontFamily }]}>
-                      {vi ? cat.labelVi : cat.labelEn}
-                    </Text>
-                  </LinearGradient>
-                </Tap>
-              ))}
-            </View>
-
             {featuredAlbums.length > 0 && (
               <>
                 <Text style={[styles.subHeading, { marginTop: 18 }]}>
@@ -761,9 +698,88 @@ export const SearchScreen: React.FC = () => {
                 </ScrollView>
               </>
             )}
+            <View style={styles.artists}>
+              <View style={styles.historyTop}>
+                <Text style={[styles.subHeading,{marginHorizontal:0,flex:1}]}>{t(prefs.language,'topArtists')}</Text>
+                <Tap accessibilityRole="button" accessibilityState={{expanded:allArtists}}
+                  onPress={()=>setAllArtists(value=>!value)} style={styles.more}>
+                  <Text style={{color:palette.accent,fontWeight:'600'}}>{allArtists?(vi?'Thu gọn':'Show less'):(vi?'Xem hết':'Show all')}</Text>
+                </Tap>
+              </View>
+              {FEATURED_ARTISTS.slice(0,allArtists?undefined:4).map(art=>(
+                <Tap key={art.name} accessibilityRole="button" style={styles.artistRow}
+                  onPress={()=>openCollection({kind:'artist',id:art.name,name:art.name})}>
+                  <Text style={styles.artistName}>{art.name}</Text>
+                  <Text style={styles.artistTag}>{art.tag}</Text>
+                  <Ionicons name="chevron-forward" size={15} color={UI.text3}/>
+                </Tap>
+              ))}
+            </View>
+            {/* Moods and genres */}
+            <Text style={styles.subHeading}>{t(prefs.language, 'moodsAndGenres')}</Text>
+            <View style={styles.genreGrid}>
+              {MOOD_CATEGORIES.map((cat) => (
+                <Tap key={cat.id} onPress={() => submitQuery(cat.query)} style={styles.genreCell}>
+                  <Ionicons name={cat.icon as keyof typeof Ionicons.glyphMap} size={18} color={palette.accent}/>
+                  <Text style={styles.genreTitle}>{vi ? cat.labelVi : cat.labelEn}</Text>
+                </Tap>
+              ))}
+            </View>
+
           </>
         )}
       </Animated.ScrollView>
+
+      {filtersOpen && <SheetModal visible onClose={() => setFiltersOpen(false)} title={filterTitle}
+        closeLabel={vi ? 'Đóng' : 'Close'} fontFamily={fontFamily}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.filterList}>
+          <View accessibilityLabel={filterTitle}>
+            {filterRow('search-scope-device', vi ? 'Chỉ tìm trên máy' : 'Search this device only',
+              pendingLocal, () => { setPendingLocal(true); setPendingSources([]); }, vi ? 'Tệp đã nhập và bài đã tải' : 'Imported files and downloads')}
+            {privateDraft ? (
+              // Switching filters must not silently send a draft written offline. Links and
+              // lists still require their own Open / Import action after enabling the network.
+              inferredMode === 'normal' || mode === 'link' || mode === 'bulk'
+                ? filterRow('search-scope-all', inferredMode === 'normal'
+                    ? (vi ? 'Tìm trên mạng' : 'Search online')
+                    : (vi ? 'Bật tìm trực tuyến' : 'Enable online search'),
+                  false, () => selectOnline(sourceFilter),
+                  inferredMode === 'normal' ? (vi
+                    ? `Gửi từ khoá này đến ${sourceName || 'các nguồn đang bật'}`
+                    : `Send this search to ${sourceName || 'enabled sources'}`) : undefined)
+                : <Text style={styles.filterNote}>{vi
+                    ? 'Thẻ và tên tệp chỉ được tìm trên máy. Xoá nội dung tìm kiếm để đổi nguồn.'
+                    : 'Tags and files stay on this device. Clear the search to change sources.'}</Text>
+            ) : <>
+              {filterRow('search-scope-all', vi ? 'Mặc định' : 'Default',
+                !pendingLocal && !pendingSources.length, () => { setPendingLocal(false); setPendingSources([]); },
+                vi ? 'Tệp trên máy và các nguồn nhạc đang bật' : 'Device files and enabled music sources')}
+              <Text style={styles.filterHeading} accessibilityRole="header">
+                {vi ? 'Chọn một hoặc nhiều nguồn' : 'Choose one or more sources'}
+              </Text>
+              {SOURCE_FILTERS.map(f => {
+                // A disabled catalogue may still have playable downloads. A disabled
+                // selection stays visible rather than silently reverting to a wider search.
+                const hasFiles = !access[f.id] && index.some(row => row.track.source === f.id);
+                if (!access[f.id] && !hasFiles && !selected(sourceFilter, f.id) && !pendingSources.includes(f.id)) return null;
+                const detail = access[f.id] ? undefined : hasFiles
+                  ? (vi ? 'Chỉ bản tải về' : 'Downloads only')
+                  : (vi ? 'Nguồn đang tắt' : 'Source disabled');
+                return filterRow('search-source-' + f.id, vi ? f.vi : f.en,
+                  pendingSources.includes(f.id), () => { setPendingLocal(false); setPendingSources(old => toggleSource(old, f.id)); }, detail);
+              })}
+            </>}
+          </View>
+        </ScrollView>
+        {!privateDraft && <Tap testID="search-apply" accessibilityRole="button"
+          style={[styles.apply, {marginBottom: Math.max(insets.bottom, 12), backgroundColor: UI.fg(0.08)}]}
+          onPress={() => pendingSources.length ? selectOnline(pendingSources) : pendingLocal ? selectLocal() : selectOnline('all')}>
+          <Text style={{color: palette.accent, fontWeight: '700', fontSize: 16}}>
+            {pendingSources.length ? (vi ? `Áp dụng · ${pendingSources.length} nguồn` : `Apply · ${pendingSources.length}`)
+              : pendingLocal ? (vi ? 'Chỉ trên máy' : 'Device only') : (vi ? 'Dùng mặc định' : 'Use default')}
+          </Text>
+        </Tap>}
+      </SheetModal>}
     </View>
   );
 };
@@ -807,92 +823,46 @@ const styles = themedSheet(() => ({
   container: {
     flex: 1,
   },
-  searchHeader: {
-    paddingTop: 10,
-    paddingBottom: 8,
-  },
-  pageKicker: {
-    color: UI.gold,
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 1.4,
-    paddingHorizontal: 18,
+  searchHeader: {paddingTop: 12, paddingBottom: 8},
+  heading: {
+    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
+    paddingLeft: 16, paddingRight: 8, marginBottom: 12, columnGap: 8,
   },
   pageTitle: {
-    color: UI.text,
-    fontSize: 32,
-    lineHeight: 38,
-    fontWeight: '500',
-    letterSpacing: -0.5,
-    fontFamily: DISPLAY_SERIF,
-    paddingHorizontal: 18,
-    marginTop: 4,
-    marginBottom: 12,
+    color: UI.text, fontSize: 32, lineHeight: 38, fontWeight: '500', letterSpacing: -0.4,
+    fontFamily: DISPLAY_SERIF, marginTop: 2, flexShrink: 1,
   },
-  pageTitleI: { fontStyle: 'italic' },
   chartCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-    marginHorizontal: 16,
-    marginBottom: 22,
-    padding: 16,
-    borderRadius: 20,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: UI.fg(0.08),
+    flexDirection: 'row', alignItems: 'center', gap: 14, marginHorizontal: 16,
+    marginBottom: 6, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: UI.fg(0.14),
   },
-  chartNum: {
-    color: HALO_GOLD,
-    fontSize: 42,
-    lineHeight: 48,
-    fontStyle: 'italic',
-    fontWeight: '300',
-    fontFamily: DISPLAY_SERIF,
-  },
-  chartKick: { color: HALO_GOLD, fontSize: 10.5, fontWeight: '900', letterSpacing: 1.2 },
-  chartTitle: {
-    color: '#FFFFFF',
-    fontSize: 22,
-    fontWeight: '500',
-    fontFamily: DISPLAY_SERIF,
-    marginTop: 2,
-  },
-  chartSub: { color: 'rgba(255,255,255,0.7)', fontSize: 12.5, marginTop: 2 },
+  chartTitle:{color:UI.text,fontSize:17,fontWeight:'600'},
+  chartSub:{color:UI.text2,fontSize:13,marginTop:4},
   searchBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginHorizontal: 16,
-    paddingHorizontal: 14,
-    height: 46,
-    borderRadius: 16,
-    backgroundColor: UI.fg(0.065),
-    borderWidth: 1,
-    gap: 10,
+    flexDirection: 'row', alignItems: 'center', marginHorizontal: 16,
+    paddingLeft: 14, paddingRight: 2, minHeight: 46, borderRadius: 14,
+    backgroundColor: UI.fg(0.07), borderWidth: 1, borderColor: UI.fg(0.08), gap: 10,
   },
   searchInput: {
-    flex: 1,
-    color: UI.text,
-    fontSize: 15,
-    height: '100%',
+    flex: 1, minWidth: 0, color: UI.text, fontSize: 16, paddingVertical: 4, maxHeight: 80,
+    ...(Platform.OS === 'web' ? {fieldSizing: 'content', outlineWidth: 0} : {}),
   },
-  filterPillsRow: {
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    gap: 8,
+  clearButton: {width: 44, height: 44, alignItems: 'center', justifyContent: 'center'},
+  scopeButton: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 44,
+    minWidth: 44, maxWidth: '100%', marginLeft: 'auto', paddingHorizontal: 10,
   },
-  filterPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 99,
-    backgroundColor: UI.fg(0.06),
-    borderWidth: 1,
-    borderColor: UI.fg(0.1),
+  scopeHint: {flexShrink: 1, color: UI.text2, fontSize: 14, fontWeight: '500'},
+  apply: {marginHorizontal: 16, marginVertical: 10, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 14},
+  filterList: {paddingHorizontal: 20, paddingBottom: 12},
+  filterRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 13, minHeight: 48,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: UI.fg(0.13),
   },
-  filterPillText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
+  filterName: {fontSize: 16, fontWeight: '500', color: UI.text},
+  filterNote: {fontSize: 14, color: UI.text2, marginTop: 4},
+  filterHeading: {fontSize: 18, fontWeight: '600', color: UI.text, marginTop: 24, marginBottom: 4},
   scrollContent: {
     paddingBottom: 175,
     paddingTop: 6,
@@ -901,7 +871,7 @@ const styles = themedSheet(() => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
     paddingVertical: 10,
   },
   loadingText: {
@@ -913,22 +883,23 @@ const styles = themedSheet(() => ({
     fontSize: 21,
     fontWeight: '600',
     fontFamily: DISPLAY_SERIF,
-    marginHorizontal: 18,
+    marginHorizontal: 16,
     marginTop: 10,
     marginBottom: 10,
   },
   localHead: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 44,
     gap: 8,
-    paddingHorizontal: 18,
-    marginTop: 10,
-    marginBottom: 10,
+    paddingLeft: 16,
+    paddingRight: 10,
+    marginTop: 6,
+    marginBottom: 4,
   },
   localTitle: { flex: 1, marginHorizontal: 0, marginTop: 0, marginBottom: 0 },
-  localMore: { fontSize: 13, fontWeight: '800' },
   historyBlock: {
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
     marginBottom: 12,
   },
   historyTop: {
@@ -945,69 +916,42 @@ const styles = themedSheet(() => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    maxWidth: '100%',
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 99,
     backgroundColor: UI.fg(0.07),
   },
   historyChipText: {
+    flexShrink: 1,
     color: UI.text,
     fontSize: 13,
     fontWeight: '600',
   },
-  artistPillCard: {
-    width: 112,
-    padding: 12,
-    borderRadius: 18,
-    backgroundColor: UI.fg(0.05),
-    borderWidth: 1,
-    borderColor: UI.fg(0.08),
-    alignItems: 'center',
-  },
-  artistInitialCircle: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 8,
-  },
-  artistInitial: {
-    fontSize: 24,
-    fontWeight: '500',
-    fontStyle: 'italic',
-    fontFamily: DISPLAY_SERIF,
-  },
-  artistName: {
-    color: UI.text,
-    fontSize: 13.5,
-    fontWeight: '700',
-  },
-  artistTag: {
-    color: UI.text3,
-    fontSize: 11,
-    marginTop: 2,
-  },
+  artists:{marginHorizontal:16,marginBottom:18},
+  more:{minHeight:44,justifyContent:'center',paddingLeft:8},
+  artistRow:{minHeight:49,flexDirection:'row',gap:10,alignItems:'center',paddingVertical:9,
+    borderBottomWidth:StyleSheet.hairlineWidth,borderColor:UI.fg(.14)},
+  artistName:{flex:1,fontSize:16,color:UI.text,fontWeight:'500'},
+  artistTag:{fontSize:13,color:UI.text2,maxWidth:'42%'},
   genreGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
   },
   genreCell: {
     width: '50%',
-    padding: 6,
-  },
-  genreGradient: {
-    height: 86,
-    borderRadius: 18,
-    padding: 14,
-    justifyContent: 'space-between',
+    flexDirection:'row',
+    alignItems:'center',
+    minHeight:50,
+    gap:9,
+    padding:6,
   },
   genreTitle: {
-    color: '#FFFFFF',
-    fontSize: 16.5,
-    fontWeight: '600',
-    fontFamily: DISPLAY_SERIF,
+    flex:1,
+    color:UI.text,
+    fontSize:14,
+    fontWeight:'500',
   },
   albumCard: {
     width: 132,
@@ -1042,8 +986,8 @@ const styles = themedSheet(() => ({
     marginTop: 4,
     paddingHorizontal: 16,
     paddingVertical: 9,
-    borderRadius: 999,
-    borderWidth: 1,
+    minHeight: 44,
+    justifyContent: 'center',
   },
   emptyActionText: { fontSize: 13.5, fontWeight: '700' },
   emptyText: {
