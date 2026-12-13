@@ -18,11 +18,12 @@ export interface AiDjTasteSnapshot {
 export function buildAiDjTasteSnapshot(
   history: readonly ListeningEvent[],
   liked: readonly Track[],
-  now = Date.now()
+  now = Date.now(),
+  isBlocked:(track:Track)=>boolean=()=>false
 ): AiDjTasteSnapshot {
   const since = now - 90 * DAY_MS;
   const recent = history.filter((event) =>
-    event && event.track && !event.track.isLive && Number.isFinite(event.playedAt) &&
+    event && event.track && !isBlocked(event.track) && !event.track.isLive && Number.isFinite(event.playedAt) &&
     event.playedAt <= now && event.playedAt >= since && clean(event.track.title) && clean(event.track.artist)
   );
   const artistCounts = new Map<string, number>();
@@ -62,7 +63,7 @@ export function buildAiDjTasteSnapshot(
     recentlyPlayed.push(value);
     if (recentlyPlayed.length >= 12) break;
   }
-  const likedTracks = liked.map(compact).filter((track): track is NonNullable<typeof track> => !!track).slice(0, 12);
+  const likedTracks = liked.filter(t=>!isBlocked(t)).map(compact).filter((track): track is NonNullable<typeof track> => !!track).slice(0, 12);
   return Object.freeze({
     windowDays: 90 as const,
     playCount: recent.length,

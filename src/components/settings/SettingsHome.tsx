@@ -325,6 +325,7 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'hỏi khi tải',
   ],
   controls: [
+    'âm báo', 'tai nghe', 'headphones', 'chime',
     'banner',
     'banner đổi bài',
     'thông báo',
@@ -654,22 +655,19 @@ export const SettingsHome: React.FC<{
         { id: 'playback' },
         {
           id: 'controls',
-          adv: true,
           // the extras that are on, at a glance
           detail:
-            [prefs.trackBanner ? 'Banner' : '', prefs.shakeSkip ? (vi ? 'Lắc' : 'Shake') : '']
+            [prefs.songCue && prefs.songCue!=='off'?(vi?'Âm báo':'Chime'):'',prefs.songCueVibrate?(vi?'Rung':'Vibration'):'',prefs.trackBanner ? 'Banner' : '', prefs.shakeSkip ? (vi ? 'Lắc' : 'Shake') : '']
               .filter(Boolean)
               .join(' · ') || undefined,
         },
       ],
     },
     {
-      title: vi ? 'AI & Quyền riêng tư' : 'AI & Privacy',
-      rows: [{ id: 'ai', detail: vi ? 'Provider tuỳ chỉnh · mặc định tắt' : 'Custom provider · off by default' }],
-    },
-    {
+
       title: vi ? 'Hệ thống' : 'System',
       rows: [
+        { id: 'ai' },
         { id: 'performance', adv: true, detail: perfDetail },
         { id: 'sources', adv: true },
         { id: 'scrobble', adv: true },
@@ -774,7 +772,8 @@ export const PageHeader: React.FC<{
   fontFamily?: string;
 }> = ({ title, back, onBack, accent, fontFamily }) => {
   // narrow phones: just the chevron (like UIKit when the title needs the room)
-  const narrow = useWindowDimensions().width < 360;
+  const {width,fontScale}=useWindowDimensions();
+  const narrow = width < 405 || fontScale>1.1 || title.length>22;
   return (
     <View style={styles.header}>
       <Tap

@@ -59,3 +59,14 @@ export function buildListeningReplayStats(history: readonly ListeningEvent[]) {
     first: Number.isFinite(first) ? first : 0, last, peakHour: peak?.[0], uniqueSongs: songs.size,
   });
 }
+
+export function newYearReplayDate(now: Date): number | undefined {
+  return now.getMonth() === 0 && now.getDate() === 1 ? now.getFullYear() - 1 : undefined;
+}
+
+export function replayHistory(history: readonly ListeningEvent[], year?: number) {
+  if (year === undefined) return history;
+  const from = new Date(year, 0, 1).getTime();
+  const until = new Date(year + 1, 0, 1).getTime();
+  return history.filter(e => e.playedAt >= from && e.playedAt < until && !e.track.isLive);
+}

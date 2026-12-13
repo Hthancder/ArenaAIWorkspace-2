@@ -17,6 +17,7 @@ import { EmptyState } from '../ui/EmptyState';
 import { NativeMenu, nativeMenuAvailable } from '../ui/NativeMenu';
 import { Tap } from '../ui/Tap';
 import { swipedRecently, SwipeRow } from '../ui/SwipeRow';
+import { TrackPlaylistModal } from './TrackPlaylistPicker';
 import { PickerItem, PickerSheet } from './PickerSheet';
 
 type SortKey = 'recent' | 'title' | 'artist' | 'size';
@@ -65,9 +66,6 @@ export const DownloadsManager: React.FC = () => {
     removeDownloads,
     setDownloadsFolder,
     moveDownloadsToLocal,
-    playlists,
-    addTracksToPlaylist,
-    createPlaylist,
     showToast,
     haptic,
     setActiveTab,
@@ -188,7 +186,7 @@ export const DownloadsManager: React.FC = () => {
 
   // ---- sheets ----
   const sheetProps = (): React.ComponentProps<typeof PickerSheet> | null => {
-    if (!sheet) return null;
+    if (!sheet || sheet.kind === 'playlist') return null;
     const base = {
       visible: true,
       accent: palette.accent,
@@ -294,33 +292,6 @@ export const DownloadsManager: React.FC = () => {
           }
         },
         onPick: (k) => run(k),
-      };
-    }
-    if (sheet.kind === 'playlist') {
-      return {
-        ...base,
-        title: vi
-          ? `Thêm ${sheet.tracks.length} bài vào playlist`
-          : `Add ${sheet.tracks.length} to a playlist`,
-        items: playlists.map((p) => ({
-          key: p.id,
-          label: p.name,
-          sub: `${p.tracks.length} ${vi ? 'bài' : 'songs'}`,
-          icon: 'musical-notes' as const,
-        })),
-        newLabel: vi ? 'Tạo' : 'Create',
-        newPlaceholder: vi ? 'Playlist mới…' : 'New playlist…',
-        onNew: (name) => {
-          const pl = createPlaylist(name);
-          addTracksToPlaylist(pl.id, sheet.tracks);
-          setSheet(null);
-          endSelect();
-        },
-        onPick: (id) => {
-          addTracksToPlaylist(id, sheet.tracks);
-          setSheet(null);
-          endSelect();
-        },
       };
     }
     if (sheet.kind === 'rename') {
@@ -735,6 +706,8 @@ export const DownloadsManager: React.FC = () => {
       </Tap>
 
       {sp && <PickerSheet {...sp} />}
+      {sheet?.kind === 'playlist' && <TrackPlaylistModal tracks={sheet.tracks}
+        onClose={() => setSheet(null)} onAdded={endSelect} />}
     </View>
   );
 };
@@ -867,7 +840,7 @@ const DownloadRow = memo(
             {t.title}
           </Text>
           <View style={s.subRow}>
-            <View
+            {typeof meta.qualityLabel === 'string' && !!meta.qualityLabel.trim() && <View
               style={[
                 s.qPill,
                 lossless && {
@@ -881,7 +854,7 @@ const DownloadRow = memo(
                   ? 'FLAC'
                   : (meta.qualityLabel.match(/\d+\s?k/i)?.[0]?.replace(/\s/g, '') ?? 'AAC')}
               </Text>
-            </View>
+            </View>}
             <Text numberOfLines={1} style={s.sub}>
               {t.artist} · {formatBytes(meta.sizeBytes)}
               {meta.folder && showFolder ? ` · ${meta.folder}` : ''}

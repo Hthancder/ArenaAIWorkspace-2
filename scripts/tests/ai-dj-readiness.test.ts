@@ -56,7 +56,7 @@ const runAll = async () => {
   }
 };
 
-const POLICY = 'ai-dj-custom-endpoint-v3';
+const POLICY = 'ai-dj-custom-endpoint-v4';
 const SEARCH = 'ai-dj-search';
 const AGENT = 'ai-dj-agent';
 
@@ -76,8 +76,8 @@ function healthy(overrides: Partial<AiDjReadinessInput['settings']> = {}, requir
       enabledFeatureIds: ['ai-dj', SEARCH, AGENT],
       providerProfileId: 'custom-openai-compatible',
       modelId: 'gpt-4o-mini',
-      consents: [receipt('ai-dj', ['prompt', 'catalogue_query']), receipt(SEARCH, ['prompt', 'catalogue_query']), receipt(AGENT, ['prompt', 'catalogue_query'])],
-      remoteDataCategories: ['prompt', 'catalogue_query'],
+      consents: [receipt('ai-dj', ['prompt', 'catalogue_query']), receipt(SEARCH, ['prompt', 'catalogue_query']), receipt(AGENT, ['prompt', 'catalogue_query', 'catalogue_result'])],
+      remoteDataCategories: ['prompt', 'catalogue_result', 'catalogue_query'],
       ...overrides,
     },
     config: { baseUrl: 'https://api.example.com/v1', modelId: 'gpt-4o-mini' },
@@ -144,8 +144,10 @@ test('the first blocker is the earliest thing in the setup order', () => {
   assert.equal(wrongProvider.blockedBy, 'endpoint_missing');
 });
 
-test('remote categories must allow what consent permits — both, not either', () => {
-  const revoked = checkAiDjReadiness(healthy({ remoteDataCategories: ['prompt'] }));
+test('an optional catalogue does not gate prompt-only Chat; each actual destination still needs both receipt and global scope', () => {
+  assert.equal(checkAiDjReadiness(healthy({remoteDataCategories:['prompt']})).ready,true);
+  const revoked=checkAiDjReadiness({...healthy({remoteDataCategories:['prompt']}),...aiDjConversationRequirements(AGENT,SEARCH,{needsCatalogue:true})});
+  assert.equal(checkAiDjReadiness(healthy({remoteDataCategories:[]})).ready,false);
   assert.equal(revoked.ready, false);
   assert.equal(revoked.blockedBy, 'consent_required', 'a receipt alone is not permission to send');
 });
@@ -191,10 +193,10 @@ test('consent granted in Settings makes the chat ready — the whole path, not e
   for (const featureId of features) {
     await repo.recordConsent({
       policyVersion: POLICY, providerId: CUSTOM_PROVIDER_ID, featureId, grantedAt,
-      categories: featureId === 'ai-dj' ? ['prompt'] : ['prompt', 'catalogue_query'],
+      categories: featureId === 'ai-dj' ? ['prompt'] : featureId === AGENT ? ['prompt', 'catalogue_query', 'catalogue_result'] : ['prompt', 'catalogue_query'],
     });
   }
-  await repo.save({ ...(await repo.load()), remoteDataCategories: ['prompt', 'catalogue_query'] });
+  await repo.save({ ...(await repo.load()), remoteDataCategories: ['prompt', 'catalogue_result', 'catalogue_query'] });
 
   const settings = await repo.load();
   assert.equal(settings.modelId, 'gpt-4o-mini', 'the model chosen on that screen survives');
@@ -228,7 +230,7 @@ test('turning memory on makes the memory category required, not optional', () =>
   const withMemory = checkAiDjReadiness({
     ...settings,
     ...aiDjConversationRequirements(AGENT, SEARCH, { sharesMemory: true }),
-    settings: { ...settings.settings, remoteDataCategories: ['prompt', 'catalogue_query'] },
+    settings: { ...settings.settings, remoteDataCategories: ['prompt', 'catalogue_result', 'catalogue_query'] },
   });
   assert.equal(withMemory.ready, false);
   assert.equal(withMemory.blockedBy, 'consent_required');
@@ -238,7 +240,7 @@ test('turning memory on makes the memory category required, not optional', () =>
     ...aiDjConversationRequirements(AGENT, SEARCH, { sharesMemory: true }),
     settings: {
       ...settings.settings,
-      remoteDataCategories: ['prompt', 'catalogue_query', 'memory'],
+      remoteDataCategories: ['prompt', 'catalogue_result', 'catalogue_query', 'memory'],
       consents: [...settings.settings.consents.map((r) => ({ ...r, categories: [...r.categories, 'memory' as const] }))],
     },
   });

@@ -70,6 +70,7 @@ async function fetchTimeout(
   init: RequestInit = {},
   timeoutMs = 4200
 ): Promise<Response> {
+  if (init.signal) return fetch(url, init); // The ordinary search broker already owns a hard deadline.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -176,10 +177,12 @@ export async function verifyMonochromeServer(
 export async function searchMonochromeCatalog(
   query: string,
   servers: ModuleServerConfig[],
-  limit = 12
+  limit = 12,
+  signal?: AbortSignal
 ): Promise<Track[]> {
   const usable = servers.length > 0 ? servers : [DEFAULT_MONOCHROME_SERVER];
   for (const srv of usable) {
+    if (signal?.aborted) throw new Error('Search cancelled');
     const base = srv.url.replace(/\/+$/, '');
     const down = downServers.get(base);
     if (down && Date.now() - down.at < UNREACHABLE_RETRY_MS) continue;
@@ -196,11 +199,12 @@ export async function searchMonochromeCatalog(
       };
       if (srv.kind === 'relay') headers['X-Relay-Client'] = 'relay/2';
 
-      const res = await fetchTimeout(url, { headers }, 3800);
+      const res = await fetchTimeout(url, { headers, signal }, 3800);
       if (!res.ok) continue;
       const data = await res.json();
+      if (signal && !Array.isArray(srv.kind === 'relay' ? data?.data : data?.tracks)) continue;
       const candidates = srv.kind === 'relay' ? parseRelayTracks(data) : parseStreamerTracks(data);
-      if (candidates.length > 0) {
+      if (candidates.length > 0 || signal) {
         return candidates.map((c) => ({
           id: `mono-${c.id}`,
           title: c.title,
@@ -216,9 +220,10 @@ export async function searchMonochromeCatalog(
         }));
       }
     } catch {
-      downServers.set(base, { reason: 'timeout', at: Date.now() });
+      if (!signal?.aborted) downServers.set(base, { reason: 'timeout', at: Date.now() });
     }
   }
+  if (signal) throw new Error('Catalogue unavailable');
   return [];
 }
 

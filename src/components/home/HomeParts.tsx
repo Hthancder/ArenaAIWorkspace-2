@@ -1,3 +1,4 @@
+import { HomeEditorStore } from './homeEditorStore';
 // The pieces of the Home (preview 52 — "Apple Music × Halo Noir"): every block has its own form so
 // the page reads like a composed magazine rather than a stack of identical shelves — tall Top Picks
 // cards, a two-row library grid, typographic mix covers, a memory banner, the chart with its big
@@ -307,24 +308,33 @@ export const doorTint = (tint: string) => (UI.dark ? tint : mix(tint, '#000000',
 /** The (up to) four shortcuts pinned from the ⋯ sheet — round glass doors under the greeting */
 export const Pins: React.FC<{
   doors: DoorId[];
+  labels:Record<string,{name:string;art?:string}>;
   badges: Partial<Record<DoorId, string>>;
   onDoor: (id: DoorId) => void;
   vi: boolean;
-}> = ({ doors, badges, onDoor, vi }) => {
-  const front = doors.map((id) => DOORS.find((d) => d.id === id)!).filter(Boolean);
+}> = ({ doors, badges, onDoor, vi, labels }) => {
+  const {width,fontScale}=useWindowDimensions();
+  const front=doors.map(id=>{
+    const title=labels[id]?.name || (vi?'Mất kết nối':'Unavailable');
+    return DOORS.find(d=>d.id===id) ?? {id,vi:title,en:title,icon:id.startsWith('playlist:')?'list':id.startsWith('folder:')?'folder':id.startsWith('artist:')?'person':'musical-notes',tint:'#DCAB72'};
+  });
+  const wide=front.some(d=>(vi?d.vi:d.en).length*6.7*fontScale>(width-36)/4);
   if (!front.length) return null;
   return (
-    <View style={styles.pins}>
+    <View style={[styles.pins,{flexWrap:'wrap',rowGap:12}]}>
       {front.map((d) => (
         <Tap
           key={d.id}
           onPress={() => onDoor(d.id)}
-          style={styles.pin}
+          delayLongPress={450} onLongPress={HomeEditorStore.open}
+          style={[styles.pin,wide && {width:'50%'}]}
           accessibilityRole="button"
-          accessibilityLabel={`${vi ? d.vi : d.en}${badges[d.id] ? `, ${badges[d.id]}` : ''}`}
+          accessibilityLabel={`${d.id.startsWith('folder:')?(vi?'Thư mục ':'Folder '):d.id.startsWith('playlist:')?'Playlist, ':''}${vi ? d.vi : d.en}${badges[d.id] ? `, ${badges[d.id]}` : ''}`}
         >
           <View style={styles.pinCircle}>
-            <Ionicons name={d.icon as any} size={21} color={doorTint(d.tint)} />
+            {labels[d.id]?.art ? <ArtworkImage source={{uri:labels[d.id].art!}} fallbackSeed={d.vi}
+              style={{width:56,height:56,borderRadius:15}}/> :
+              <Ionicons name={d.icon as any} size={21} color={doorTint(d.tint)} />}
             {badges[d.id] ? (
               <View style={styles.badge}>
                 <Text numberOfLines={1} style={styles.badgeText}>
@@ -333,7 +343,7 @@ export const Pins: React.FC<{
               </View>
             ) : null}
           </View>
-          <Text numberOfLines={1} style={styles.pinLabel}>
+          <Text numberOfLines={wide?2:1} style={[styles.pinLabel,{textAlign:'center'}]}>
             {vi ? d.vi : d.en}
           </Text>
         </Tap>
