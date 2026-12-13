@@ -87,7 +87,7 @@ function hslToHex(h: number, s: number, l: number): string {
   return `#${toHex(r1)}${toHex(g1)}${toHex(b1)}`;
 }
 
-function relativeLuminance(hex: string): number {
+export function relativeLuminance(hex: string): number {
   const clean = hex.replace('#', '');
   const r = parseInt(clean.slice(0, 2), 16) / 255;
   const g = parseInt(clean.slice(2, 4), 16) / 255;

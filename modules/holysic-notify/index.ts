@@ -39,12 +39,19 @@ export interface BannerActionEvent {
 export interface HolySicNotifyNative {
   getPermission(): Promise<BannerSettings>;
   requestPermission(): Promise<BannerSettings>;
+  syncDjReminders?(entries: ReadonlyArray<{id: string; at: number; vi: boolean}>): Promise<boolean>;
+  syncDjReadyAlerts?(keep: string[], fresh: {id: string; vi: boolean}[]): Promise<boolean>;
+  beginDjWork?(): Promise<boolean>;
+  isDjWorkActive?(): Promise<boolean>;
+  endDjWork?(): Promise<void>;
+  consumeDjReadyTap?(): Promise<{id: string; at: number} | null>;
   /** 'shown' | 'locked' | 'superseded' | 'denied' | 'error: …' */
   show(o: BannerOptions): Promise<string>;
   clear(): void;
   openSettings(): void;
   consumePending(): BannerActionEvent | null;
   addListener(event: 'onBannerAction', cb: (e: BannerActionEvent) => void): { remove(): void };
+  addListener(event: 'onDjReadyTap', cb: () => void): { remove(): void };
 }
 
 export const HolySicNotifyModule =

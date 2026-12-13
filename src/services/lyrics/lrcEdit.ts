@@ -261,11 +261,22 @@ export function lineParts(text: string, line: number): LrcLineParts | null {
   return raw === undefined ? null : parseLrcLine(raw);
 }
 
+/** Keep source millisecond precision and separators; use integer units for minute carry. */
+function editedStamp(original: string, sec: number): string {
+  const m = original.match(/^([\[<])(\d+):(\d+)(?:([.:])(\d+))?([\]>])$/);
+  if (!m) return original;
+  const ms = Math.max(0, Math.round(sec * 1000));
+  const digits = Math.max(m[5]?.length ?? 0, ms % 10 ? 3 : ms % 100 ? 2 : ms % 1000 ? 1 : 0);
+  return m[1] + String(Math.floor(ms / 60000)).padStart(m[2].length, '0') + ':' +
+    String(Math.floor(ms / 1000) % 60).padStart(m[3].length, '0') +
+    (digits ? (m[4] ?? '.') + String(ms % 1000).padStart(3, '0').slice(0,digits) : '') + m[6];
+}
+
 /** move every word tag in a line by `delta` seconds */
 function shiftWordTags(s: string, delta: number): string {
   if (!delta || !HAS_WORD_TAG.test(s)) return s;
   return s.replace(new RegExp(WORD_TAG.source, 'g'), (...m) =>
-    wordStamp(Math.max(0, toSec(m as unknown as string[]) + delta))
+    editedStamp(m[0], toSec(m as unknown as string[]) + delta)
   );
 }
 
@@ -287,6 +298,7 @@ export function setLrcTime(text: string, line: number, sec: number | null): stri
       return rest + body;
     }
     if (old) body = shiftWordTags(body, sec - toSec(old));
+    if (old && lead) return lead[0].replace(old[0], editedStamp(old[0], sec)) + body;
     return lrcStamp(sec) + rest + body;
   });
 }
@@ -310,8 +322,8 @@ export function shiftAllTimes(text: string, delta: number): string {
       if (META.test(raw)) return raw;
       const lead = raw.match(LEAD_STAMPS);
       if (!lead) return raw;
-      const stamps = lead[1].replace(new RegExp(ANY_STAMP.source, 'g'), (...m) =>
-        lrcStamp(Math.max(0, toSec(m as unknown as string[]) + delta))
+      const stamps = lead[0].replace(new RegExp(ANY_STAMP.source, 'g'), (...m) =>
+        editedStamp(m[0], toSec(m as unknown as string[]) + delta)
       );
       return stamps + shiftWordTags(raw.slice(lead[0].length), delta);
     })

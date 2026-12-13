@@ -1,37 +1,166 @@
-// Durable storage for the DJ's memory notes. Shape and rules live in `memoryNotes.ts`.
-
+// One owner for the existing note list. Mutations merge against the primary copy under a lock;
+// a stale screen can add a different note, but can never replace another editor's changes.
+import { aiDjStorageVersion, aiDjStorageCurrent, whileErasingAiDj } from './erasure';
 import { appDurable } from '../storage/store';
-import { normalizeMemoryNotes, type AiDjMemoryNote } from './memoryNotes';
+import {
+  AI_DJ_MEMORY_MAX_NOTES, editAiDjMemoryNote, newAiDjNoteRevision, normalizeMemoryNote,
+  normalizeMemoryNotes, sameAiDjMemoryNote, type AiDjMemoryNote,
+} from './memoryNotes';
 
 const STORAGE_KEY = '@holysic/ai/ai_dj_memory_v1';
-
-export async function loadAiDjMemoryNotes(): Promise<readonly AiDjMemoryNote[]> {
-  try {
-    const result = await appDurable.read<unknown>(STORAGE_KEY, {
-      fallback: [],
-      validate: (value) => Array.isArray(value),
-      backup: false,
-    });
-    return normalizeMemoryNotes(result.value);
-  } catch {
-    return [];
+const RESET_KEY = STORAGE_KEY + '::reset'; // Opaque invalidation marker; contains no personal data.
+const resetMarks = new WeakMap<readonly AiDjMemoryNote[], string | null | false>();
+const rowReset = new WeakMap<AiDjMemoryNote, string | null>();
+let serial: Promise<unknown> = Promise.resolve();
+const web = () => typeof window !== 'undefined' && typeof document !== 'undefined';
+async function exclusive<T>(work: () => Promise<T>): Promise<T> {
+  if (web()) {
+    if (!globalThis.navigator?.locks?.request) return Promise.reject(new Error('Secure note changes are unavailable'));
+    return await navigator.locks.request('holysic.ai.notes.v1', work);
   }
+  const next = serial.then(work, work);
+  serial = next.catch(() => undefined);
+  return next;
 }
 
-export async function saveAiDjMemoryNotes(notes: readonly AiDjMemoryNote[]): Promise<readonly AiDjMemoryNote[]> {
-  const bounded = normalizeMemoryNotes(notes);
+async function primary(): Promise<readonly AiDjMemoryNote[]> {
+  const [list, mark] = await Promise.all([
+    appDurable.read<unknown>(STORAGE_KEY, { fallback: [], validate: Array.isArray, primaryOnly: true }),
+    appDurable.read<string | null>(RESET_KEY, { fallback: null, validate: v => typeof v === 'string', primaryOnly: true }),
+  ]);
+  const ok = (s: string) => s === 'empty' || s === 'stored';
+  if (!ok(list.source) || !ok(mark.source) || !Array.isArray(list.value)) throw Error('Could not read DJ notes');
+  return bindPrimaryRows(list.value,mark.value);
+}
+function bindPrimaryRows(raw:unknown,mark:unknown): readonly AiDjMemoryNote[] {
+  if(!Array.isArray(raw)||(mark!==null&&typeof mark!=='string'))throw Error('Unverified DJ notes');
+  const normalized = normalizeMemoryNotes(raw);
+  if (normalized.length !== raw.length || new Set(normalized.map(n => n.id)).size !== normalized.length)
+    throw Error('Ambiguous DJ note storage');
+  resetMarks.set(normalized, mark);
+  normalized.forEach(row => rowReset.set(row, mark));
+  return normalized;
+}
+
+/** AsyncStorage web uses these primary keys. Another tab can change them while a read,
+ * credential lookup or the separate authority check is awaiting; never restore a backup. */
+export function aiDjMemoryNotesAtCommit(previous:readonly AiDjMemoryNote[]):readonly AiDjMemoryNote[] {
+  if (!web()||resetMarks.get(previous)===false) return previous;
   try {
-    await appDurable.writeChecked(STORAGE_KEY, bounded);
-  } catch {
-    // A note that fails to persist is annoying, not fatal; do not break the conversation for it.
+    return bindPrimaryRows(JSON.parse(window.localStorage.getItem(STORAGE_KEY)??'[]'),
+      JSON.parse(window.localStorage.getItem(RESET_KEY)??'null'));
+  } catch { const unavailable:readonly AiDjMemoryNote[]=[];resetMarks.set(unavailable,false);return unavailable; }
+}
+export async function loadAiDjMemoryNotes(): Promise<readonly AiDjMemoryNote[]> {
+  const epoch = aiDjStorageVersion('notes');
+  try {
+    const notes = await (web() && !globalThis.navigator?.locks?.request ? primary() : exclusive(primary));
+    if (aiDjStorageCurrent('notes', epoch)) return notes;
+  } catch { /* Unverified notes never enter an AI request or authorise a mutation. */ }
+  const unavailable: readonly AiDjMemoryNote[] = [];
+  resetMarks.set(unavailable, false);
+  return unavailable;
+}
+
+// For an in-flight provider transfer both references must originate from a verified primary
+// read. Recreating identical legacy bytes after a purge cannot re-authorize the earlier capture.
+export function sameStoredAiDjMemoryNote(a: AiDjMemoryNote, b: AiDjMemoryNote): boolean {
+  return rowReset.has(a) && rowReset.has(b) && rowReset.get(a) === rowReset.get(b) && sameAiDjMemoryNote(a,b);
+}
+
+export const aiDjNotesReadable = (notes: readonly AiDjMemoryNote[]) => resetMarks.get(notes) !== false;
+
+export class AiDjMemoryConflict extends Error {
+  constructor(readonly reason: 'changed' | 'duplicate' | 'full' | 'invalid', readonly notes: readonly AiDjMemoryNote[]) {
+    super('DJ note: ' + reason);
   }
-  return bounded;
+}
+export type AiDjNoteMutation =
+  | {kind: 'add'; note: AiDjMemoryNote; baseNotes?: readonly AiDjMemoryNote[]}
+  | {kind: 'edit'; base: AiDjMemoryNote; text: string}
+  | {kind: 'remove'; base: AiDjMemoryNote};
+
+async function rotateReset() {
+  const mark = newAiDjNoteRevision();
+  if (!await appDurable.writeChecked(RESET_KEY, mark)) throw Error('Could not invalidate old DJ note reviews');
+  return mark;
+}
+function assertMark(base: readonly AiDjMemoryNote[], live: readonly AiDjMemoryNote[]) {
+  const mark = resetMarks.get(base);
+  if (mark === false) throw Error('DJ notes could not be verified');
+  if ((mark ?? null) !== (resetMarks.get(live) ?? null)) throw new AiDjMemoryConflict('changed', live);
+}
+
+export function mutateAiDjMemoryNote(change: AiDjNoteMutation, expected = aiDjStorageVersion('notes'),
+  review?: {base: readonly AiDjMemoryNote[]; equivalent: (a: string, b: string) => boolean; authorizedWrite: (write: () => Promise<readonly AiDjMemoryNote[]>) => Promise<readonly AiDjMemoryNote[] | undefined>}): Promise<readonly AiDjMemoryNote[]> {
+  return exclusive(async () => {
+    const live = await primary();
+    const refuse = (reason: AiDjMemoryConflict['reason']): never => { throw new AiDjMemoryConflict(reason, live); };
+    if (!aiDjStorageCurrent('notes', expected)) return refuse('changed');
+    const base = change.kind !== 'add' ? change.base : undefined;
+    const old = base && live.find(n => n.id === base.id);
+    if (base && (!sameAiDjMemoryNote(old, base) || (rowReset.has(base) && rowReset.get(base) !== resetMarks.get(live)))) return refuse('changed');
+    if (change.kind === 'add' && change.baseNotes) assertMark(change.baseNotes, live);
+    let next: readonly AiDjMemoryNote[];
+    if (change.kind === 'remove') next = live.filter(n => n.id !== change.base.id);
+    else {
+      const row = change.kind === 'add' ? normalizeMemoryNote(change.note) : editAiDjMemoryNote(old!, change.text);
+      if (!row) return refuse('invalid');
+      const equivalent = review?.equivalent ?? ((a, b) => a.toLocaleLowerCase() === b.toLocaleLowerCase());
+      if (live.some(n => n.id !== base?.id && equivalent(n.text, row.text))) return refuse('duplicate');
+      if (change.kind === 'add' && live.length >= AI_DJ_MEMORY_MAX_NOTES) return refuse('full');
+      if (review) {
+        assertMark(review.base, live);
+        if (live.length !== review.base.length || !live.every((n, i) => sameAiDjMemoryNote(n, review.base[i]))) return refuse('changed');
+      }
+      if (change.kind === 'add' && live.some(n => n.id === row.id)) return refuse('changed');
+      if (old && row.text === old.text) return live;
+      const revised = Object.freeze({ ...row, revision: newAiDjNoteRevision() });
+      next = old ? live.map(n => n.id === old.id ? revised : n) : [revised, ...live];
+    }
+    const write = async () => {
+      if (!aiDjStorageCurrent('notes', expected)) return refuse('changed');
+      // Invalidate a review issued from [] if the collection was filled then emptied.
+      // Rotate first: a partial failure may expire a review but never resurrects a note.
+      if (change.kind !== 'add') {
+        // Old versions may have quarantined or backed up the sensitive text. Editing/forgetting it
+        // must forget those obsolete copies too. A failure keeps the authoritative row unchanged.
+        for (const shadow of [STORAGE_KEY+'::bak', STORAGE_KEY+'::corrupt'])
+          if (!await appDurable.removeChecked(shadow)) throw Error('Could not remove an obsolete DJ note copy');
+      }
+      const marker = next.length ? resetMarks.get(live) ?? null : await rotateReset();
+      if (!aiDjStorageCurrent('notes', expected)) return refuse('changed');
+      if (!await appDurable.writeChecked(STORAGE_KEY, next)) throw Error('Could not save DJ notes');
+      resetMarks.set(next, marker);
+      next.forEach(row => rowReset.set(row, marker || null));
+      return next;
+    };
+    if (!review) return write();
+    // The settings queue stays owned until the checked write settles. An unrelated note write
+    // cannot slip in between the authorization and commit because the notes lock is also held.
+    return (await review.authorizedWrite(write)) ?? refuse('changed');
+  });
+}
+
+/** Legacy one-time import only. A whole-array write must never replace somebody else's notes. */
+export function saveAiDjMemoryNotes(notes: readonly AiDjMemoryNote[], expected = aiDjStorageVersion('notes')) {
+  return exclusive(async () => {
+    const live = await primary();
+    if (live.length || !aiDjStorageCurrent('notes', expected)) throw new AiDjMemoryConflict('changed', live);
+    const bounded = normalizeMemoryNotes(notes);
+    if (!(await appDurable.writeChecked(STORAGE_KEY, bounded))) throw Error('Could not save DJ notes');
+    resetMarks.set(bounded, resetMarks.get(live) ?? null);
+    return bounded;
+  });
 }
 
 export async function clearAiDjMemoryNotes(): Promise<void> {
-  try {
-    await appDurable.remove(STORAGE_KEY);
-  } catch {
-    // ignore
-  }
+  const erase = async () => {
+    await rotateReset();
+    for (const key of [STORAGE_KEY + '::bak', STORAGE_KEY + '::corrupt', STORAGE_KEY]) {
+      if (!(await appDurable.removeChecked(key))) throw new Error('Could not erase DJ notes');
+    }
+  };
+  // Older browsers cannot write notes, but must still be able to forget them.
+  await whileErasingAiDj('notes', () => web() && !globalThis.navigator?.locks?.request ? erase() : exclusive(erase));
 }

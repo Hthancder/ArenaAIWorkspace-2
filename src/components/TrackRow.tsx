@@ -1,3 +1,4 @@
+import {origin} from '../services/playback/playerLook';
 // Song Row Component with active equalizer bars, Offline/FLAC badges, Like & Menu, iOS swipe actions
 
 import { Ionicons } from '@expo/vector-icons';
@@ -24,7 +25,9 @@ import { swipedRecently, SwipeAction, SwipeRow } from './ui/SwipeRow';
 interface TrackRowProps {
   track: Track;
   queueContext?: Track[];
+  sourcePlaylist?:string;
   indexBadge?: number;
+  titleLines?: number;
   /** chart movement under the rank: places up (+) / down (−), 0 = same, 'new' = new entry */
   rankMove?: number | 'new';
   compact?: boolean;
@@ -53,8 +56,9 @@ interface RowActions {
  */
 export const TrackRow: React.FC<TrackRowProps> = ({
   track,
-  queueContext,
+  queueContext, sourcePlaylist,
   indexBadge,
+  titleLines = 1,
   rankMove,
   compact = false,
   onRemove,
@@ -62,7 +66,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   swipeable = true,
 }) => {
   const {
-    currentTrack,
+    currentTrack,queue,queueIndex,
     isPlaying,
     playTrack,
     togglePlay,
@@ -80,6 +84,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   const trackMenu = useTrackMenu();
   const tagColors = useTrackTagColors(track.id);
   const active = currentTrack?.id === track.id;
+  const sameSource = !queueContext || sourcePlaylist===origin(queue[queueIndex])?.playlist;
   const isOffline = Boolean(downloads[track.id]);
   const rowTrack = useMemo(() => {
     const artworkLocalUri = downloads[track.id]?.artworkLocalUri;
@@ -98,7 +103,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   );
   const actions = useRef<RowActions>(null as unknown as RowActions);
   actions.current = {
-    press: () => (active ? togglePlay() : playTrack(track, queueContext)),
+    press: () => (active && sameSource ? togglePlay() : playTrack(track, queueContext,0,undefined,sourcePlaylist)),
     like: () => toggleLike(track),
     next: () => addToQueue(track, true),
     sheet: () => setActionTrack(track),
@@ -110,6 +115,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     <TrackRowBody
       track={rowTrack}
       indexBadge={indexBadge}
+      titleLines={titleLines}
       rankMove={rankMove}
       compact={compact}
       removable={!!onRemove}
@@ -172,6 +178,7 @@ const moveLabel = (m: number | 'new', vi: boolean) =>
 interface BodyProps {
   track: Track;
   indexBadge?: number;
+  titleLines?: number;
   rankMove?: number | 'new';
   compact: boolean;
   removable: boolean;
@@ -198,6 +205,7 @@ interface BodyProps {
 const TrackRowBody = React.memo(function TrackRowBody({
   track,
   indexBadge,
+  titleLines = 1,
   rankMove,
   compact,
   removable,
@@ -305,7 +313,7 @@ const TrackRowBody = React.memo(function TrackRowBody({
       <View style={styles.meta}>
         <View style={styles.titleRow}>
           <Text
-            numberOfLines={1}
+            numberOfLines={titleLines}
             style={[
               styles.title,
               {
@@ -385,6 +393,8 @@ const TrackRowBody = React.memo(function TrackRowBody({
           actions.current.like();
         }}
         style={styles.iconBtn}
+        accessibilityRole="button"
+        accessibilityLabel={`${liked ? (vi ? 'Bỏ thích' : 'Unlike') : (vi ? 'Thích' : 'Like')}: ${track.title}`}
       >
         <Ionicons
           name={liked ? 'heart' : 'heart-outline'}

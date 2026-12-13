@@ -293,7 +293,8 @@ async function main() {
         script: [endless, endless, endless, endless, { kind: 'answer', reply: 'Xong, mình trả lời bằng lời.' }],
         observe: (request) => offered.push(!!request.tools?.length),
       });
-      assert.equal(offered.length, aiDjAgentFeature.budget.maxProviderCalls, 'exactly the provider budget, no more');
+      assert.equal(offered.length, 5, 'ordinary chat stays at five calls; only a verified queue goal may use two extra');
+      assert.ok(offered.length <= aiDjAgentFeature.budget.maxProviderCalls);
       assert.equal(offered[offered.length - 1], false, 'the last call asks for prose');
       assert.equal((result.value as { reply: string }).reply, 'Xong, mình trả lời bằng lời.');
     }],
