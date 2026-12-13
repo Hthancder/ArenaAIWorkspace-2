@@ -10,10 +10,10 @@ const event = (id: string, artist: string, playedAt: number, listenedSec: number
 });
 
 const history = [
-  event('a', 'Artist One', Date.UTC(2025, 0, 5, 20), 120),
-  event('b', 'Artist Two', Date.UTC(2025, 0, 6, 8), 45),
-  event('a', 'Artist One', Date.UTC(2025, 0, 6, 20), 90),
-  event('live', 'Live Act', Date.UTC(2025, 0, 7, 12), 600, true),
+  event('a', 'Artist One', new Date(2025, 0, 5, 20).getTime(), 120),
+  event('b', 'Artist Two', new Date(2025, 0, 6, 8).getTime(), 45),
+  event('a', 'Artist One', new Date(2025, 0, 6, 20).getTime(), 90),
+  event('live', 'Live Act', new Date(2025, 0, 7, 12).getTime(), 600, true),
   { ...event('invalid', 'Invalid', 0, 50), playedAt: Number.NaN },
 ] as ListeningEvent[];
 
@@ -29,8 +29,8 @@ function main() {
   assert.equal(stats.topArtists[0]?.name, 'Artist One');
   assert.equal(stats.topArtists[0]?.plays, 2);
   assert.equal(stats.peakHour, 20);
-  assert.equal(stats.first, Date.UTC(2025, 0, 5, 20));
-  assert.equal(stats.last, Date.UTC(2025, 0, 6, 20));
+  assert.equal(stats.first, new Date(2025, 0, 5, 20).getTime());
+  assert.equal(stats.last, new Date(2025, 0, 6, 20).getTime());
   assert.equal(stats.weekdays[0], 1);
   assert.equal(stats.weekdays[1], 2);
   console.log('✓ replay stats count saved device history exactly; exclude invalid timestamps and live streams');

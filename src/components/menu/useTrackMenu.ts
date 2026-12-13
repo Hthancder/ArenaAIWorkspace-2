@@ -1,3 +1,5 @@
+import { useAiDjEntries, withAiDjEntry, aiDjEntryTicket } from '../../services/ai-dj/entryVisibility';
+import { askAiDjAboutTrack } from '../../services/ai-dj/itemPickerActions';
 // The song menu as a native iOS menu (touch and hold a row, or its "…" button) — the everyday
 // actions with SF Symbols, sections and an "Add to Playlist" submenu, like Music. The rarer ones
 // (block, save to Files …) stay in the full in-app sheet behind "More Options…".
@@ -5,7 +7,8 @@
 import { useCallback } from 'react';
 import { useHolySic } from '../../context/HolySicContext';
 import { isLocalTrack, LocalLibrary, localDirOf } from '../../services/local/localLibrary';
-import { Track } from '../../types/music';
+import { Playlist, Track } from '../../types/music';
+import { existingPlaylistTarget, playlistAddMessage } from '../../services/library/playlistSingleAdd';
 import { openSongEditor } from '../local/SongInfoEditor';
 import { sheetIntent } from '../TrackActionSheet';
 import type { MenuItem } from '../ui/NativeMenu';
@@ -16,6 +19,7 @@ import { TagStore, useTags } from '../../services/library/tags';
 /** wait for the menu to finish dismissing before presenting something else (iOS ignores a
  *  presentation while another one is animating) */
 const AFTER_MENU = 380;
+const menuPlaylistId = (p: Playlist) => 'pl:' + JSON.stringify(existingPlaylistTarget(p));
 
 export function useTrackMenu() {
   const {
@@ -34,6 +38,7 @@ export function useTrackMenu() {
     startInstantMix,
     showToast,
   } = useHolySic();
+  const djEntries = useAiDjEntries();
   const vi = prefs.language === 'vi';
   const requestDownload = useDownloadRequest();
   // the menu shows a song's tags: rebuild items when tags change
@@ -44,7 +49,7 @@ export function useTrackMenu() {
       const liked = isLiked(track.id);
       const offline = Boolean(downloads[track.id]);
       const local = isLocalTrack(track);
-      const userLists = playlists.filter((p) => !p.isSystem).slice(0, 15);
+      const userLists = playlists.filter((p) => !p.isSystem);
       const items: MenuItem[] = [
         // the everyday three as one row of icon buttons on top (like Music) — short labels
         {
@@ -75,12 +80,20 @@ export function useTrackMenu() {
           section: 1,
           children: [
             { id: 'pl-new', title: vi ? 'Playlist mới…' : 'New Playlist…', icon: 'plus' },
-            ...userLists.map((p) => ({
-              id: `pl:${p.id}`,
-              title: p.name,
-              icon: 'music.note.list',
-              checked: p.trackIds.includes(track.id),
-            })),
+            ...(userLists.length > 15 ? [
+              { id: 'pl-all', title: vi ? 'Tất cả playlist…' : 'All playlists…', icon: 'magnifyingglass' },
+            ] : []),
+            ...userLists.slice(0, 15).map((p) => {
+              const checked = p.trackIds.includes(track.id);
+              return {
+                id: menuPlaylistId(p),
+                title: p.name,
+                subtitle: checked ? (vi ? 'Đã có bài này' : 'Already added')
+                  : p.chartSource ? (vi ? 'Thêm sẽ dừng tự cập nhật' : 'Adding stops chart updates') : undefined,
+                icon: 'music.note.list',
+                checked,
+              };
+            }),
           ],
         },
       ];
@@ -142,6 +155,7 @@ export function useTrackMenu() {
           section: 2,
         });
       }
+      if(djEntries)items.push({id:'ask-dj', title:vi?'Hỏi DJ về bài này':'Ask DJ about this track', icon:'bubble.left', section:2});
       items.push(
         {
           id: 'radio',
@@ -165,20 +179,18 @@ export function useTrackMenu() {
       return items;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [isLiked, downloads, playlists, vi, tagsVersion]
+    [isLiked, downloads, playlists, vi, tagsVersion, djEntries]
   );
 
   const select = useCallback(
     (track: Track, id: string) => {
       const later = (fn: () => void) => setTimeout(fn, AFTER_MENU);
+      if(id==='ask-dj'){const ticket=aiDjEntryTicket();later(()=>void withAiDjEntry(()=>askAiDjAboutTrack(track),ticket));return;}
       if (id.startsWith('pl:')) {
-        const plId = id.slice(3);
-        const pl = playlists.find((p) => p.id === plId);
-        if (pl?.trackIds.includes(track.id)) {
-          showToast(vi ? `Đã có trong “${pl.name}”` : `Already in “${pl.name}”`);
-          return;
-        }
-        addTrackToPlaylist(plId, track);
+        // A native menu can outlive the snapshot that supplied its check marks.
+        const pl = playlists.find(p => menuPlaylistId(p) === id);
+        if (pl) void addTrackToPlaylist(existingPlaylistTarget(pl), track);
+        else showToast(playlistAddMessage({ kind: 'changed' }, vi));
         return;
       }
       switch (id) {
@@ -191,9 +203,10 @@ export function useTrackMenu() {
         case 'like':
           toggleLike(track);
           break;
+        case 'pl-all':
         case 'pl-new':
           later(() => {
-            sheetIntent.pickPlaylist = true;
+            sheetIntent.pickPlaylist = id === 'pl-new' ? 'new' : 'all';
             setActionTrack(track);
           });
           break;

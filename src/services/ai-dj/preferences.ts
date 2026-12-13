@@ -18,6 +18,8 @@ export {
 } from './intent';
 
 export interface AiDjPreferences {
+  /** Set only when the person explicitly saves a timeout with the new whole-turn semantics. */
+  readonly exactChatTimeout?: true;
   readonly systemPrompt: string;
   readonly timeoutSeconds: number;
   readonly temperature: number;
@@ -39,7 +41,13 @@ function normalize(value: unknown): AiDjPreferences | undefined {
       timeoutSeconds < AI_DJ_MIN_TIMEOUT_SECONDS || timeoutSeconds > AI_DJ_MAX_TIMEOUT_SECONDS ||
       typeof systemPrompt !== 'string' || systemPrompt.length > 4_000 ||
       typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 1) return undefined;
-  return Object.freeze({ systemPrompt, timeoutSeconds, temperature });
+  return Object.freeze({ systemPrompt, timeoutSeconds, temperature, ...(raw.exactChatTimeout === true ? {exactChatTimeout: true as const} : {}) });
+}
+
+// Older versions capped Chat at 120 s, even if the same preference configured longer Composer steps.
+// Preserve the actual former behavior on upgrade, not just the number displayed in Settings.
+export function effectiveChatTimeoutSeconds(p: Pick<AiDjPreferences, 'timeoutSeconds'|'exactChatTimeout'>): number {
+  return p.exactChatTimeout ? p.timeoutSeconds : Math.min(p.timeoutSeconds, 120);
 }
 
 export async function loadAiDjPreferences(): Promise<AiDjPreferences> {

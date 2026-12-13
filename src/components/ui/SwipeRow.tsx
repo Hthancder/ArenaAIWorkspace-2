@@ -218,7 +218,9 @@ export const SwipeRow: React.FC<{
   const button = (a: SwipeAction, dir: 1 | -1, i: number) => (
     <Pressable
       key={a.key}
-      onPress={() => run(a, dir)}
+      // Clipping and pointerEvents alone still let Tab reach a concealed action.
+      tabIndex={open === dir ? 0 : -1}
+      onPress={() => { if (open === dir) run(a, dir); }}
       style={[
         styles.btn,
         { backgroundColor: a.color },
@@ -269,6 +271,7 @@ export const SwipeRow: React.FC<{
             shape,
             { left: 0, width: w, transform: [{ translateX: Animated.subtract(x, w) }] },
           ]}
+          aria-hidden={open !== 1}
           pointerEvents={open === 1 ? 'box-none' : 'none'}
         >
           <View style={[styles.btnRow, { justifyContent: 'flex-end' }]}>
@@ -295,6 +298,7 @@ export const SwipeRow: React.FC<{
       {w > 0 && trailing.length > 0 && (
         <Animated.View
           style={[styles.side, shape, { left: w, width: w, transform: [{ translateX: x }] }]}
+          aria-hidden={open !== -1}
           pointerEvents={open === -1 ? 'box-none' : 'none'}
         >
           <View style={[styles.btnRow, { justifyContent: 'flex-start' }]}>

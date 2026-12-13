@@ -1,10 +1,12 @@
+import {QueueMark} from './ui/QueueMark';
+import { useAiDjEntries, withAiDjEntry, aiDjEntryTicket } from '../services/ai-dj/entryVisibility';
+import { askAiDjAboutTrack } from '../services/ai-dj/itemPickerActions';
 // iOS Action Sheet for Track Context Menu (Play Next, Queue, Add to Playlist, Offline, Artist/Album, Share, Save to Files, Radio, Block)
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
-  KeyboardAvoidingView,
   Modal,
   PanResponder,
   Platform,
@@ -12,10 +14,10 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
   useWindowDimensions,
 } from 'react-native';
+import { TrackPlaylistPicker } from './library/TrackPlaylistPicker';
 import { ArtworkImage } from './ArtworkImage';
 import { HOLYSIC_COLORS } from '../constants/theme';
 import { useHolySic } from '../context/HolySicContext';
@@ -33,18 +35,16 @@ import { ANY_ORIENTATION } from '../services/ui/orientations';
 import { ToastHere } from './overlay/ToastPill';
 
 /** set before opening the sheet to land straight on the playlist picker (native menu → "New…") */
-export const sheetIntent = { pickPlaylist: false };
+export const sheetIntent: { pickPlaylist: 'new' | 'all' | false } = { pickPlaylist: false };
 
 export const TrackActionSheet: React.FC = () => {
+  const djEntries = useAiDjEntries();
   const {
     actionTrack,
     setActionTrack,
     addToQueue,
     isLiked,
     toggleLike,
-    playlists,
-    createPlaylist,
-    addTrackToPlaylist,
     downloads,
     removeDownload,
     openCollection,
@@ -64,7 +64,7 @@ export const TrackActionSheet: React.FC = () => {
   const [pickingPlaylist, setPickingPlaylist] = useState(false);
   const [blockOpen, setBlockOpen] = useState(false);
   const { height: winH } = useWindowDimensions();
-  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [focusName, setFocusName] = useState(false);
 
   // Keep the last track while the sheet fades out, so iOS can finish dismissing (onDismiss)
   const [lastTrack, setLastTrack] = useState(actionTrack);
@@ -119,10 +119,9 @@ export const TrackActionSheet: React.FC = () => {
   ).current;
   useEffect(() => {
     if (!open) return;
-    if (sheetIntent.pickPlaylist) {
-      sheetIntent.pickPlaylist = false;
-      setPickingPlaylist(true);
-    }
+    setFocusName(sheetIntent.pickPlaylist === 'new');
+    setPickingPlaylist(!!sheetIntent.pickPlaylist);
+    sheetIntent.pickPlaylist = false;
     dragY.setValue(0);
     listTopRef.current = true;
     rise.setValue(1);
@@ -159,8 +158,7 @@ export const TrackActionSheet: React.FC = () => {
     : undefined;
 
   const close = () => {
-    setPickingPlaylist(false);
-    setNewPlaylistName('');
+    // Keep the current pane during the dismissal animation; reset on next open.
     setActionTrack(null);
   };
   dragRef.current = { close, enabled: !pickingPlaylist };
@@ -180,14 +178,12 @@ export const TrackActionSheet: React.FC = () => {
       onRequestClose={close}
       onDismiss={runPending}
     >
-      {/* lifts the sheet above the keyboard when naming a new playlist */}
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      {pickingPlaylist ? (
+        <TrackPlaylistPicker key={sheetTrack.id} tracks={[sheetTrack]} single focusName={focusName} onClose={close} />
+      ) : (
         <Pressable style={styles.backdrop} onPress={close}>
           <Animated.View
-            style={{ transform: [{ translateY: Animated.add(riseY, dragY) }] }}
+            style={{ flexShrink: 1, transform: [{ translateY: Animated.add(riseY, dragY) }] }}
             {...pan.panHandlers}
           >
             <Tap feedback="none" style={styles.sheetOuter} onPress={(e) => e.stopPropagation?.()}>
@@ -219,50 +215,6 @@ export const TrackActionSheet: React.FC = () => {
                   </View>
                 </View>
 
-                {pickingPlaylist ? (
-                  <View style={styles.playlistPicker}>
-                    <View style={styles.newPlRow}>
-                      <TextInput
-                        value={newPlaylistName}
-                        onChangeText={setNewPlaylistName}
-                        placeholder={vi ? 'Tên playlist mới…' : 'New playlist name…'}
-                        placeholderTextColor={UI.text3}
-                        style={styles.input}
-                      />
-                      <Tap
-                        onPress={() => {
-                          if (!newPlaylistName.trim()) return;
-                          const created = createPlaylist(newPlaylistName);
-                          addTrackToPlaylist(created.id, sheetTrack);
-                          close();
-                        }}
-                        style={[styles.createBtn, { backgroundColor: palette.accent }]}
-                      >
-                        <Text style={{ color: palette.onAccent, fontWeight: '700', fontSize: 13 }}>
-                          {vi ? 'Tạo & Lưu' : 'Create'}
-                        </Text>
-                      </Tap>
-                    </View>
-
-                    <ScrollView style={{ maxHeight: 220 }}>
-                      {playlists.map((pl) => (
-                        <Tap
-                          key={pl.id}
-                          onPress={() => {
-                            addTrackToPlaylist(pl.id, sheetTrack);
-                            close();
-                          }}
-                          style={styles.menuItem}
-                        >
-                          <Ionicons name="musical-notes" size={20} color={palette.accent} />
-                          <Text style={styles.menuLabel}>
-                            {pl.name} ({pl.tracks.length})
-                          </Text>
-                        </Tap>
-                      ))}
-                    </ScrollView>
-                  </View>
-                ) : (
                   <ScrollView
                     style={{ maxHeight: Math.min(440, winH * 0.56) }}
                     showsVerticalScrollIndicator={false}
@@ -413,6 +365,8 @@ export const TrackActionSheet: React.FC = () => {
                           }}
                         />
                       )}
+                      {djEntries && <SheetRow icon="chatbubble-outline" label={vi?'Hỏi DJ về bài này':'Ask DJ about this track'}
+                        onPress={()=>{const ticket=aiDjEntryTicket();closeThen(()=>void withAiDjEntry(()=>askAiDjAboutTrack(sheetTrack),ticket));}} />}
                       <SheetRow
                         icon="radio-outline"
                         label={vi ? 'Radio từ bài này' : 'Start song radio'}
@@ -466,16 +420,15 @@ export const TrackActionSheet: React.FC = () => {
                       )}
                     </View>
                   </ScrollView>
-                )}
 
-                <Tap style={styles.cancelBtn} onPress={close}>
+                <Tap accessibilityRole="button" style={styles.cancelBtn} onPress={close}>
                   <Text style={styles.cancelText}>{vi ? 'Đóng' : 'Close'}</Text>
                 </Tap>
               </GlassSurface>
             </Tap>
           </Animated.View>
         </Pressable>
-      </KeyboardAvoidingView>
+      )}
       <ToastHere visible={Boolean(actionTrack)} />
     </Modal>
   );
@@ -487,19 +440,21 @@ const QuickTile: React.FC<{
   label: string;
   tint?: string;
   onPress: () => void;
-}> = ({ icon, label, tint, onPress }) => (
-  <Tap
-    style={styles.quickTile}
+}> = ({ icon, label, tint, onPress }) => {
+  const {width,fontScale}=useWindowDimensions();
+  const wide=width<370||fontScale>1.15;
+  return <Tap
+    style={[styles.quickTile,wide&&{flexBasis:'46%',flexDirection:'row',paddingHorizontal:10}]}
     onPress={onPress}
     accessibilityRole="button"
     accessibilityLabel={label}
   >
-    <Ionicons name={icon} size={22} color={tint || UI.text} />
-    <Text style={styles.quickLabel} numberOfLines={2}>
+    {icon==='list'?<QueueMark color={tint||UI.text}/>:<Ionicons name={icon} size={22} color={tint || UI.text} />}
+    <Text style={[styles.quickLabel,{flexShrink:1},wide&&{fontSize:13,lineHeight:18,textAlign:'left'}]}>
       {label}
     </Text>
   </Tap>
-);
+};
 
 /** a row inside a grouped card: icon, title, optional grey detail */
 const SheetRow: React.FC<{
@@ -538,10 +493,12 @@ const styles = themedSheet(() => ({
     justifyContent: 'flex-end',
   },
   sheetOuter: {
+    flexShrink: 1,
     paddingHorizontal: 10,
     paddingBottom: 18,
   },
   sheet: {
+    flexShrink: 1,
     borderRadius: 28,
     paddingHorizontal: 18,
     paddingTop: 10,
@@ -584,21 +541,14 @@ const styles = themedSheet(() => ({
     fontWeight: '700',
     marginTop: 4,
   },
-  menuItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 13,
-    paddingHorizontal: 6,
-    gap: 14,
-  },
   quickRow: {
-    flexDirection: 'row',
+    flexDirection: 'row',flexWrap:'wrap',
     gap: 8,
     marginTop: 4,
     marginBottom: 10,
   },
   quickTile: {
-    flex: 1,
+    flexGrow:1,flexBasis:0,minHeight:50,
     minWidth: 0,
     alignItems: 'center',
     justifyContent: 'center',
@@ -643,29 +593,6 @@ const styles = themedSheet(() => ({
     fontSize: 15,
     fontWeight: '500',
     flex: 1,
-  },
-  playlistPicker: {
-    paddingVertical: 8,
-  },
-  newPlRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 10,
-  },
-  input: {
-    flex: 1,
-    backgroundColor: UI.fg(0.08),
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: UI.text,
-    fontSize: 14,
-  },
-  createBtn: {
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    justifyContent: 'center',
-    alignItems: 'center',
   },
   cancelBtn: {
     marginTop: 10,
