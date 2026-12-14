@@ -21,11 +21,16 @@ export type MusicSourceId =
 
 export interface Track {
   id: string;
+  /** Opaque local recording generation. Never an audio URL or a content digest. */
+  localIdentity?: string;
   title: string;
   artist: string;
   artists?: string[];
   album?: string;
   albumId?: string;
+  albumPosition?: {disc:number;number:number;total?:number};
+  /** A row explicitly selected from a downloaded album. Never fall through to a streamed match. */
+  savedAlbumAt?: number;
   artistId?: string;
   artworkUrl: string;
   durationSec: number;
@@ -41,6 +46,8 @@ export interface Track {
   /** Optional synth chord recipe for offline zero-network showcase fallback */
   synthPreset?: string;
   source: MusicSourceId;
+  /** A recovered catalogue row: playback must resolve this exact recording, not a name match. */
+  exactAppleRecording?: true;
   /** Live stream (internet radio): no duration, no seeking, no lyrics/scrobbling */
   isLive?: boolean;
   qualityBadge?: string;
@@ -149,6 +156,8 @@ export interface LyricLine {
   romanization?: string;
   /** written without a time (lyrics editor): its start is spread between its timed neighbours */
   estimated?: boolean;
+  /** Display duration only, not evidence that this singer has finished. */
+  endEstimated?: boolean;
 }
 
 export interface LyricsData {
@@ -182,6 +191,11 @@ export interface ListeningEvent {
   id: string;
   track: Track;
   playedAt: number;
+  /** Local calendar at the start, not the day the history is read. Legacy events have neither. */
+  startDay?: string;
+  utcOffsetMinutes?: number;
+  /** Evidence from the stream that actually started. Missing on older events. */
+  playbackKind?: 'full' | 'preview' | 'unknown';
   listenedSec: number;
 }
 

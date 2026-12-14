@@ -8,7 +8,8 @@ import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'r
 import { Modal, Platform, Pressable, Switch, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHolySic } from '../../context/HolySicContext';
-import { isLocalTrack } from '../../services/local/localLibrary';
+import {deviceArtwork} from '../../services/audio/devicePlayback';
+import {downloadOffer, downloadOfferLabel} from '../../services/download/downloadOffer';
 import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { Track } from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
@@ -18,9 +19,10 @@ import { ToastHere } from '../overlay/ToastPill';
 
 // ---------- open / close ----------
 
-let target: { tracks: Track[] } | null = null;
+type DownloadChoice = {tracks:Track[]; alwaysConfirm?:boolean};
+let target: DownloadChoice | null = null;
 const subs = new Set<() => void>();
-export function openDownloadOptions(t: { tracks: Track[] } | null) {
+export function openDownloadOptions(t: DownloadChoice | null) {
   target = t;
   subs.forEach((f) => f());
 }
@@ -43,21 +45,14 @@ export const useDownloadOptionsTarget = () =>
  * skipped. Returns how many will download.
  */
 export function useDownloadRequest() {
-  const { prefs, downloads, downloadTrack, showToast } = useHolySic();
+  const { prefs, downloads, downloadingIds, downloadTrack, showToast } = useHolySic();
   const vi = prefs.language === 'vi';
   return useCallback(
-    (tracks: Track[]): number => {
-      const seen = new Set<string>();
-      const todo = tracks.filter((t) => {
-        if (seen.has(t.id)) return false;
-        seen.add(t.id);
-        return !downloads[t.id] && !t.isLive && !isLocalTrack(t);
-      });
-      if (!todo.length) {
-        showToast(vi ? 'Các bài này đã có sẵn offline' : 'These songs are already offline');
-        return 0;
-      }
-      if (prefs.downloadAsk !== false) openDownloadOptions({ tracks: todo });
+    (tracks: Track[], options?:{confirm?:boolean}): number => {
+      const offer=downloadOffer(tracks,downloads,downloadingIds,tracks.length);
+      const todo=offer.tracks;
+      if(!todo.length){showToast(downloadOfferLabel(offer,vi));return 0;}
+      if (options?.confirm || prefs.downloadAsk !== false) openDownloadOptions({ tracks: todo, alwaysConfirm:options?.confirm });
       else {
         todo.forEach((t) => downloadTrack(t));
         if (todo.length > 1)
@@ -65,7 +60,7 @@ export function useDownloadRequest() {
       }
       return todo.length;
     },
-    [downloads, prefs.downloadAsk, downloadTrack, showToast, vi]
+    [downloads, downloadingIds, prefs.downloadAsk, downloadTrack, showToast, vi]
   );
 }
 
@@ -87,17 +82,17 @@ export const DownloadOptionsSheet: React.FC = () => {
       animationType="slide"
       onRequestClose={() => openDownloadOptions(null)}
     >
-      <Body tracks={shown.tracks} key={shown.tracks.map((t) => t.id).join(',')} />
+      <Body tracks={shown.tracks} alwaysConfirm={shown.alwaysConfirm} key={shown.tracks.map((t) => t.id).join(',')} />
       <ToastHere visible={!!tg} />
     </Modal>
   );
 };
 
-const Body: React.FC<{ tracks: Track[] }> = ({ tracks }) => {
+const Body: React.FC<DownloadChoice> = ({ tracks, alwaysConfirm }) => {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
-  const { prefs, updatePrefs, palette, haptic, downloadTrack, showToast } = useHolySic();
+  const { prefs, updatePrefs, palette, haptic, downloadTrack, downloads,downloadingIds,showToast } = useHolySic();
   const vi = prefs.language === 'vi';
   const [lyrics, setLyrics] = useState(prefs.downloadLyrics !== false);
   const [mv, setMv] = useState(!!prefs.downloadMv);
@@ -109,15 +104,18 @@ const Body: React.FC<{ tracks: Track[] }> = ({ tracks }) => {
 
   const close = () => openDownloadOptions(null);
   const start = () => {
+    // Don't launch or claim transfers that became ineligible while options were open.
+    const offer=downloadOffer(tracks,downloads,downloadingIds,tracks.length);
+    if(!offer.remaining){showToast(downloadOfferLabel(offer,vi));close();return;}
     haptic('medium');
     updatePrefs({
       downloadLyrics: lyrics,
       downloadMv: mv,
-      ...(remember ? { downloadAsk: false } : {}),
+      ...(!alwaysConfirm && remember ? { downloadAsk: false } : {}),
     });
-    tracks.forEach((t) => downloadTrack(t, { lyrics, mv }));
-    if (tracks.length > 1)
-      showToast(vi ? `Đang tải ${tracks.length} bài…` : `Downloading ${tracks.length} songs…`);
+    offer.tracks.forEach((t) => downloadTrack(t, { lyrics, mv }));
+    if (offer.remaining > 1)
+      showToast(vi ? `Đang tải ${offer.remaining} bài…` : `Downloading ${offer.remaining} songs…`);
     close();
   };
 
@@ -142,7 +140,7 @@ const Body: React.FC<{ tracks: Track[] }> = ({ tracks }) => {
           <View style={s.head}>
             {one ? (
               <ArtworkImage
-                source={{ uri: one.artworkUrl }}
+                source={{ uri: alwaysConfirm ? deviceArtwork(one) : one.artworkUrl }}
                 fallbackSeed={one.title}
                 style={s.art}
               />
@@ -216,7 +214,7 @@ const Body: React.FC<{ tracks: Track[] }> = ({ tracks }) => {
             </View>
           </View>
 
-          <Tap
+          {!alwaysConfirm && <Tap
             feedback="opacity"
             onPress={() => {
               haptic('selection');
@@ -241,7 +239,7 @@ const Body: React.FC<{ tracks: Track[] }> = ({ tracks }) => {
                   : 'Change it in Settings › Playback & Quality › Downloads'}
               </Text>
             </View>
-          </Tap>
+          </Tap>}
 
           <View style={s.btns}>
             <Tap onPress={close} style={s.cancel} accessibilityRole="button">

@@ -19,8 +19,15 @@ export function cleanLegacySeedPlaylist(playlist: Playlist): Playlist | null {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/đ/g, 'd');
-  if (playlist.id === 'pl-late-night' || normalizedName.includes('dem ha noi chill')) return null;
+  // A title alone is not a seed identity. A real listener playlist can have that name, too.
+  if (playlist.id === 'pl-late-night') return null;
   const tracks = playlist.tracks.filter((track) => !isLegacyShowcaseTrack(track));
+  // Some imports lost the ID but retained the exact old marker. Do not
+  // delete a listener's recording just because the title shares the prefix.
+  if (tracks.length < playlist.tracks.length && (
+    normalizedName.trim() === 'dem ha noi chill >_<' ||
+    (!tracks.length && normalizedName.includes('dem ha noi chill'))
+  )) return null;
   return tracks.length === playlist.tracks.length
     ? playlist
     : { ...playlist, tracks, trackIds: tracks.map((track) => track.id) };

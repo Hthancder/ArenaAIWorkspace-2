@@ -11,6 +11,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  AppState,
   Easing,
   PanResponder,
   Platform,
@@ -26,6 +27,8 @@ export interface SwipeAction {
   key: string;
   icon: React.ComponentProps<typeof Ionicons>['name'];
   label: string;
+  /** Optional short caption for compact previews; keep the full accessible name. */
+  shortLabel?: string;
   /** system colour of the button (Mail: red delete, orange flag, blue…) */
   color: string;
   onPress: () => void;
@@ -54,7 +57,10 @@ export const closeOpenSwipeRow = () => {
 let touchedRow = 0;
 /** root onTouchStart: a touch that began outside the open row closes it */
 export const swipeTouchOutside = () => {
-  if (openRow && touchedRow !== openRow.id) closeOpenSwipeRow();
+  if (openRow && touchedRow !== openRow.id) {
+    lastSwipeAt=Date.now();
+    closeOpenSwipeRow();
+  }
   touchedRow = 0;
 };
 
@@ -63,6 +69,15 @@ export const SwipeRow: React.FC<{
   trailing?: SwipeAction[];
   /** a long pull runs the outermost action (default on) */
   fullSwipe?: boolean;
+  /** Optional guards for recyclable rows. Replacing either the list or its action
+   * mapping must dismiss the old buttons, never move a new command under a finger. */
+  owner?: object;
+  /** Current occurrence, read lazily to avoid rerendering every list on song changes. */
+  readTurn?:()=>string;
+  identity?: string;
+  intent?: string;
+  onChanged?: (list:boolean)=>void;
+  closeLabel?: string;
   disabled?: boolean;
   /** corner radius the buttons follow (match the row) */
   radius?: number;
@@ -75,6 +90,7 @@ export const SwipeRow: React.FC<{
   leading = [],
   trailing = [],
   fullSwipe = true,
+  owner,identity,intent,readTurn,onChanged,closeLabel='Close',
   disabled,
   radius = 14,
   inset = 2,
@@ -97,7 +113,17 @@ export const SwipeRow: React.FC<{
   const live = useRef({ leading, trailing, fullSwipe, disabled, haptic });
   live.current = { leading, trailing, fullSwipe, disabled, haptic };
 
+  const active=useRef(false);
+  const stale=useRef(false);
+  const turn=useRef<string|undefined>(undefined);
+  const turnSource=useRef(readTurn);
+  turnSource.current=readTurn;
+  const startTurn=()=>{
+    if(!st.current.open&&!active.current)turn.current=turnSource.current?.();
+  };
+  const awake=useRef<{remove:()=>void}|null>(null);
   const settle = (to: 0 | 1 | -1) => {
+    if(to===0){awake.current?.remove();awake.current=null;}
     st.current.open = to;
     setOpen(to);
     if (to !== 0) {
@@ -122,7 +148,29 @@ export const SwipeRow: React.FC<{
       useNativeDriver: true,
     }).start();
   };
+  const invalidate=()=>{
+    stale.current=true;
+    lastSwipeAt=Date.now();
+    arm(0);settle(0);
+  };
+  const changedTurn=()=>{
+    if(!turnSource.current||turn.current===turnSource.current())return false;
+    invalidate();onChanged?.(false);return true;
+  };
+  const previous=useRef({owner,identity,intent,w,disabled});
+  React.useLayoutEffect(()=>{
+    const last=previous.current;
+    previous.current={owner,identity,intent,w,disabled};
+    if(identity===undefined||(!active.current&&!st.current.open)||stale.current)return;
+    const changed=last.owner!==owner||last.identity!==identity;
+    if(changed||last.intent!==intent||last.w!==w||disabled){
+      invalidate();
+      if(changed||last.intent!==intent)onChanged?.(changed);
+    }
+  },[owner,identity,intent,w,disabled]);
   const run = (a: SwipeAction, dir: 1 | -1) => {
+    if(stale.current||changedTurn())return;
+    awake.current?.remove();awake.current=null;
     lastSwipeAt = Date.now();
     if (openRow?.id === id) openRow = null;
     st.current.open = 0;
@@ -152,13 +200,18 @@ export const SwipeRow: React.FC<{
     PanResponder.create({
       onMoveShouldSetPanResponder: (_e, g) => {
         const L = live.current;
-        if (L.disabled) return false;
+        if (L.disabled||g.numberActiveTouches>1) return false;
+        if(identity!==undefined&&g.dx>0&&g.moveX-g.dx<32)return false;
         if (Math.abs(g.dx) < 12 || Math.abs(g.dx) < Math.abs(g.dy) * 1.8) return false;
         const o = st.current.open;
         return g.dx > 0 ? L.leading.length > 0 || o === -1 : L.trailing.length > 0 || o === 1;
       },
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: () => {
+        active.current=true;stale.current=false;
+        if(identity!==undefined&&!awake.current){
+          awake.current=AppState.addEventListener('change',state=>{if(state!=='active')invalidate();});
+        }
         lastSwipeAt = Date.now();
         if (openRow && openRow.id !== id) {
           openRow.close();
@@ -168,6 +221,8 @@ export const SwipeRow: React.FC<{
         st.current.armed = 0;
       },
       onPanResponderMove: (_e, g) => {
+        if(stale.current)return;
+        if(g.numberActiveTouches>1){invalidate();return;}
         const { open: o, lead, trail, w: rw } = st.current;
         const L = live.current;
         let v = (o === 1 ? lead : o === -1 ? -trail : 0) + g.dx;
@@ -182,6 +237,8 @@ export const SwipeRow: React.FC<{
         arm(L.fullSwipe && Math.abs(v) >= fullAt && (v > 0 ? lead : trail) > 0 ? Math.sign(v) : 0);
       },
       onPanResponderRelease: (_e, g) => {
+        active.current=false;
+        if(stale.current||changedTurn()){lastSwipeAt=Date.now();settle(0);return;}
         lastSwipeAt = Date.now();
         const { open: o, lead, trail, armed } = st.current;
         const L = live.current;
@@ -200,6 +257,7 @@ export const SwipeRow: React.FC<{
         settle(0);
       },
       onPanResponderTerminate: () => {
+        active.current=false;lastSwipeAt=Date.now();
         arm(0);
         settle(0);
       },
@@ -209,6 +267,8 @@ export const SwipeRow: React.FC<{
   // unmounting while open
   useEffect(
     () => () => {
+      awake.current?.remove();
+      if(active.current||openRow?.id===id)lastSwipeAt=Date.now();
       if (openRow?.id === id) openRow = null;
     },
     [id]
@@ -218,7 +278,9 @@ export const SwipeRow: React.FC<{
   const button = (a: SwipeAction, dir: 1 | -1, i: number) => (
     <Pressable
       key={a.key}
-      onPress={() => run(a, dir)}
+      // Clipping and pointerEvents alone still let Tab reach a concealed action.
+      tabIndex={open === dir ? 0 : -1}
+      onPress={() => { if (open === dir && st.current.open === dir && !disabled) run(a, dir); }}
       style={[
         styles.btn,
         { backgroundColor: a.color },
@@ -234,7 +296,7 @@ export const SwipeRow: React.FC<{
       <View style={styles.btnInner}>
         <Ionicons name={a.icon} size={21} color="#FFFFFF" />
         <Text numberOfLines={1} style={styles.btnText}>
-          {a.label}
+          {a.shortLabel??a.label}
         </Text>
       </View>
     </Pressable>
@@ -247,15 +309,20 @@ export const SwipeRow: React.FC<{
     <View
       style={[
         styles.wrap,
-        Platform.OS === 'web' ? ({ userSelect: 'none' } as object) : null,
+        Platform.OS === 'web' ? ({ userSelect: 'none', touchAction:'pan-y' } as object) : null,
         style,
       ]}
       onLayout={(e) => setW(e.nativeEvent.layout.width)}
+      onPointerDown={()=>{
+        startTurn();
+        if(Platform.OS==='web'&&openRow&&openRow.id!==id){lastSwipeAt=Date.now();closeOpenSwipeRow();}
+      }}
       onTouchStart={() => {
+        startTurn();
         touchedRow = id;
       }}
       {...pan.panHandlers}
-      accessibilityActions={[...leading, ...trailing].map((a) => ({ name: a.key, label: a.label }))}
+      accessibilityActions={identity!==undefined?undefined:[...leading, ...trailing].map((a) => ({ name: a.key, label: a.label }))}
       onAccessibilityAction={(e) => {
         const a = [...leading, ...trailing].find((k) => k.key === e.nativeEvent.actionName);
         a?.onPress();
@@ -269,13 +336,15 @@ export const SwipeRow: React.FC<{
             shape,
             { left: 0, width: w, transform: [{ translateX: Animated.subtract(x, w) }] },
           ]}
+          aria-hidden={open !== 1}
           pointerEvents={open === 1 ? 'box-none' : 'none'}
         >
           <View style={[styles.btnRow, { justifyContent: 'flex-end' }]}>
             {leading.map((a, i) => button(a, 1, i))}
           </View>
           {/* full swipe: the edge action covers the row's whole reveal */}
-          <Animated.View
+          {fullSwipe&&<Animated.View
+            aria-hidden
             pointerEvents="none"
             style={[
               StyleSheet.absoluteFill,
@@ -289,18 +358,20 @@ export const SwipeRow: React.FC<{
                 {leading[0].label}
               </Text>
             </View>
-          </Animated.View>
+          </Animated.View>}
         </Animated.View>
       )}
       {w > 0 && trailing.length > 0 && (
         <Animated.View
           style={[styles.side, shape, { left: w, width: w, transform: [{ translateX: x }] }]}
+          aria-hidden={open !== -1}
           pointerEvents={open === -1 ? 'box-none' : 'none'}
         >
           <View style={[styles.btnRow, { justifyContent: 'flex-start' }]}>
             {[...trailing].reverse().map((a, ri) => button(a, -1, trailing.length - 1 - ri))}
           </View>
-          <Animated.View
+          {fullSwipe&&<Animated.View
+            aria-hidden
             pointerEvents="none"
             style={[
               StyleSheet.absoluteFill,
@@ -318,7 +389,7 @@ export const SwipeRow: React.FC<{
                 {trailing[0].label}
               </Text>
             </View>
-          </Animated.View>
+          </Animated.View>}
         </Animated.View>
       )}
       <Animated.View style={{ transform: [{ translateX: x }] }}>
@@ -327,8 +398,8 @@ export const SwipeRow: React.FC<{
         {open !== 0 && (
           <Pressable
             style={StyleSheet.absoluteFill}
-            onPress={() => settle(0)}
-            accessibilityLabel="Close"
+            onPress={() => {lastSwipeAt=Date.now();settle(0);}}
+            accessibilityLabel={closeLabel}
           />
         )}
       </Animated.View>

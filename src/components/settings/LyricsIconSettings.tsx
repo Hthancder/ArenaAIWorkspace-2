@@ -5,7 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect } from 'react';
 import { ActivityIndicator, Image, Platform, StyleSheet, Switch, Text, View } from 'react-native';
 import { APP_ICON_SKINS, nativeIconName, skinIdFromNative } from '../../constants/appIcons';
-import { LyricsEffect, LyricsPosition, LyricsSize, PipStyle } from '../../constants/preferences';
+import { PipStyle } from '../../constants/preferences';
 import { useHolySic } from '../../context/HolySicContext';
 import { LocalLibrary } from '../../services/local/localLibrary';
 import { LYRICS_SOURCES } from '../../services/lyrics/lyricsSources';
@@ -18,8 +18,8 @@ import {
   useStoredLyrics,
 } from '../../services/lyrics/lyricsStore';
 import { T as UI, themedSheet } from '../../theme/ui';
-import { effectOf, LYRICS_EFFECTS } from '../player/LyricsView';
-import { luminance, spectrumColor } from '../../theme/colorMath';
+import { effectOf, LYRICS_EFFECTS, LyricsPicker } from '../player/LyricsView';
+import { isWordMotion, lyricType, transitions } from '../../services/lyrics/lyricStyle';
 import { Tap } from '../ui/Tap';
 import { Pip, usePipState } from '../../services/pip/pip';
 import type { HolySicShortcutsNative } from '../../../modules/holysic-shortcuts';
@@ -33,274 +33,6 @@ function iconModule(): HolySicShortcutsNative | null {
   }
 }
 
-/** A tiny sample of each lyrics effect, drawn on a dark chip like the player */
-const EffectSample: React.FC<{ id: LyricsEffect; accent: string }> = ({ id, accent }) => {
-  const base = { fontSize: 15, fontWeight: '800' as const };
-  const dim = 'rgba(255,255,255,0.4)';
-  switch (id) {
-    case 'wave':
-      return (
-        <View style={{ flexDirection: 'row', alignItems: 'flex-end' }}>
-          <Text style={[base, { color: '#FFF' }]}>Hát </Text>
-          <Text style={[base, { color: '#FFF', transform: [{ translateY: -4 }] }]}>lên </Text>
-          <Text style={[base, { color: dim }]}>nào</Text>
-        </View>
-      );
-    case 'depth':
-      return (
-        <View>
-          <Text style={[base, { color: '#FFF', fontSize: 12, opacity: 0.32 }]}>Câu trước</Text>
-          <Text style={[base, { color: '#FFF' }]}>Hát lên nào</Text>
-          <Text style={[base, { color: '#FFF', fontSize: 12, opacity: 0.5 }]}>Câu sau</Text>
-        </View>
-      );
-    case 'minimal':
-      return <Text style={[base, { color: '#FFF', fontWeight: '700' }]}>Hát lên nào</Text>;
-    case 'focus':
-      return (
-        <Text style={base}>
-          <Text style={{ color: '#FFF' }}>Hát lên </Text>
-          <Text
-            style={{
-              color: 'rgba(255,255,255,0.3)',
-              textShadowColor: 'rgba(255,255,255,0.8)',
-              textShadowRadius: 6,
-            }}
-          >
-            nào
-          </Text>
-        </Text>
-      );
-    case 'typewriter':
-      return (
-        <Text style={base}>
-          <Text style={{ color: '#FFF' }}>Hát lê</Text>
-          <Text
-            style={{
-              color: luminance(accent) > 0.55 ? '#111116' : '#FFF',
-              backgroundColor: accent,
-            }}
-          >
-            n
-          </Text>
-          <Text style={{ color: 'rgba(255,255,255,0.16)' }}> nào</Text>
-        </Text>
-      );
-    case 'marker':
-      return (
-        <View style={{ flexDirection: 'row' }}>
-          <View>
-            <View
-              style={{
-                position: 'absolute',
-                left: -2,
-                right: 0,
-                top: '26%',
-                bottom: '8%',
-                borderRadius: 4,
-                backgroundColor: accent,
-              }}
-            />
-            <Text style={[base, { color: luminance(accent) > 0.55 ? '#111116' : '#FFF' }]}>
-              Hát lên{' '}
-            </Text>
-          </View>
-          <Text style={[base, { color: dim }]}>nào</Text>
-        </View>
-      );
-    case 'glitch':
-      return (
-        <View style={{ flexDirection: 'row' }}>
-          <Text style={[base, { color: '#FFF' }]}>Hát lên </Text>
-          <View>
-            <Text
-              style={[base, { color: '#FF2D55', opacity: 0.6, position: 'absolute', left: -2 }]}
-            >
-              nào
-            </Text>
-            <Text style={[base, { color: '#22E4FF', opacity: 0.6, position: 'absolute', left: 2 }]}>
-              nào
-            </Text>
-            <Text style={[base, { color: dim }]}>nào</Text>
-          </View>
-        </View>
-      );
-    case 'bloom':
-      return (
-        <View style={{ flexDirection: 'row' }}>
-          <Text style={[base, { color: '#FFF' }]}>Hát </Text>
-          <View>
-            <Text
-              style={[
-                base,
-                {
-                  color: accent,
-                  opacity: 0.45,
-                  position: 'absolute',
-                  textShadowColor: accent,
-                  textShadowRadius: 10,
-                  transform: [{ scale: 1.35 }],
-                },
-              ]}
-            >
-              lên
-            </Text>
-            <Text style={[base, { color: '#FFF', textShadowColor: accent, textShadowRadius: 8 }]}>
-              lên{' '}
-            </Text>
-          </View>
-          <Text style={[base, { color: dim }]}>nào</Text>
-        </View>
-      );
-    case 'spectrum':
-      return (
-        <Text style={base}>
-          {['Hát', 'lên', 'nào'].map((w, i) => (
-            <Text
-              key={w}
-              style={
-                i < 2
-                  ? {
-                      color: spectrumColor(accent, i),
-                      textShadowColor: spectrumColor(accent, i) + '99',
-                      textShadowRadius: 8,
-                    }
-                  : { color: dim }
-              }
-            >
-              {w}
-              {i < 2 ? ' ' : ''}
-            </Text>
-          ))}
-        </Text>
-      );
-    case 'rain':
-      return (
-        <View style={{ flexDirection: 'row', alignItems: 'flex-end' }}>
-          <Text style={[base, { color: '#FFF' }]}>Hát lên </Text>
-          <Text
-            style={[base, { color: 'rgba(255,255,255,0.55)', transform: [{ translateY: -7 }] }]}
-          >
-            nào
-          </Text>
-        </View>
-      );
-    case 'lift':
-      return (
-        <View style={{ flexDirection: 'row', alignItems: 'flex-end' }}>
-          <Text
-            style={[
-              base,
-              {
-                color: '#FFF',
-                textShadowColor: 'rgba(255,255,255,0.5)',
-                textShadowRadius: 8,
-                transform: [{ translateY: -2 }],
-              },
-            ]}
-          >
-            Hát lên{' '}
-          </Text>
-          <Text style={[base, { color: 'rgba(255,255,255,0.38)' }]}>nào</Text>
-        </View>
-      );
-    case 'scramble':
-      return (
-        <Text style={base}>
-          <Text style={{ color: '#FFF' }}>Hát l</Text>
-          <Text style={{ color: accent, textShadowColor: accent, textShadowRadius: 6 }}>x#n</Text>
-          <Text style={{ color: 'rgba(255,255,255,0.2)' }}>ào</Text>
-        </Text>
-      );
-    case 'ball':
-      return (
-        <View style={{ flexDirection: 'row', alignItems: 'flex-end', paddingTop: 6 }}>
-          <Text
-            style={[base, { color: '#FFF', textShadowColor: accent + '99', textShadowRadius: 6 }]}
-          >
-            Hát{' '}
-          </Text>
-          <View>
-            <View
-              style={{
-                position: 'absolute',
-                top: -6,
-                left: '42%',
-                width: 7,
-                height: 7,
-                borderRadius: 4,
-                backgroundColor: accent,
-              }}
-            />
-            <Text style={[base, { color: '#FFF' }]}>lên </Text>
-          </View>
-          <Text style={[base, { color: dim }]}>nào</Text>
-        </View>
-      );
-    case 'pen':
-      return (
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Text style={[base, { color: '#FFF', fontStyle: 'italic' }]}>Hát lê</Text>
-          <View
-            style={{
-              width: 6,
-              height: 6,
-              borderRadius: 3,
-              marginTop: 8,
-              backgroundColor: accent,
-              shadowColor: accent,
-              shadowOpacity: 1,
-              shadowRadius: 4,
-              shadowOffset: { width: 0, height: 0 },
-            }}
-          />
-          <Text style={[base, { color: 'rgba(255,255,255,0.2)', fontStyle: 'italic' }]}>n nào</Text>
-        </View>
-      );
-    case 'bubble':
-      return (
-        <View style={{ gap: 3, alignSelf: 'stretch', paddingHorizontal: 4 }}>
-          <View
-            style={{
-              alignSelf: 'flex-start',
-              paddingHorizontal: 8,
-              paddingVertical: 2,
-              borderRadius: 10,
-              borderBottomLeftRadius: 3,
-              backgroundColor: 'rgba(255,255,255,0.14)',
-            }}
-          >
-            <Text style={[base, { fontSize: 10, color: 'rgba(255,255,255,0.8)' }]}>Câu trước</Text>
-          </View>
-          <View
-            style={{
-              alignSelf: 'flex-end',
-              paddingHorizontal: 8,
-              paddingVertical: 2,
-              borderRadius: 10,
-              borderBottomRightRadius: 3,
-              backgroundColor: accent,
-            }}
-          >
-            <Text
-              style={[base, { fontSize: 12, color: luminance(accent) > 0.55 ? '#111116' : '#FFF' }]}
-            >
-              Hát lên nào
-            </Text>
-          </View>
-        </View>
-      );
-    default:
-      return (
-        <Text
-          style={[base, { color: '#FFF', textShadowColor: accent + 'AA', textShadowRadius: 8 }]}
-        >
-          Hát lên nào
-        </Text>
-      );
-  }
-};
-
 export const LyricsIconSettings: React.FC<{ fontFamily?: string; part?: 'lyrics' | 'icon' }> = ({
   fontFamily,
   part,
@@ -308,7 +40,9 @@ export const LyricsIconSettings: React.FC<{ fontFamily?: string; part?: 'lyrics'
   const show = (k: string) => !part || part === k;
   const { prefs, updatePrefs, palette, haptic, showToast } = useHolySic();
   const vi = prefs.language === 'vi';
-  const effect = effectOf(prefs.lyricsEffect);
+  const [styleOpen, setStyleOpen] = React.useState(false);
+  const effect = LYRICS_EFFECTS.find(item => item.id === effectOf(prefs.lyricsEffect))!;
+  const transition = transitions.find(([id]) => id === prefs.lyricTransition) ?? transitions[0];
 
   // the real Home Screen icon wins (it can change outside the app, e.g. after a reinstall)
   useEffect(() => {
@@ -343,108 +77,22 @@ export const LyricsIconSettings: React.FC<{ fontFamily?: string; part?: 'lyrics'
     }
   };
 
-  function segments<T extends string>(
-    value: T,
-    options: readonly (readonly [T, string])[],
-    on: (v: T) => void
-  ) {
-    return (
-      <View style={styles.segments} accessibilityRole="radiogroup">
-        {options.map(([id, label]) => {
-          const sel = value === id;
-          return (
-            <Tap
-              key={id}
-              onPress={() => {
-                haptic('selection');
-                on(id);
-              }}
-              style={[styles.segment, sel && { backgroundColor: palette.accent }]}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: sel }}
-            >
-              <Text style={[styles.segmentText, { color: sel ? palette.onAccent : UI.fg(0.9) }]}>
-                {label}
-              </Text>
-            </Tap>
-          );
-        })}
-      </View>
-    );
-  }
-
   return (
     <>
       {show('lyrics') && (
         <>
           {/* ───────── Lyrics ───────── */}
           <Text style={styles.sectionTitle}>{vi ? 'Lời bài hát' : 'Lyrics'}</Text>
-          <View style={styles.card}>
-            <Text style={styles.rowTitle}>{vi ? 'Hiệu ứng lời' : 'Lyrics effect'}</Text>
-            <Text style={styles.rowDesc}>
-              {vi
-                ? 'Cũng đổi nhanh được bằng nút đũa phép trong màn hình Lời.'
-                : 'Also switchable with the wand button on the Lyrics screen.'}
-            </Text>
-            <View style={styles.effectGrid}>
-              {LYRICS_EFFECTS.map((e) => {
-                const sel = effect === e.id;
-                return (
-                  <Tap
-                    key={e.id}
-                    onPress={() => {
-                      haptic('selection');
-                      updatePrefs({ lyricsEffect: e.id });
-                    }}
-                    style={[
-                      styles.effectCard,
-                      { borderColor: sel ? palette.accent : UI.fg(0.1) },
-                      sel && { borderWidth: 2 },
-                    ]}
-                    accessibilityRole="radio"
-                    accessibilityState={{ selected: sel }}
-                    accessibilityLabel={vi ? e.vi : e.en}
-                  >
-                    <View style={styles.effectStage}>
-                      <EffectSample id={e.id} accent={palette.accent} />
-                    </View>
-                    <View style={styles.effectMeta}>
-                      <Text
-                        style={[styles.effectName, sel && { color: palette.accent }]}
-                        numberOfLines={1}
-                      >
-                        {vi ? e.vi : e.en}
-                      </Text>
-                      {sel && <Ionicons name="checkmark-circle" size={16} color={palette.accent} />}
-                    </View>
-                    <Text style={styles.effectDesc} numberOfLines={2}>
-                      {vi ? e.descVi : e.descEn}
-                    </Text>
-                  </Tap>
-                );
-              })}
+          <Tap style={[styles.card, {flexDirection:'row',alignItems:'center',gap:10}]}
+            testID="settings-lyrics-style" accessibilityRole="button" onPress={() => setStyleOpen(true)}>
+            <Ionicons name="color-wand-outline" color={palette.accent} size={22}/>
+            <View style={{flex:1}}>
+              <Text style={styles.rowTitle}>{vi ? 'Hiệu ứng và kiểu chữ' : 'Effects and typography'}</Text>
+              <Text style={styles.rowDesc}>{vi ? effect.vi : effect.en} · {transition[vi ? 1 : 2]} · {lyricType(prefs).size} pt</Text>
             </View>
-            <Text style={[styles.subLabel, { marginTop: 14 }]}>{vi ? 'Cỡ chữ' : 'Text size'}</Text>
-            {segments<LyricsSize>(
-              prefs.lyricsSize || 'M',
-              [
-                ['S', vi ? 'Nhỏ' : 'Small'],
-                ['M', vi ? 'Vừa' : 'Medium'],
-                ['L', vi ? 'Lớn' : 'Large'],
-              ] as const,
-              (v) => updatePrefs({ lyricsSize: v })
-            )}
-            <Text style={[styles.subLabel, { marginTop: 14 }]}>{vi ? 'Căn lề' : 'Alignment'}</Text>
-            {segments<LyricsPosition>(
-              prefs.lyricsPosition || 'LEFT',
-              [
-                ['LEFT', vi ? 'Trái' : 'Left'],
-                ['CENTER', vi ? 'Giữa' : 'Centre'],
-                ['RIGHT', vi ? 'Phải' : 'Right'],
-              ] as const,
-              (v) => updatePrefs({ lyricsPosition: v })
-            )}
-          </View>
+            <Ionicons name="chevron-forward" color={UI.text2} size={17}/>
+          </Tap>
+          {styleOpen && <LyricsPicker settings onClose={() => setStyleOpen(false)}/>}
 
           <PipCard fontFamily={fontFamily} />
           <LyricsSourcesCard fontFamily={fontFamily} />
@@ -766,10 +414,10 @@ const PipCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) => {
           {[
             {
               id: 'app' as const,
-              vi: 'Như màn hình Lời',
-              en: 'Same as Lyrics screen',
+              vi: isWordMotion(prefs.lyricsEffect) ? 'Nâng chữ (PiP)' : 'Như màn hình Lời',
+              en: isWordMotion(prefs.lyricsEffect) ? 'Lift (PiP)' : 'Same as Lyrics screen',
             },
-            ...LYRICS_EFFECTS,
+            ...LYRICS_EFFECTS.filter(e => !isWordMotion(e.id) && !prefs.hiddenLyricEffects.includes(e.id)),
           ].map((o) => {
             const sel = (prefs.pipEffect || 'app') === o.id;
             return (
@@ -996,7 +644,8 @@ const LyricsSourcesCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) =>
               feedback="opacity"
               hitSlop={8}
               onPress={async () => {
-                const n = await clearSavedLyrics();
+                let n:number;
+                try{n=await clearSavedLyrics();}catch{showToast(vi?'Không thể xoá toàn bộ lời offline. Hãy kiểm tra bộ nhớ.':'Could not clear all offline lyrics. Check device storage.');return;}
                 haptic('light');
                 showToast(
                   vi ? `Đã xoá lời offline của ${n} bài` : `Removed offline lyrics of ${n} songs`
@@ -1080,16 +729,6 @@ const styles = themedSheet(() => ({
   rowTitle: { color: UI.text, fontSize: 14.5, fontWeight: '700' },
   rowDesc: { color: UI.text2, fontSize: 12, lineHeight: 17, marginTop: 2 },
   subLabel: { color: UI.fg(0.88), fontSize: 13, fontWeight: '700' },
-  segments: {
-    flexDirection: 'row',
-    gap: 4,
-    padding: 3,
-    borderRadius: 13,
-    backgroundColor: UI.fg(0.06),
-    marginTop: 8,
-  },
-  segment: { flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center' },
-  segmentText: { fontSize: 12.5, fontWeight: '700' },
   effectGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   effectCard: {
     width: '48.5%',

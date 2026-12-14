@@ -109,6 +109,10 @@ export function useAudioOutput(): OutputState {
 }
 
 export const AudioOutput = {
+  subscribe, snapshot,
+  onClockChange(callback:()=>void){
+    try{return mod()?.addListener('onClockChange',callback)}catch{return undefined}
+  },
   /** The in-app slider can move the real iPhone volume (IPA builds) */
   hasSystemVolume(): boolean {
     start();

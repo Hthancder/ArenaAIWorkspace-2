@@ -4,13 +4,16 @@ import NetInfo from '@react-native-community/netinfo';
 import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 
-/** True while the device has a usable connection (assumes online until told otherwise). */
-export function useConnectivity(): boolean {
-  const [online, setOnline] = useState(true);
+// Delay automatic Home requests until native connectivity is known. Other playback
+// paths retain their existing optimistic startup while NetInfo is pending.
+const browserOffline=()=>Platform.OS==='web' && typeof navigator!=='undefined' && navigator.onLine===false;
+export function useConnectivity() {
+  const [online, setOnline] = useState<boolean|null>(()=>Platform.OS==='web' ? !browserOffline() : null);
   useEffect(() => {
     const unsub = NetInfo.addEventListener((s) => {
       // isInternetReachable is null while unknown — only treat an explicit false as offline
-      setOnline(!(s.isConnected === false || s.isInternetReachable === false));
+      if(Platform.OS!=='web' && s.isConnected==null && s.isInternetReachable==null)return;
+      setOnline(!browserOffline() && !(s.isConnected === false || s.isInternetReachable === false));
     });
     // web: NetInfo only follows navigator.connection — the browser's own online/offline events
     // are the reliable signal there
@@ -31,5 +34,5 @@ export function useConnectivity(): boolean {
       off();
     };
   }, []);
-  return online;
+  return {isOnline:online!==false,networkReady:online!==null};
 }

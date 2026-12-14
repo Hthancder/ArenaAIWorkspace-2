@@ -87,7 +87,7 @@ function hslToHex(h: number, s: number, l: number): string {
   return `#${toHex(r1)}${toHex(g1)}${toHex(b1)}`;
 }
 
-function relativeLuminance(hex: string): number {
+export function relativeLuminance(hex: string): number {
   const clean = hex.replace('#', '');
   const r = parseInt(clean.slice(0, 2), 16) / 255;
   const g = parseInt(clean.slice(2, 4), 16) / 255;
@@ -204,8 +204,7 @@ export const SERIF_FAMILY: string | undefined =
       : 'serif';
 
 /** The font of the big titles. A live binding: Settings › Look › Titles can swap the serif for
- *  the app's text font (setDisplayFont, called by the root before it renders; the root re-mounts
- *  with a new style variant so module-level sheets pick it up). */
+ *  the app's text font. The root updates the style variant so sheets pick it up in place. */
 export let DISPLAY_SERIF: string | undefined = SERIF_FAMILY;
 export function setDisplayFont(kind: 'serif' | 'body' | undefined, bodyFamily?: string): string {
   DISPLAY_SERIF = kind === 'body' ? bodyFamily : SERIF_FAMILY;
