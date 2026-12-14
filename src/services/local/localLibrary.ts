@@ -10,6 +10,11 @@
 // and history survive app updates (iOS moves the container on reinstall) and in-app moves (ids are
 // remapped). Tags/cover art are read once and cached by size+mtime.
 
+import { HolySicShortcutsModule } from '../../../modules/holysic-shortcuts';
+import { indexFolders, verifyFolder, type FolderDoor, type FolderIndex } from '../home/folderPins';
+import {getInfoAsync} from 'expo-file-system/legacy';
+import {newIdentity,validIdentity,sameLocalFile,emptyMoves,validMoves,prepareMoves,recoverMoves,fileBindings,type Move,type MoveLedger} from './moveIdentity';
+import { moveAudioWithSidecar } from './pairedFileMove';
 import { appDurable } from '../storage/store';
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
@@ -26,6 +31,7 @@ export const AUDIO_EXT = PLAYABLE_EXT;
 const COVER_NAME = /^(cover|folder|front|album|artwork|albumart)\.(jpe?g|png)$/i;
 /** Internal app folders that live in Documents but are not the user's music */
 const INTERNAL_DIRS = new Set(['holysic-offline', 'holysic-local', '.Trash']);
+const MOVES_KEY='@holysic/local_moves_v1';
 const META_KEY = '@holysic/local_meta_v1';
 const EDITS_KEY = '@holysic/local_edits_v1';
 const SETTINGS_KEY = '@holysic/local_settings_v1';
@@ -81,6 +87,7 @@ export interface FolderNode {
 interface CachedMeta extends Omit<TagMeta, 'picture' | 'lyrics'> {
   /** lyrics are embedded (read on demand, not cached) */
   hasLyrics?: boolean;
+  identity?: string;
   size: number;
   mtime: number;
   art?: string; // file name inside the art cache
@@ -113,6 +120,8 @@ interface Entry {
 }
 
 interface Backend {
+  proof(rel:string):Promise<string|undefined>;
+  folderKeys(paths:string[]):Promise<string[]>;
   kind: 'native' | 'web';
   list(rel: string): Promise<Entry[]>;
   reader(rel: string): Promise<ByteReader & { close(): void }>;
@@ -187,6 +196,14 @@ function nativeBackend(): Backend {
   const isKept = (name: string) => /^(ed|af)-/.test(name);
   return {
     kind: 'native',
+    async proof(rel){
+      const result=await getInfoAsync(fileFor(rel).uri,{md5:true});
+      return result.exists&&!result.isDirectory&&result.size>0?result.md5:undefined;
+    },
+    async folderKeys(paths) {
+      if (!HolySicShortcutsModule?.folderKeys) throw Error('Folder identity unavailable');
+      return HolySicShortcutsModule.folderKeys(paths);
+    },
     async list(rel) {
       const d = dirFor(rel);
       if (!d.exists) return [];
@@ -300,6 +317,21 @@ function nativeBackend(): Backend {
 
 function webBackend(): Backend {
   type Node = { isDir: boolean; blob?: Blob; url?: string; mtime: number };
+  const keys=new WeakMap<Node,string>();
+  const fingerprints=new WeakMap<Blob,Promise<string>>();
+  // Use bounded chunks. Blob identity alone disappears on a browser reload;
+  // equal titles, lengths and modification dates do not prove equal bytes.
+  async function fingerprint(blob:Blob){
+    const chunk=2*1024*1024;
+    const hashes=new Uint8Array(32*Math.ceil(blob.size/chunk));
+    for(let start=0;start<blob.size;start+=chunk){
+      const bytes=await blob.slice(start,start+chunk).arrayBuffer();
+      const block=await globalThis.crypto.subtle.digest('SHA-256',bytes);
+      hashes.set(new Uint8Array(block),32*(start/chunk));
+    }
+    const digest=await globalThis.crypto.subtle.digest('SHA-256',hashes);
+    return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+  }
   const fs = new Map<string, Node>([['', { isDir: true, mtime: Date.now() }]]);
   const art = new Map<string, string>();
   const children = (rel: string) =>
@@ -311,6 +343,26 @@ function webBackend(): Backend {
   };
   return {
     kind: 'web',
+    async proof(rel){
+      const blob=fs.get(rel)?.blob;
+      if(!blob?.size||!globalThis.crypto?.subtle)return;
+      let proof=fingerprints.get(blob);
+      if(!proof){proof=fingerprint(blob);fingerprints.set(blob,proof)}
+      return proof;
+    },
+    async folderKeys(paths) {
+      return paths.map(path=>{
+        const node=fs.get(path);
+        if(!node?.isDir)return '';
+        let key=keys.get(node);
+        if(!key){
+          const bytes=globalThis.crypto.getRandomValues(new Uint8Array(16));
+          key=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+          keys.set(node,key);
+        }
+        return key;
+      });
+    },
     async list(rel) {
       return children(rel).map((k) => {
         const n = fs.get(k)!;
@@ -482,6 +534,11 @@ class LocalLibraryStore {
   private backend: Backend = Platform.OS === 'web' ? webBackend() : nativeBackend();
   private metaCache: Record<string, CachedMeta> = {};
   private edits: Record<string, LocalEdit> = {};
+  private moves:MoveLedger=emptyMoves;
+  private boundId=fileBindings(emptyMoves);
+  private readonly byId=new Map<string,LocalFile>();
+  private moving=false;
+  private proving=false;
   private fetchRun = 0;
   private metaLoaded = false;
   private listeners = new Set<() => void>();
@@ -535,6 +592,26 @@ class LocalLibraryStore {
     };
   }
 
+  // One lazy lookup per completed scan, shared by Home and its editor.
+  private pinIndex?: {root:FolderNode; value:Promise<FolderIndex>};
+  folderIndex():Promise<FolderIndex>{
+    const {root,ready,error}=this.state;
+    if(!ready || error)return Promise.resolve(new Map());
+    if(this.pinIndex?.root===root)return this.pinIndex.value;
+    const value=indexFolders(root,paths=>this.backend.folderKeys(paths));
+    this.pinIndex={root,value};
+    value.catch(()=>{if(this.pinIndex?.value===value)this.pinIndex=undefined;});
+    return value;
+  }
+  async checkPin(id:FolderDoor):Promise<FolderNode|null>{
+    const {root,ready,error,scanning}=this.state;
+    if(!ready || error || scanning)return null;
+    try{
+      const folder=await verifyFolder(await this.folderIndex(),id,paths=>this.backend.folderKeys(paths));
+      return this.state.root===root && !this.state.error && !this.state.scanning ? folder : null;
+    }catch{return null;}
+  }
+
   open(path = '') {
     this.set({ openAt: path, openNonce: this.state.openNonce + 1 });
     if (!this.state.ready && !this.state.scanning) this.scan();
@@ -575,10 +652,62 @@ class LocalLibraryStore {
     return out;
   }
 
+  // Only the logical ID is stored in playlists, saved queues and authored
+  // lyrics. A later file occupying a moved song's old path gets another ID.
+  pathFor(track:Track):string{
+    const file=this.byId.get(track.id);
+    if(file)return track.localIdentity&&!sameLocalFile(track,file.track)?'':file.path;
+    if(track.localIdentity||this.moves.entries.some(m=>m.id===track.id)||track.id.startsWith('lf:/@'))return '';
+    return track.id.startsWith(LOCAL_ID_PREFIX)?track.id.slice(LOCAL_ID_PREFIX.length):'';
+  }
+  // Prove only local tracks in an explicit save/relink, never hash an
+  // entire library on startup. A recording's digest stays on this device.
+  async attest(rows:readonly Track[]){
+    const files=new Map<string,Track>();
+    for(const t of rows){
+      if(t.source!=='local')continue;
+      if(!validIdentity(t.localIdentity)||!sameLocalFile(t,this.byId.get(t.id)?.track))throw Error('stale');
+      files.set(t.id,t);
+    }
+    if(!files.size)return;
+    if(this.moving||this.proving||this.state.scanning||this.state.error)throw Error('busy');
+    this.proving=true;
+    try{
+      const book=this.moves,added:Move[]=[];
+      for(const t of files.values()){
+        const path=this.pathFor(t);
+        if(!path)throw Error('stale');
+        const existing=book.entries.find(m=>m.id===t.id);
+        const proof=await this.backend.proof(path);
+        if(!proof||book!==this.moves||this.pathFor(t)!==path||this.state.scanning||
+          existing&&(existing.pending||existing.proof!==proof||existing.to!==path||existing.identity!==t.localIdentity))
+          throw Error('stale');
+        if(!existing)added.push({id:t.id,identity:t.localIdentity!,from:path,to:path,proof,pending:false});
+      }
+      if(added.length)await this.writeMoves({...book,entries:[...book.entries,...added]});
+    }finally{this.proving=false}
+  }
+  async verifyLocal(track:Track){
+    const path=this.pathFor(track);
+    if(!path||!this.backend.exists(path)||this.moving)return false;
+    const binding=this.moves.entries.find(m=>m.id===track.id);
+    if(!binding)return this.byId.get(track.id)?.track===track;
+    if(binding.pending||binding.to!==path)return false;
+    const proof=await this.backend.proof(path).catch(()=>undefined);
+    if(proof&&proof!==binding.proof&&this.metaCache[path]?.identity===binding.identity){
+      // Content was replaced behind our back. Reserve the old id for the
+      // missing recording and give the replacement its own independent key.
+      this.metaCache[path].identity=newIdentity();
+      await this.scan();
+    }
+    return !!proof&&proof===binding.proof&&this.pathFor(track)===path;
+  }
+
   /** Playable URI for a local track (follows the file by name if it was moved in the Files app) */
   resolveUri(track: Track): string | undefined {
     if (!track.id.startsWith(LOCAL_ID_PREFIX)) return undefined;
-    const rel = track.id.slice(LOCAL_ID_PREFIX.length);
+    const rel = this.pathFor(track);
+    if(!rel)return;
     if (this.backend.exists(rel)) return this.backend.uri(rel);
     const moved = this.byName.get(nameKey(baseOf(rel)));
     if (moved && this.backend.exists(moved)) return this.backend.uri(moved);
@@ -592,13 +721,19 @@ class LocalLibraryStore {
    * after a move in the Files app).
    */
   async locate(
-    track: Track
+    track: Track, exactPathOnly=false
   ): Promise<{ uri?: string; rel: string; how: 'path' | 'moved' | 'missing'; detail: string }> {
-    const rel = track.id.startsWith(LOCAL_ID_PREFIX) ? track.id.slice(LOCAL_ID_PREFIX.length) : '';
+    if(!this.state.ready||this.state.scanning)await this.scanIfNeeded();
+    const rel = this.pathFor(track);
+    if((exactPathOnly&&!validIdentity(track.localIdentity))||this.state.error||this.moving||
+       ((exactPathOnly||this.moves.entries.some(m=>m.id===track.id))&&!await this.verifyLocal(track)))
+      return {rel,how:'missing',detail:'File needs review'};
     if (!rel) return { rel, how: 'missing', detail: 'Not a local song' };
     const ok = (r?: string) => (r && this.backend.exists(r) ? r : undefined);
     const hit = ok(rel) || ok(rel.normalize('NFC')) || ok(rel.normalize('NFD'));
     if (hit) return { uri: this.backend.uri(hit), rel: hit, how: 'path', detail: hit };
+    // A saved queue must never guess which same-named file to play.
+    if(exactPathOnly||track.localIdentity)return {rel,how:'missing',detail:rel};
     let moved = ok(this.byName.get(nameKey(baseOf(rel))));
     if (!moved) moved = await this.findByName(baseOf(rel));
     if (moved) {
@@ -679,13 +814,44 @@ class LocalLibraryStore {
     appDurable.write(META_KEY, this.metaCache).catch(() => undefined);
   }
 
+  private async scanIfNeeded(){
+    if(this.scanPromise)await this.scanPromise;
+    else if(!this.state.ready)await this.scan();
+  }
+  private async writeMoves(book:MoveLedger){
+    if(!validMoves(book))throw Error('file_move_recovery_required');
+    if(!await appDurable.writeChecked(MOVES_KEY,book))throw Error('file_move_not_saved');
+    const saved=await appDurable.read<MoveLedger>(MOVES_KEY,{fallback:emptyMoves,primaryOnly:true});
+    if(saved.source!=='stored'||JSON.stringify(saved.value)!==JSON.stringify(book))throw Error('file_move_not_saved');
+    this.moves=book;
+    this.boundId=fileBindings(book);
+  }
+  private async readMoves(){
+    const stored=await appDurable.read<MoveLedger>(MOVES_KEY,{fallback:emptyMoves,primaryOnly:true});
+    if(!['empty','stored'].includes(stored.source)||!validMoves(stored.value))throw Error('file_move_recovery_required');
+    this.moves=stored.value;
+    this.boundId=fileBindings(this.moves);
+    if(!this.moves.entries.some(m=>m.pending))return;
+    const {book,resolved}=await recoverMoves(this.moves,path=>this.backend.proof(path).catch(()=>undefined));
+    for(const m of resolved){
+      // Only a proven move may transfer metadata across names.
+      if(this.edits[m.from]&&!this.edits[m.to]){
+        this.edits[m.to]=this.edits[m.from];delete this.edits[m.from];this.saveEdits();
+      }
+      if(this.metaCache[m.from]?.identity===m.identity){
+        this.metaCache[m.to]=this.metaCache[m.from];delete this.metaCache[m.from];
+      }
+    }
+    if(book.entries.some((m,i)=>m!==this.moves.entries[i]))await this.writeMoves(book);
+  }
+
   scan(): Promise<void> {
     if (this.scanPromise) {
       this.rescanQueued = true;
       return this.scanPromise;
     }
     this.scanPromise = this.doScan()
-      .catch((e) => this.set({ error: String(e?.message || e) }))
+      .catch((e) => this.set({ scanning:false, error: String(e?.message || e) }))
       .finally(() => {
         this.scanPromise = null;
         if (this.rescanQueued) {
@@ -699,6 +865,7 @@ class LocalLibraryStore {
   private async doScan() {
     await this.loadMeta();
     this.set({ scanning: true, error: undefined });
+    await this.readMoves();
     // 1) walk the tree
     type RawDir = {
       path: string;
@@ -749,6 +916,10 @@ class LocalLibraryStore {
       );
     });
     this.set({ progress: { done: 0, total: todo.length } });
+    for(const {rel} of all){
+      const cached=this.metaCache[rel];
+      if(cached&&!validIdentity(cached.identity))cached.identity=newIdentity();
+    }
     let done = 0;
     for (const { rel, e } of todo) {
       let meta: TagMeta = {};
@@ -772,8 +943,14 @@ class LocalLibraryStore {
           artName = undefined;
         }
       }
+      const bindings=this.moves.entries.filter(m=>!m.pending&&m.to===rel);
+      const digest=bindings.length?await this.backend.proof(rel).catch(()=>undefined):undefined;
+      const binding=bindings.find(m=>m.proof===digest);
+      const old=this.metaCache[rel];
       this.metaCache[rel] = {
         ...rest,
+        identity:binding?binding.identity:old&&old.size===e.size&&old.mtime===e.mtime&&!bindings.length?
+          old.identity:newIdentity(),
         hasLyrics: !!lyrics || undefined,
         size: e.size,
         mtime: e.mtime,
@@ -793,6 +970,7 @@ class LocalLibraryStore {
 
     // 3) build the tree
     this.byName.clear();
+    this.byId.clear();
     this.lrcByBase.clear();
     const addLrcs = (d: RawDir) => {
       d.lrcs.forEach((l) => this.lrcByBase.set(stripExt(l).toLowerCase(), l));
@@ -818,6 +996,7 @@ class LocalLibraryStore {
       for (const e of d.files) {
         const rel = join(d.path, e.name);
         const lf = this.toLocalFile(rel, e, coverUri || parentCover);
+        this.byId.set(lf.track.id,lf);
         node.files.push(lf);
         files.push(lf);
         this.byName.set(nameKey(e.name), rel);
@@ -842,6 +1021,7 @@ class LocalLibraryStore {
       return node;
     };
     const root = build(raw);
+    this.pinIndex=undefined;
     this.set({
       root,
       files,
@@ -881,7 +1061,8 @@ class LocalLibraryStore {
       : '';
     const codec = meta.codec || ext;
     const track: Track = {
-      id: LOCAL_ID_PREFIX + rel,
+      id: this.boundId(rel,meta.identity!),
+      localIdentity:meta.identity,
       title: ed.title || (isMidi ? guess.title : meta.title || guess.title),
       artist,
       artists: artist.split(/\s*(?:,|&|feat\.?|ft\.?|x)\s+/i).filter(Boolean),
@@ -944,19 +1125,21 @@ class LocalLibraryStore {
     const renamedMeta: [string, string][] = [];
     const taken = new Set(this.namesIn(toDir));
     let n = 0;
-    for (const rel of paths) {
-      if (dirOf(rel) === toDir) continue;
-      if (toDir === rel || toDir.startsWith(rel + '/')) continue; // can't move into itself
-      const name = this.uniqueName(toDir, baseOf(rel), taken);
-      taken.add(name.toLowerCase());
-      this.backend.move(rel, toDir, name);
-      this.carrySidecar(rel, toDir, name);
-      renamedMeta.push([rel, join(toDir, name)]);
-      n++;
+    try {
+      for (const rel of paths) {
+        if (dirOf(rel) === toDir) continue;
+        if (toDir === rel || toDir.startsWith(rel + '/')) continue; // can't move into itself
+        const name = this.uniqueName(toDir, baseOf(rel), taken);
+        taken.add(name.toLowerCase());
+        await this.moveWithSidecar(rel, toDir, name);
+        renamedMeta.push([rel, join(toDir, name)]);
+        n++;
+      }
+    } finally {
+      this.applyRenames(renamedMeta, remap);
+      await this.scan();
+      this.emitRemap(remap);
     }
-    this.applyRenames(renamedMeta, remap);
-    await this.scan();
-    this.emitRemap(remap);
     return n;
   }
 
@@ -971,8 +1154,7 @@ class LocalLibraryStore {
     const dir = dirOf(rel);
     const others = new Set(this.namesIn(dir).filter((x) => x !== baseOf(rel).toLowerCase()));
     const finalName = this.uniqueName(dir, target, others);
-    this.backend.move(rel, dir, finalName);
-    if (isFile) this.carrySidecar(rel, dir, finalName);
+    await this.moveWithSidecar(rel, dir, finalName);
     const remap: Record<string, Track> = {};
     const to = join(dir, finalName);
     this.applyRenames([[rel, to]], remap);
@@ -1165,15 +1347,43 @@ class LocalLibraryStore {
     return out;
   }
 
-  /** Keep "Song.lrc" with "Song.mp3" when the song is moved or renamed in the app */
-  private carrySidecar(rel: string, toDir: string, newName: string) {
-    const lrc = this.lrcByBase.get(stripExt(rel).toLowerCase());
-    if (!lrc || !AUDIO_EXT.test(rel)) return;
-    try {
-      this.backend.move(lrc, toDir, stripExt(newName) + (lrc.match(/\.[^.]+$/)?.[0] || '.lrc'));
-    } catch {
-      // a same-named .lrc already there: leave it
-    }
+  /** A sidecar failure must not silently detach authored lyrics from the audio. */
+  private async moveWithSidecar(rel: string, toDir: string, newName: string) {
+    if(this.moving||this.proving||this.state.scanning||this.state.error)throw Error('file_move_busy');
+    const target=join(toDir,newName);
+    const lrc = AUDIO_EXT.test(rel) ? this.lrcByBase.get(stripExt(rel).toLowerCase()) : undefined;
+    const old=this.moves;
+    this.moving=true;
+    try{
+      const changes:Move[]=[];
+      for(const file of this.state.files){
+        if(file.path!==rel&&!file.path.startsWith(rel+'/'))continue;
+        const proof=await this.backend.proof(file.path);
+        const identity=file.track.localIdentity;
+        if(!proof||!identity)throw Error('file_move_unavailable');
+        const previous=old.entries.find(m=>m.id===file.track.id);
+        if(previous&&(previous.pending||previous.proof!==proof))throw Error('file_move_recovery_required');
+        let sidecar:Move['sidecar'];
+        const wordPath=this.lrcByBase.get(stripExt(file.path).toLowerCase());
+        if(wordPath){
+          const words=await this.backend.proof(wordPath);
+          if(!words)throw Error('lyrics_file_unavailable');
+          sidecar={from:wordPath,to:lrc?stripExt(target)+wordPath.slice(wordPath.lastIndexOf('.')):
+            target+wordPath.slice(rel.length),proof:words};
+        }
+        changes.push({id:file.track.id,identity,from:file.path,to:target+file.path.slice(rel.length),proof,pending:true,sidecar});
+      }
+      if(!changes.length&&AUDIO_EXT.test(rel))throw Error('file_move_unavailable');
+      if(changes.length)await this.writeMoves(prepareMoves(old,changes));
+      try{moveAudioWithSidecar(this.backend,rel,toDir,newName,lrc)}
+      catch(error){
+        if(changes.length&&!(error instanceof Error&&error.message==='file_move_recovery_required'))
+          await this.writeMoves(old);
+        throw error;
+      }
+      // The following scan compares the exact, staged identity with the
+      // destination. A crash before the scan replays the same check on boot.
+    }finally{this.moving=false}
   }
 
   /** Search every local song (title, artist, album, file name — accents optional). */
@@ -1330,7 +1540,8 @@ class LocalLibraryStore {
     else delete this.edits[rel];
     this.saveEdits();
     await this.scan();
-    this.emitRemap({ [LOCAL_ID_PREFIX + rel]: { id: LOCAL_ID_PREFIX + rel } as Track });
+    const match=this.state.files.find(f=>f.path===rel);
+    if(match)this.emitRemap({[match.track.id]:match.track});
   }
 
   /** Back to exactly what the file's tags say */
@@ -1341,7 +1552,8 @@ class LocalLibraryStore {
     this.edits[rel] = { lookedUpAt: Date.now() };
     this.saveEdits();
     await this.scan();
-    this.emitRemap({ [LOCAL_ID_PREFIX + rel]: { id: LOCAL_ID_PREFIX + rel } as Track });
+    const match=this.state.files.find(f=>f.path===rel);
+    if(match)this.emitRemap({[match.track.id]:match.track});
   }
 
   setAutoFetch(on: boolean) {
@@ -1445,25 +1657,69 @@ class LocalLibraryStore {
    * Lyrics that come with a local song: a sidecar "Song.lrc" next to "Song.mp3" (synced or plain),
    * otherwise lyrics embedded in its tags. Null when there are none (→ online lyrics).
    */
-  async lyricsFor(track: Track): Promise<{ text: string; from: 'lrc' | 'tags' } | null> {
+  async lyricsFor(track: Track, requireComplete = false, exactPath = false): Promise<{ text: string; from: 'lrc' | 'tags' } | null> {
     if (!isLocalTrack(track)) return null;
+    // Pre-migration cold starts without a ledger can look up a single
+    // mixed-case sibling without waiting for every tag in a large library.
+    let ready=this.state.ready;
+    if(!ready&&!this.scanPromise&&!track.localIdentity){
+      const stored=await appDurable.read<MoveLedger>(MOVES_KEY,{fallback:emptyMoves,primaryOnly:true}).catch(()=>null);
+      ready=stored?.source==='empty';
+    }
+    if(!ready||this.state.scanning)await this.scanIfNeeded();
     let rel = localPathOf(track);
-    if (!this.backend.exists(rel)) rel = this.byName.get(nameKey(baseOf(rel))) || rel;
-    const lrc = this.lrcByBase.get(stripExt(rel).toLowerCase());
+    if(!rel||this.state.error||this.moving||
+       (this.moves.entries.some(m=>m.id===track.id)&&!await this.verifyLocal(track)))return null;
+    if (!this.backend.exists(rel)) {
+      if (exactPath) return null;
+      rel = this.byName.get(nameKey(baseOf(rel))) || rel;
+    }
+    // A restored player can request lyrics before the initial library scan.
+    // Resolve just this sibling, including case-sensitive file systems.
+    const stem = stripExt(rel);
+    let lrc = this.lrcByBase.get(stem.toLowerCase());
+    if (!lrc && !this.state.ready && this.backend.exists(rel)) {
+      const sibling = stem + '.lrc';
+      if (this.backend.exists(sibling)) lrc = sibling;
+      else {
+        const dir = dirOf(rel);
+        const entries = await this.backend.list(dir).catch(() => []);
+        const target = baseOf(sibling).toLowerCase();
+        const match = entries.find(entry => !entry.isDir && entry.name.toLowerCase() === target);
+        if (match) lrc = join(dir, match.name);
+      }
+    }
+    // A power cut can fall between the two physical renames. Don't attach
+    // the stranded .lrc to a later occupant. Read it in place for its proven
+    // owner only; never overwrite either file on recovery.
+    const owner=this.moves.entries.find(m=>m.id===track.id);
+    if(owner?.sidecar&&!owner.pending&&owner.from!==owner.to&&!lrc&&
+       await this.backend.proof(owner.sidecar.from).catch(()=>undefined)===owner.sidecar.proof)
+      lrc=owner.sidecar.from;
+    if(lrc){
+      for(const m of this.moves.entries){
+        if(!m.sidecar||m.id===track.id||!(m.sidecar.from===lrc||m.sidecar.to===lrc))continue;
+        const observed=await this.backend.proof(lrc).catch(()=>undefined);
+        if(!observed||observed===m.sidecar.proof){lrc=undefined;break}
+      }
+    }
     if (lrc) {
       try {
         const r = await this.backend.reader(lrc);
         try {
-          const text = decodeText(await r.read(0, Math.min(r.size, 512 * 1024))).trim();
-          if (text) return { text, from: 'lrc' };
+          if (requireComplete && r.size > 512 * 1024) throw Error('lyrics_sidecar_too_large');
+          const text = decodeText(await r.read(0, Math.min(r.size, 512 * 1024)));
+          // Whitespace decides emptiness, but is part of the user's source when editing.
+          if (text.trim()) return { text, from: 'lrc' };
         } finally {
           r.close();
         }
-      } catch {
+      } catch (error) {
+        if(requireComplete)throw error;
         // unreadable sidecar → try the tags
       }
     }
-    if (this.metaCache[rel]?.hasLyrics) {
+    if (this.metaCache[rel]?.hasLyrics || (!this.state.ready && !this.metaCache[rel] && this.backend.exists(rel))) {
       try {
         const r = await this.backend.reader(rel);
         try {
@@ -1555,9 +1811,11 @@ class LocalLibraryStore {
       for (const k of Object.keys(this.metaCache)) {
         if (k === from || k.startsWith(from + '/')) {
           const nk = to + k.slice(from.length);
+          const m=this.moves.entries.find(m=>m.pending&&m.from===k&&m.to===nk);
           this.metaCache[nk] = this.metaCache[k];
           delete this.metaCache[k];
-          remap[LOCAL_ID_PREFIX + k] = { id: LOCAL_ID_PREFIX + nk } as Track;
+          const id=m?.id??LOCAL_ID_PREFIX+k;
+          remap[id] = { id:m?.id??LOCAL_ID_PREFIX+nk } as Track;
         }
       }
     }
@@ -1581,7 +1839,7 @@ export const LocalLibrary = new LocalLibraryStore();
 export const playlistCoverOf = (pl?: { coverUrl?: string; tracks: Track[] }): string =>
   (pl && (LocalLibrary.resolveImageRef(pl.coverUrl) || pl.tracks[0]?.artworkUrl)) || '';
 export const isLocalTrack = (t?: Track | null) => !!t && t.id.startsWith(LOCAL_ID_PREFIX);
-export const localPathOf = (t: Track) => t.id.slice(LOCAL_ID_PREFIX.length);
+export const localPathOf = (t: Track) => LocalLibrary.pathFor(t);
 export const localDirOf = (t: Track) => dirOf(localPathOf(t));
 
 /**

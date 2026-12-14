@@ -1,3 +1,9 @@
+import {SpaceEntry} from '../settings/Spaces';
+import {HandednessEntry} from '../settings/Handedness';
+import {CueCard} from '../settings/CueCard';
+import {StyleStudio} from '../player/StyleStudio';
+import {SheetModal as LookSheet} from '../ui/SheetModal';
+import type {AiSettingsDoor} from '../../services/ai-dj/readiness';
 // HolySic Tab (Settings, Player Customizer, Source Modules, iOS Install Guide & Complete Open-Source Credits)
 // Preserves full attribution to realidkroo/Mochy-Music and all upstream open-source contributors.
 
@@ -16,6 +22,7 @@ import {
   Switch,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import {
@@ -37,6 +44,7 @@ import { StreamFileCache } from '../../services/audio/streamFileCache';
 import { SourceMemory } from '../../services/providers/sourceMemory';
 import { MergedSettings } from '../merge/MergedSettings';
 import { EffectsSettings } from '../settings/EffectsSettings';
+import { ProfileHeader } from '../settings/ListenerProfile';
 import { LyricsIconSettings } from '../settings/LyricsIconSettings';
 import { VideoSettings } from '../settings/VideoSettings';
 import { MinimalSettings } from '../settings/MinimalSettings';
@@ -44,6 +52,7 @@ import { CleanLookSettings } from '../settings/CleanLookSettings';
 import { LockLyricsCard, StandbyCard, TrackBannerCard } from '../settings/SystemSettings';
 import { StorageSettings } from '../settings/StorageSettings';
 import { PerformanceSettings } from '../settings/PerformanceSettings';
+import { aiDjEntryTicket, withAiDjEntry, useAiDjEntries } from '../../services/ai-dj/entryVisibility';
 import { AiPrivacySettings } from '../settings/AiPrivacySettings';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { TabBus, useTabScrollToTop } from '../../services/ui/tabBus';
@@ -60,6 +69,12 @@ import { TabBarSettings, ThemePacks, TypeSettings } from '../settings/LookPacks'
 import { perfCount } from '../../services/perfProbe';
 
 let lastSettingsPage: SettingsPageId | null = null;
+// One-time route request; not a saved preference or a grant. A mounted Settings tab and a
+// lazily-created one should land at the same destination without dropping the DJ's draft.
+let requestedAiDoor:AiSettingsDoor|null=null;
+type AiReturn={source:'chat'|'composer'|'workbench';open:()=>void};
+let requestedAiReturn:(AiReturn & {ticket:number})|undefined;
+const settingsLinks=new Set<(page:SettingsPageId,door:AiSettingsDoor|null)=>void>();
 
 /**
  * Open Settings on a specific page.
@@ -68,8 +83,9 @@ let lastSettingsPage: SettingsPageId | null = null;
  * person told "enable AI DJ in settings" landed somewhere unrelated and had to hunt for it. Deep
  * links into one feature are the difference between an error message and a fix.
  */
-export function openSettingsPage(id: SettingsPageId): void {
-  lastSettingsPage = id;
+export function openSettingsPage(id: SettingsPageId,door?:AiSettingsDoor,backTo?:AiReturn): void {
+  lastSettingsPage=id;requestedAiDoor=id==='ai'?door??null:null;requestedAiReturn=id==='ai'&&backTo?{...backTo,ticket:aiDjEntryTicket()}:undefined;
+  for(const update of settingsLinks)update(id,requestedAiDoor);
 }
 
 /** Settings shows (and changes) your saved settings — not what the automatic performance saver
@@ -82,8 +98,11 @@ export const SettingsScreen: React.FC = () => (
 
 const SettingsScreenInner: React.FC = () => {
   perfCount('render:Settings');
+  const {width, fontScale} = useWindowDimensions();
+  const shortKicker = width < 360 || fontScale > 1.25;
   const {
     prefs,
+    activeTab,
     updatePrefs,
     palette,
     setIsAudioLabOpen,
@@ -98,6 +117,7 @@ const SettingsScreenInner: React.FC = () => {
   const scrollRef = useTabScrollToTop('settings');
   const scrollY = useRef(new Animated.Value(0)).current;
 
+  const [studio,setStudio]=useState(false);
   const [newServerUrl, setNewServerUrl] = useState('');
   const [invDraft, setInvDraft] = useState<string | null>(null);
   const [newServerKind, setNewServerKind] = useState<'streamer' | 'relay'>('relay');
@@ -106,6 +126,8 @@ const SettingsScreenInner: React.FC = () => {
   const [memoryCount, setMemoryCount] = useState(() => SourceMemory.stats().tracks);
 
   const vi = prefs.language === 'vi';
+  const setupLabel = prefs.setupProgress ? (vi ? 'Tiếp tục thiết lập' : 'Resume setup')
+    : (vi ? 'Thiết lập ban đầu' : 'Initial setup');
   const fontFamily = resolveFontFamily(prefs.fontStyle);
 
   // Settings is a short list of doors; each opens its own page (like iOS Settings) instead of
@@ -113,7 +135,10 @@ const SettingsScreenInner: React.FC = () => {
   // kept outside the component too: changing light / dark or the title font re-mounts the UI, and
   // you should stay on the page you were changing it from
   const [page, setPageState] = useState<SettingsPageId | null>(() => lastSettingsPage);
+  const [doorRequest,setDoorRequest]=useState(()=>({door:requestedAiDoor,seq:0}));
+  useEffect(()=>{const handle=(id:SettingsPageId,door:AiSettingsDoor|null)=>{setPageState(id);setDoorRequest(prev=>({door,seq:prev.seq+1}));};settingsLinks.add(handle);return ()=>{settingsLinks.delete(handle);};},[]);
   const setPage = (id: SettingsPageId | null) => {
+    requestedAiDoor=null;requestedAiReturn=undefined;setDoorRequest(prev=>({door:null,seq:prev.seq+1}));
     lastSettingsPage = id;
     setPageState(id);
   };
@@ -133,7 +158,21 @@ const SettingsScreenInner: React.FC = () => {
       useNativeDriver: true,
     }).start();
   };
-  const back = () => openPage(null);
+  const djEntries = useAiDjEntries();
+  // A return belongs only to this visit. Switching tabs manually must not make
+  // Back in ordinary Settings open an old conversation or mix.
+  useEffect(()=>{if(!djEntries||activeTab!=='settings') requestedAiReturn=undefined;},[djEntries,activeTab]);
+  const origin = page==='ai' && djEntries ? requestedAiReturn : undefined;
+  const returnLabel = origin?.source==='chat' ? (vi?'Quay lại hội thoại':'Return to chat')
+    : origin?.source==='composer' ? (vi?'Quay lại trình tạo mix':'Return to mix composer')
+    : (vi?'Quay lại bản mix':'Return to mix workspace');
+  const back = () => {
+    if (!origin) {openPage(null);return;}
+    if(requestedAiReturn!==origin)return;
+    requestedAiReturn=undefined;requestedAiDoor=null;
+    setDoorRequest(p=>({door:null,seq:p.seq+1}));
+    void withAiDjEntry(origin.open,origin.ticket);
+  };
   // re-tapping the HolySic tab on a settings page goes back to the front page (UIKit pops to root)
   const backFn = useRef(back);
   backFn.current = back;
@@ -154,9 +193,12 @@ const SettingsScreenInner: React.FC = () => {
   const edgePan = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponderCapture: (_e, g) =>
-        pageRef.current !== null && g.x0 < 28 && g.dx > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 2,
+        // x0 is still zero before grant. Do not steal a slider drag, text
+        // selection, or horizontal scroll that started inside the page.
+        pageRef.current !== null && g.numberActiveTouches===1 && g.moveX-g.dx < 28 &&
+        g.dx > 12 && g.dx > Math.abs(g.dy) * 2,
       onPanResponderRelease: (_e, g) => {
-        if (g.dx > 70 || g.vx > 0.6) backRef.current();
+        if (g.dx > Math.abs(g.dy) * 1.5 && (g.dx > 70 || (g.dx > 32 && g.vx > 0.6))) backRef.current();
       },
     })
   ).current;
@@ -175,7 +217,20 @@ const SettingsScreenInner: React.FC = () => {
 
   return (
     <View style={{ flex: 1 }} {...edgePan.panHandlers}>
-      <Animated.ScrollView
+      {page&&<View style={{paddingHorizontal:16,paddingVertical:5,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:UI.fg(.12)}}>
+            {origin ? <Tap testID="dj-settings-return" accessibilityRole="button" accessibilityLabel={returnLabel}
+              feedback="opacity" style={styles.djReturn} onPress={back}>
+              <Ionicons name="chevron-back" size={22} color={palette.accent}/>
+              <Text style={{color:palette.accent,fontWeight:'600',fontSize:16,flexShrink:1}}>{returnLabel}</Text>
+            </Tap> : <PageHeader
+              title={pageTitle(page, vi)}
+              back={vi ? 'Cài đặt' : 'Settings'}
+              onBack={back}
+              accent={palette.accent}
+              fontFamily={fontFamily}
+            />}
+      </View>}
+      {page==='ai' ? <AiPrivacySettings routeRequest={doorRequest} scrollRef={scrollRef}/> : <Animated.ScrollView
         ref={scrollRef as any}
         style={styles.container}
         contentContainerStyle={styles.content}
@@ -186,7 +241,7 @@ const SettingsScreenInner: React.FC = () => {
         })}
         automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
+        keyboardDismissMode={Platform.OS === 'web' ? 'none' : 'on-drag'}
       >
         <Animated.View
           style={{
@@ -204,20 +259,30 @@ const SettingsScreenInner: React.FC = () => {
           {page === null && !searching && (
             // Halo Noir head: a gold kicker with your name, then the serif title
             <View style={styles.homeHead}>
-              <Text numberOfLines={1} style={styles.homeKick}>
-                {(prefs.profileName?.trim()
-                  ? `${prefs.profileName.trim()} · ${vi ? 'cá nhân hoá' : 'personalise'}`
-                  : vi
-                    ? 'Cá nhân hoá · HolySic'
-                    : 'Personalise · HolySic'
-                ).toUpperCase()}
-              </Text>
-              <Text numberOfLines={1} style={styles.homeTitle} accessibilityRole="header">
-                {vi ? 'Theo ý ' : 'Make it '}
-                <Text style={{ fontStyle: 'italic', color: palette.accent }}>
-                  {vi ? 'bạn' : 'yours'}
+              <ProfileHeader vi={vi} name={prefs.profileName}>
+                <Text style={styles.homeKick}>
+                  {(shortKicker || (prefs.profileName?.trim().length ?? 0) > 14
+                    ? prefs.profileName?.trim() || (vi ? 'Cá nhân hoá' : 'Personalise')
+                    : prefs.profileName?.trim()
+                      ? prefs.profileName.trim() + (vi ? ' · Cá nhân hoá' : ' · Personalise')
+                      : vi ? 'Cá nhân hoá · HolySic' : 'Personalise · HolySic'
+                  ).toUpperCase()}
                 </Text>
-              </Text>
+                <Text style={styles.homeTitle} accessibilityRole="header">
+                  {vi ? 'Theo ý ' : 'Make it '}
+                  <Text style={{ fontStyle: 'italic', color: palette.accent }}>
+                    {vi ? 'bạn' : 'yours'}
+                  </Text>
+                </Text>
+              </ProfileHeader>
+              <Tap accessibilityRole="button" accessibilityLabel={setupLabel} onPress={() => updatePrefs({ onboarded: false })}
+                style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Ionicons name="options-outline" size={17} color={palette.accent} />
+                <Text style={{ color: palette.accent, fontWeight: '700', flexShrink: 1 }}>
+                  {setupLabel}
+                </Text>
+                <Ionicons name="chevron-forward" size={14} color={palette.accent} />
+              </Tap>
             </View>
           )}
           {page === null && (
@@ -306,13 +371,7 @@ const SettingsScreenInner: React.FC = () => {
               </View>
             </>
           ) : (
-            <PageHeader
-              title={pageTitle(page, vi)}
-              back={vi ? 'Cài đặt' : 'Settings'}
-              onBack={back}
-              accent={palette.accent}
-              fontFamily={fontFamily}
-            />
+            null
           )}
 
           {page === null && !searching && (
@@ -325,41 +384,20 @@ const SettingsScreenInner: React.FC = () => {
               {/* Player Style Selector */}
               <Text style={styles.sectionTitle}>{t(prefs.language, 'playerStyleTitle')}</Text>
               <View style={styles.cardGroup}>
-                {PLAYER_STYLE_META.map((meta) => {
-                  const active = prefs.playerStyle === meta.id;
-                  return (
-                    <Tap
-                      key={meta.id}
-                      onPress={() => {
-                        haptic('selection');
-                        updatePrefs({ playerStyle: meta.id as PlayerStyle });
-                      }}
-                      style={[
-                        styles.styleRow,
-                        active && {
-                          borderColor: palette.accent,
-                          backgroundColor: palette.container + '55',
-                        },
-                      ]}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.rowTitle}>{vi ? meta.titleVi : meta.titleEn}</Text>
-                        <Text style={styles.rowDesc}>{vi ? meta.descVi : meta.descEn}</Text>
-                      </View>
-                      <Ionicons
-                        name={active ? 'checkmark-circle' : 'ellipse-outline'}
-                        size={22}
-                        color={active ? palette.accent : UI.text3}
-                      />
-                    </Tap>
-                  );
-                })}
+                <Tap style={styles.styleRow} onPress={()=>setStudio(true)}>
+                  <Text style={[styles.rowTitle,{flex:1}]}>{PLAYER_STYLE_META.find(m=>m.id===prefs.playerStyle)?.[prefs.language==='vi'?'titleVi':'titleEn']}</Text>
+                  <Ionicons name="chevron-forward" size={20} color={palette.accent}/>
+                </Tap>
+                {studio&&<LookSheet visible title={vi?'Toàn ứng dụng':'Everywhere'} closeLabel={vi?'Đóng':'Close'} onClose={()=>setStudio(false)}>
+                  <StyleStudio target={{global:true}} close={()=>setStudio(false)}/>
+                </LookSheet>}
               </View>
             </>
           )}
           {page === 'look' && (
             <>
-              <ThemePacks />
+              <SpaceEntry />
+              <ThemePacks onLyrics={()=>setPage('lyrics')} />
               <TypeSettings />
               {/* Customize HolySic Appearance */}
               <Text style={styles.sectionTitle}>{t(prefs.language, 'customizeLook')}</Text>
@@ -598,7 +636,6 @@ const SettingsScreenInner: React.FC = () => {
               <MergedSettings part="look" />
             </>
           )}
-          {page === 'ai' && <AiPrivacySettings />}
           {page === 'tabs' && <TabBarSettings />}
           {page === 'backdrop' && <EffectsSettings fontFamily={fontFamily} part="backdrop" />}
           {page === 'motion' && <EffectsSettings fontFamily={fontFamily} part="motion" />}
@@ -613,6 +650,8 @@ const SettingsScreenInner: React.FC = () => {
           {page === 'playback' && <MergedSettings part="playback" />}
           {page === 'controls' && (
             <>
+              <HandednessEntry/>
+              <CueCard/>
               <EffectsSettings fontFamily={fontFamily} part="controls" />
               <TrackBannerCard fontFamily={fontFamily} />
             </>
@@ -1026,19 +1065,20 @@ const SettingsScreenInner: React.FC = () => {
             </>
           )}
         </Animated.View>
-      </Animated.ScrollView>
-      <ScrollEdgeBar
+      </Animated.ScrollView>}
+      {!page&&<ScrollEdgeBar
         scrollY={scrollY}
-        title={page ? pageTitle(page, vi) : 'HolySic'}
+        title="HolySic"
         from={60}
         to={110}
         fontFamily={fontFamily}
-      />
+      />}
     </View>
   );
 };
 
 const styles = themedSheet(() => ({
+  djReturn: {alignSelf:'flex-start',maxWidth:'100%',minHeight:44,flexDirection:'row',alignItems:'center',gap:4},
   disclosureRow: {
     flexDirection: 'row',
     alignItems: 'center',

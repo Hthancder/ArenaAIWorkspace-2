@@ -56,7 +56,7 @@ import { AppActivity } from '../../services/appActivity';
 import { PlaybackClock } from '../../services/audio/playbackClock';
 import type { NowLyr } from './LyricsTimingPane';
 import { PadTouch, TapPad } from './TapPad';
-import { useNowValue, useTimeEdge } from './useLyricNow';
+import { useNowValue, useStableTimeEdge } from './useLyricNow';
 import {
   applyTaps,
   chipLive,
@@ -120,9 +120,11 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
   const vi = prefs.language === 'vi';
   const dur = durationSec > 0 ? durationSec : 0;
 
+  const dragStore = useMemo(createDragPreview, []);
+  const [compact, setCompact] = useState(false);
   const at = Math.max(0, Math.min(cursor, rows.length - 1));
   const row = rows[at];
-  const raw = row ? (text.split('\n')[row.line] ?? '') : '';
+  const raw = useMemo(() => row ? text.split('\n')[row.line] ?? '' : '', [text, row]);
   const parts = useMemo(() => parseLrcLine(raw), [raw]);
   const words = useMemo(() => editWords(parts), [parts]);
   const lineStart = parts.time;
@@ -271,7 +273,13 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
   loopRef.current = loop;
   // nudging a word carries the words after it along
   const [ripple, setRipple] = useState(false);
-  const [editing, setEditing] = useState<{ i: number; value: string } | null>(null);
+  type WordEdit = { i: number; value: string };
+  const [editing, showEdit] = useState<WordEdit | null>(null);
+  const wordDraft = useRef<WordEdit | null>(null);
+  const setEditing = (edit: WordEdit | null) => {
+    wordDraft.current = edit;
+    showEdit(edit);
+  };
   const [splitting, setSplitting] = useState<{ i: number; value: string } | null>(null);
   const [tray, setTray] = useState<null | 'line' | 'word'>(null);
   const lineKey = row ? row.line : -1;
@@ -533,7 +541,7 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
     onSelect: (i) => {
       flush(true);
       haptic('selection');
-      setEditing(null);
+      saveWordEdit();
       setSplitting(null);
       setSel((v) => (v === i ? null : i));
     },
@@ -577,15 +585,25 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
     }),
     []
   );
-  const nextLineAt = rows.slice(at + 1).find((r) => r.time !== null)?.time ?? null;
+  const nextLineAt = useMemo(() => {
+    for (let i = at + 1; i < rows.length; i++) {
+      if (rows[i].time !== null) return rows[i].time;
+    }
+    return null;
+  }, [rows, at]);
 
   const saveWordEdit = () => {
-    if (!editing) return;
-    const v = editing.value.trim();
+    const pending = wordDraft.current;
+    if (!pending) return;
+    const v = pending.value.trim();
     // a space typed: the word becomes words lighting up together
-    if (v) setWord(editing.i, { text: v.replace(/\s+/g, ' ') });
+    if (v && v !== words[pending.i]?.text) setWord(pending.i, { text: v.replace(/\s+/g, ' ') });
     setEditing(null);
   };
+
+  const finishWord = useRef(saveWordEdit);
+  finishWord.current = saveWordEdit;
+  useEffect(() => TapFlush.register(() => finishWord.current()), []);
 
   if (!row) return null;
   const wordOrderBad = words.some(
@@ -765,7 +783,7 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
   const trayList = tray === 'line' ? lineTools : tray === 'word' ? wordTools : [];
 
   return (
-    <View style={{ flex: 1 }}>
+    <View style={{ flex: 1 }} onLayout={e => setCompact(e.nativeEvent.layout.height < 426)}>
       {/* everything above the pad: touching any of it first writes the waiting taps, so every
           button acts on the newest text */}
       <View
@@ -782,6 +800,7 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
             disabled={at === 0}
             onPress={() => {
               haptic('selection');
+              saveWordEdit();
               setCursor(at - 1);
             }}
             style={[s.navBtn, at === 0 && { opacity: 0.3 }]}
@@ -820,6 +839,7 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
             disabled={at >= rows.length - 1}
             onPress={() => {
               haptic('selection');
+              saveWordEdit();
               setCursor(at + 1);
             }}
             style={[s.navBtn, at >= rows.length - 1 && { opacity: 0.3 }]}
@@ -830,7 +850,7 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
         </View>
 
         {/* line tools: the pinned ones + "more" (a warning shows itself when it matters) */}
-        <View style={s.toolScroll}>
+        {sel === null && <View style={s.toolScroll}>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -867,22 +887,24 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
             end={{ x: 1, y: 0 }}
             style={s.toolFade}
           />
-        </View>
+        </View>}
 
         {/* the karaoke preview + the strip (the only part redrawn with the music) */}
         <WordStage
+          dragStore={dragStore}
           words={words}
           ends={ends}
           lineStart={lineStart}
           lineEnd={lineEnd}
           line={row.line}
-          sel={sel}
+          sel={editing || splitting ? null : sel}
           live={live}
           estimated={estimated}
           offset={offset}
           isPlaying={isPlaying}
           act={stageAct}
           preview={preview}
+          compact={compact}
           nextLineAt={nextLineAt}
         />
       </View>
@@ -899,8 +921,10 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
               </Text>
               <View style={s.editRow}>
                 <TextInput
-                  value={editing.value}
-                  onChangeText={(v) => setEditing({ ...editing, value: v })}
+                  defaultValue={editing.value}
+                  onChangeText={(value) => {
+                    if (wordDraft.current) wordDraft.current = { i: editing.i, value };
+                  }}
                   autoFocus
                   autoCorrect={false}
                   autoCapitalize="none"
@@ -960,9 +984,6 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
           ) : (
             <>
               <View style={s.nudgeRow}>
-                <Text style={s.wordName} numberOfLines={1}>
-                  {w.text}
-                </Text>
                 {(
                   [
                     [-0.1, '−.1'],
@@ -978,7 +999,7 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
                   accessibilityLabel={vi ? 'Nghe từ chữ này' : 'Hear from this word'}
                 >
                   <Text style={[s.timeChipText, estimated.has(sel) && { color: c.text3 }]}>
-                    {w.start === null ? '–' : fmtLrcTime(w.start)}
+                    <WordTime store={dragStore} start={w.start} />
                   </Text>
                 </Tap>
                 {(
@@ -990,33 +1011,40 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
                   <NudgeBtn key={l} label={l} onPress={() => nudge(d)} vi={vi} d={d} />
                 ))}
               </View>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={s.wordTools}
-                keyboardShouldPersistTaps="handled"
-              >
+              <View style={s.wordTools}>
                 <Chip
                   icon="checkmark"
-                  label={vi ? 'Xong · chạm tiếp' : 'Done · tap on'}
+                  label={vi ? 'Xong' : 'Done'}
                   tint={palette.accent}
                   onPress={() => {
                     haptic('selection');
                     setSel(null);
                   }}
                 />
-                {outside(wordTools).map((x) => (
-                  <Chip key={x.id} icon={x.icon} label={x.label} on={x.on} onPress={x.onPress} />
-                ))}
-                <MoreChip
-                  vi={vi}
-                  count={wordTools.length - outside(wordTools).length}
+                <ScrollView
+                  horizontal
+                  style={{ flex: 1 }}
+                  contentContainerStyle={s.pinStrip}
+                  keyboardShouldPersistTaps="handled"
+                  showsHorizontalScrollIndicator={false}
+                >
+                  {outside(wordTools).map((x) => (
+                    <Chip key={x.id} small icon={x.icon} label={x.label} on={x.on} onPress={x.onPress} />
+                  ))}
+                </ScrollView>
+                <Tap
+                  feedback="opacity"
+                  style={[s.tool, s.smallTool]}
+                  accessibilityRole="button"
+                  accessibilityLabel={vi ? 'Thêm công cụ' : 'More tools'}
                   onPress={() => {
                     haptic('selection');
                     setTray('word');
                   }}
-                />
-              </ScrollView>
+                >
+                  <Ionicons name="ellipsis-horizontal" size={18} color={c.text} />
+                </Tap>
+              </View>
             </>
           )}
         </View>
@@ -1085,6 +1113,28 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
 // the dragged block (at most once a frame), the clock redraws nothing.
 
 type Edge = 'start' | 'end' | 'move';
+// The playhead and the untouched words keep their existing animation graph while
+// dragging. Only the selected chip, strip block and time readout see these updates.
+type DragPreview = { edge: Edge; t: number; t0: number };
+function createDragPreview() {
+  let current: DragPreview | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    read: () => current,
+    subscribe(fn: () => void) {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    },
+    set(value: DragPreview | null) {
+      if (current === value) return;
+      current = value;
+      listeners.forEach(fn => fn());
+    },
+  };
+}
+type DragStore = ReturnType<typeof createDragPreview>;
+const inactiveDrag = createDragPreview();
+
 const ZOOMS = [1, 2, 4] as const;
 // remembered while the app runs
 let lastZoom = 1;
@@ -1097,6 +1147,7 @@ interface StageActions {
 }
 
 const WordStage = React.memo<{
+  dragStore: DragStore;
   words: LrcWordEdit[];
   ends: number[];
   lineStart: number | null;
@@ -1110,9 +1161,11 @@ const WordStage = React.memo<{
   isPlaying: boolean;
   act: StageActions;
   preview: React.ReactNode;
+  compact: boolean;
   /** when the next line starts (null = none / not timed) */
   nextLineAt: number | null;
 }>(function WordStage({
+  dragStore,
   words,
   ends,
   lineStart,
@@ -1125,13 +1178,14 @@ const WordStage = React.memo<{
   isPlaying,
   act,
   preview,
+  compact,
   nextLineAt,
 }) {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
   const { palette, prefs, haptic } = useHolySic();
   const vi = prefs.language === 'vi';
-  const hasPreview = !!preview;
+  const hasPreview = !!preview || compact;
   const nowV = useNowValue(offset, isPlaying);
 
   // what the strip shows: a little before the line to a little after its last word
@@ -1167,6 +1221,7 @@ const WordStage = React.memo<{
   const px = (t: number) => ((t - base) / span) * W;
   const hScroll = useRef<ScrollView>(null);
   const scrollX = useRef(0);
+  const resumeFollow = useRef(0);
   // the chip row follows the word to tap next (or the selected one)
   const chipScroll = useRef<ScrollView>(null);
   const chipX = useRef<number[]>([]);
@@ -1219,17 +1274,19 @@ const WordStage = React.memo<{
   useEffect(() => {
     if (zoom === 1 || sel !== null || !isPlaying || !w) return;
     const id = setInterval(() => {
-      if (!AppActivity.isActive()) return;
+      if (!AppActivity.isActive() || Date.now() < resumeFollow.current) return;
       const g = geo.current;
       const x = ((PlaybackClock.now(true) - offset - g.base) / g.span) * g.W;
-      if (x < scrollX.current + g.w * 0.12 || x > scrollX.current + g.w * 0.8)
-        hScroll.current?.scrollTo({ x: Math.max(0, x - g.w * 0.3), animated: false });
+      if (x >= scrollX.current + g.w * 0.12 && x <= scrollX.current + g.w * 0.8) return;
+      const target = Math.max(0, Math.min(g.W - g.w, x - g.w * 0.3));
+      if (Math.abs(target - scrollX.current) > 1)
+        hScroll.current?.scrollTo({ x: target, animated: false });
     }, 120);
     return () => clearInterval(id);
   }, [zoom, sel, isPlaying, w, offset]);
 
   // ── drag: a word's edges, or the whole word ──
-  const [drag, setDrag] = useState<{ i: number; edge: Edge; t: number } | null>(null);
+  const [stageHeight, setStageHeight] = useState(0);
   const live = useRef({ words, ends, span, W, act });
   live.current = { words, ends, span, W, act };
   const dragRef = useRef<{ i: number; edge: Edge; t0: number; t: number; moved: boolean } | null>(
@@ -1242,7 +1299,7 @@ const WordStage = React.memo<{
     frame.current = requestAnimationFrame(() => {
       frame.current = null;
       const d = dragRef.current;
-      setDrag(d ? { i: d.i, edge: d.edge, t: d.t } : null);
+      dragStore.set(d ? { edge: d.edge, t: d.t, t0: d.t0 } : null);
     });
   };
   useEffect(
@@ -1251,6 +1308,10 @@ const WordStage = React.memo<{
     },
     []
   );
+  React.useLayoutEffect(() => {
+    dragRef.current = null;
+    dragStore.set(null);
+  }, [dragStore, words, sel, line, W, span]);
   const responders = useRef<Record<string, PanResponderInstance>>({});
   const handle = (i: number, edge: Edge) => {
     const key = `${i}:${edge}`;
@@ -1262,15 +1323,17 @@ const WordStage = React.memo<{
         onShouldBlockNativeResponder: () => true,
         onPanResponderGrant: () => {
           const L = live.current;
+          if (!L.words[i]) return;
           const t0 = edge === 'end' ? L.ends[i] : (L.words[i].start ?? 0);
           dragRef.current = { i, edge, t0, t: t0, moved: false };
-          setDrag({ i, edge, t: t0 });
+          dragStore.set({ edge, t: t0, t0 });
         },
         onPanResponderMove: (_e, g) => {
           const L = live.current;
           const d = dragRef.current;
-          if (!d || !L.W) return;
-          if (Math.abs(g.dx) > 3) d.moved = true;
+          if (!d || d.i !== i || d.edge !== edge || !L.W) return;
+          if (!d.moved && Math.abs(g.dx) <= 3) return;
+          d.moved = true;
           let t = d.t0 + (g.dx / L.W) * L.span;
           const prevS = i > 0 ? (L.words[i - 1].start ?? 0) : null;
           const nextS = i < L.words.length - 1 ? L.words[i + 1].start : null;
@@ -1297,45 +1360,32 @@ const WordStage = React.memo<{
         onPanResponderRelease: () => {
           const d = dragRef.current;
           dragRef.current = null;
-          setDrag(null);
+          dragStore.set(null);
           if (!d) return;
           // a tap on the selected word (no drag): hear it
           if (!d.moved && d.edge === 'move') live.current.act.onHearWord(d.i);
-          else if (Math.abs(d.t - d.t0) >= 0.01) live.current.act.onDrag(d.i, d.edge, d.t);
+          else if (d.moved && Math.abs(d.t - d.t0) >= 0.00999) live.current.act.onDrag(d.i, d.edge, d.t);
         },
         onPanResponderTerminate: () => {
           dragRef.current = null;
-          setDrag(null);
+          dragStore.set(null);
         },
       });
     }
     return responders.current[key].panHandlers;
   };
 
-  const startOf = (i: number) => {
-    if (drag && drag.i === i && (drag.edge === 'start' || drag.edge === 'move')) return drag.t;
-    return words[i].start ?? null;
-  };
-  const endOf = (i: number) => {
-    if (drag && drag.i === i) {
-      if (drag.edge === 'end') return drag.t;
-      if (drag.edge === 'move') return ends[i] + (drag.t - (words[i].start ?? drag.t));
-    }
-    return ends[i];
-  };
-
-  // every word's start / end as drawn (the dragged one where the finger is)
-  const starts = words.map((_, i) => startOf(i));
-  const endsNow = words.map((_, i) => endOf(i));
-  // how long each word lasts (for the rhythm bars) and which ones are too short to see
-  const durs = words.map((_, i) =>
-    starts[i] === null ? 0 : Math.max(0, endsNow[i] - (starts[i] as number))
-  );
-  const maxDur = Math.max(0.3, ...durs);
-  const short = words.map((_, i) => starts[i] !== null && durs[i] < 0.1);
-  const shortCount = short.filter(Boolean).length;
-  // the colour of the chips changes only when the music passes a start or an end
-  const edge = useTimeEdge([...starts, ...endsNow], offset, isPlaying);
+  const { starts, durs, maxDur, short, shortCount, boundaries } = useMemo(() => {
+    const starts = words.map(word => word.start);
+    const durs = starts.map((start, i) => start === null ? 0 : Math.max(0, ends[i] - start));
+    const short = starts.map((start, i) => start !== null && durs[i] < 0.1);
+    return {
+      starts, durs, short, maxDur: Math.max(0.3, ...durs),
+      shortCount: short.filter(Boolean).length,
+      boundaries: [...starts, ...ends],
+    };
+  }, [words, ends]);
+  const edge = useStableTimeEdge(boundaries, offset, isPlaying);
 
   // ruler: ticks every ¼ / ½ / 1 s depending on room, labels every second (or two)
   const ref0 = lineStart ?? firstT ?? 0;
@@ -1359,23 +1409,23 @@ const WordStage = React.memo<{
   }, [timed, w, W, span, base, s1, ref0]);
 
   // the playhead: slides on the UI thread, hidden outside the strip's time span
-  const headX = nowV.interpolate({
+  const headX = useMemo(() => nowV.interpolate({
     inputRange: [base, s1],
     outputRange: [px(base), px(s1)],
     extrapolate: 'clamp',
-  });
-  const headOn = nowV.interpolate({
+  }), [nowV, base, s1, W]);
+  const headOn = useMemo(() => nowV.interpolate({
     inputRange: [base - 0.002, base, s1, s1 + 0.002],
     outputRange: [0, 1, 1, 0],
     extrapolate: 'clamp',
-  });
+  }), [nowV, base, s1]);
 
+  const showPreview = !!preview && stageHeight >= 234;
   return (
-    <View style={{ flex: 1, minHeight: preview ? 0 : 120 }}>
-      {/* the preview takes what's left (it shrinks first on a small screen; never under 64) */}
-      {preview ? (
-        <View style={{ flex: 1, minHeight: 64, maxHeight: 250, marginBottom: 6 }}>{preview}</View>
-      ) : null}
+    <View style={{ flex: 1 }} onLayout={e => setStageHeight(e.nativeEvent.layout.height)}>
+      {showPreview && (
+        <View style={{ flex: 1, maxHeight: 250, marginBottom: 6 }}>{preview}</View>
+      )}
 
       {/* karaoke chips: one row that scrolls with the tapping under the preview (any line
           length, same height), or the whole line wrapped when the preview is hidden */}
@@ -1390,7 +1440,7 @@ const WordStage = React.memo<{
       >
         {words.map((wd, i) => {
           const st = starts[i];
-          const en = endsNow[i];
+          const en = ends[i];
           return (
             <View
               key={i}
@@ -1400,6 +1450,7 @@ const WordStage = React.memo<{
               }}
             >
               <WordChip
+                dragStore={sel === i ? dragStore : inactiveDrag}
                 i={i}
                 text={wd.text}
                 start={st}
@@ -1432,15 +1483,15 @@ const WordStage = React.memo<{
             ? vi
               ? `${shortCount} chữ quá ngắn (< 0.1s)`
               : `${shortCount} word${shortCount > 1 ? 's' : ''} too short (< 0.1s)`
-            : drag
-              ? `${fmtLrcTime(drag.t)}`
+            : sel !== null && words[sel]
+              ? words[sel].text
               : ghosts.length
                 ? vi
                   ? 'Mờ = giờ đoán · chạm nút lớn để gắn'
                   : 'Faint = guessed · tap the pad to time it'
                 : vi
-                  ? 'Dải thời gian · kéo khối để dời'
-                  : 'Timeline · drag a block to move it'}
+                  ? 'Chọn chữ để chỉnh giờ'
+                  : 'Select a word to edit'}
         </Text>
         <View style={s.zoomSeg}>
           {ZOOMS.map((z) => (
@@ -1466,8 +1517,10 @@ const WordStage = React.memo<{
         <ScrollView
           ref={hScroll}
           horizontal
-          scrollEnabled={zoom > 1 && sel === null && !drag}
+          scrollEnabled={zoom > 1 && sel === null}
           showsHorizontalScrollIndicator={zoom > 1}
+          onScrollBeginDrag={() => { resumeFollow.current = Date.now() + 5000; }}
+          onScrollEndDrag={() => { resumeFollow.current = Date.now() + 2200; }}
           onScroll={(e) => (scrollX.current = e.nativeEvent.contentOffset.x)}
           scrollEventThrottle={32}
           contentContainerStyle={{ width: W }}
@@ -1518,11 +1571,13 @@ const WordStage = React.memo<{
                 const left = px(st);
                 return (
                   <StripBlock
+                    dragStore={isSel ? dragStore : inactiveDrag}
+                    pixelsPerSecond={W / span}
                     key={i}
                     i={i}
                     text={wd.text}
                     left={left}
-                    width={Math.max(3, px(endsNow[i]) - left)}
+                    width={Math.max(3, px(ends[i]) - left)}
                     bg={
                       isSel
                         ? palette.accent
@@ -1563,14 +1618,7 @@ const WordStage = React.memo<{
                 },
               ]}
             />
-            {drag && (
-              <View
-                pointerEvents="none"
-                style={[s.dragTip, { left: Math.max(2, Math.min(W - 62, px(drag.t) - 30)) }]}
-              >
-                <Text style={s.dragTipText}>{fmtLrcTime(drag.t)}</Text>
-              </View>
-            )}
+            <DragReadout store={dragStore} base={base} width={W} span={span} />
           </View>
         </ScrollView>
       </View>
@@ -1578,8 +1626,29 @@ const WordStage = React.memo<{
   );
 });
 
+function WordTime({ store, start }: { store: DragStore; start: number | null }) {
+  const drag = useSyncExternalStore(store.subscribe, store.read);
+  const time = drag && drag.edge !== 'end' ? drag.t : start;
+  return <Text>{time === null ? '–' : fmtLrcTime(time)}</Text>;
+}
+
+function DragReadout({ store, base, width, span }: {
+  store: DragStore; base: number; width: number; span: number;
+}) {
+  const s = useThemedStyles(makeStyles);
+  const drag = useSyncExternalStore(store.subscribe, store.read);
+  if (!drag) return null;
+  const left = Math.max(2, Math.min(width - 70, (drag.t - base) * width / span - 34));
+  return (
+    <View pointerEvents="none" style={[s.dragTip, { left }]}>
+      <Text style={s.dragTipText}>{fmtLrcTime(drag.t)}</Text>
+    </View>
+  );
+}
+
 /** one karaoke chip: its fill glides with the music on the UI thread */
 const WordChip = React.memo<{
+  dragStore: DragStore;
   i: number;
   text: string;
   start: number | null;
@@ -1602,6 +1671,7 @@ const WordChip = React.memo<{
   onSelect: (i: number) => void;
   vi: boolean;
 }>(function WordChip({
+  dragStore,
   i,
   text,
   start,
@@ -1625,6 +1695,13 @@ const WordChip = React.memo<{
   const c = useUi();
   const s = useThemedStyles(makeStyles);
   const { palette } = useHolySic();
+  const drag = useSyncExternalStore(dragStore.subscribe, dragStore.read);
+  if (drag) {
+    if (drag.edge === 'move') end += drag.t - drag.t0;
+    if (drag.edge === 'end') end = drag.t;
+    else start = drag.t;
+    relText = rel(start, lineStart);
+  }
   // the taps not written yet: "next" · a waiting time · losing its time (re-renders only this chip)
   const lv = useSyncExternalStore(live.subscribe, () => chipLive(live.get(), line, i));
   const next = lv.startsWith('n');
@@ -1731,6 +1808,8 @@ type Handlers = ReturnType<typeof PanResponder.create>['panHandlers'];
 
 /** one word on the strip; the selected one has its drag handles */
 const StripBlock = React.memo<{
+  dragStore: DragStore;
+  pixelsPerSecond: number;
   i: number;
   text: string;
   left: number;
@@ -1743,6 +1822,8 @@ const StripBlock = React.memo<{
   onSelect: (i: number) => void;
   vi: boolean;
 }>(function StripBlock({
+  dragStore,
+  pixelsPerSecond,
   i,
   text,
   left,
@@ -1758,8 +1839,15 @@ const StripBlock = React.memo<{
   const c = useUi();
   const s = useThemedStyles(makeStyles);
   const { palette } = useHolySic();
+  const drag = useSyncExternalStore(dragStore.subscribe, dragStore.read);
+  if (drag) {
+    const delta = (drag.t - drag.t0) * pixelsPerSecond;
+    if (drag.edge !== 'end') left += delta;
+    if (drag.edge === 'start') width -= delta;
+    if (drag.edge === 'end') width += delta;
+  }
   return (
-    <View pointerEvents="box-none" style={[s.block, { left, width }]}>
+    <View pointerEvents="box-none" style={[s.block, { left, width: Math.max(3, width), zIndex: selected ? 1 : 0 }]}>
       {selected && moveHandlers ? (
         <View
           {...moveHandlers}
@@ -1819,7 +1907,8 @@ const Chip: React.FC<{
   onPress: () => void;
   on?: boolean;
   tint?: string;
-}> = ({ icon, label, onPress, on, tint }) => {
+  small?: boolean;
+}> = ({ icon, label, onPress, on, tint, small }) => {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
   const { palette } = useHolySic();
@@ -1830,6 +1919,7 @@ const Chip: React.FC<{
       onPress={onPress}
       style={[
         s.tool,
+        small && s.smallTool,
         on && { borderColor: palette.accent, backgroundColor: palette.accent + '1A' },
         tint && { borderColor: tint + '88' },
       ]}
@@ -1837,8 +1927,8 @@ const Chip: React.FC<{
       accessibilityState={on !== undefined ? { checked: on } : undefined}
       accessibilityLabel={label}
     >
-      <Ionicons name={icon} size={13} color={col} />
-      <Text style={[s.toolText, { color: col }]}>{label}</Text>
+      <Ionicons name={icon} size={small ? 17 : 13} color={col} />
+      {!small && <Text style={[s.toolText, { color: col }]}>{label}</Text>}
     </Tap>
   );
 };
@@ -2248,7 +2338,9 @@ const makeStyles = (c: UiColors) => ({
     opacity: 0.9,
   },
   toolFade: { position: 'absolute' as const, right: 0, top: 0, bottom: 0, width: 28 },
-  wordTools: { gap: 6, alignItems: 'center' as const },
+  wordTools: { flexDirection: 'row' as const, gap: 5, alignItems: 'center' as const },
+  pinStrip: { flexGrow: 1, flexDirection: 'row' as const, gap: 5, justifyContent: 'space-evenly' as const },
+  smallTool: { minWidth: 42, height: 36, justifyContent: 'center' as const },
   tool: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
@@ -2429,6 +2521,7 @@ const makeStyles = (c: UiColors) => ({
   },
   playhead: { position: 'absolute' as const, top: 0, bottom: 0, width: 2, marginLeft: -1 },
   dragTip: {
+    zIndex: 3,
     position: 'absolute' as const,
     top: 0,
     paddingHorizontal: 6,
@@ -2452,8 +2545,7 @@ const makeStyles = (c: UiColors) => ({
     borderColor: c.border,
     flexShrink: 0,
   },
-  nudgeRow: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 5 },
-  wordName: { flex: 1, color: c.text, fontSize: 14, fontWeight: '800' as const },
+  nudgeRow: { justifyContent: 'space-between' as const, flexDirection: 'row' as const, alignItems: 'center' as const, gap: 5 },
   nudge: {
     minWidth: 40,
     height: 32,

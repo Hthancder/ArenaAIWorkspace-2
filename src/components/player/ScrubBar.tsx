@@ -69,6 +69,13 @@ export const ScrubBar: React.FC<{
   // latest props for the (stable) responder callbacks
   const live = useRef({ width, value, onChange, onCommit, onScrubStart, onScrubEnd, haptic });
   live.current = { width, value, onChange, onCommit, onScrubStart, onScrubEnd, haptic };
+  const held = useRef(false);
+  useEffect(() => () => {
+    if (held.current) {
+      held.current = false;
+      ScrollLock.release();
+    }
+  }, []);
   const startX = useRef(0);
   const lastEdge = useRef<0 | 1 | null>(null);
   const current = useRef(0);
@@ -99,6 +106,16 @@ export const ScrubBar: React.FC<{
     lastEdge.current = edge;
   };
 
+  const finish = () => {
+    if (!held.current) return;
+    held.current = false;
+    ScrollLock.release();
+    animate(0);
+    setDrag(null);
+    if (!disabledRef.current) live.current.onCommit?.(current.current);
+    live.current.onScrubEnd?.();
+  };
+
   const responder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => !disabledRef.current,
@@ -110,25 +127,14 @@ export const ScrubBar: React.FC<{
         startX.current = e.nativeEvent.locationX;
         lastEdge.current = null;
         live.current.onScrubStart?.();
+        held.current = true;
         ScrollLock.hold();
         animate(1);
         update(ratioAt(startX.current));
       },
       onPanResponderMove: (_e, g) => update(ratioAt(startX.current + g.dx)),
-      onPanResponderRelease: () => {
-        live.current.onCommit?.(current.current);
-        live.current.onScrubEnd?.();
-        ScrollLock.release();
-        animate(0);
-        setDrag(null);
-      },
-      onPanResponderTerminate: () => {
-        live.current.onCommit?.(current.current);
-        live.current.onScrubEnd?.();
-        ScrollLock.release();
-        animate(0);
-        setDrag(null);
-      },
+      onPanResponderRelease: finish,
+      onPanResponderTerminate: finish,
     })
   ).current;
 
@@ -137,29 +143,55 @@ export const ScrubBar: React.FC<{
   const trackScale = grow.interpolate({ inputRange: [0, 1], outputRange: [1, 1.7] });
   const thumbScale = grow.interpolate({ inputRange: [0, 1], outputRange: [1, 1.45] });
 
-  const onA11y = (e: AccessibilityActionEvent) => {
-    const v = live.current.value;
-    const next =
-      e.nativeEvent.actionName === 'increment'
-        ? Math.min(1, v + step)
-        : e.nativeEvent.actionName === 'decrement'
-          ? Math.max(0, v - step)
-          : v;
+  const percent = Math.round(shown * 100);
+  const valueText = accessibilityValueText ?? `${percent}%`;
+  const adjust = (position: number) => {
+    if (disabledRef.current || held.current) return;
+    const next = Math.max(0, Math.min(1, position));
     live.current.onChange?.(next);
     live.current.onCommit?.(next);
   };
+  const onA11y = ({ nativeEvent }: AccessibilityActionEvent) => {
+    if (nativeEvent.actionName === 'increment') adjust(shown + step);
+    if (nativeEvent.actionName === 'decrement') adjust(shown - step);
+  };
+  const webInput = Platform.OS === 'web' ? {
+    tabIndex: disabled ? -1 as const : 0 as const,
+    'aria-valuemin': 0,
+    'aria-valuemax': 100,
+    'aria-valuenow': percent,
+    'aria-valuetext': valueText,
+    onKeyDown(event: React.KeyboardEvent) {
+      if (disabled || event.altKey || event.metaKey || event.ctrlKey) return;
+      let position: number;
+      switch (event.key) {
+        case 'ArrowUp':
+        case 'ArrowRight': position = shown + step; break;
+        case 'ArrowDown':
+        case 'ArrowLeft': position = shown - step; break;
+        case 'Home': position = 0; break;
+        case 'End': position = 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      adjust(position);
+    },
+  } : {};
 
   return (
     <View
       {...responder.panHandlers}
+      {...webInput}
       collapsable={false}
       onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}
       accessible
       accessibilityRole="adjustable"
       accessibilityLabel={accessibilityLabel}
-      accessibilityValue={{ text: accessibilityValueText ?? `${Math.round(shown * 100)}%` }}
-      accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-      onAccessibilityAction={onA11y}
+      accessibilityValue={{ min: 0, max: 100, now: percent, text: valueText }}
+      accessibilityState={{disabled}}
+      accessibilityActions={disabled ? [] : [{ name: 'increment' }, { name: 'decrement' }]}
+      onAccessibilityAction={disabled ? undefined : onA11y}
       style={[
         {
           // 44 pt touch target (Apple HIG) around a thin bar
@@ -202,12 +234,14 @@ export const ScrubBar: React.FC<{
           style={{
             position: 'absolute',
             left: `${shown * 100}%`,
-            top: 22 - 6.5,
-            width: 13,
-            height: 13,
-            borderRadius: 6.5,
-            marginLeft: -6.5,
-            backgroundColor: color,
+            top: 15,
+            width: 14,
+            height: 14,
+            borderRadius: 7,
+            marginLeft: -7,
+            borderWidth: 1.5,
+            borderColor: color,
+            backgroundColor: '#fff',
             transform: [{ scale: thumbScale }],
             shadowColor: '#000',
             shadowOpacity: 0.3,

@@ -1,3 +1,9 @@
+import { readMusicSettings } from '../../theme/musicColors';
+import {packRow,unpackRow,snapshotLook,type Look} from '../playback/playerLook';
+import {anchorTransfer,forgetReceipt,persistTransfer} from '../playback/webSessionReceipt';
+import { projectQueue } from '../playback/projectQueue';
+import {playlistOwner} from './playlistOwner';
+import {mergePlaylistIntent} from './playlistMutations';
 // Persistent Storage & Offline File Download Manager for HolySic iOS
 // Uses AsyncStorage + Expo FileSystem (iOS native Document directory) + Web Cache API
 
@@ -111,7 +117,21 @@ function writeJson<T>(key: string, value: T): Promise<void> {
   return durable.write(key, value);
 }
 
+function packSession(s:PlaybackSession){
+  const {queue,index,same}=projectQueue(s.queue,s.index,t=>t.source!=='synth',300);
+  const rows=queue.map(packRow);
+  return {...s,queue:rows,index,positionSec:same?s.positionSec:0,
+    savedSessionId:same&&queue.length===s.queue.length?s.savedSessionId:undefined,
+    cursor:rows[index]?._playerRow?.key};
+}
+
 export interface PlaybackSession {
+  rotationTicket?:string;
+  savedSessionId?:string;
+  phase?: 'prepared'|'committed'|'restored';
+  look?:Look;
+  cursor?:string;
+  stopAfterQueue?: boolean;
   queue: Track[];
   index: number;
   positionSec: number;
@@ -160,6 +180,7 @@ function upgradePrefs(saved: HolySicPreferences, raw?: unknown): HolySicPreferen
   }
   return {
     ...saved,
+    ...readMusicSettings(raw),
     moduleOrder: order,
     // a lyrics effect that was retired → its closest successor
     lyricsEffect: (liveLyricsEffect(saved.lyricsEffect) ||
@@ -204,7 +225,8 @@ const MIGRATIONS: Migration[] = [
         }
       };
       await fix(KEYS.LIKED, [], sanitizeLiked);
-      await fix(KEYS.PLAYLISTS, [], (raw) => sanitizePlaylists(raw));
+      if(Platform.OS!=='web'||(typeof navigator!=='undefined'&&typeof navigator.locks?.request==='function'))
+        await playlistOwner.lock(()=>fix(KEYS.PLAYLISTS, [], (raw) => sanitizePlaylists(raw)));
       await fix(KEYS.HISTORY, [], sanitizeHistory);
       await fix(KEYS.DOWNLOADS, {}, sanitizeDownloads);
       await fix(KEYS.PREFS, {}, (raw) => {
@@ -331,7 +353,7 @@ export const StorageService = {
   openLibraryWrites: () => durable.open(LIBRARY_KEYS),
 
   /** wait for every queued save */
-  flush: () => durable.flush(),
+  flush: async () => {await playlistOwner.flush();await durable.flush();},
 
   loadPreferences: async (): Promise<HolySicPreferences> => {
     await StorageService.boot();
@@ -341,6 +363,19 @@ export const StorageService = {
     return upgradePrefs(r.value, saved);
   },
 
+  // A preview may be open during unrelated writes. Read the current, primary
+  // version only; a failed read must never replace it with fallback settings.
+  readSetupPrefs: async () => {
+    const raw = await AsyncStorage.getItem(KEYS.PREFS);
+    if (raw === null) return null;
+    const data = JSON.parse(raw);
+    if (!isPlainObject(data)) throw Error('Invalid preferences');
+    return upgradePrefs(sanitizePrefs(data, DEFAULT_PREFERENCES, prefEnums()).value, data);
+  },
+  ownsPreferences: async (value: HolySicPreferences) =>
+    (await AsyncStorage.getItem(KEYS.PREFS)) === JSON.stringify(value),
+
+  savePreferencesChecked: (prefs: HolySicPreferences) => durable.writeChecked(KEYS.PREFS,prefs),
   savePreferences: (prefs: HolySicPreferences) => writeJson(KEYS.PREFS, prefs),
 
   /** Settings from a backup laid over the current ones, then checked and upgraded exactly like a
@@ -361,11 +396,27 @@ export const StorageService = {
   },
   saveLikedTracks: (tracks: Track[]) => writeJson(KEYS.LIKED, tracks),
 
-  loadPlaylists: async () => {
+  loadPlaylists: async (strict=false) => {
     await StorageService.boot();
-    return sanitizePlaylists(await readJson<unknown>(KEYS.PLAYLISTS, [])).value;
+    // Boot repair/backup recovery can write, so it participates in the owner lock, too.
+    if(Platform.OS==='web'&&(typeof navigator==='undefined'||!navigator.locks?.request)){
+      const raw=await AsyncStorage.getItem(KEYS.PLAYLISTS);
+      return sanitizePlaylists(raw?JSON.parse(raw):[]).value; // read-only compatibility
+    }
+    return playlistOwner.lock(async()=>{
+      if(strict){
+        const primary=await AsyncStorage.getItem(KEYS.PLAYLISTS);
+        const value:unknown=primary===null?[]:JSON.parse(primary);
+        if(!Array.isArray(value))throw Error('playlist_storage_unavailable');
+        return sanitizePlaylists(value).value;
+      }
+      return sanitizePlaylists(await readJson<unknown>(KEYS.PLAYLISTS, [])).value;
+    });
   },
-  savePlaylists: (playlists: Playlist[]) => writeJson(KEYS.PLAYLISTS, playlists),
+  savePlaylistsChecked: (before:Playlist[],after:Playlist[]) =>
+    playlistOwner.mutate(current=>mergePlaylistIntent(before,after,current)),
+  savePlaylists: (before:Playlist[],after:Playlist[]) =>
+    playlistOwner.mutate(current=>mergePlaylistIntent(before,after,current)),
 
   loadHistory: async () => {
     await StorageService.boot();
@@ -412,22 +463,46 @@ export const StorageService = {
   loadSession: async () => {
     const s = await readJson<PlaybackSession | null>(KEYS.SESSION, null);
     if (!s || !Array.isArray(s.queue)) return null;
-    const queue = s.queue.filter((t: any) => isPlainObject(t) && typeof t.id === 'string');
+    if(s.cursor!==undefined){
+      const row=s.queue[s.index] as ReturnType<typeof packRow>|undefined;
+      if(!Number.isInteger(s.index)||typeof s.cursor!=='string'||!s.cursor||
+          row?._playerRow?.key!==s.cursor||s.queue.filter(t=>
+            (t as ReturnType<typeof packRow>)?._playerRow?.key===s.cursor).length!==1)return null;
+    }
+    const {queue,index,same} = projectQueue(s.queue,s.index,(t) => isPlainObject(t) && typeof t.id === 'string');
     if (!queue.length) return null;
     return {
       ...s,
-      queue,
-      index: Number.isFinite(s.index) ? s.index : 0,
-      positionSec: Number.isFinite(s.positionSec) ? s.positionSec : 0,
+      savedSessionId:same&&queue.length===s.queue.length&&typeof s.savedSessionId==='string'&&
+        /^[a-z0-9]+-[a-z0-9]{1,10}$/.test(s.savedSessionId)?s.savedSessionId:undefined,
+      look:s.look?snapshotLook(s.look):undefined,
+      queue:queue.map(unpackRow),
+      index,
+      positionSec: same && Number.isFinite(s.positionSec) ? s.positionSec : 0,
       shuffle: !!s.shuffle,
       repeat: (['OFF', 'ALL', 'ONE'] as const).includes(s.repeat) ? s.repeat : 'OFF',
     };
   },
-  saveSession: (s: PlaybackSession) =>
-    writeJson(KEYS.SESSION, {
-      ...s,
-      queue: s.queue.filter((t) => t.source !== 'synth').slice(0, 300),
-    }),
+  saveSession: (s: PlaybackSession) => writeJson(KEYS.SESSION,packSession(s)),
+  forgetSession: async () => {
+    const cleared=await durable.writeChecked(KEYS.SESSION,null);
+    try{await forgetReceipt()}catch{return false}
+    return cleared;
+  },
+
+  // Both phases use the same legacy key and projection. A newer coalesced
+  // write is not proof of ownership, so check the bytes before publishing.
+  checkpointSession: async (s:PlaybackSession) => {
+    const snapshot=packSession(s);
+    const bytes=JSON.stringify(snapshot);
+    if(s.phase==='prepared')await anchorTransfer(bytes);
+    if(!await durable.writeChecked(KEYS.SESSION,snapshot))return false;
+    if(s.phase==='committed'){
+      if(await AsyncStorage.getItem(KEYS.SESSION)!==bytes)return false;
+      await persistTransfer(snapshot);
+    }else if(s.phase==='restored')await forgetReceipt();
+    return await AsyncStorage.getItem(KEYS.SESSION)===bytes;
+  },
 
   loadDownloads: async () => {
     await StorageService.boot();

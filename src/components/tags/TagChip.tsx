@@ -16,9 +16,10 @@ export const TagChip: React.FC<{
   count?: number;
   onPress?: () => void;
   onLongPress?: () => void;
+  nativeID?: string;
   accessibilityLabel?: string;
   style?: StyleProp<ViewStyle>;
-}> = ({ tag, state, size = 'md', count, onPress, onLongPress, accessibilityLabel, style }) => {
+}> = ({ tag, state, size = 'md', count, onPress, onLongPress, nativeID, accessibilityLabel, style }) => {
   const on = state === true;
   const some = state === 'some';
   const sm = size === 'sm';
@@ -48,6 +49,8 @@ export const TagChip: React.FC<{
   return (
     <Tap
       feedback="scale"
+      nativeID={nativeID}
+      aria-checked={state !== undefined ? (some ? 'mixed' : on) : undefined}
       onPress={onPress}
       onLongPress={onLongPress}
       style={look}
@@ -82,14 +85,14 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 11,
-    height: 32,
+    minHeight: 32, paddingVertical: 4,
     borderRadius: 99,
     backgroundColor: UI.fg(0.07),
     borderWidth: 1,
     borderColor: UI.fg(0.1),
     maxWidth: 220,
   },
-  chipSm: { height: 24, paddingHorizontal: 8, gap: 4 },
+  chipSm: { minHeight: 32, paddingVertical: 3, paddingHorizontal: 8, gap: 4 },
   dot: { width: 9, height: 9, borderRadius: 4.5 },
   dotSm: { width: 7, height: 7, borderRadius: 3.5 },
   text: { color: UI.text, fontSize: 13.5, fontWeight: '700', flexShrink: 1 },

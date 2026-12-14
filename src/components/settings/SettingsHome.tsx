@@ -12,6 +12,7 @@ import { Tap } from '../ui/Tap';
 import { storageDetail } from './StorageSettings';
 import { scoreOf } from '../../services/perf/catalog';
 import { activePack } from '../../services/ui/appearance';
+import { LibraryNav } from '../../services/ui/libraryNav';
 
 export type SettingsPageId =
   | 'ai'
@@ -147,7 +148,8 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'tab labels',
   ],
   look: [
-    'bộ giao diện',
+    'không gian', 'spaces', 'quy tắc', 'rules',
+    'phong cách', 'signature', 'my styles', 'bộ giao diện',
     'theme pack',
     'gói giao diện',
     'phông tiêu đề',
@@ -325,6 +327,9 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'hỏi khi tải',
   ],
   controls: [
+    'thuận tay', 'tay trái', 'tay phải', 'tầm với', 'dãy công cụ', 'cử chỉ',
+    'handedness', 'left hand', 'right hand', 'lower reach', 'toolbar', 'gestures',
+    'âm báo', 'tai nghe', 'headphones', 'chime',
     'banner',
     'banner đổi bài',
     'thông báo',
@@ -499,7 +504,10 @@ export const SettingsSearchResults: React.FC<{
   open: (id: SettingsPageId) => void;
 }> = ({ query, vi, open }) => {
   const results = searchSettings(query, vi);
-  if (!results.length)
+  const {setActiveTab}=useHolySic();
+  const term=fold(query);
+  const journal=term.length>1&&['nhat ky am nhac','music journal'].some(s=>s.includes(term));
+  if (!results.length&&!journal)
     return (
       <View style={styles.noResults}>
         <Ionicons name="search" size={28} color={UI.fg(0.3)} />
@@ -512,6 +520,14 @@ export const SettingsSearchResults: React.FC<{
     );
   return (
     <View style={[styles.group, { marginTop: 14 }]}>
+      {journal&&<Tap testID="settings-journal" accessibilityRole="button" feedback="opacity"
+        onPress={()=>{LibraryNav.open('journal');setActiveTab('library');}} style={styles.row}>
+        <View style={[styles.iconBox,{backgroundColor:'#0E7490'}]}><Ionicons name="calendar" size={16} color="#FFFFFF"/></View>
+        <View style={styles.rowBody}>
+          <Text style={styles.rowTitle}>{vi?'Nhật ký âm nhạc':'Music journal'}</Text>
+          <Ionicons name="chevron-forward" size={16} color={UI.text2}/>
+        </View>
+      </Tap>}
       {results.map((r, i) => {
         const m = PAGES[r.id];
         return (
@@ -654,22 +670,19 @@ export const SettingsHome: React.FC<{
         { id: 'playback' },
         {
           id: 'controls',
-          adv: true,
           // the extras that are on, at a glance
           detail:
-            [prefs.trackBanner ? 'Banner' : '', prefs.shakeSkip ? (vi ? 'Lắc' : 'Shake') : '']
+            [prefs.songCue && prefs.songCue!=='off'?(vi?'Âm báo':'Chime'):'',prefs.songCueVibrate?(vi?'Rung':'Vibration'):'',prefs.trackBanner ? 'Banner' : '', prefs.shakeSkip ? (vi ? 'Lắc' : 'Shake') : '']
               .filter(Boolean)
               .join(' · ') || undefined,
         },
       ],
     },
     {
-      title: vi ? 'AI & Quyền riêng tư' : 'AI & Privacy',
-      rows: [{ id: 'ai', detail: vi ? 'Provider tuỳ chỉnh · mặc định tắt' : 'Custom provider · off by default' }],
-    },
-    {
+
       title: vi ? 'Hệ thống' : 'System',
       rows: [
+        { id: 'ai' },
         { id: 'performance', adv: true, detail: perfDetail },
         { id: 'sources', adv: true },
         { id: 'scrobble', adv: true },
@@ -774,7 +787,8 @@ export const PageHeader: React.FC<{
   fontFamily?: string;
 }> = ({ title, back, onBack, accent, fontFamily }) => {
   // narrow phones: just the chevron (like UIKit when the title needs the room)
-  const narrow = useWindowDimensions().width < 360;
+  const {width,fontScale}=useWindowDimensions();
+  const narrow = width < 405 || fontScale>1.1 || title.length>22;
   return (
     <View style={styles.header}>
       <Tap
@@ -825,7 +839,7 @@ const styles = themedSheet(() => ({
     marginLeft: 16,
   },
   group: {
-    borderRadius: 14,
+    borderRadius: UI.radius??14,
     backgroundColor: UI.fg(0.06),
     overflow: 'hidden',
   },
@@ -848,6 +862,7 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     gap: 8,
     minHeight: 50,
+    paddingVertical: UI.spacing??undefined,
     marginLeft: 14,
     paddingRight: 14,
   },

@@ -103,11 +103,9 @@ test('the agent does not declare a data category it never sends', () => {
   const agent = read('src/services/ai-dj/agent.ts');
   const policy = /contextPolicy: Object\.freeze\(\{([\s\S]*?)\}\),\n  dataManifest/.exec(agent);
   assert.ok(policy, 'contextPolicy must exist');
-  assert.equal(
-    /'library'/.test(policy![1]),
-    false,
-    'the agent reads what is playing and the catalogues; it never reads the library'
-  );
+  assert.match(policy![1], /'library'/, 'the optional saved-song tool needs the library category');
+  assert.match(policy![1], /'listening_history'/, 'actual listening recall declares its separate scope');
+  assert.match(agent, /input\.context\.shareLibrary \|\| id !== AI_DJ_AGENT_TOOLS\.library/, 'saved-song tool is not offered without a per-turn scope');
   assert.match(policy![1], /'prompt', 'catalogue_query'/, 'prompt + catalogue_query is what it sends');
 });
 
@@ -117,7 +115,7 @@ test('the agent does not declare a data category it never sends', () => {
 
 test('the agent feature reaches the app only through executeTool', () => {
   const agent = read('src/services/ai-dj/agent.ts');
-  assert.match(agent, /runtime\.executeTool\(call\.toolId, call\.args\)/);
+  assert.match(agent, /runtime\.executeTool\(call\.toolId, args\)/);
   assert.equal(
     /searchCatalogue|readNowPlaying|proposeTracks/.test(agent),
     false,

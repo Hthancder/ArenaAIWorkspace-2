@@ -20,6 +20,12 @@ export interface NativeRouteInfo {
 }
 
 export interface HolySicAudioSessionNative {
+  setTrackCommands?(enabled:boolean):Promise<void>;
+  addListener(event:'onClockChange',cb:()=>void):{remove():void};
+  addListener(event:'onTrackCommand', cb:(e:{action:'prev'|'next'})=>void):{remove():void};
+  prepareCue?(encoded:string):Promise<boolean>;
+  playCue?(encoded:string, volume:number):Promise<boolean>;
+  stopCue?():Promise<void>;
   getRoute(): NativeRouteInfo;
   setPreferredSampleRate(rate: number): Promise<NativeRouteInfo>;
   resetPreferredSampleRate(): Promise<NativeRouteInfo>;

@@ -18,7 +18,8 @@ import { useOnScreen } from '../../services/appActivity';
  * the date drops its tag, the cover thumbnail steps out and the tint switch becomes a lone moon.
  * Clock, song, the running lyric line and the three buttons all stay.
  */
-export const BedsideClockView: React.FC<{ wide?: boolean; minimal?: boolean }> = ({
+export const BedsideClockView: React.FC<{ wide?: boolean; minimal?: boolean; finale?:React.ReactNode }> = ({
+  finale,
   wide = false,
   minimal = false,
 }) => {
@@ -154,11 +155,11 @@ export const BedsideClockView: React.FC<{ wide?: boolean; minimal?: boolean }> =
       >
         <View style={[styles.musicHeader, minimal && styles.musicHeaderBare]}>
           {!minimal && (
-            <ArtworkImage
-              source={{ uri: currentTrack.artworkUrl }}
-              fallbackSeed={currentTrack.title}
-              style={styles.miniArt}
-            />
+            <View style={[styles.miniArt,{overflow:'hidden'}]}>
+              <ArtworkImage source={{uri:currentTrack.artworkUrl}} fallbackSeed={currentTrack.title}
+                style={StyleSheet.absoluteFill}/>
+              {finale}
+            </View>
           )}
           <View style={[{ flex: 1 }, minimal && { paddingHorizontal: 36 }]}>
             <Text
