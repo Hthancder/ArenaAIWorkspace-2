@@ -4,6 +4,8 @@
 //
 // The artwork palette (accent, ambient glow) is independent of this and works on both schemes.
 
+import {fitInk, type Visual} from '../services/ui/signature';
+import {mix} from './colorMath';
 import { useMemo, useSyncExternalStore } from 'react';
 import { StyleSheet } from 'react-native';
 
@@ -97,20 +99,38 @@ export function setUiScheme(s: UiScheme) {
 }
 
 /**
- * Switch the scheme without notifying (used while the root renders, right before it re-mounts
- * the UI with the new colours); call notifyUiScheme() from an effect afterwards.
+ * Switch the scheme without notifying during root render. Publish only from the effect.
  */
-export function applyUiSchemeSilently(s: UiScheme) {
-  current = s === 'light' ? LIGHT_UI : DARK_UI;
+let appearanceKey='';
+let material:Visual|undefined;
+export function applyUiSchemeSilently(s: UiScheme, style?: Visual, bg?:string) {
+  const base = s === 'light' ? LIGHT_UI : DARK_UI;
+  if (!style){current=base;material=undefined;appearanceKey='';return;}
+  const key=JSON.stringify([s,bg,style]);
+  if(key===appearanceKey)return;
+  material=style;
+  appearanceKey=key;
+  if(!bg){current=base;return;}
+  const text=fitInk(style.foreground,bg);
+  current={...base,bg,text,icon:text,bg2:mix(bg,text,.04),sheet:mix(bg,text,.05),
+    text2:fitInk(mix(bg,text,.78),bg),text3:fitInk(mix(bg,text,.62),bg)};
 }
 export function notifyUiScheme() {
   subs.forEach((f) => f());
 }
 
-export const getUi = () => current;
+// A font or material can change independently of the colour object (for example,
+// a new heading under a Space with a fixed palette). Keep a stable external-store
+// snapshot until one of those inputs changes so memoized sheets refresh in place.
+let published: {colors: UiColors; variant: string; material?: Visual; snapshot: UiColors} | undefined;
+export function getUi(): UiColors {
+  if (!published || published.colors !== current || published.variant !== styleVariant || published.material !== material) {
+    published = {colors: current, variant: styleVariant, material, snapshot: {...current}};
+  }
+  return published.snapshot;
+}
 
-/** a second part of the style-cache key: module-level sheets that read a live token other than
- *  the colours (the display font) are rebuilt when it changes; the root re-mounts with it */
+/** Additional key for module-level sheets that use the display font. */
 let styleVariant = '';
 export function applyStyleVariant(v: string) {
   styleVariant = v;
@@ -140,14 +160,15 @@ export const resolveScheme = (mode: ThemeMode, system: string | null | undefined
 
 // ---------- live tokens for module-level styles ----------
 // Screens keep their `const styles = themedSheet(() => ({ … }))` at module level; the sheet is
-// built per scheme on first use. Values below are read when a style is built / a component
-// renders, and the app re-mounts its UI when the scheme changes (see <ThemedRoot/>), so
-// everything picks up the new colours.
+// built per scheme and display-font variant on first use, without unmounting the screens.
 
 const rgba = (r: number, g: number, b: number, a: number) =>
   `rgba(${r},${g},${b},${Math.round(a * 1000) / 1000})`;
 
 export const T = {
+  get spacing() {return material?.density?({compact:8,regular:12,roomy:16})[material.density]:undefined},
+  get radius() {return material?.radius?({small:12,medium:18,large:24})[material.radius]:undefined},
+  get glassMode() {return material?.glass},
   get scheme(): UiScheme {
     return current.scheme;
   },
@@ -157,6 +178,7 @@ export const T = {
   /** the Halo Noir gold for small kickers on the page: bright on dark, a deep amber on light
    *  (over artwork or dark cards keep HALO_GOLD) */
   get gold() {
+    if(material&&current!==DARK_UI&&current!==LIGHT_UI)return fitInk(material.secondary??material.accent,current.bg);
     return current.scheme === 'dark' ? '#FCD34D' : '#A16207';
   },
   get bg() {
@@ -199,6 +221,11 @@ export const T = {
   },
   /** a dark surface colour from the dark design, mapped to its light counterpart */
   surface(darkHex: string): string {
+    if(material&&current!==DARK_UI&&current!==LIGHT_UI && /^#[\da-f]{6}$/i.test(darkHex)) {
+      const level=Math.max(...[1,3,5].map(i=>parseInt(darkHex.slice(i,i+2),16)));
+      if(level<=24)return current.bg;
+      if(level<=53)return current.sheet;
+    }
     if (current.scheme === 'dark') return darkHex;
     const h = darkHex.replace('#', '');
     const full = h.length === 3 ? h.replace(/(.)/g, '$1$1') : h.slice(0, 6);
@@ -223,8 +250,14 @@ export const T = {
 /** A StyleSheet built lazily for the current scheme (one cached sheet per scheme). */
 export function themedSheet<S extends StyleSheet.NamedStyles<S>>(factory: () => S): S {
   const cache: Record<string, S> = {};
-  const get = (): S =>
-    (cache[current.scheme + '|' + styleVariant] ??= StyleSheet.create(factory()));
+  // Cover colours change many times per album. Retain just the current custom sheet.
+  let last='',custom:S|undefined;
+  const get = (): S => {
+    if(!appearanceKey)return (cache[current.scheme + '|' + styleVariant] ??= StyleSheet.create(factory()));
+    const key=appearanceKey+styleVariant;
+    if(!custom || last!==key){custom=StyleSheet.create(factory());last=key;}
+    return custom;
+  };
   return new Proxy({} as S, {
     get: (_t, prop) => (get() as any)[prop],
     has: (_t, prop) => prop in get(),

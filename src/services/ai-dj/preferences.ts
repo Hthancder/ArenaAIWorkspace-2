@@ -1,3 +1,4 @@
+import { clearDjRoles } from './roleStore';
 import { appDurable } from '../storage/store';
 import { makeAiServiceError } from '../ai/runtime/errors';
 import {
@@ -18,6 +19,8 @@ export {
 } from './intent';
 
 export interface AiDjPreferences {
+  /** Set only when the person explicitly saves a timeout without the legacy 120-second cap. */
+  readonly exactChatTimeout?: true;
   readonly systemPrompt: string;
   readonly timeoutSeconds: number;
   readonly temperature: number;
@@ -39,7 +42,13 @@ function normalize(value: unknown): AiDjPreferences | undefined {
       timeoutSeconds < AI_DJ_MIN_TIMEOUT_SECONDS || timeoutSeconds > AI_DJ_MAX_TIMEOUT_SECONDS ||
       typeof systemPrompt !== 'string' || systemPrompt.length > 4_000 ||
       typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 1) return undefined;
-  return Object.freeze({ systemPrompt, timeoutSeconds, temperature });
+  return Object.freeze({ systemPrompt, timeoutSeconds, temperature, ...(raw.exactChatTimeout === true ? {exactChatTimeout: true as const} : {}) });
+}
+
+// Older versions capped Chat at 120 s, even if the same preference configured longer Composer steps.
+// Older settings keep their effective interval until the listener explicitly edits the field.
+export function effectiveChatTimeoutSeconds(p: Pick<AiDjPreferences, 'timeoutSeconds'|'exactChatTimeout'>): number {
+  return p.exactChatTimeout ? p.timeoutSeconds : Math.min(p.timeoutSeconds, 120);
 }
 
 export async function loadAiDjPreferences(): Promise<AiDjPreferences> {
@@ -67,5 +76,6 @@ export async function saveAiDjPreferences(value: AiDjPreferences): Promise<AiDjP
  * a reset that leaves the most personal text on the device.
  */
 export async function resetAiDjPreferences(): Promise<AiDjPreferences> {
+  await clearDjRoles();
   return saveAiDjPreferences(DEFAULT_AI_DJ_PREFERENCES);
 }

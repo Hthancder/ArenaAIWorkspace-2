@@ -24,6 +24,9 @@ interface Props {
   peaks?: boolean;
   /** Show the "why isn't it moving" line when the stream can't be analysed */
   showStatus?: boolean;
+  radio?:boolean;
+  /** Slim, centered meter under the final lyric. No placeholder bars. */
+  quietLine?:boolean;
   language?: string;
   /** Kept for API compatibility (no longer used: nothing is faked from the position) */
   positionSec?: number;
@@ -63,8 +66,6 @@ function mix(c1: string, c2: string, t: number): string {
 }
 
 export const statusText = (s: SpectrumStatus, vi: boolean): string | null => {
-  if (s.state === 'waiting')
-    return vi ? 'Đang kết nối phổ âm thật…' : 'Connecting to the live spectrum…';
   if (s.state !== 'unsupported') return null;
   if (s.reason === 'hls')
     return vi
@@ -87,7 +88,7 @@ export const SpectrumBars: React.FC<Props> = React.memo(
     height = 36,
     bars = 12,
     peaks = false,
-    showStatus = false,
+    showStatus = false, radio=false, quietLine=false,
     language = 'vi',
   }) => {
     const [status, setStatus] = useState<SpectrumStatus>({ state: 'idle' });
@@ -199,9 +200,22 @@ export const SpectrumBars: React.FC<Props> = React.memo(
       [bars, color, colorHigh]
     );
     const live = status.state === 'live';
+    if(quietLine){
+      if(!live || !isPlaying)return null;
+      return <View testID="reprise-spectrum" style={{height,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:3}}>
+        {colors.map((c,i)=><Animated.View key={i} style={{
+          width:2,height,borderRadius:1,backgroundColor:c,
+          opacity:.32+.6*Math.sin(Math.PI*(i+.5)/bars),
+          transform:[{scaleY:vals[i].interpolate({
+            inputRange:[0,.03,.45,1],outputRange:[0,.07,.58,1],extrapolate:'clamp',
+          })}],
+        }}/>)}
+      </View>;
+    }
+    if(radio&&!live)return <View testID="radio-still" style={{height:2,backgroundColor:'#ffffff35',borderRadius:1}}/>;
     return (
       <View>
-        <View style={[styles.row, { height: colH, gap }]}>
+        <View testID={radio?"radio-spectrum":undefined} style={[styles.row, { height: colH, gap }]}>
           {colors.map((c, idx) => (
             <View key={idx} style={[styles.col, { height: colH }]}>
               {/* a full-height bar slid down: 0 → 3 pt visible, 1 → full height */}

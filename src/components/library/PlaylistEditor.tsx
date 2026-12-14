@@ -3,7 +3,7 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -15,6 +15,7 @@ import {
   ScrollView,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -51,40 +52,44 @@ export const usePlaylistEditorTarget = () =>
 
 // ---------- the sheet ----------
 
-const ROW_H = 58;
+const ACTION_LINE = 21;
+const TITLE_LINE = 19;
+const ARTIST_LINE = 16;
 type CoverDraft = { ref: string | null; shown: string; from: string } | undefined; // undefined = unchanged
 
 export const PlaylistEditor: React.FC = () => {
   const tg = usePlaylistEditorTarget();
   const { playlists } = useHolySic();
   const pl = tg ? playlists.find((p) => p.id === tg.id) : undefined;
-  // keep the last playlist while the sheet slides away
-  const [last, setLast] = useState<Playlist | undefined>(pl);
-  useEffect(() => {
-    if (pl) setLast(pl);
-  }, [pl]);
-  const shown = pl || last;
-  if (!shown) return null;
-  return (
-    <Modal
-      supportedOrientations={ANY_ORIENTATION}
-      visible={!!tg && !!pl}
-      transparent
-      animationType="slide"
-      onRequestClose={() => openPlaylistEditor(null)}
-    >
-      <EditorBody key={shown.id} pl={shown} focus={tg?.focus} />
-      <ToastHere visible={!!tg && !!pl} />
-    </Modal>
-  );
+  // Keep exactly the row shown when this edit began, including if another tab deletes it.
+  // Reading live props as a baseline would let an old form overwrite newer manual changes.
+  const serial=useRef(0);
+  const opening=useRef<{target:typeof tg;base:Playlist;key:number}|undefined>(undefined);
+  const cancel=useRef<()=>void>(()=>{});
+  if(!tg){opening.current=undefined;return null;}
+  if(opening.current?.target!==tg){
+    if(!pl)return null;
+    opening.current={target:tg,base:pl,key:++serial.current};
+  }
+  const session=opening.current;
+  if(!session)return null;
+  return <Modal supportedOrientations={ANY_ORIENTATION} visible transparent animationType="slide" onRequestClose={()=>cancel.current()}>
+    <EditorBody key={session.key} pl={session.base} active={()=>target===tg} cancel={cancel} focus={tg.focus}/>
+    <ToastHere visible/>
+  </Modal>;
 };
 
-const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl, focus }) => {
+const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order';active:()=>boolean;cancel:React.RefObject<()=>void> }> = ({ pl, focus, active, cancel }) => {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const { palette, prefs, showToast, updatePlaylist, downloads, haptic } = useHolySic();
   const vi = prefs.language === 'vi';
+  const { width, fontScale } = useWindowDimensions();
+  // Browser text zoom isn't reflected in fontScale. Measure a visible action, not the viewport alone.
+  const [webScale, setWebScale] = useState(1);
+  const scale = Platform.OS === 'web' ? webScale : fontScale;
+  const rowHeight = Math.max(58, Math.ceil((TITLE_LINE + ARTIST_LINE) * scale) + 14);
 
   const [name, setName] = useState(pl.name);
   const [desc, setDesc] = useState(pl.description || '');
@@ -92,14 +97,26 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
   const [cover, setCover] = useState<CoverDraft>(undefined);
   const [songs, setSongs] = useState<Track[]>(pl.tracks);
   const [showArtPicker, setShowArtPicker] = useState(focus === 'cover');
+  const [showSort, setShowSort] = useState(false);
+  const sortButton = useRef<View>(null);
   const [saving, setSaving] = useState(false);
+  const savingNow=useRef(false);const [problem,setProblem]=useState('');
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const cancelButton = useRef<View>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const descriptionInput = useRef<TextInput>(null);
+  const creatorInput = useRef<TextInput>(null);
+  const undoButton = useRef<View>(null);
+  // Reserve the sheet gutters and room for all three labels plus their 44 pt targets.
+  const splitHeader = width - 38 < (confirmDiscard ? 242 : vi ? 184 : 213) * scale;
   const [dragging, setDragging] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
   const listY = useRef(0);
 
-  const orderChanged =
-    songs.length !== pl.tracks.length || songs.some((t, i) => t.id !== pl.tracks[i]?.id);
+  const orderChanged = useMemo(() =>
+    songs.length !== pl.tracks.length || songs.some((t, i) => t.id !== pl.tracks[i]?.id),
+    [songs, pl.tracks]
+  );
   const dirty =
     name.trim() !== pl.name ||
     desc.trim() !== (pl.description || '') ||
@@ -107,11 +124,11 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
     cover !== undefined ||
     orderChanged;
 
-  const shownCover =
-    cover !== undefined
-      ? cover.shown
-      : LocalLibrary.resolveImageRef(pl.coverUrl) || songs[0]?.artworkUrl || '';
-  const offlineCount = songs.filter((t) => isLocalTrack(t) || !!downloads[t.id]).length;
+  const nameMissing = !name.trim();
+  // Automatic means the *draft's* first track, including after a sort, removal or Undo.
+  const customCover = cover === undefined ? LocalLibrary.resolveImageRef(pl.coverUrl) : cover.ref && cover.shown;
+  const shownCover = customCover || downloads[songs[0]?.id]?.artworkLocalUri || songs[0]?.artworkUrl || '';
+  const offlineCount = useMemo(() => songs.filter((t) => isLocalTrack(t) || !!downloads[t.id]).length, [songs, downloads]);
 
   // distinct song covers to choose from
   const songArts = useMemo(() => {
@@ -127,20 +144,35 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
   }, [pl.tracks]);
 
   useEffect(() => {
-    if (focus === 'order' && songs.length)
-      setTimeout(() => scrollRef.current?.scrollTo({ y: listY.current - 12, animated: true }), 450);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (focus !== 'order' || !pl.tracks.length) return;
+    const timer = setTimeout(() => scrollRef.current?.scrollTo({ y: listY.current - 12, animated: true }), 450);
+    return () => clearTimeout(timer);
+  }, [focus, pl]);
+
+  // Keep the draft and all actions reachable on a short viewport, even after a failed save.
+  useEffect(() => {
+    if (problem) scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [problem]);
+  useEffect(() => setConfirmDiscard(false), [name, desc, creator, cover, songs]);
+  useEffect(() => {
+    if (Platform.OS === 'web' && confirmDiscard) cancelButton.current?.focus();
+  }, [confirmDiscard]);
 
   const close = () => openPlaylistEditor(null);
   const requestClose = () => {
-    if (!dirty || confirmDiscard) close();
-    else {
-      setConfirmDiscard(true);
-      setTimeout(() => setConfirmDiscard(false), 2600);
+    if (savingNow.current || !active() || dragging) return;
+    if (!dirty) return close();
+    // A second Escape/backdrop tap backs out of the question; only an explicit choice discards.
+    if (Platform.OS === 'web') {
+      if (!confirmDiscard) {
+        returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      } else if (returnFocus.current?.isConnected) {
+        returnFocus.current.focus();
+      }
     }
+    setConfirmDiscard((asking) => !asking);
   };
-
+  cancel.current=requestClose;
   const pickPhoto = async () => {
     try {
       const res = await ImagePicker.launchImageLibraryAsync({
@@ -150,39 +182,51 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
         quality: 0.9,
       });
       const uri = res.canceled ? undefined : res.assets?.[0]?.uri;
-      if (uri) setCover({ ref: uri, shown: uri, from: vi ? 'Ảnh' : 'Photos' });
+      if (uri && active() && !savingNow.current) setCover({ ref: uri, shown: uri, from: vi ? 'Ảnh' : 'Photos' });
     } catch {
       showToast(vi ? 'Không mở được thư viện ảnh' : 'Couldn’t open Photos');
     }
   };
 
   const save = async () => {
-    if (!dirty) return close();
-    setSaving(true);
-    let coverRef: string | null | undefined = undefined;
-    if (cover) {
-      if (cover.ref === null) coverRef = null;
-      else if (/^https?:/i.test(cover.ref)) coverRef = cover.ref;
-      else {
-        coverRef = (await LocalLibrary.keepImage(cover.ref, pl.id)) ?? undefined;
-        if (coverRef === undefined)
-          showToast(vi ? 'Không lưu được ảnh bìa' : 'Couldn’t save cover');
+    if (savingNow.current || !active() || dragging || nameMissing) return;
+    if(!dirty)return close();
+    savingNow.current=true;setSaving(true);setConfirmDiscard(false);setProblem('');
+    let staged:string|undefined,committed=false;
+    try{
+      let ref:string|null|undefined;
+      if(cover){
+        if(cover.ref===null||/^https?:/i.test(cover.ref))ref=cover.ref;
+        else{
+          staged=await LocalLibrary.keepImage(cover.ref,pl.id+'-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));
+          if(!staged){setProblem(vi?'Không lưu được ảnh bìa. Các thay đổi vẫn ở đây.':'Cover could not be saved. Your edits are still here.');return;}
+          ref=staged;
+        }
       }
+      if(!active())return;
+      const value=name.trim()||pl.name;
+      const ok=await updatePlaylist(pl.id,{
+        ...(value!==pl.name?{name:value}:{}),
+        ...(desc.trim()!==(pl.description||'')?{description:desc.trim()}:{}),
+        ...(creator.trim()!==(pl.creator||'')?{creator:creator.trim()||null}:{}),
+        ...(ref!==undefined?{coverUrl:ref}:{}),...(orderChanged?{tracks:songs}:{})
+      },pl);
+      if(!ok)throw Error('not_saved');
+      committed=true;
+      if(active()){haptic('light');showToast(vi?'Đã lưu playlist':'Playlist saved');close();}
+    }catch{
+      if(active())setProblem(vi?'Chưa lưu được playlist. Playlist có thể đã thay đổi ở nơi khác. Bản sửa của bạn vẫn ở đây.':'Playlist not saved. It may have changed elsewhere. Your edits are still here.');
+    }finally{
+      // Discard only our uncommitted staging file, never the existing durable cover.
+      if(!committed&&staged&&staged!==pl.coverUrl)LocalLibrary.forgetImage(staged);
+      savingNow.current=false;if(active())setSaving(false);
     }
-    updatePlaylist(pl.id, {
-      name: name.trim() || pl.name,
-      description: desc,
-      creator: creator.trim() || null,
-      ...(coverRef !== undefined ? { coverUrl: coverRef } : {}),
-      ...(orderChanged ? { tracks: songs } : {}),
-    });
-    setSaving(false);
-    haptic('light');
-    showToast(vi ? 'Đã lưu playlist' : 'Playlist saved');
-    close();
   };
 
   const sortBy = (kind: 'title' | 'artist' | 'reverse' | 'offline') => {
+    if (savingNow.current || dragging) return;
+    setShowSort(false);
+    if (Platform.OS === 'web') sortButton.current?.focus();
     haptic('selection');
     setSongs((cur) => {
       const list = [...cur];
@@ -199,7 +243,7 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
     });
   };
 
-  const move = (from: number, to: number) => {
+  const move = useCallback((from: number, to: number) => {
     if (from === to) return;
     setSongs((cur) => {
       const list = [...cur];
@@ -207,11 +251,32 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
       list.splice(to, 0, t);
       return list;
     });
-  };
+  }, []);
+  const remove = useCallback((i: number) => {
+    setShowSort(false);
+    setSongs((cur) => cur.filter((_, k) => k !== i));
+  }, []);
+  const offline = useCallback((t: Track) => isLocalTrack(t) || !!downloads[t.id], [downloads]);
+  const pick = useCallback(() => haptic('medium'), [haptic]);
+
+  const artLabel = vi ? 'Ảnh của một bài' : 'A song’s cover';
+  const autoLabel = vi ? 'Tự động' : 'Automatic';
+  const photoLabel = vi ? 'Chọn từ Ảnh' : 'From Photos';
+  const sortLabel = vi ? 'Sắp xếp' : 'Sort';
+  const undoLabel = vi ? 'Hoàn tác' : 'Undo';
+  const heading = confirmDiscard ? (
+    <Tap feedback="opacity" accessibilityRole="button" style={s.discard}
+      onPress={() => { if (!savingNow.current && active() && !dragging) close(); }}
+      disabled={saving || dragging}>
+      <Text style={[s.topTitle, { color: c.danger }]}>{vi ? 'Bỏ thay đổi?' : 'Discard?'}</Text>
+    </Tap>
+  ) : (
+    <Text accessibilityRole="header" style={s.topTitle}>{vi ? 'Sửa playlist' : 'Edit playlist'}</Text>
+  );
 
   return (
     <View style={s.root}>
-      <Pressable style={s.scrim} onPress={requestClose} />
+      <Pressable accessible={false} focusable={false} style={s.scrim} onPress={requestClose} />
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={s.wrap}
@@ -220,42 +285,53 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
         <View style={[s.sheet, { paddingBottom: Math.max(insets.bottom, 12) }]}>
           <View style={s.handle} />
           <View style={s.topBar}>
-            <Tap feedback="opacity" onPress={requestClose} hitSlop={10}>
-              <Text style={[s.topBtn, confirmDiscard && { color: c.danger, fontWeight: '800' }]}>
-                {confirmDiscard ? (vi ? 'Bỏ thay đổi?' : 'Discard?') : vi ? 'Huỷ' : 'Cancel'}
+            <Tap ref={cancelButton} feedback="opacity" accessibilityRole="button"
+              disabled={saving || dragging} onPress={requestClose} style={[s.action, { flexShrink: 1 }]}>
+              <Text style={s.topBtn}>
+                {confirmDiscard ? (vi ? 'Sửa tiếp' : 'Keep editing') : vi ? 'Huỷ' : 'Cancel'}
               </Text>
             </Tap>
-            <Text style={s.topTitle}>{vi ? 'Sửa playlist' : 'Edit playlist'}</Text>
+            {!splitHeader && heading}
             <Tap
               feedback="opacity"
+              accessibilityRole="button"
               onPress={save}
-              disabled={saving}
-              hitSlop={10}
+              disabled={saving || dragging || nameMissing}
+              style={[s.action, { alignItems: 'flex-end' }]}
               accessibilityLabel={vi ? 'Lưu playlist' : 'Save playlist'}
             >
               {saving ? (
                 <ActivityIndicator color={palette.accent} />
               ) : (
-                <Text style={[s.topBtn, s.saveBtn, { color: dirty ? palette.accent : c.text3 }]}>
+                <Text style={[s.topBtn, s.saveBtn, { color: dirty && !nameMissing ? palette.accent : c.text3 }]}
+                  onLayout={Platform.OS === 'web' ? (e) => {
+                    const h = e.nativeEvent.layout.height;
+                    if (h > 0) setWebScale(h / ACTION_LINE);
+                  } : undefined}>
                   {vi ? 'Lưu' : 'Save'}
                 </Text>
               )}
             </Tap>
           </View>
+          {splitHeader && <View style={{ paddingVertical: 5 }}>{heading}</View>}
 
-          <ScrollView
+          <ScrollView pointerEvents={saving?'none':'auto'}
             ref={scrollRef}
             scrollEnabled={!dragging}
             keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="on-drag"
+            keyboardDismissMode={Platform.OS === 'web' ? 'none' : 'on-drag'}
             contentContainerStyle={{ paddingBottom: 18 }}
             showsVerticalScrollIndicator={false}
           >
+            {!!problem && (
+              <Text testID="playlist-editor-error" accessibilityRole="alert"
+                accessibilityLiveRegion="polite" style={s.problem}>{problem}</Text>
+            )}
             {/* cover + name */}
             <View style={s.coverRow}>
-              <View>
+              <View style={s.coverFrame}>
                 {shownCover ? (
-                  <ArtworkImage source={{ uri: shownCover }} style={s.cover} fallbackSeed={name} />
+                  <ArtworkImage trackId={customCover ? undefined : songs[0]?.id} source={{ uri: shownCover }} style={s.cover} fallbackSeed={name} />
                 ) : (
                   <View
                     style={[s.cover, s.coverEmpty, { backgroundColor: pl.coverTint || c.field }]}
@@ -265,33 +341,44 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
                 )}
                 {cover?.from && cover.from !== 'song' ? (
                   <View style={[s.coverTag, { backgroundColor: palette.accent }]}>
-                    <Text style={[s.coverTagText, { color: palette.onAccent }]}>{cover.from}</Text>
+                    <Text style={[s.coverTagText, { color: palette.onAccent }]}>
+                      {cover.ref === null ? (vi ? 'Tự động' : 'Auto') : cover.from}
+                    </Text>
                   </View>
                 ) : null}
               </View>
-              <View style={{ flex: 1, gap: 8 }}>
-                <Tap onPress={pickPhoto} style={s.coverBtn}>
+              <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
+                <Tap accessibilityLabel={photoLabel} accessibilityRole="button" disabled={saving}
+                  onPress={pickPhoto} style={s.coverBtn}>
                   <Ionicons name="images-outline" size={17} color={c.icon} />
-                  <Text style={s.coverBtnText}>{vi ? 'Chọn từ Ảnh' : 'From Photos'}</Text>
+                  <Text style={s.coverBtnText}>{photoLabel}</Text>
                 </Tap>
                 {songArts.length > 0 && (
                   <Tap
+                    accessibilityRole="button"
+                    disabled={saving}
+                    accessibilityLabel={artLabel}
+                    aria-expanded={showArtPicker}
+                    accessibilityState={{ expanded: showArtPicker }}
                     onPress={() => setShowArtPicker((v) => !v)}
                     style={[s.coverBtn, showArtPicker && { borderColor: palette.accent }]}
                   >
                     <Ionicons name="disc-outline" size={17} color={c.icon} />
-                    <Text style={s.coverBtnText}>{vi ? 'Ảnh của một bài' : 'A song’s cover'}</Text>
+                    <Text style={s.coverBtnText}>{artLabel}</Text>
                   </Tap>
                 )}
                 {(pl.coverUrl && cover?.ref !== null) || (cover && cover.ref !== null) ? (
                   <Tap
+                    accessibilityRole="button"
+                    disabled={saving}
+                    accessibilityLabel={autoLabel}
                     onPress={() =>
                       setCover({ ref: null, shown: songs[0]?.artworkUrl || '', from: 'auto' })
                     }
                     style={s.coverBtn}
                   >
                     <Ionicons name="sparkles-outline" size={17} color={c.icon} />
-                    <Text style={s.coverBtnText}>{vi ? 'Tự động' : 'Automatic'}</Text>
+                    <Text style={s.coverBtnText}>{autoLabel}</Text>
                   </Tap>
                 ) : null}
               </View>
@@ -299,17 +386,22 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
             {showArtPicker && songArts.length > 0 && (
               <ScrollView
                 horizontal
+                keyboardShouldPersistTaps="handled"
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={s.artStrip}
                 style={{ marginHorizontal: -18 }}
               >
                 {songArts.map((a) => {
-                  const on = cover?.ref === a.uri;
+                  const on = (cover ? cover.ref : pl.coverUrl) === a.uri;
                   return (
                     <Tap
                       key={a.uri}
+                      disabled={saving}
                       onPress={() => setCover({ ref: a.uri, shown: a.uri, from: 'song' })}
                       style={[s.artPick, on && { borderColor: palette.accent }]}
+                      accessibilityRole="button"
+                      aria-selected={on}
+                      accessibilityState={{ selected: on }}
                       accessibilityLabel={a.title}
                     >
                       <ArtworkImage source={{ uri: a.uri }} style={s.artPickImg} />
@@ -327,42 +419,53 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
             <Text style={s.label}>{vi ? 'Tên playlist' : 'Name'}</Text>
             <TextInput
               value={name}
-              onChangeText={setName}
-              placeholder={pl.name}
+              editable={!saving} onChangeText={setName}
+              returnKeyType="next"
+              onSubmitEditing={() => descriptionInput.current?.focus()}
+              placeholder={vi ? 'Nhập tên playlist' : 'Enter a playlist name'}
               placeholderTextColor={c.text3}
               maxLength={80}
               style={s.input}
               accessibilityLabel={vi ? 'Tên playlist' : 'Playlist name'}
             />
+            {nameMissing && (
+              <Text accessibilityLiveRegion="polite" style={s.problem}>
+                {vi ? 'Cần có tên để lưu playlist.' : 'Enter a name to save.'}
+              </Text>
+            )}
             <Text style={s.label}>{vi ? 'Mô tả' : 'Description'}</Text>
             <TextInput
+              ref={descriptionInput}
               value={desc}
-              onChangeText={setDesc}
+              editable={!saving} onChangeText={setDesc}
               placeholder={vi ? 'Thêm mô tả ngắn…' : 'Add a short description…'}
               placeholderTextColor={c.text3}
               maxLength={200}
               multiline
-              style={[s.input, { minHeight: 64, textAlignVertical: 'top' }]}
+              style={[s.input, { minHeight: Math.max(72, 39 * scale + 18), textAlignVertical: 'top' }]}
               accessibilityLabel={vi ? 'Mô tả' : 'Description'}
             />
             <Text style={s.label}>{vi ? 'Người tạo' : 'Creator'}</Text>
             <View style={s.creatorWrap}>
               <TextInput
+                ref={creatorInput}
                 value={creator}
-                onChangeText={setCreator}
+                editable={!saving} onChangeText={setCreator}
                 placeholder={vi ? 'Tên người tạo playlist…' : 'Who made this playlist…'}
                 placeholderTextColor={c.text3}
                 maxLength={60}
                 autoCapitalize="words"
-                style={[s.input, { flex: 1, paddingRight: 40 }]}
+                style={[s.input, { flex: 1, minWidth: 0, paddingRight: creator ? 44 : 13 }]}
                 accessibilityLabel={vi ? 'Tên người tạo playlist' : 'Playlist creator'}
               />
               {creator ? (
                 <Tap
                   feedback="opacity"
-                  hitSlop={10}
+                  accessibilityRole="button"
+                  disabled={saving}
                   onPress={() => {
                     setCreator('');
+                    creatorInput.current?.focus();
                     haptic('light');
                   }}
                   style={s.creatorClear}
@@ -387,25 +490,41 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
               }}
               style={s.songsHead}
             >
-              <Text style={s.section}>
-                {vi ? `Bài hát · ${songs.length}` : `Songs · ${songs.length}`}
-              </Text>
-              {songs.length > 0 && (
-                <View style={[s.offlinePill, { borderColor: palette.accent + '55' }]}>
-                  <Ionicons name="cloud-offline-outline" size={12} color={palette.accent} />
-                  <Text style={[s.offlinePillText, { color: palette.accent }]}>
+              <View>
+                <Text accessibilityRole="header" style={s.section}>
+                  {vi ? `Bài hát · ${songs.length}` : `Songs · ${songs.length}`}
+                </Text>
+                {songs.length > 0 && (
+                  <Text style={s.offlineText}>
                     {vi ? `${offlineCount} nghe offline` : `${offlineCount} offline`}
                   </Text>
+                )}
+              </View>
+              {(songs.length > 1 || orderChanged) && (
+                <View style={s.orderActions}>
+                  {orderChanged && (
+                    <Tap ref={undoButton} accessibilityRole="button" accessibilityLabel={undoLabel}
+                      disabled={dragging || saving}
+                      onPress={() => { setShowSort(false); setSongs(pl.tracks); }}
+                      style={s.sortButton}>
+                      <Ionicons name="arrow-undo-outline" size={15} color={c.icon} />
+                      <Text style={s.sortChipText}>{undoLabel}</Text>
+                    </Tap>
+                  )}
+                  {songs.length > 1 && (
+                    <Tap ref={sortButton} accessibilityRole="button" accessibilityLabel={sortLabel}
+                      disabled={dragging || saving} onPress={() => setShowSort((v) => !v)}
+                      aria-expanded={showSort} accessibilityState={{ expanded: showSort }}
+                      style={s.sortButton}>
+                      <Text style={s.sortChipText}>{sortLabel}</Text>
+                      <Ionicons name={showSort ? 'chevron-up' : 'chevron-down'} size={14} color={c.icon} />
+                    </Tap>
+                  )}
                 </View>
               )}
             </View>
-            {songs.length > 1 && (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={{ marginHorizontal: -18, marginBottom: 6 }}
-                contentContainerStyle={s.sortRow}
-              >
+            {songs.length > 1 && showSort && (
+              <View style={s.sortRow}>
                 {(
                   [
                     ['title', 'text-outline', vi ? 'Tên A–Z' : 'Title'],
@@ -414,34 +533,33 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
                     ['reverse', 'swap-vertical', vi ? 'Đảo ngược' : 'Reverse'],
                   ] as const
                 ).map(([k, icon, label]) => (
-                  <Tap key={k} onPress={() => sortBy(k)} style={s.sortChip}>
+                  <Tap key={k} accessibilityRole="button" accessibilityLabel={label}
+                    disabled={dragging || saving} onPress={() => sortBy(k)}
+                    style={[s.sortChip, width - 38 < 270 * scale && { width: '100%' }]}>
                     <Ionicons name={icon} size={13} color={c.icon} />
                     <Text style={s.sortChipText}>{label}</Text>
                   </Tap>
                 ))}
-                {orderChanged && (
-                  <Tap onPress={() => setSongs(pl.tracks)} style={s.sortChip}>
-                    <Ionicons name="arrow-undo-outline" size={13} color={c.icon} />
-                    <Text style={s.sortChipText}>{vi ? 'Hoàn tác' : 'Undo'}</Text>
-                  </Tap>
-                )}
-              </ScrollView>
+              </View>
             )}
             {songs.length > 1 && (
               <Text style={s.hint}>
-                {vi
-                  ? 'Giữ biểu tượng ≡ rồi kéo để đổi thứ tự.'
-                  : 'Hold ≡ and drag to change the order.'}
+                {Platform.OS === 'web'
+                  ? (vi ? 'Kéo ≡ hoặc dùng phím ↑ ↓ để đổi thứ tự.' : 'Drag ≡ or use ↑ ↓ to reorder.')
+                  : (vi ? 'Giữ biểu tượng ≡ rồi kéo để đổi thứ tự.' : 'Hold ≡ and drag to change the order.')}
               </Text>
             )}
             <ReorderList
               songs={songs}
               accent={palette.accent}
-              offline={(t) => isLocalTrack(t) || !!downloads[t.id]}
+              offline={offline}
+              rowHeight={rowHeight}
+              disabled={saving}
+              undoButton={undoButton}
               onMove={move}
-              onRemove={(i) => setSongs((cur) => cur.filter((_, k) => k !== i))}
+              onRemove={remove}
               onDragState={setDragging}
-              onPick={() => haptic('medium')}
+              onPick={pick}
               vi={vi}
             />
             {songs.length === 0 && (
@@ -458,46 +576,90 @@ const EditorBody: React.FC<{ pl: Playlist; focus?: 'cover' | 'order' }> = ({ pl,
 
 // ---------- drag-to-reorder list ----------
 
-const ReorderList: React.FC<{
+// Typing a name or description should not rebuild every row in a long playlist.
+const ReorderList = React.memo(function ReorderList({
+  songs, accent, offline, rowHeight, disabled, undoButton, onMove, onRemove, onDragState, onPick, vi,
+}: {
   songs: Track[];
   accent: string;
   offline: (t: Track) => boolean;
+  rowHeight: number;
+  disabled: boolean;
+  undoButton: React.RefObject<View | null>;
   onMove: (from: number, to: number) => void;
   onRemove: (index: number) => void;
   onDragState: (on: boolean) => void;
   onPick: () => void;
   vi: boolean;
-}> = ({ songs, accent, offline, onMove, onRemove, onDragState, onPick, vi }) => {
+}) {
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
   const dy = useRef(new Animated.Value(0)).current;
-  const live = useRef({ songs, onMove, onDragState, onPick, drag });
-  live.current = { songs, onMove, onDragState, onPick, drag };
+  const grips = useRef<(View | null)[]>([]);
+  const focusNext = useRef<number | null>(null);
+  const gesture = useRef<{ from: number; to: number } | null>(null);
 
-  const start = (i: number) => {
-    dy.setValue(0);
-    setDrag({ from: i, to: i });
-    live.current.onDragState(true);
-    live.current.onPick();
+  // Follow the moved occurrence, including repeated titles. Removing the last row must still
+  // leave a reachable Undo. Don't move the keyboard focus for pointer drags.
+  useLayoutEffect(() => {
+    const next = focusNext.current;
+    if (next === null) return;
+    focusNext.current = null;
+    if (songs.length > 1) grips.current[Math.min(next, songs.length - 1)]?.focus();
+    else undoButton.current?.focus();
+  }, [songs, undoButton]);
+
+  const step = (from: number, to: number) => {
+    if (disabled || gesture.current || to < 0 || to >= songs.length) return;
+    if (Platform.OS === 'web') focusNext.current = to;
+    onMove(from, to);
   };
+
+  const reset = useCallback(() => {
+    gesture.current = null;
+    dy.setValue(0);
+    setDrag(null);
+    onDragState(false);
+  }, [dy, onDragState]);
+  // A cancellation, a change of row metrics or a stale settle must not move a different track.
+  useLayoutEffect(() => {
+    if (gesture.current) reset();
+  }, [songs, rowHeight, disabled, reset]);
+  useLayoutEffect(() => () => {
+    gesture.current = null;
+    dy.stopAnimation();
+  }, [dy]);
+  const start = (i: number) => {
+    if (disabled || gesture.current) return;
+    dy.setValue(0);
+    gesture.current = { from: i, to: i };
+    setDrag({ from: i, to: i });
+    onDragState(true);
+    onPick();
+  };
+  const slot = (i: number, d: number) =>
+    Math.max(0, Math.min(songs.length - 1, i + Math.round(d / rowHeight)));
   const moveTo = (i: number, d: number) => {
+    const current = gesture.current;
+    if (current?.from !== i) return;
     dy.setValue(d);
-    const n = live.current.songs.length;
-    const to = Math.max(0, Math.min(n - 1, i + Math.round(d / ROW_H)));
-    if (live.current.drag && live.current.drag.to !== to) setDrag({ from: i, to });
+    const to = slot(i, d);
+    if (current.to !== to) {
+      current.to = to;
+      setDrag({ from: i, to });
+    }
   };
   const end = (i: number, d: number) => {
-    const n = live.current.songs.length;
-    const to = Math.max(0, Math.min(n - 1, i + Math.round(d / ROW_H)));
-    // settle into the slot, then commit the order
+    const current = gesture.current;
+    if (current?.from !== i) return;
+    const to = slot(i, d);
     Animated.timing(dy, {
-      toValue: (to - i) * ROW_H,
+      toValue: (to - i) * rowHeight,
       duration: 120,
       useNativeDriver: true,
-    }).start(() => {
-      live.current.onMove(i, to);
-      setDrag(null);
-      dy.setValue(0);
-      live.current.onDragState(false);
+    }).start(({ finished }) => {
+      if (gesture.current !== current) return;
+      if (finished) onMove(i, to);
+      reset();
     });
   };
 
@@ -506,8 +668,8 @@ const ReorderList: React.FC<{
       {songs.map((t, i) => {
         let shift = 0;
         if (drag && i !== drag.from) {
-          if (drag.from < drag.to && i > drag.from && i <= drag.to) shift = -ROW_H;
-          else if (drag.from > drag.to && i >= drag.to && i < drag.from) shift = ROW_H;
+          if (drag.from < drag.to && i > drag.from && i <= drag.to) shift = -rowHeight;
+          else if (drag.from > drag.to && i >= drag.to && i < drag.from) shift = rowHeight;
         }
         return (
           <ReorderRow
@@ -522,14 +684,24 @@ const ReorderList: React.FC<{
             onStart={start}
             onMoveTo={moveTo}
             onEnd={end}
-            onRemove={onRemove}
+            onCancel={reset}
+            onRemove={(index) => {
+              if (gesture.current || disabled) return;
+              if (Platform.OS === 'web') focusNext.current = index;
+              onRemove(index);
+            }}
+            onStep={step}
+            gripRef={(view) => { grips.current[i] = view; }}
+            rowHeight={rowHeight}
+            count={songs.length}
+            disabled={disabled || !!drag}
             vi={vi}
           />
         );
       })}
     </View>
   );
-};
+});
 
 const ReorderRow: React.FC<{
   track: Track;
@@ -543,6 +715,12 @@ const ReorderRow: React.FC<{
   onMoveTo: (i: number, d: number) => void;
   onEnd: (i: number, d: number) => void;
   onRemove: (i: number) => void;
+  onCancel: () => void;
+  onStep: (i: number, to: number) => void;
+  gripRef: (view: View | null) => void;
+  count: number;
+  rowHeight: number;
+  disabled: boolean;
   vi: boolean;
 }> = ({
   track,
@@ -556,6 +734,12 @@ const ReorderRow: React.FC<{
   onMoveTo,
   onEnd,
   onRemove,
+  onCancel,
+  onStep,
+  gripRef,
+  count,
+  rowHeight,
+  disabled,
   vi,
 }) => {
   const c = useUi();
@@ -566,19 +750,19 @@ const ReorderRow: React.FC<{
   }, [shift, shiftV]);
   const idx = useRef(index);
   idx.current = index;
-  const cb = useRef({ onStart, onMoveTo, onEnd });
-  cb.current = { onStart, onMoveTo, onEnd };
+  const cb = useRef({ onStart, onMoveTo, onEnd, onCancel, disabled });
+  cb.current = { onStart, onMoveTo, onEnd, onCancel, disabled };
   const pan = useRef(
     PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onStartShouldSetPanResponderCapture: () => true,
-      onMoveShouldSetPanResponderCapture: () => true,
+      onStartShouldSetPanResponder: () => !cb.current.disabled,
+      onStartShouldSetPanResponderCapture: () => !cb.current.disabled,
+      onMoveShouldSetPanResponderCapture: () => !cb.current.disabled,
       onPanResponderTerminationRequest: () => false,
       onShouldBlockNativeResponder: () => true,
       onPanResponderGrant: () => cb.current.onStart(idx.current),
       onPanResponderMove: (_e, g) => cb.current.onMoveTo(idx.current, g.dy),
       onPanResponderRelease: (_e, g) => cb.current.onEnd(idx.current, g.dy),
-      onPanResponderTerminate: (_e, g) => cb.current.onEnd(idx.current, g.dy),
+      onPanResponderTerminate: () => cb.current.onCancel(),
     })
   ).current;
 
@@ -586,20 +770,23 @@ const ReorderRow: React.FC<{
     <Animated.View
       style={[
         s.row,
+        { height: rowHeight },
         lifted && s.rowLifted,
         { zIndex: lifted ? 10 : 0, transform: [{ translateY: lifted ? dy : shiftV }] },
       ]}
     >
       <Tap
         feedback="opacity"
-        hitSlop={8}
+        accessibilityRole="button"
+        style={s.remove}
+        disabled={disabled}
         onPress={() => onRemove(index)}
         accessibilityLabel={vi ? `Bỏ ${track.title}` : `Remove ${track.title}`}
       >
         <Ionicons name="remove-circle" size={22} color={c.danger} />
       </Tap>
-      <ArtworkImage source={{ uri: track.artworkUrl }} fallbackSeed={track.title} style={s.art} />
-      <View style={{ flex: 1 }}>
+      <ArtworkImage trackId={track.id} source={{ uri: track.artworkUrl }} fallbackSeed={track.title} style={s.art} />
+      <View style={{ flex: 1, minWidth: 0 }}>
         <Text numberOfLines={1} style={s.title}>
           {track.title}
         </Text>
@@ -616,15 +803,33 @@ const ReorderRow: React.FC<{
           </Text>
         </View>
       </View>
-      <View
+      {count > 1 && <View
         {...pan.panHandlers}
+        ref={gripRef}
         collapsable={false}
         style={s.grip}
+        accessible
+        accessibilityRole="adjustable"
         accessibilityLabel={vi ? 'Kéo để sắp xếp' : 'Drag to reorder'}
+        accessibilityValue={{ min: 1, max: count, now: index + 1, text: `${index + 1}/${count} · ${track.title} · ${track.artist}` }}
+        accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+        onAccessibilityAction={(e) => onStep(index, index + (e.nativeEvent.actionName === 'increment' ? -1 : 1))}
+        {...(Platform.OS === 'web' ? {
+          tabIndex: disabled ? -1 as const : 0 as const,
+          'aria-valuemin': 1,
+          'aria-valuemax': count,
+          'aria-valuenow': index + 1,
+          'aria-valuetext': `${index + 1}/${count} · ${track.title} · ${track.artist}`,
+          onKeyDown: (e: React.KeyboardEvent) => {
+            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+            e.preventDefault();
+            onStep(index, index + (e.key === 'ArrowUp' ? -1 : 1));
+          },
+        } : {})}
       >
         <Ionicons name="reorder-three" size={24} color={lifted ? accent : c.text3} />
         <TouchGuardOverlay />
-      </View>
+      </View>}
     </Animated.View>
   );
 };
@@ -662,30 +867,42 @@ const makeStyles = (c: UiColors) => ({
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     justifyContent: 'space-between' as const,
-    paddingVertical: 8,
-    marginBottom: 6,
+    gap: 10,
   },
-  topBtn: { color: c.text2, fontSize: 16, fontWeight: '600' as const, minWidth: 48 },
+  action: { minWidth: 44, minHeight: 44, borderRadius: 8, justifyContent: 'center' as const, alignItems: 'flex-start' as const },
+  topBtn: { color: c.text2, fontSize: 16, lineHeight: ACTION_LINE, fontWeight: '600' as const },
   saveBtn: { textAlign: 'right' as const, fontWeight: '800' as const },
-  topTitle: { color: c.text, fontSize: 16, fontWeight: '800' as const },
+  topTitle: { color: c.text, fontSize: 16, fontWeight: '800' as const, textAlign: 'center' as const, flexShrink: 1 },
+  discard: {
+    alignSelf: 'center' as const,
+    minHeight: 44,
+    justifyContent: 'center' as const,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    backgroundColor: c.danger + '13',
+  },
+  problem: { marginVertical: 6, color: c.danger, fontSize: 14 },
   coverRow: {
     flexDirection: 'row' as const,
-    gap: 16,
+    gap: 12,
     alignItems: 'center' as const,
     marginVertical: 8,
   },
-  cover: { width: 128, height: 128, borderRadius: 16 },
+  coverFrame: { width: '34%' as const, maxWidth: 98, aspectRatio: 1 },
+  cover: { width: '100%' as const, height: '100%' as const, borderRadius: 16 },
   coverEmpty: { alignItems: 'center' as const, justifyContent: 'center' as const },
   coverTag: {
     position: 'absolute' as const,
-    left: 8,
-    bottom: 8,
-    borderRadius: 99,
-    paddingHorizontal: 8,
+    left: 4,
+    right: 4,
+    bottom: 6,
+    borderRadius: 12,
+    paddingHorizontal: 4,
     paddingVertical: 3,
   },
-  coverTagText: { fontSize: 10, fontWeight: '800' as const },
+  coverTagText: { fontSize: 10, textAlign: 'center' as const, fontWeight: '800' as const },
   coverBtn: {
+    minHeight: 44,
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 8,
@@ -696,7 +913,7 @@ const makeStyles = (c: UiColors) => ({
     borderWidth: 1,
     borderColor: 'transparent',
   },
-  coverBtnText: { color: c.text, fontSize: 14, fontWeight: '600' as const },
+  coverBtnText: { color: c.text, flexShrink: 1, fontSize: 14, fontWeight: '600' as const },
   artStrip: { gap: 8, paddingHorizontal: 18, paddingVertical: 8 },
   artPick: { borderRadius: 12, borderWidth: 2, borderColor: 'transparent', padding: 2 },
   artPickImg: { width: 60, height: 60, borderRadius: 9 },
@@ -711,7 +928,7 @@ const makeStyles = (c: UiColors) => ({
     justifyContent: 'center' as const,
   },
   label: {
-    color: c.text3,
+    color: c.text2,
     fontSize: 11,
     fontWeight: '700' as const,
     textTransform: 'uppercase' as const,
@@ -721,12 +938,13 @@ const makeStyles = (c: UiColors) => ({
     marginLeft: 2,
   },
   input: {
+    minHeight: 44,
     backgroundColor: c.field,
     borderRadius: 12,
     paddingHorizontal: 13,
     paddingVertical: Platform.OS === 'ios' ? 11 : 8,
     color: c.text,
-    fontSize: 15,
+    fontSize: 16,
   },
   creatorWrap: {
     flexDirection: 'row' as const,
@@ -734,51 +952,58 @@ const makeStyles = (c: UiColors) => ({
   },
   creatorClear: {
     position: 'absolute' as const,
-    right: 10,
-    width: 28,
-    height: 28,
+    right: 0,
+    width: 44,
+    height: 44,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
   },
-  creatorHint: { color: c.text3, fontSize: 12, marginTop: 5, marginLeft: 2 },
+  creatorHint: { color: c.text2, fontSize: 12, marginTop: 5, marginLeft: 2 },
   songsHead: {
     flexDirection: 'row' as const,
+    flexWrap: 'wrap' as const,
+    gap: 6,
     alignItems: 'center' as const,
     justifyContent: 'space-between' as const,
     marginTop: 20,
     marginBottom: 8,
   },
   section: { color: c.text, fontSize: 16, fontWeight: '800' as const },
-  offlinePill: {
+  offlineText: { color: c.text2, fontSize: 12, marginTop: 2 },
+  orderActions: { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 6 },
+  sortButton: {
+    minHeight: 44,
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 4,
-    borderWidth: 1,
-    borderRadius: 99,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  offlinePillText: { fontSize: 11, fontWeight: '700' as const },
-  sortRow: { gap: 8, paddingHorizontal: 18 },
-  sortChip: {
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    gap: 5,
     backgroundColor: c.field,
-    borderRadius: 99,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
+    borderRadius: 12,
+    paddingHorizontal: 10,
   },
-  sortChipText: { color: c.text, fontSize: 12.5, fontWeight: '600' as const },
-  hint: { color: c.text3, fontSize: 12, marginBottom: 6, marginLeft: 2 },
-  row: {
-    height: ROW_H,
+  sortRow: {
+    flexDirection: 'row' as const,
+    flexWrap: 'wrap' as const,
+    marginBottom: 8,
+    backgroundColor: c.field,
+    borderRadius: 12,
+  },
+  sortChip: {
+    width: '50%' as const,
+    minHeight: 44,
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
-    gap: 11,
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  sortChipText: { color: c.text, flexShrink: 1, fontSize: 12.5, fontWeight: '600' as const },
+  hint: { color: c.text2, fontSize: 12, marginBottom: 6, marginLeft: 2 },
+  row: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 7,
     backgroundColor: c.sheet,
     borderRadius: 12,
-    paddingHorizontal: 4,
   },
   rowLifted: {
     backgroundColor: c.scheme === 'light' ? '#FFFFFF' : '#23232E',
@@ -789,11 +1014,19 @@ const makeStyles = (c: UiColors) => ({
     elevation: 8,
   },
   art: { width: 42, height: 42, borderRadius: 8 },
-  title: { color: c.text, fontSize: 14.5, fontWeight: '700' as const },
-  sub: { color: c.text3, fontSize: 12, flexShrink: 1 },
+  title: { color: c.text, fontSize: 14.5, lineHeight: TITLE_LINE, fontWeight: '700' as const },
+  sub: { color: c.text2, fontSize: 12, lineHeight: ARTIST_LINE, flexShrink: 1 },
+  remove: {
+    width: 44,
+    height: 44,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
   grip: {
     width: 44,
-    height: ROW_H,
+    height: '100%' as const,
+    borderRadius: 8,
+    ...(Platform.OS === 'web' ? { touchAction: 'none' as const, userSelect: 'none' as const } : {}),
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
   },

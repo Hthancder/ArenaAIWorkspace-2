@@ -2,7 +2,7 @@
 // Outside React context on purpose: it changes often and only the video views care.
 
 import { useSyncExternalStore } from 'react';
-import type { VideoPlayer } from 'expo-video';
+import type { useMvPlayer } from '../../components/video/MvPicture';
 
 export type VideoStatus =
   | 'off'
@@ -60,7 +60,7 @@ export const VideoStore = {
     subs.forEach((f) => f());
   },
   subscribe,
-  player: null as VideoPlayer | null,
+  player: null as ReturnType<typeof useMvPlayer> | null,
   /** load this song's video now (auto-play off) */
   request(trackId: string) {
     VideoStore.set({ requested: trackId });

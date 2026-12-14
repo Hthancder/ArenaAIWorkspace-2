@@ -64,6 +64,8 @@ export interface MidiRenderInfo {
 }
 
 export interface MidiRenderOptions {
+  /** Render only with installed instruments, otherwise use the built-in synth. */
+  deviceOnly?:boolean;
   onProgress?: (f: number) => void;
   /** called before instruments are downloaded for this song (bytes to fetch) */
   onDownload?: (bytes: number) => void;
@@ -143,7 +145,7 @@ async function bankFiles(midi: ParsedMidi, o: MidiRenderOptions): Promise<string
   const files = Instruments.filesFor(presets);
   await Instruments.ready();
   if (files.every((f) => Instruments.has(f))) return files;
-  if (!Instruments.autoDownload) return null;
+  if (o.deviceOnly || !Instruments.autoDownload) return null;
   o.onDownload?.(Instruments.missingBytes(files));
   return (await Instruments.ensure(files)) ? files : null;
 }
@@ -286,7 +288,7 @@ export const MidiRender = {
     const k = `${settingsKey()}|${uri}`;
     const memo = webCache.get(k);
     // a warm-up must not hand its "instruments missing" to a real play of the same song
-    const jobKey = o.prewarm ? `${k}|warm` : k;
+    const jobKey = o.deviceOnly ? `${k}|device` : o.prewarm ? `${k}|warm` : k;
     if (memo) return Promise.resolve({ ...memo, engine: 'cache', ms: 0 });
     let p = inflight.get(jobKey);
     if (!p) {

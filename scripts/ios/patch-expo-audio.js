@@ -23,7 +23,8 @@ if (!fs.existsSync(file)) {
 }
 let src = fs.readFileSync(file, 'utf8');
 const MARK = '// HOLYSIC-PATCH v2';
-if (src.includes(MARK)) {
+const COMMANDS = '// HOLYSIC-COMMANDS v1';
+if (src.includes(MARK) && src.includes(COMMANDS)) {
   console.log('patch-expo-audio: already patched');
   process.exit(0);
 }
@@ -85,13 +86,44 @@ const edits = [
   },
 ];
 
-for (const e of edits) {
+for (const e of (src.includes(MARK) ? [] : edits)) {
   const n = src.split(e.from).length - 1;
   if (n !== 1) {
     console.error(`patch-expo-audio: "${e.name}" matched ${n}× (expected 1) — expo-audio changed?`);
     process.exit(1);
   }
   src = src.replace(e.from, e.to);
+}
+
+// Block-based MPRemoteCommand handlers must be removed by token. Replacing
+// an AVPlayer for every track otherwise leaves multiple toggles on the headset.
+if (!src.includes(COMMANDS)) {
+  const names = ['play', 'pause', 'togglePlayPause', 'changePlaybackPosition', 'skipForward', 'skipBackward'];
+  function once(from, to) {
+    if (src.split(from).length !== 2) throw Error('Unexpected expo-audio remote command layout: ' + from);
+    src = src.replace(from,to);
+  }
+  const enable = '  private func enableRemoteCommands(options: LockScreenOptions?) {';
+  once(enable,`  ${COMMANDS}
+  private var holyTargets: [(MPRemoteCommand, Any)] = []
+
+  private func clearHolyTargets() {
+    for (command, token) in holyTargets { command.removeTarget(token) }
+    holyTargets.removeAll()
+  }
+
+${enable}
+    clearHolyTargets()`);
+  for (const name of names) {
+    const add = 'remoteCommandCenter.' + name + 'Command.addTarget {';
+    once(add, 'let ' + name + 'Token = ' + add);
+  }
+  const enabled = '    remoteCommandCenter.playCommand.isEnabled = true';
+  once(enabled, '    holyTargets = [\n' + names.map(name =>
+    '      (remoteCommandCenter.' + name + 'Command, ' + name + 'Token)'
+  ).join(',\n') + '\n    ]\n' + enabled);
+  once(names.map(name => '    remoteCommandCenter.' + name + 'Command.removeTarget(self)').join('\n'),
+    '    clearHolyTargets()');
 }
 
 fs.writeFileSync(file, src);
