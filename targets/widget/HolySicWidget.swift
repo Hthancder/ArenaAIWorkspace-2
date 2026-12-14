@@ -137,6 +137,15 @@ func lyricIndex(_ lines: [LyricLine], at elapsed: Double) -> Int {
 enum SharedStore {
   static var defaults: UserDefaults? { UserDefaults(suiteName: holySicAppGroup) }
 
+  static var simple: Bool { defaults?.string(forKey: "widgetSimple") == "1" }
+
+  static func timelineSong() -> NowPlaying? {
+    let song = nowPlaying()
+    defaults?.set(song != nil, forKey: "timelineHasSong")
+    defaults?.set(Date().timeIntervalSince1970, forKey: "timelineAt")
+    return song
+  }
+
   static func nowPlaying() -> NowPlaying? {
     guard let d = defaults else { return nil }
     var data: Data?
@@ -164,7 +173,7 @@ enum SharedStore {
   }
 
   static func artwork() -> UIImage? {
-    guard let s = defaults?.string(forKey: "art"), !s.isEmpty,
+    guard !simple, let s = defaults?.string(forKey: "art"), !s.isEmpty, s.utf8.count <= 1000000,
       let data = Data(base64Encoded: s, options: .ignoreUnknownCharacters)
     else { return nil }
     return UIImage(data: data)
@@ -221,12 +230,12 @@ struct NowPlayingProvider: TimelineProvider {
   func getTimeline(in context: Context, completion: @escaping (Timeline<NowPlayingEntry>) -> Void) {
     Heartbeat.beat("timeline")
     let now = Date()
-    let stored = SharedStore.nowPlaying()
+    let stored = SharedStore.timelineSong()
     let art = SharedStore.artwork()
     guard let np = stored, np.isPlaying, np.duration > 0, np.isLive != true else {
       // paused / nothing playing: one static entry; the app reloads us when that changes
       completion(
-        Timeline(entries: [NowPlayingEntry(date: now, np: stored, art: art)], policy: .never))
+        Timeline(entries: [NowPlayingEntry(date: now, np: stored, art: art)], policy: stored == nil ? .after(now.addingTimeInterval(900)) : .never))
       return
     }
     // Playing: iOS 16+ animates the bar & clock itself (timer views); these entries keep the
@@ -234,7 +243,7 @@ struct NowPlayingProvider: TimelineProvider {
     var entries: [NowPlayingEntry] = []
     let end = np.playEnd
     var t = now
-    let step: TimeInterval = 10
+    let step: TimeInterval = SharedStore.simple ? 60 : 10
     while t < end && entries.count < 60 {
       entries.append(NowPlayingEntry(date: t, np: np, art: art))
       t = t.addingTimeInterval(step)
@@ -848,6 +857,27 @@ struct AccessoryView: View {
   }
 }
 
+// A recovery view independent of artwork, custom assets, links inside links and timer views.
+struct SimpleTile: View {
+  let song: NowPlaying?
+  let line: String?
+  let lyrics: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text("HolySic").font(.caption.bold()).foregroundColor(.white.opacity(0.8))
+      Text(line ?? song?.title ?? "Chưa phát bài nào")
+        .font(.headline).foregroundColor(.white).lineLimit(3)
+      Text((line == nil ? song?.artist : song?.title) ?? "Chạm để mở HolySic")
+        .font(.caption).foregroundColor(.white.opacity(0.85)).lineLimit(2)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    .padding(12)
+    .widgetURL(deepLink(lyrics ? "lyrics" : "open"))
+    .widgetBackground { Color(red: 0.16, green: 0.12, blue: 0.25) }
+  }
+}
+
 // MARK: - Entry view
 
 struct HolySicWidgetEntryView: View {
@@ -861,6 +891,8 @@ struct HolySicWidgetEntryView: View {
   @ViewBuilder var content: some View {
     if isAccessory {
       accessory.widgetBackground { Color.clear }
+    } else if SharedStore.simple {
+      SimpleTile(song: entry.np, line: nil, lyrics: false)
     } else if let np = entry.np {
       let theme = Theme(np)
       Group {
@@ -946,14 +978,14 @@ struct LyricsProvider: TimelineProvider {
   func getTimeline(in context: Context, completion: @escaping (Timeline<LyricsEntry>) -> Void) {
     Heartbeat.beat("timeline")
     let now = Date()
-    let np = SharedStore.nowPlaying()
+    let np = SharedStore.timelineSong()
     let art = SharedStore.artwork()
     let lines = SharedStore.lyrics(for: np)
     guard let song = np, let ls = lines else {
       completion(
         Timeline(
           entries: [LyricsEntry(date: now, np: np, art: art, lines: nil, index: -1)],
-          policy: .never))
+          policy: np == nil ? .after(now.addingTimeInterval(900)) : .never))
       return
     }
     let elapsedNow = song.elapsed(at: now)
@@ -973,12 +1005,13 @@ struct LyricsProvider: TimelineProvider {
     // simply lands on the next one.
     let start = song.startDate
     let end = song.playEnd
-    let cap = 420
+    let lightweight = SharedStore.simple
+    let cap = lightweight ? 40 : 420
     let minStep = 0.45
     var lastAt = now
     /// word steps of line `li` after `from`, before the next line begins
     func addWords(_ li: Int, after from: Date) {
-      guard let ws = ls[li].ws, ls[li].wt?.count == ws.count else { return }
+      guard !lightweight, let ws = ls[li].ws, ls[li].wt?.count == ws.count else { return }
       let lineEnd = li + 1 < ls.count ? start.addingTimeInterval(ls[li + 1].t) : end
       for s in ws {
         if entries.count >= cap { return }
@@ -1309,6 +1342,8 @@ struct HolySicLyricsEntryView: View {
   @ViewBuilder var content: some View {
     if isAccessory {
       accessory.widgetBackground { Color.clear }
+    } else if SharedStore.simple {
+      SimpleTile(song: entry.np, line: entry.lines.flatMap { lyricText($0, entry.index) }, lyrics: true)
     } else if let np = entry.np {
       let theme = Theme(np)
       Group {

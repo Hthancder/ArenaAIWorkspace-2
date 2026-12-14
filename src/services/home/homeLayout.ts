@@ -3,6 +3,8 @@
 // personal line, mood tabs). Pure (no React Native), so the storage tests can check the
 // normalising and the migrations (the old on/off list, and the block ids of builds before 52).
 
+import { isFolderDoor, type FolderDoor } from './folderPins';
+import { coverStyle, type CoverStyle } from './homeFeature';
 export type HomeBlockId =
   | 'resume'
   | 'picks'
@@ -15,7 +17,9 @@ export type HomeBlockId =
   | 'radio'
   | 'explore';
 
+export type SourceDoor = FolderDoor | `album:${string}` | `playlist:${string}` | `artist:${string}`;
 export type DoorId =
+  | SourceDoor
   | 'liked'
   | 'downloads'
   | 'mixit'
@@ -37,7 +41,14 @@ export interface HomeLayout {
   folded: HomeBlockId[];
   /** shortcuts pinned under the greeting (up to 4; none = no row). All 12 live in the ⋯ sheet */
   doors: DoorId[];
+  sourceLabels?: Record<string,{name:string;art?:string}>;
+  /** Absent on older devices. Fall back to the saved-session shelf setting. */
+  showSessions?:boolean;
+  /** On-device Quick picks only. Never enabled by a layout preset. */
+  habits?: boolean;
+  coverSize?: 'low'|'medium'|'high';
   /** the aura behind the top of the page: your music's colours, your accent, or calm (none) */
+  coverStyle?: CoverStyle;
   hero: HomeHero;
   /** slow drift of the aura, blocks easing in as you scroll (Reduce Motion always wins) */
   motion: boolean;
@@ -57,10 +68,10 @@ export const HOME_BLOCKS: {
 }[] = [
   {
     id: 'resume',
-    vi: 'Tiếp tục nghe',
-    en: 'Keep listening',
-    descVi: 'Bài đang nghe dở, chạm là phát tiếp',
-    descEn: 'Pick up where you left off',
+    vi: 'Bìa chính',
+    en: 'Featured cover',
+    descVi: 'Nghe lại hoặc xem album nổi bật',
+    descEn: 'Replay a song or browse an album',
     icon: 'play-circle',
   },
   {
@@ -275,7 +286,23 @@ export const HOME_PRESETS: {
 const BLOCK_IDS = DEFAULT_HOME.order;
 const DOOR_IDS = DOORS.map((d) => d.id);
 const isBlock = (x: unknown): x is HomeBlockId => BLOCK_IDS.includes(x as HomeBlockId);
-const isDoor = (x: unknown): x is DoorId => DOOR_IDS.includes(x as DoorId);
+export function isSourceDoor(id:unknown):id is SourceDoor {
+  return isFolderDoor(id) || typeof id==='string' && /^(?:(?:album|artist):[1-9]\d{0,19}|playlist:[^\x00-\x1f]{1,200})$/.test(id);
+}
+const isDoor = (x: unknown): x is DoorId => DOOR_IDS.includes(x as DoorId) || isSourceDoor(x);
+
+export function pinnedLabels(doors:DoorId[], raw:unknown) {
+  const out:NonNullable<HomeLayout['sourceLabels']>={};
+  for(const key of doors) {
+    if(!isSourceDoor(key) || isFolderDoor(key) || key.startsWith('playlist:'))continue;
+    const item=(raw as HomeLayout['sourceLabels'])?.[key];
+    if(typeof item?.name!=='string')continue;
+    out[key]={name:item.name.slice(0,160)};
+    if(typeof item.art==='string' && /^https:\/\/[^/]+\.mzstatic\.com\//i.test(item.art) && item.art.length<1500)
+      out[key].art=item.art;
+  }
+  return Object.keys(out).length?{sourceLabels:out}:{};
+}
 const uniq = <T>(a: T[]) => [...new Set(a)];
 
 /** block ids of builds before 52 → today's ("discover" became radio + explore; the shortcut
@@ -318,6 +345,11 @@ export function normalizeHome(raw: unknown): HomeLayout {
     hidden: uniq(upgradeIds(hiddenRaw).filter(isBlock)),
     folded: uniq(upgradeIds(arr(r.folded)).filter(isBlock)),
     doors: doorsRaw.length || Array.isArray(r.doors) ? doors : DEFAULT_HOME.doors,
+    ...pinnedLabels(doors,r.sourceLabels),
+    ...(r.habits===true ? {habits:true} : {}),
+    ...(typeof r.showSessions==='boolean'?{showSessions:r.showSessions}:{}),
+    ...(r.coverSize==='low' || r.coverSize==='medium' || r.coverSize==='high' ? {coverSize:r.coverSize} : {}),
+    ...(r.coverStyle !== undefined ? { coverStyle: coverStyle(r.coverStyle) } : {}),
     hero:
       r.hero === 'accent' || r.hero === 'calm' || r.hero === 'aura' ? r.hero : DEFAULT_HOME.hero,
     motion: typeof r.motion === 'boolean' ? r.motion : DEFAULT_HOME.motion,
@@ -365,14 +397,14 @@ export function moveBlockTo(cur: HomeLayout, from: number, to: number): HomeLayo
   return { ...cur, order };
 }
 
-/** pin / unpin a shortcut. With four pinned, a new one takes the last slot (`replaced` says which
- *  one left, for the toast). */
-export function pinDoor(cur: HomeLayout, id: DoorId): { layout: HomeLayout; replaced?: DoorId } {
+/** pin / unpin a shortcut. When full, require an explicit, still present replacement target. */
+export function pinDoor(cur: HomeLayout, id: DoorId, target?: DoorId): { layout: HomeLayout; replaced?: DoorId } {
   if (cur.doors.includes(id))
     return { layout: { ...cur, doors: cur.doors.filter((d) => d !== id) } };
   if (cur.doors.length >= 4) {
-    const replaced = cur.doors[cur.doors.length - 1];
-    return { layout: { ...cur, doors: [...cur.doors.slice(0, -1), id] }, replaced };
+    if (!target || !cur.doors.includes(target)) return { layout: cur };
+    const replaced = target;
+    return { layout: { ...cur, doors: cur.doors.map(d => d === target ? id : d) }, replaced };
   }
   return { layout: { ...cur, doors: [...cur.doors, id] } };
 }

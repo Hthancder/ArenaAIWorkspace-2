@@ -33,6 +33,7 @@ export interface PickerItem {
 export const PickerSheet: React.FC<{
   visible: boolean;
   title: string;
+  closeLabel: string;
   message?: string;
   items: PickerItem[];
   accent: string;
@@ -47,6 +48,7 @@ export const PickerSheet: React.FC<{
 }> = ({
   visible,
   title,
+  closeLabel,
   message,
   items,
   accent,
@@ -78,7 +80,7 @@ export const PickerSheet: React.FC<{
       onRequestClose={onClose}
     >
       <View style={{ flex: 1 }}>
-        <Pressable style={s.scrim} onPress={onClose} />
+        <Pressable accessible={false} style={s.scrim} onPress={onClose} />
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={s.wrap}
@@ -86,38 +88,46 @@ export const PickerSheet: React.FC<{
         >
           <View style={[s.sheet, { paddingBottom: Math.max(insets.bottom, 14) }]}>
             <View style={s.handle} />
-            <Text style={s.title}>{title}</Text>
-            {message ? <Text style={s.message}>{message}</Text> : null}
-            {onNew && (
-              <View style={s.newRow}>
-                <TextInput
-                  value={text}
-                  onChangeText={setText}
-                  placeholder={newPlaceholder}
-                  placeholderTextColor={c.text3}
-                  onSubmitEditing={submit}
-                  returnKeyType="done"
-                  maxLength={60}
-                  autoFocus={!items.length}
-                  style={s.input}
-                  accessibilityLabel={newPlaceholder}
-                />
-                <Tap
-                  onPress={submit}
-                  disabled={!text.trim()}
-                  style={[s.newBtn, { backgroundColor: accent, opacity: text.trim() ? 1 : 0.45 }]}
-                >
-                  <Text style={[s.newBtnText, { color: onAccent }]}>{newLabel}</Text>
+            <ScrollView keyboardShouldPersistTaps="handled" testID="download-picker-body">
+              <View style={s.titleRow}>
+                <Text accessibilityRole="header" style={s.title}>{title}</Text>
+                <Tap accessibilityRole="button" accessibilityLabel={closeLabel} onPress={onClose} style={s.close}>
+                  <Ionicons name="close" size={21} color={c.icon} />
                 </Tap>
               </View>
-            )}
-            <ScrollView style={{ maxHeight: 380 }} keyboardShouldPersistTaps="handled">
+              {message ? <Text style={s.message}>{message}</Text> : null}
+              {onNew && (
+                <View style={s.newRow}>
+                  <TextInput
+                    value={text}
+                    onChangeText={setText}
+                    placeholder={newPlaceholder}
+                    placeholderTextColor={c.text3}
+                    onSubmitEditing={submit}
+                    returnKeyType="done"
+                    maxLength={60}
+                    autoFocus={!items.length}
+                    style={s.input}
+                    accessibilityLabel={newPlaceholder}
+                  />
+                  <Tap
+                    accessibilityRole="button"
+                    onPress={submit}
+                    disabled={!text.trim()}
+                    style={[s.newBtn, { backgroundColor: accent, opacity: text.trim() ? 1 : 0.45 }]}
+                  >
+                    <Text style={[s.newBtnText, { color: onAccent }]}>{newLabel}</Text>
+                  </Tap>
+                </View>
+              )}
               {items.map((it) => (
                 <Tap
                   key={it.key}
+                  accessibilityRole="button" accessibilityLabel={it.label}
+                  accessibilityState={{ selected: !!it.selected }}
                   feedback="opacity"
                   onPress={() => onPick(it.key)}
-                  style={[s.item, { paddingLeft: 6 + (it.depth || 0) * 18 }]}
+                  style={[s.item, { paddingLeft: 6 + Math.min(it.depth || 0, 5) * 18 }]}
                 >
                   <Ionicons
                     name={it.icon || 'folder-outline'}
@@ -157,6 +167,8 @@ const makeStyles = (c: UiColors) => ({
   },
   wrap: { flex: 1, justifyContent: 'flex-end' as const },
   sheet: {
+    maxHeight: '90%' as const,
+    flexShrink: 1,
     backgroundColor: c.sheet,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
@@ -173,11 +185,15 @@ const makeStyles = (c: UiColors) => ({
     alignSelf: 'center' as const,
     marginBottom: 10,
   },
-  title: { color: c.text, fontSize: 17, fontWeight: '800' as const, marginBottom: 4 },
+  titleRow: { flexDirection: 'row' as const, alignItems: 'center' as const },
+  close: { width: 44, height: 44, alignItems: 'center' as const, justifyContent: 'center' as const },
+  title: { flex: 1, color: c.text, fontSize: 17, fontWeight: '800' as const, marginBottom: 4 },
   message: { color: c.text2, fontSize: 12.5, lineHeight: 18, marginBottom: 6 },
   newRow: { flexDirection: 'row' as const, gap: 8, marginVertical: 8 },
   input: {
     flex: 1,
+    minWidth: 0,
+    width: 0,
     backgroundColor: c.field,
     borderRadius: 12,
     paddingHorizontal: 12,
@@ -186,6 +202,7 @@ const makeStyles = (c: UiColors) => ({
     fontSize: 15,
   },
   newBtn: {
+    minHeight: 44,
     borderRadius: 12,
     paddingHorizontal: 14,
     alignItems: 'center' as const,
@@ -193,6 +210,7 @@ const makeStyles = (c: UiColors) => ({
   },
   newBtnText: { fontSize: 14, fontWeight: '800' as const },
   item: {
+    minHeight: 44,
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 12,

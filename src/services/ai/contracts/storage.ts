@@ -2,7 +2,7 @@
 export type AiDurableReadSource = 'stored' | 'empty' | 'backup' | 'fallback' | 'unreadable';
 
 export interface AiDurableStore {
-  read<T>(key: string, options: { fallback: T; validate: (value: unknown) => boolean; backup?: boolean }): Promise<{ value: T; source?: AiDurableReadSource }>;
+  read<T>(key: string, options: { fallback: T; validate: (value: unknown) => boolean; backup?: boolean; primaryOnly?: boolean }): Promise<{ value: T; source?: AiDurableReadSource }>;
   write(key: string, value: unknown): Promise<void>;
   /** Durable implementations can report retries that exhausted; legacy/test stores may omit these. */
   writeChecked?(key: string, value: unknown): Promise<boolean>;
