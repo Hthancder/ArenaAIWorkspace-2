@@ -1,3 +1,51 @@
+import {OfflineArtworkProvider} from '../components/ArtworkImage';
+import {samePinnedCopy, downloadedView, matchingDownload, sameAudio, DOWNLOAD_KEY, type DownloadIndex, type DownloadChange} from '../services/download/downloadRecord';
+import {changeDownloads, reloadDownloads} from '../services/download/downloadIndex';
+import {prepareDetails, discardCopy, releaseObjectUrls} from '../services/download/downloadFiles';
+import {historyEpoch, listeningLock, watchErasure, type ListeningSnapshot} from '../services/storage/listeningAccess';
+import {sessionSource,withinRequest,type StagedMedia} from '../services/playback/sessionMedia';
+import {resolveSessionSource} from '../services/providers/streamResolver';
+import {createSessionTransfer,inspectBlob,reviewRows,type Outcome,type TransferControls} from '../services/playback/sessionTransfer';
+import type {Capture,Saved} from '../services/playback/savedSessions';
+import {sameLocalFile} from '../services/local/moveIdentity';
+import {inspect,liveRow,restored} from '../services/playback/savedSessions';
+import {sessionLook,setSession as setSavedLook} from '../services/playback/sessionLook';
+import {currentShelf,watchSavedRemoval,isPlaybackForgotten,shelfNeedsRecovery,activeSavedId,recoverSavedOwner,onManualSave,applyLocalMoves,bindSaved,planReplacement,updateLinked,refreshShelf} from '../services/playback/sessionShelf';
+import {holdSpace} from '../services/spaces/gate';
+import {currentSpace,useActiveSpace,confirmedOutput} from '../services/spaces/runtime';
+import {overlay,queuePolicy} from '../services/spaces/model';
+import { sameDownload } from '../services/home/savedAlbum';
+import { claimChange, matches as matchesHome, type Change as HomeChange, type Review as HomeReview } from '../services/home/homeQueue';
+import {clearFoldDays} from '../services/home/foldDays';
+import {wired,wiredResume} from '../services/home/wiredResume';
+import {playbackKind} from '../services/home/adaptiveQuick';
+import {readVisual, sampleFor, signedPalette, type StylePatch} from '../services/ui/signature';
+import { planLook, type LookSave } from '../services/ui/setupLook';
+import type { PackKeys } from '../services/ui/appearance';
+import { mix as mixMusic } from '../theme/colorMath';
+import { influence, musicPalette, readable } from '../theme/musicColors';
+import { remapLyricTypes } from '../services/lyrics/lyricStyle';
+import { selected, type Selection } from '../services/search/sourceSelection';
+import { automaticAction, nextLoopMode } from '../services/playback/repeatPolicy';
+import {entry,withOrigin,moveLooks,origin} from '../services/playback/playerLook';
+import { notifyQueueReplacement } from '../services/playback/queueReplacement';
+import {readStoredReplaySource,replaySourceAtCommit} from '../services/library/replaySource';
+import {projectLocalDayReplay,validateLocalDayReplay,type LocalDayReplay} from '../services/ai-dj/localDayReplay';
+import { recordOfflineAdvance, restoreOfflineOccurrences, type OfflineQueueRecovery } from '../services/playback/offlineQueueRecovery';
+import { matchesQueueReview, promoteUpcoming } from '../services/playback/promoteUpcoming';
+import { createQueueAppendOwner, sameQueueAppendSnapshot, type QueueAppendSnapshot, type QueueAppendStatus } from '../services/playback/queueAppendReceipt';
+import { projectQueue } from '../services/playback/projectQueue';
+import { deviceQueryMode } from '../services/search/deviceSearch';
+import { collectSearch, checkSearch, searchSourceAccess, withSearchDeadline, SearchLane, SearchReport } from '../services/discovery/searchBroker';
+import {linkActions} from '../services/import/linkAction';
+import {
+  applyPlaylistAdd, existingPlaylistTarget, newPlaylistTarget, playlistAddMessage, type PlaylistAddResult, type PlaylistAddTarget,
+} from '../services/library/playlistSingleAdd';
+import {editedPlaylist,type PlaylistPatch} from '../services/library/playlistEditIntent';
+import {mergePlaylistIntent} from '../services/storage/playlistMutations';
+import {exactReceiptRow,type ChatPlaylistReceipt} from '../services/ai-dj/chatPlaylistReceipt';
+import {PLAYLIST_KEY} from '../services/storage/playlistMutations';
+import {onPlaylistOwnerChange,playlistOwner} from '../services/storage/playlistOwner';
 // Global Reactive State & Playback Controller for HolySic iOS
 
 import {
@@ -17,7 +65,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { AccessibilityInfo, AppState, Platform, useColorScheme } from 'react-native';
+import { AccessibilityInfo, Alert, AppState, Platform, useColorScheme } from 'react-native';
 import { resolveScheme } from '../theme/ui';
 import * as Battery from 'expo-battery';
 import { usePerfSaver, type SaverState } from '../services/perf/saver';
@@ -46,6 +94,7 @@ import {
   fetchYouTubePlaylist,
   matchTextItems,
   parseMusicLink,
+  looksLikeLink,
   expandSpotifyShortLink,
   parseTextList,
   TextItem,
@@ -92,7 +141,7 @@ import { audioEngine } from '../services/audio/audioEngine';
 import { StreamFileCache } from '../services/audio/streamFileCache';
 import { sameFamily, MIDI_EXT } from '../services/audio/formatSniff';
 import { MidiRender, MidiRenderInfo, MidiRenderOptions } from '../services/audio/midiRender';
-import { loadLyrics } from '../services/lyrics/lyricsStore';
+import { loadLyrics, loadPlaybackLyrics, copyLyricsToLocal, remapLyricOffsets } from '../services/lyrics/lyricsStore';
 import {
   fetchInnerTubeSuggestions,
   refreshRemoteStreamClients,
@@ -118,6 +167,7 @@ import {
   type AiDjCatalogSearchProgress,
   type AiDjCatalogSearchResult,
 } from '../services/ai-dj/catalogSearch';
+import {deviceArtwork, devicePlaybackOnly, privateDeviceTrack} from '../services/audio/devicePlayback';
 import { resolvePlayableStream } from '../services/providers/streamResolver';
 import { createStreamCandidateQueue } from '../services/providers/streamResolver';
 import { AudioOutput, sourceFacts } from '../services/audio/audioOutput';
@@ -158,7 +208,7 @@ import { MvCache } from '../services/video/mvCache';
 export type CollectionTarget =
   | { kind: 'album'; id: string; summary?: AlbumSummary }
   | { kind: 'artist'; id: string; name: string; summary?: ArtistSummary }
-  | { kind: 'playlist'; playlistId: string }
+  | { kind: 'playlist'; playlistId: string; playlistCreatedAt?: number }
   | { kind: 'liked' }
   | { kind: 'offline' }
   | { kind: 'tag'; tagId: string };
@@ -185,6 +235,7 @@ export type SearchFilter = 'all' | MusicSourceId | 'video';
 
 interface HolySicExtras {
   isOnline: boolean;
+  networkReady: boolean;
   /** saved settings are loaded — until then the UI waits (no first-run screen / theme flash) */
   prefsReady: boolean;
   importSheet: { mode: 'link' | 'list'; text: string } | null;
@@ -212,7 +263,7 @@ interface HolySicExtras {
   /** Paste a link: YouTube video plays; YouTube / Spotify playlist or album becomes a playlist */
   openMusicLink: (
     text: string,
-    onProgress?: (done: number, total: number) => void
+    onProgress?: (done: number, total: number) => void, signal?:AbortSignal
   ) => Promise<LinkResult>;
   /** "Search a list" (Musike): best match per line, returns tracks for review */
   matchSongList: (
@@ -225,26 +276,22 @@ interface HolySicExtras {
     description?: string,
     coverUrl?: string
   ) => Playlist;
-  searchSuggestions: (q: string) => Promise<string[]>;
+  inspectDjPlaylist: (r:ChatPlaylistReceipt,open:boolean,current:()=>boolean) => Promise<'verified'|'missing'|'unavailable'>;
+  saveAiDjPlaylistChecked: (name: string, tracks: Track[], description: string) => Promise<boolean>;
+  searchSuggestions: (q: string, filter?: Selection<SearchFilter>, signal?: AbortSignal) => Promise<string[]>;
   // multi-select bulk actions (Musike)
   addTracksToPlaylist: (playlistId: string, tracks: Track[]) => void;
   likeTracks: (tracks: Track[]) => void;
-  queueTracks: (tracks: Track[], playNext?: boolean) => void;
+  queueTracks: (tracks: Track[], playNext?: boolean, playlistId?:string) => void;
+  appendReviewedQueue: (id:string, snapshot:QueueAppendSnapshot, tracks:Track[], guard?:()=>boolean) => Promise<QueueAppendStatus>;
+  readQueueAppendReceipt: (id:string) => QueueAppendStatus;
+  readListeningDayReplay:(day:string,authorized?:()=>boolean|Promise<boolean>)=>Promise<LocalDayReplay>;
+  appendDayReplaySelection:(preview:LocalDayReplay,keys:readonly string[],authorized?:()=>boolean|Promise<boolean>)=>Promise<boolean>;
   removeTracksFromPlaylist: (playlistId: string, trackIds: string[]) => void;
   /** rename / describe / re-cover a playlist (coverUrl null = back to the first song's cover) */
-  updatePlaylist: (
-    id: string,
-    patch: {
-      name?: string;
-      description?: string;
-      coverUrl?: string | null;
-      tracks?: Track[];
-      /** '' or null clears it */
-      creator?: string | null;
-    }
-  ) => void;
+  updatePlaylist: (id:string,patch:PlaylistPatch,base?:Playlist)=>Promise<boolean>;
   /** pin / unpin a playlist at the top of Library */
-  togglePinPlaylist: (id: string) => void;
+  togglePinPlaylist: (id: string, expected?: Playlist) => Promise<boolean>;
   /** move one song inside a playlist */
   movePlaylistTrack: (id: string, from: number, to: number) => void;
   /** put downloads in one of your Downloads folders (null = take them out) */
@@ -301,18 +348,30 @@ interface HolySicExtras {
 /** What actually happened when a track was asked to play. */
 export type PlayTrackOutcome = 'started' | 'failed' | 'superseded' | 'blocked';
 
+type CheckedSettings = Partial<Pick<HolySicPreferences,
+  | 'onboarded' | 'setupProgress' | 'language' | 'normalizeVolume' | 'videoWifiOnly'
+  | 'autoPlaySimilar' | 'autoBackup' | 'rememberSources' | 'allowPreviewFallback'
+  | 'lyricsKeepOffline' | 'startTab' | 'themeMode' | 'motionFx'
+  | 'playerLooks' | 'playerStyle' | 'playerPresets' | 'profileName' | 'homeLayout'
+  | 'signatureVisual' | 'signatureStyles' | 'haptics'
+  | 'musicColorMode' | 'musicBase' | 'musicInfluence' | PackKeys
+>>;
+
 interface HolySicContextValue extends HolySicExtras {
   // Navigation & UI overlays
   activeTab: MainTab;
   setActiveTab: (tab: MainTab) => void;
   collectionTarget: CollectionTarget | null;
+  collectionDepth: number;
+  backCollection: (from: CollectionTarget) => void;
   openCollection: (target: CollectionTarget | null) => void;
   isPlayerOpen: boolean;
   setIsPlayerOpen: (open: boolean) => void;
   isAudioLabOpen: boolean;
   setIsAudioLabOpen: (open: boolean) => void;
+  recapYear?: number;
   isRecapOpen: boolean;
-  setIsRecapOpen: (open: boolean) => void;
+  setIsRecapOpen: (open: boolean, year?: number) => void;
   actionTrack: Track | null;
   setActionTrack: (track: Track | null) => void;
   showToast: (msg: string) => void;
@@ -325,6 +384,7 @@ interface HolySicContextValue extends HolySicExtras {
   rawPrefs: HolySicPreferences;
   /** the automatic performance saver: active, why, and what it turns down */
   perfSaver: SaverState;
+  saveAppearance: (patch: CheckedSettings, look?: LookSave, expect?: StylePatch & {signatureStyles:string}) => Promise<boolean>;
   updatePrefs: (patch: Partial<HolySicPreferences>) => void;
   palette: ArtworkPalette;
   /** the palette tuned for dark surfaces (full player, lyrics, Recap) whatever the UI scheme */
@@ -351,15 +411,16 @@ interface HolySicContextValue extends HolySicExtras {
   refreshHomeFeeds: () => Promise<void>;
   searchTracks: (
     query: string,
-    sourceFilter?: SearchFilter
-  ) => Promise<{ tracks: Track[]; albums: AlbumSummary[] }>;
+    sourceFilter?: Selection<SearchFilter>, signal?: AbortSignal
+  ) => Promise<SearchReport>;
   /** AI DJ catalogue stage; source requests are narrowed against current app/platform capabilities. */
   searchAiDjCatalog: (
     queries: readonly string[],
     requestedSources?: readonly AiDjCatalogSource[],
     signal?: AbortSignal,
     timeoutMs?: number,
-    onProgress?: (event: AiDjCatalogSearchProgress) => void
+    onProgress?: (event: AiDjCatalogSearchProgress) => void,
+    exactEditions?: boolean
   ) => Promise<AiDjCatalogSearchResult>;
   searchHistory: string[];
   addSearchHistory: (q: string) => void;
@@ -382,7 +443,7 @@ interface HolySicContextValue extends HolySicExtras {
    * `failed` means no source would play; `superseded` means a newer play replaced this one; `blocked`
    * means it was not attempted (offline-only track, nothing playable in the list).
    */
-  playTrack: (track: Track, newQueue?: Track[], startAtSec?: number) => Promise<PlayTrackOutcome>;
+  playTrack: (track: Track, newQueue?: Track[], startAtSec?: number, signal?:AbortSignal,playlistId?:string, intent?:'collection'|'quick') => Promise<PlayTrackOutcome>;
   togglePlay: () => void;
   playNext: () => void;
   playPrevious: () => void;
@@ -395,7 +456,18 @@ interface HolySicContextValue extends HolySicExtras {
   /** Reorder the queue (Spotube / Musike); the playing song keeps playing */
   moveInQueue: (from: number, to: number) => void;
   /** Remove every song after the current one */
-  clearUpcoming: () => void;
+  applyHomeChange: (change: HomeChange) => boolean;
+  queuePlaybackToken: () => number;
+  /** Synchronous guard for a local suggestion, including seeks between two clock ticks. */
+  listeningQueueStamp: () => number;
+  captureSession: (queue: Track[], index:number, token:number)=>Capture|null;
+  openSavedSession: (s:Saved,expected:Track[],index:number,token:number,target:number,atStart:boolean,controls:TransferControls)=>Promise<Outcome>;
+
+  offlineQueueRecovery: OfflineQueueRecovery<Track>|undefined;
+  restoreOfflineQueue: (expected:OfflineQueueRecovery<Track>,index:number,token:number)=>boolean;
+  continueOfflineQueue: (expected:readonly Track[],index:number,token:number)=>boolean;
+  promoteQueueSelection: (expected: readonly Track[], index:number, token:number, positions:readonly number[]) => boolean;
+  clearUpcoming: (expected: readonly Track[], index: number) => void;
   jumpToQueueIndex: (index: number) => void;
   shareTrack: (track: Track) => Promise<void>;
   exportDownload: (trackId: string) => Promise<void>;
@@ -423,15 +495,19 @@ interface HolySicContextValue extends HolySicExtras {
   isLiked: (trackId: string) => boolean;
   toggleLike: (track: Track) => void;
   playlists: Playlist[];
-  createPlaylist: (name: string, description?: string, creator?: string) => Playlist;
-  deletePlaylist: (id: string) => void;
-  addTrackToPlaylist: (playlistId: string, track: Track) => void;
+  syncPlaylists: () => Promise<Playlist[] | undefined>;
+  createPlaylist: (name: string, description?: string, creator?: string,
+    target?: ReturnType<typeof newPlaylistTarget>) => Promise<Playlist | null>;
+  deletePlaylist: (id: string, expected?: Playlist) => Promise<boolean>;
+  addTrackToPlaylist: (target: PlaylistAddTarget, selection: Track | readonly Track[],
+    metadata?: Pick<Playlist, 'description' | 'coverUrl'>) => Promise<PlaylistAddResult>;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => void;
   importPlaylistText: (name: string, rawText: string) => Promise<Playlist | null>;
   downloads: Record<string, DownloadedTrackMeta>;
   downloadingIds: Record<string, boolean>;
   /** download for offline; `extras` = what comes along (default: the Downloads settings) */
   downloadTrack: (track: Track, extras?: DownloadExtras) => Promise<void>;
+  repairDownloadArtwork: (trackId: string, allowNetwork?:boolean) => Promise<boolean>;
   removeDownload: (trackId: string) => Promise<void>;
   history: ListeningEvent[];
 
@@ -466,9 +542,6 @@ export interface DataReport {
 
 const HolySicContext = createContext<HolySicContextValue | null>(null);
 
-/** shown until the saved search history loads (and for a brand-new user) — never saved as-is */
-const STARTER_SEARCHES = ['tlinh', 'Sơn Tùng M-TP', 'Vũ.', 'The Weeknd', 'YOASOBI'];
-
 /** Settings › Haptics: off · subtle (selection ticks only) · full */
 let hapticsMode: 'off' | 'subtle' | 'full' = 'full';
 export function triggerHaptic(kind: 'light' | 'medium' | 'selection' = 'light'): void {
@@ -487,7 +560,7 @@ export function triggerHaptic(kind: 'light' | 'medium' | 'selection' = 'light'):
 }
 
 /** Next song simply continues the same album (crossfade would break a gapless transition) */
-function continuesAlbum(cur: Track, next: Track | undefined): boolean {
+export function continuesAlbum(cur: Track, next: Track | undefined): boolean {
   if (!next) return false;
   const a = taggedAlbumOf(cur);
   if (!a || a !== taggedAlbumOf(next)) return false;
@@ -509,8 +582,8 @@ async function webBlobIsMidi(url: string, id: string): Promise<boolean> {
 }
 
 /** MIDI play: tell the user when the song's instruments are being downloaded (first play only) */
-function midiPlayOptions(vi: boolean, isCurrent: () => boolean): MidiRenderOptions {
-  return {
+function midiPlayOptions(vi: boolean, isCurrent: () => boolean, deviceOnly:boolean): MidiRenderOptions {
+  return {deviceOnly,
     onDownload: (bytes) => {
       if (bytes > 0 && isCurrent())
         ToastStore.show(
@@ -539,10 +612,26 @@ function midiMissingNotice(midi: MidiRenderInfo, vi: boolean) {
 export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   perfCount('render:Provider');
   const [activeTab, setActiveTab] = useState<MainTab>('home');
-  const [collectionTarget, setCollectionTarget] = useState<CollectionTarget | null>(null);
+  // A collection can open a tag, another playlist, an artist or an album.
+  // Only navigation targets are stacked. Never keep hidden modal trees alive.
+  // A new visit gets its own identity, even when re-opening the same playlist.
+  const [collectionPath, setCollectionPath] = useState<CollectionTarget[]>([]);
+  const collectionDepth = collectionPath.length;
+  const collectionTarget = collectionPath[collectionDepth - 1] ?? null;
+  const setCollectionTarget = useCallback((target: CollectionTarget | null) => {
+    const visit = target?.kind === 'playlist'
+      ? { ...target, playlistCreatedAt: livePlaylists.current.find(p => p.id === target.playlistId)?.createdAt }
+      : target && { ...target };
+    setCollectionPath(path => visit ? [...path, visit] : []);
+  }, []);
   const [isPlayerOpen, setIsPlayerOpen] = useState(false);
   const [isAudioLabOpen, setIsAudioLabOpen] = useState(false);
-  const [isRecapOpen, setIsRecapOpen] = useState(false);
+  const [isRecapOpen, setRecapVisible] = useState(false);
+  const [recapYear, setRecapYear] = useState<number>();
+  const setIsRecapOpen = useCallback((open: boolean, year?: number) => {
+    if (open) setRecapYear(year);
+    setRecapVisible(open);
+  }, []);
   const [actionTrack, setActionTrack] = useState<Track | null>(null);
 
   const [prefs, setPrefs] = useState<HolySicPreferences>(DEFAULT_PREFERENCES);
@@ -551,7 +640,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [globalTrending, setGlobalTrending] = useState<Track[]>([]);
   const [featuredAlbums, setFeaturedAlbums] = useState<AlbumSummary[]>([]);
   const [isLoadingHome, setIsLoadingHome] = useState(true);
-  const [searchHistory, setSearchHistory] = useState<string[]>(STARTER_SEARCHES);
+  const [searchHistory, setSearchHistory] = useState<string[]>([]);
 
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
   const [resolvedStream, setResolvedStream] = useState<ResolvedStream | null>(null);
@@ -561,8 +650,24 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const setPositionSec = PlaybackClock.set;
   const [durationSec, setDurationSec] = useState(0);
   const [volume, setVolumeState] = useState(0.9);
-  const [queue, setQueue] = useState<Track[]>([]);
-  const [queueIndex, setQueueIndex] = useState(0);
+  const [{queue,queueIndex},setQueueState]=useState<{queue:Track[];queueIndex:number}>({queue:[],queueIndex:0});
+  const setQueue=useCallback((update:React.SetStateAction<Track[]>)=>{
+    setQueueState(previous=>{
+      const next=typeof update==='function'?update(previous.queue):update;
+      return next===previous.queue ? previous : {...previous,queue:next};
+    });
+  },[]);
+  const setQueueIndex=useCallback((update:React.SetStateAction<number>)=>{
+    setQueueState(previous=>{
+      const next=typeof update==='function'?update(previous.queueIndex):update;
+      return next===previous.queueIndex ? previous : {...previous,queueIndex:next};
+    });
+  },[]);
+  const [offlineQueueRecovery,setOfflineQueueRecovery]=useState<OfflineQueueRecovery<Track>>();
+  const claimedOfflineRecovery=useRef(new WeakSet<OfflineQueueRecovery<Track>>());
+  useEffect(()=>{
+    setOfflineQueueRecovery(old=>old && (old.queue!==queue || queueIndex<old.arrivedAt) ? undefined : old);
+  },[queue,queueIndex]);
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('OFF');
 
@@ -576,19 +681,69 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [sleepEndOfTrack, setSleepEndOfTrack] = useState(false);
 
   const [likedTracks, setLikedTracks] = useState<Track[]>([]);
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [playlists, renderPlaylists] = useState<Playlist[]>([]);
+  // All playlist edits share one current snapshot. Two edits in the same event loop
+  // must compose before disk writes, not depend on a later (possibly replayed) render.
+  const livePlaylists = useRef<Playlist[]>([]);
+  const setPlaylists = useCallback((change: Playlist[] | ((prev: Playlist[]) => Playlist[])) => {
+    const next = typeof change === 'function' ? change(livePlaylists.current) : change;
+    livePlaylists.current = next; renderPlaylists(next);
+  }, []);
+  const libraryOpen=useRef(false),playlistGeneration=useRef(0),pendingPlaylistEdits=useRef(0);
+  const syncPlaylists=useCallback(async()=>{
+    if(!libraryOpen.current||pendingPlaylistEdits.current)return;
+    const version=++playlistGeneration.current;
+    try{const current=await StorageService.loadPlaylists(true);
+      if(version===playlistGeneration.current&&libraryOpen.current&&!pendingPlaylistEdits.current){setPlaylists(current);return current;}
+    }catch{/* a temporarily unreadable library is not an empty library */}
+  },[setPlaylists]);
+  useEffect(()=>onPlaylistOwnerChange(()=>void syncPlaylists()),[syncPlaylists]);
+  const commitPlaylistChange=useCallback(async(before:Playlist[],after:Playlist[])=>{
+    // Edits made during boot are merged/persisted below when the durable gate opens.
+    if(!libraryOpen.current)return false;
+    ++playlistGeneration.current;++pendingPlaylistEdits.current;
+    let ok=false;try{ok=await StorageService.savePlaylistsChecked(before,after);}
+    finally{
+      --pendingPlaylistEdits.current;
+      if(!ok)ToastStore.show(prefsRef.current.language==='vi'?'Không lưu được thay đổi playlist. Đã đọc lại Thư viện.':'Playlist change could not be saved. Library reloaded.');
+      if(!pendingPlaylistEdits.current)void syncPlaylists();
+    }
+    return ok;
+  },[syncPlaylists]);
   const [downloads, setDownloads] = useState<Record<string, DownloadedTrackMeta>>({});
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
   // State updates can batch (especially when a playlist contains duplicate IDs). Keep an
   // immediate gate so two callers cannot start writing the same offline file concurrently.
   const activeDownloadIds = useRef(new Set<string>());
-  const [history, setHistory] = useState<ListeningEvent[]>([]);
+  // The revision belongs to these rows, not to the time a delayed save executes.
+  const [listening, setListening] = useState<ListeningSnapshot>({events:[],epoch:''});
+  const {events:history}=listening;
+  const setHistory=useCallback((update:(events:ListeningEvent[])=>ListeningEvent[])=>{
+    setListening(previous=>{
+      const events=update(previous.events);
+      if(events===previous.events)return previous;
+      if(libraryOpen.current)void StorageService.saveHistory(events,previous.epoch);
+      return {...previous,events};
+    });
+  },[]);
+  useEffect(()=>watchErasure(()=>{
+    // Invalidate observations synchronously, before reloading the new generation.
+    wiredResume.prune(false,[]);
+    clearFoldDays();
+    void StorageService.loadHistory().then(fresh=>{
+      setListening(existing=>existing.epoch===fresh.epoch?existing:fresh);
+    });
+  }),[]);
+  const replayLiveHistory=useRef(history);replayLiveHistory.current=history;
+  const replayOwners=useRef(new WeakMap<LocalDayReplay,readonly ListeningEvent[]>());
+  const replayClaimed=useRef(new WeakSet<LocalDayReplay>());
   const [audioLab, setAudioLab] = useState<AudioLabSettings>(DEFAULT_AUDIO_LAB);
   const [monochromeServers, setMonochromeServers] = useState<ModuleServerConfig[]>([
     DEFAULT_MONOCHROME_SERVER,
   ]);
 
   const queueRef = useRef(queue);
+  const stopAfterQueue=useRef(false);
   const queueIndexRef = useRef(queueIndex);
   const repeatRef = useRef(repeatMode);
   const shuffleRef = useRef(shuffle);
@@ -596,9 +751,56 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const prefsRef = useRef(prefs);
   const serversRef = useRef(monochromeServers);
   const downloadsRef = useRef(downloads);
+  const publishDownloads=useCallback((next:DownloadIndex)=>{
+    downloadsRef.current=next;
+    setDownloads(next);
+  },[]);
+  // A damaged bitmap (or one removed while the app was open) can still have
+  // a valid file header. Remove only its live handle so repair is available;
+  // a late image error can never clobber the replacement generation.
+  const missingArtwork=useCallback((uri:string)=>{
+    const map=downloadsRef.current;
+    const stale=Object.values(map).filter(m=>m.artworkLocalUri===uri);
+    if(!stale.length)return;
+    const next={...map};
+    for(const m of stale){
+      next[m.track.id]={...m,artworkLocalUri:undefined,artworkBytes:undefined};
+      releaseObjectUrls(m,true);
+    }
+    publishDownloads(next);
+  },[publishDownloads]);
+  const mutateDownloads=useCallback((changes:DownloadChange[])=>
+    changeDownloads(changes,()=>downloadsRef.current,publishDownloads),[publishDownloads]);
+  useEffect(()=>{
+    if(Platform.OS!=='web')return;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const update=(e:StorageEvent)=>{
+      if(e.key!==null&&e.key!==DOWNLOAD_KEY)return;
+      clearTimeout(timer);
+      timer=setTimeout(()=>{
+        if(!libraryOpen.current)return;
+        void reloadDownloads(()=>downloadsRef.current,next=>{
+          for(const [id,previous] of Object.entries(downloadsRef.current)){
+            const row=next[id];
+            if(!row||row.localUri!==previous.localUri)releaseObjectUrls(previous);
+            else if(row.artworkLocalUri!==previous.artworkLocalUri)releaseObjectUrls(previous,true);
+          }
+          publishDownloads(next);
+        }).catch(()=>{});
+      },50);
+    };
+    window.addEventListener('storage',update);
+    return ()=>{clearTimeout(timer);window.removeEventListener('storage',update)};
+  },[publishDownloads]);
   const volumeRef = useRef(volume);
   const resumeAtRef = useRef(0);
-  const sessionRestoredRef = useRef(false);
+  const [transfer]=useState(createSessionTransfer);
+  const transportEpoch=useRef(0);
+  const publishedSession=useRef<{from:Track[];to:Track[];token:number;epoch:number;engine:string}|undefined>(undefined);
+  const replacementIntent=useRef(0);
+  const sessionBusy=useRef(isBuffering);
+  sessionBusy.current=isBuffering;
+
   const hydratedRef = useRef(false);
   const [prefsReady, setPrefsReady] = useState(false);
   const prefsHydratedRef = useRef(false);
@@ -629,6 +831,16 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Local Files moved/renamed in the app → keep likes, playlists, history and queue pointing at them
   const applyTrackRemap = useCallback((map: Record<string, Track>) => {
     if (!Object.keys(map).length) return;
+    void applyLocalMoves(map).catch(()=>ToastStore.show(prefsRef.current.language==='vi'?
+      'Chưa cập nhật được phiên đã cất. Hãy dùng Tìm lại tệp.':'Saved sessions could not be updated. Use Locate file.'));
+    setCurrentTrack(t=>t&&map[t.id]?withOrigin(map[t.id],t):t);
+    setPrefs(prev => {
+      const songLyricTypes = remapLyricTypes(prev.songLyricTypes, map);
+      const playerLooks=moveLooks(prev.playerLooks||{},map);
+      const next = {...prev, songLyricTypes,playerLooks,lyricsOffsets:remapLyricOffsets(prev.lyricsOffsets??{},map)};
+      if (prefsLoadedRef.current) StorageService.savePreferences(next);
+      return next;
+    });
     // tags follow the song to its new id (and pick up an edited title / cover)
     TagStore.remap(map);
     const fix = (t: Track) => map[t.id] || t;
@@ -649,16 +861,15 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             }
           : pl
       );
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
     setHistory((prev) => {
       if (!prev.some((e) => map[e.track.id])) return prev;
       const next = prev.map((e) => (map[e.track.id] ? { ...e, track: fix(e.track) } : e));
-      StorageService.saveHistory(next);
       return next;
     });
-    setQueue((prev) => (prev.some((t) => map[t.id]) ? prev.map(fix) : prev));
+    setQueue((prev) => (prev.some((t) => map[t.id]) ? prev.map(t=>map[t.id]?withOrigin(fix(t),t):t) : prev));
   }, []);
   useEffect(() => LocalLibrary.onRemap(applyTrackRemap), [applyTrackRemap]);
   // tagged on-device songs keep their stored copy current after a rescan (new title, cover…)
@@ -688,14 +899,13 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (i < 0 || prev[i].listenedSec === sec) return prev;
       const updated = [...prev];
       updated[i] = { ...updated[i], listenedSec: sec };
-      StorageService.saveHistory(updated);
       return updated;
     });
   }, []);
   /** Next-track preload (Musike): a resolved stream ready before the current song ends */
   const preloadRef = useRef<{ trackId: string; stream: ResolvedStream; at: number } | null>(null);
   const preloadingRef = useRef<string | null>(null);
-  const isOnline = useConnectivity();
+  const {isOnline,networkReady} = useConnectivity();
   hapticsMode = prefs.haptics || 'full';
   const isOnlineRef = useRef(isOnline);
   isOnlineRef.current = isOnline;
@@ -715,7 +925,6 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   sleepEndTrackRef.current = sleepEndOfTrack;
   prefsRef.current = prefs;
   serversRef.current = monochromeServers;
-  downloadsRef.current = downloads;
   volumeRef.current = volume;
 
   // the pill reads ToastStore directly — a toast no longer re-renders the app
@@ -724,9 +933,28 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const chartEditNoticeRef = useRef<(id: string) => void>(() => undefined);
 
   // Real cover colours (ambient light + accent). Cached per artwork URL.
-  const [artColors, setArtColors] = useState<ArtColors | null>(null);
+  const space=useActiveSpace(prefsReady);
+  const visual=useMemo(()=>overlay(prefs,space),[prefs,space]);
+  const activeMaterial=visual.prefs.signatureVisual||prefs.signatureVisual;
+  const material=useMemo(()=>readVisual(activeMaterial),[activeMaterial]);
+  // A manual change to the music-colour policy or a Space tone wins only the palette.
+  const signature=visual.prefs.signatureVisual && visual.prefs.musicColorMode==='theme' &&
+    !visual.prefs.pureBlack ? material : undefined;
+  const [sample, setSample] = useState<{key:object|null;colors:ArtColors|null}>();
+  // A restored queue or stale playlist may still hold a URL from a previous web session.
+  // Project the live owner into the player; never replace its occurrence or restart audio.
+  const currentDisplay=useMemo(()=>currentTrack?
+    downloadedView(currentTrack,downloads,networkReady&&isOnline):null,[currentTrack,downloads,networkReady,isOnline]);
+  const colorUrl = !(signature ? signature.coverPercent : influence(visual.prefs)) ? undefined : currentDisplay && devicePlaybackOnly(currentDisplay,isOnline)
+    ? deviceArtwork(currentDisplay) : currentDisplay?.artworkUrl;
+  // Legacy deliberately retains the previous tint. Signature keeps the selected base until
+  // this exact recording and queue entry have a matching sample, even through A → B → A.
+  const sampleKey=useMemo(()=>signature?{}:null,[currentTrack,queue[queueIndex],colorUrl,signature]);
+  const rawArt=colorUrl?sampleFor(sample,sampleKey):null;
   useEffect(() => {
-    const url = currentTrack?.artworkUrl;
+    const setArtColors=(colors:ArtColors|null)=>setSample({key:sampleKey,colors});
+    const url = colorUrl;
+    if (!url) { setArtColors(null); return; }
     const hit = cachedArtworkColors(url);
     if (hit !== undefined) {
       setArtColors(hit);
@@ -739,7 +967,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       cancelled = true;
     };
-  }, [currentTrack?.artworkUrl]);
+  }, [colorUrl,sampleKey]);
 
   // the user's own Invidious instance (Settings › Sources) is asked before the public ones
   useEffect(() => {
@@ -779,10 +1007,21 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, []);
   // Settings › Performance › Automatic saver: laid over the saved settings while it is active
-  const perfSaver = usePerfSaver(prefs);
+  const [opaque,setOpaque]=useState(false);
+  useEffect(()=>{
+    if(Platform.OS!=='ios'||!material)return;
+    let alive=true;
+    void AccessibilityInfo.isReduceTransparencyEnabled().then(on=>{if(alive)setOpaque(on)}).catch(()=>{});
+    const s=AccessibilityInfo.addEventListener('reduceTransparencyChanged',setOpaque);
+    return ()=>{alive=false;s.remove()};
+  },[!!material]);
+  const perfSaver = usePerfSaver(visual.prefs);
   const effPrefs = useMemo<HolySicPreferences>(
-    () => (perfSaver.active ? { ...prefs, ...perfSaver.patch } : prefs),
-    [prefs, perfSaver]
+    () => {
+      const effective=perfSaver.active ? { ...visual.prefs, ...perfSaver.patch } : visual.prefs;
+      return material && (opaque || material.glass==='solid') ? {...effective,enableBlur:false} : effective;
+    },
+    [visual, perfSaver, signature, opaque]
   );
   const ambient = useMemo(() => {
     const base = { off: 0, low: 0.5, medium: 0.8, high: 1 }[effPrefs.ambientLight] ?? 0.8;
@@ -791,9 +1030,10 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       breathing: effPrefs.ambientBreathing && !lowPower && base > 0,
       spill: effPrefs.ambientSpill && base > 0,
       lowPower,
-      reduceMotion,
+      reduceMotion: reduceMotion || visual.quiet,
     };
   }, [
+    visual.quiet,
     effPrefs.ambientLight,
     effPrefs.ambientBreathing,
     effPrefs.ambientSpill,
@@ -806,21 +1046,48 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // Fixed accent (Musike-style presets / custom colour): the hue is kept, lightness is
     // re-derived by the tonal palette so text on it always stays readable on the dark UI
     const hue =
-      prefs.accentColor && prefs.accentColor !== 'dynamic'
-        ? hexToHue(prefs.accentColor)
+      effPrefs.accentColor && effPrefs.accentColor !== 'dynamic'
+        ? hexToHue(effPrefs.accentColor)
         : undefined;
+    if(signature)return signedPalette(buildArtworkPalette('holysic-default',hue??41),signature,false,
+        rawArt?.primary,effPrefs.accentColor);
     // Dynamic accent follows the cover's real colours once they've been read
-    if (artColors && currentTrack) return buildPaletteFromArtColors(artColors, hue ?? undefined);
+    if (effPrefs.musicColorMode !== 'legacy') {
+      const base = buildArtworkPalette('holysic-default', hue ?? 41);
+      if (hue == null) base.accent = '#E9C98B';
+      return musicPalette(effPrefs, base, rawArt && buildPaletteFromArtColors(rawArt));
+    }
+    if (rawArt && currentTrack) return buildPaletteFromArtColors(rawArt, hue ?? undefined);
     return buildArtworkPalette(seed, hue ?? undefined);
-  }, [currentTrack, prefs.accentColor, artColors]);
+  }, [signature,currentTrack, effPrefs.accentColor, effPrefs.musicColorMode, effPrefs.musicInfluence, effPrefs.musicBase, rawArt]);
+  const artColors = useMemo(() => {
+    if (!rawArt || effPrefs.musicColorMode === 'legacy') return rawArt;
+    const t = signature ? signature.coverPercent/100 : effPrefs.musicColorMode === 'blend' ? .15 : influence(effPrefs);
+    const tint = (c:string) => mixMusic(darkPalette.gradient[0],c,t);
+    return {...rawArt, primary:tint(rawArt.primary),secondary:tint(rawArt.secondary),
+      dark:darkPalette.surface,corners:rawArt.corners.map(tint) as ArtColors['corners']};
+  }, [signature,rawArt, darkPalette, effPrefs.musicColorMode, effPrefs.musicInfluence]);
   // Light / dark UI: deeper accent & soft containers on the light UI (screens that always stay
   // dark — the full player, lyrics, Recap — use darkPalette)
   const systemScheme = useColorScheme();
-  const uiScheme = resolveScheme(prefs.themeMode || 'dark', systemScheme);
+  const uiScheme = resolveScheme(effPrefs.themeMode || 'dark', systemScheme);
   const palette = useMemo(
-    () => (uiScheme === 'light' ? paletteForLightUi(darkPalette) : darkPalette),
-    [darkPalette, uiScheme]
+    () => uiScheme !== 'light' ? darkPalette : signature
+      ? signedPalette(darkPalette,signature,true,rawArt?.primary,effPrefs.accentColor) : effPrefs.musicColorMode === 'legacy'
+      ? paletteForLightUi(darkPalette) : readable(paletteForLightUi(darkPalette), true),
+    [signature,rawArt,darkPalette, uiScheme, effPrefs.musicColorMode,effPrefs.accentColor]
   );
+
+  // An update banner must never cover the first-run name/skip controls.
+  const [restoreNotice,queueNotice]=useState('');
+  useEffect(()=>{
+    if(!prefsReady||!prefs.onboarded||!restoreNotice)return;
+    const timer=setTimeout(()=>{
+      ToastStore.show(restoreNotice);
+      queueNotice('');
+    },1500);
+    return ()=>clearTimeout(timer);
+  },[prefsReady,prefs.onboarded,restoreNotice]);
 
   // Hydrate persistent storage
   useEffect(() => {
@@ -867,7 +1134,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const cleanPlaylists = savedPlaylists
         .map(cleanLegacySeedPlaylist)
         .filter((playlist): playlist is Playlist => playlist !== null);
-      const cleanHistory = savedHistory.filter((event) => !isLegacyShowcaseTrack(event.track));
+      const cleanHistory = savedHistory.events.filter((event) => !isLegacyShowcaseTrack(event.track));
       const cleanDownloads = Object.fromEntries(
         Object.entries(savedDownloads).filter(
           ([id, meta]) => !isLegacyShowcaseTrack({ id }) && !isLegacyShowcaseTrack(meta.track)
@@ -877,7 +1144,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setScrobbleState(s);
         Scrobbler.flush().catch(() => undefined);
       });
-      refreshRemoteStreamClients().catch(() => undefined);
+
 
       const savedPrefs = loadedPrefs;
       // One-time: old default background → the new ambient-light backdrop
@@ -906,16 +1173,15 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // The library is in: let saves through again, then MERGE anything added while it loaded
       // (a like or a play in the first seconds) instead of letting either side overwrite the
       // other. Order matters: open first, so the merged lists below can be saved.
-      StorageService.openLibraryWrites();
+      StorageService.openLibraryWrites();libraryOpen.current=true;
       if (cleanLiked.length !== savedLiked.length) StorageService.saveLikedTracks(cleanLiked);
       if (
         cleanPlaylists.length !== savedPlaylists.length ||
         cleanPlaylists.some((playlist, i) => playlist !== savedPlaylists[i])
       )
-        StorageService.savePlaylists(cleanPlaylists);
-      if (cleanHistory.length !== savedHistory.length) StorageService.saveHistory(cleanHistory);
-      if (Object.keys(cleanDownloads).length !== Object.keys(savedDownloads).length)
-        StorageService.saveDownloads(cleanDownloads);
+        void commitPlaylistChange(savedPlaylists,cleanPlaylists);
+      const retired=Object.entries(savedDownloads).filter(([id])=>!cleanDownloads[id]);
+      if(retired.length)void mutateDownloads(retired.map(([,expected])=>({kind:'remove',expected})));
       setLikedTracks((cur) => {
         const next = mergeEarly(cleanLiked, cur, (t) => t.id);
         if (next !== cleanLiked) StorageService.saveLikedTracks(next);
@@ -923,13 +1189,17 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
       setPlaylists((cur) => {
         const next = mergeEarly(cleanPlaylists, cur, (pl) => pl.id);
-        if (next !== cleanPlaylists) StorageService.savePlaylists(next);
+        if (next !== cleanPlaylists) void commitPlaylistChange(cleanPlaylists,next);
         return next;
       });
-      setHistory((cur) => {
-        const next = mergeEarly(cleanHistory, cur, (e) => e.id);
-        if (next !== cleanHistory) StorageService.saveHistory(next);
-        return next;
+      void syncPlaylists();
+      setListening((cur) => {
+        // A new generation may already have arrived via a different tab during hydration.
+        if(cur.epoch && cur.epoch!==savedHistory.epoch)return cur;
+        const next = mergeEarly(cleanHistory, cur.events, (e) => e.id);
+        if (next !== cleanHistory || cleanHistory.length!==savedHistory.events.length)
+          void StorageService.saveHistory(next,savedHistory.epoch);
+        return {epoch:savedHistory.epoch,events:next};
       });
       // iOS gives the app a new container path on every IPA update — re-point saved files
       const rebased: Record<string, DownloadedTrackMeta> = {};
@@ -939,14 +1209,9 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           localUri: rebaseDocumentUri(m.localUri),
           ...(m.artworkLocalUri ? { artworkLocalUri: rebaseDocumentUri(m.artworkLocalUri) } : {}),
         };
-      setDownloads((cur) => {
-        const next = mergeEarlyMap(rebased, cur);
-        if (next !== rebased) StorageService.saveDownloads(next);
-        return next;
-      });
-      setSearchHistory((cur) => {
-        const early = cur.filter((q) => !STARTER_SEARCHES.includes(q));
-        if (!savedSearches.length && !early.length) return cur;
+      publishDownloads(mergeEarlyMap(rebased,downloadsRef.current));
+      setSearchHistory((early) => {
+        if (!savedSearches.length && !early.length) return early;
         const next = sanitizeStrings([...early, ...savedSearches], 15);
         if (early.length) StorageService.saveSearchHistory(next);
         return next;
@@ -962,36 +1227,41 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             ? vi
               ? `Đã khôi phục ${restored} mục dữ liệu từ bản sao lưu tự động`
               : `Restored ${restored} item(s) from the automatic backup`
-            : boot?.updated && !boot.firstRun
+            : boot?.updated && !boot.firstRun && loadedPrefs.onboarded
               ? vi
                 ? 'Đã cập nhật HolySic · cài đặt và thư viện vẫn giữ nguyên'
                 : 'HolySic updated · your settings and library were kept'
               : '';
-          if (msg) setTimeout(() => ToastStore.show(msg), 1500);
+          if (msg) queueNotice(msg);
         })
         .catch(() => undefined);
 
       // Resume the last queue (Musike), paused at the saved position
       if (savedPrefs.resumeQueue) {
+        // Resolve a staged, possibly interrupted shelf rotation against its
+        // exact playback receipt before a normal checkpoint can replace it.
+        await refreshShelf();
         const session = await StorageService.loadSession();
         if (session && session.queue.length > 0) {
-          const oldIndex = Math.max(0, Math.min(session.index, session.queue.length - 1));
-          const currentId = session.queue[oldIndex]?.id;
-          const restoredQueue = session.queue.filter((track) => !isLegacyShowcaseTrack(track));
+          const {queue:restoredQueue,index:idx,same}=projectQueue(session.queue,session.index,track=>!isLegacyShowcaseTrack(track));
+          const resumePosition = same && !restoredQueue[idx]?.isLive ? Math.max(0, session.positionSec) : 0;
           if (restoredQueue.length) {
-            const idx = Math.max(0, restoredQueue.findIndex((track) => track.id === currentId));
             const t = restoredQueue[idx];
+            const owner=same&&restoredQueue.length===session.queue.length?
+              await recoverSavedOwner(session.savedSessionId,restoredQueue,idx,session.cursor):undefined;
+            bindSaved(owner);
+            stopAfterQueue.current=session.stopAfterQueue===true;
+            if(session.look)setSavedLook(session.look);
             setQueue(restoredQueue);
             setQueueIndex(idx);
-            setCurrentTrack(t);
+            setCurrentTrack(downloadedView(t,rebased,isOnlineRef.current));
             setDurationSec(t.durationSec || 180);
-            setPositionSec(session.positionSec || 0);
+            setPositionSec(resumePosition);
             setShuffle(session.shuffle);
             setRepeatMode(session.repeat);
-            resumeAtRef.current = session.positionSec > 5 ? session.positionSec : 0;
-            sessionRestoredRef.current = true;
+            resumeAtRef.current = resumePosition;
             if (restoredQueue.length !== session.queue.length)
-              StorageService.saveSession({ ...session, queue: restoredQueue, index: idx });
+              StorageService.saveSession({ ...session, savedSessionId:undefined,queue: restoredQueue, index: idx, positionSec:resumePosition });
           } else {
             StorageService.saveSession({ ...session, queue: [], index: 0 });
           }
@@ -1007,16 +1277,23 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => clearTimeout(fallback);
   }, []);
 
+  const homeRequest=useRef(0);
   const refreshHomeFeeds = useCallback(async () => {
+    const request=++homeRequest.current;
+    if(!networkReady || !isOnlineRef.current || !prefsRef.current.enabledModules.itunes){
+      setIsLoadingHome(false);
+      return;
+    }
     setIsLoadingHome(true);
     try {
       const [vnSongs, globalSongs, picksSongs, albums] = await Promise.all([
-        searchItunesTracks('tlinh Vũ HIEUTHUHAI Sơn Tùng Đen', 16, 'VN'),
-        searchItunesTracks('The Weeknd Billie Eilish YOASOBI Kendrick Lamar', 16, 'US'),
-        searchItunesTracks('MONO Wren Evans Joji NewJeans Fujii Kaze', 14, 'VN'),
-        searchItunesAlbums('V-Pop Indie Chill R&B', 10, 'VN'),
+        searchItunesTracks('tlinh Vũ HIEUTHUHAI Sơn Tùng Đen', 16, 'VN').catch(() => []),
+        searchItunesTracks('The Weeknd Billie Eilish YOASOBI Kendrick Lamar', 16, 'US').catch(() => []),
+        searchItunesTracks('V-Pop', 16, 'VN').catch(() => []),
+        searchItunesAlbums('V-Pop Indie Chill R&B', 10, 'VN').catch(() => []),
       ]);
 
+      if(request!==homeRequest.current || !isOnlineRef.current || !prefsRef.current.enabledModules.itunes)return;
       const bl = prefsRef.current.blacklist;
       if (picksSongs.length > 0) setQuickPicks(filterBlacklisted(picksSongs, bl).slice(0, 10));
       if (vnSongs.length > 0) setVnTrending(filterBlacklisted(vnSongs, bl));
@@ -1026,18 +1303,23 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     } catch {
       // Keep the home sections empty until a refresh can reach the catalogues.
     } finally {
-      setIsLoadingHome(false);
+      if(request===homeRequest.current)setIsLoadingHome(false);
     }
-  }, []);
+  }, [networkReady]);
 
   useEffect(() => {
-    refreshHomeFeeds();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if(!prefsReady || !networkReady)return;
+    if(isOnline)void refreshRemoteStreamClients().catch(()=>undefined);
+    void refreshHomeFeeds();
+    return ()=>{homeRequest.current++;};
+  }, [prefsReady,networkReady,isOnline,prefs.enabledModules.itunes,refreshHomeFeeds]);
 
   // Load lyrics when the song changes (by id: a refreshed track object must not re-fetch and
   // re-mount the lyrics list), or when asked to (retry / the user changed this song's lyrics)
   const lyricsTrackId = currentTrack?.id;
+  // Queue-only append and a cold/paused restore create a mini player, not a play.
+  // Keep authored and cached lyrics readable, but do not send a silent song lookup.
+  const dormantLyrics = !!currentTrack && !isPlaying && !isBuffering && !resolvedStream;
   const lyricsTrackRef = useRef(currentTrack);
   lyricsTrackRef.current = currentTrack;
   const lyricsLoadedRef = useRef<{ id?: string; attempt: number }>({ attempt: 0 });
@@ -1059,16 +1341,16 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setIsLoadingLyrics(true);
     if (!refresh) setLyrics((cur) => (cur && cur.trackId === track.id ? cur : null));
     const p = prefsRef.current;
-    loadLyrics(track, {
+    const mayFetch = !dormantLyrics || refresh;
+    loadPlaybackLyrics(track,isOnlineRef.current && mayFetch, {
       refresh,
       // on-device songs, and downloads that were saved with their lyrics
       keepOffline:
-        p.lyricsKeepOffline !== false &&
+        mayFetch && p.lyricsKeepOffline !== false &&
         ((!!downloadsRef.current[track.id] &&
           downloadsRef.current[track.id].withLyrics !== false) ||
           isLocalTrack(track)),
       sources: p.lyricsSources,
-      offline: !isOnlineRef.current,
     })
       .then((res) => {
         if (!cancelled) {
@@ -1082,13 +1364,13 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       cancelled = true;
     };
-  }, [lyricsTrackId, lyricsAttempt]);
+  }, [lyricsTrackId, lyricsAttempt,isOnline,dormantLyrics]);
   // back online: songs that found no lyrics while offline try again by themselves
   const wasOnlineRef = useRef(isOnline);
   useEffect(() => {
     const cameBack = isOnline && !wasOnlineRef.current;
     wasOnlineRef.current = isOnline;
-    if (cameBack && lyrics && lyrics.lines.length === 0 && lyrics.origin !== 'override')
+    if (cameBack && !dormantLyrics && lyrics && lyrics.lines.length === 0 && lyrics.origin !== 'override')
       reloadLyrics();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOnline]);
@@ -1111,7 +1393,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Spotube's "skip non-music segments": only when the audio is the YouTube video itself
   useEffect(() => {
     skipSegsRef.current = { trackId: '', segs: [], skipped: -1 };
-    if (!prefs.skipNonMusic || !currentTrack || resolvedStream?.source !== 'innertube') return;
+    if (!prefs.skipNonMusic || !currentTrack || devicePlaybackOnly(currentTrack,isOnline) || resolvedStream?.source !== 'innertube') return;
     const vid = currentTrack.videoId || currentTrack.id;
     const trackId = currentTrack.id;
     let cancelled = false;
@@ -1121,7 +1403,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       cancelled = true;
     };
-  }, [currentTrack, resolvedStream?.source, prefs.skipNonMusic]);
+  }, [currentTrack, resolvedStream?.source, prefs.skipNonMusic,isOnline]);
 
   const playTokenRef = useRef(0);
   const playbackStartedTokenRef = useRef(-1);
@@ -1129,24 +1411,96 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const pendingPlaybackFailureRef = useRef<Track | null>(null);
   const lyricsEndHoldTokenRef = useRef(-1);
 
+  const recordPlayback=useCallback((track:Track,played:ResolvedStream,startAtSec:number,deviceOnly:boolean)=>{
+      const started = new Date();
+      const eventId = `ev-${started.getTime()}-${track.id}`;
+      playLogRef.current = {
+        track,
+        startedAt: Date.now(),
+        listened: 0,
+        lastPos: startAtSec,
+        scrobbled: deviceOnly || played.isPreview === true || track.isLive === true,
+        eventId,
+        flushed: 0,
+      };
+      if (track.isLive && !deviceOnly && isOnlineRef.current) registerStationClick(track.id);
+      else if (!deviceOnly && isOnlineRef.current && !played.isPreview) Scrobbler.nowPlaying(track).catch(() => undefined);
+
+      // A browser object URL expires when the tab closes. Keep the original
+      // reference in History, and resolve its live owner again at display time.
+      const saved=matchingDownload(track,downloadsRef.current);
+      const historyTrack=saved&&saved.artworkLocalUri===track.artworkUrl?
+        {...track,artworkUrl:saved.track.artworkUrl}:track;
+      // Log listening event for HolySic Recap & History
+      setHistory((prev) => {
+        const event: ListeningEvent = {
+          id: eventId,
+          track:historyTrack,
+          playedAt: started.getTime(),
+          startDay: [String(started.getFullYear()).padStart(4,'0'), String(started.getMonth()+1).padStart(2,'0'),
+            String(started.getDate()).padStart(2,'0')].join('-'),
+          utcOffsetMinutes: -started.getTimezoneOffset(),
+          playbackKind: playbackKind(track, played),
+          // real time is filled in as the song actually plays (flushListenTime)
+          listenedSec: 0,
+        };
+        const updated = [
+          event,
+          ...prev.filter((e) => e.track.id !== track.id || Date.now() - e.playedAt > 60000),
+        ].slice(0, HISTORY_CAP); // Recap, Home (shelves, memories, throwbacks), History
+        return updated;
+      });
+  },[]);
+
   const internalStartTrack = useCallback(
-    async (track: Track, startAtSec = 0, keepOld = false, quietFailure = false): Promise<'started' | 'failed' | 'superseded'> => {
+    async (track: Track, startAtSec = 0, keepOld = false, quietFailure = false, signal?:AbortSignal, exactQuick = false, checkedFile?:Awaited<ReturnType<typeof LocalLibrary.locate>>): Promise<'started' | 'failed' | 'superseded'> => {
+      if(signal?.aborted)return 'superseded';
+      // On cold start the library may not have finished its first scan.
+      // Resolve the exact path before clearing the clock or releasing audio.
+      const exactLocal=isLocalTrack(track)&&(exactQuick || !!activeSavedId());
+      const priorToken=playTokenRef.current;
+      const confirmed=checkedFile??(exactLocal?await LocalLibrary.locate(track,true).catch(()=>undefined):undefined);
+      if(priorToken!==playTokenRef.current||signal?.aborted)return 'superseded';
+      if(exactLocal&&!confirmed?.uri){
+        if(!quietFailure && exactQuick)showToast(prefsRef.current.language==='vi'?'Không tìm thấy tệp trên máy.':'File no longer available.');
+        else if(!quietFailure)showToast(prefsRef.current.language==='vi'?
+          'Thiếu tệp. Vào Phiên đã cất → Tìm lại tệp.':'Missing file. Open Saved sessions → Locate file.');
+        return 'failed';
+      }
+      const previousTrack = signal ? currentTrackRef.current : null;
+      const previousPosition = previousTrack && !previousTrack.isLive ? PlaybackClock.get() : 0;
+      resumeAtRef.current = 0;
       const token = ++playTokenRef.current;
+      const releaseOutput = audioEngine.reservePrimaryOutput();
       playbackStartedTokenRef.current = -1;
+      const abortPending=()=>{
+        if(playTokenRef.current!==token||playbackStartedTokenRef.current===token)return;
+        releaseOutput();++playTokenRef.current;audioEngine.stop();
+        const restore = previousTrack && !isBlacklisted(previousTrack,prefsRef.current.blacklist) ? previousTrack : null;
+        resumeAtRef.current = restore ? previousPosition : 0;
+        setCurrentTrack(restore);setResolvedStream(null);
+        setIsPlaying(false);setIsBuffering(false);setPositionSec(resumeAtRef.current);
+        setDurationSec(restore && !restore.isLive ? restore.durationSec || 180 : 0);
+      };
+      signal?.addEventListener('abort',abortPending,{once:true});
+      try{
       // the old song stops now, not when (or if) the new one's stream has been found
       if (!keepOld) audioEngine.releaseForSwitch();
       // music video mode: a video found earlier (prefetched) lets the audio come from it at once
       // the user's own pick for the song wins over a video remembered on the queue entry
-      const pick = mvChoiceOf(track);
+      const deviceOnly=devicePlaybackOnly(track,isOnlineRef.current);
+      track=downloadedView(track,downloadsRef.current,isOnlineRef.current);
+      if(deviceOnly)track={...track,artworkUrl:deviceArtwork(track)};
+      const pick = deviceOnly?undefined:mvChoiceOf(track);
       if (pick && (track.mvId || null) !== pick.id)
         track = { ...track, mvId: pick.id || undefined };
-      if (prefsRef.current.musicVideo && prefsRef.current.videoAudio && !track.mvId) {
+      if (!deviceOnly && prefsRef.current.musicVideo && prefsRef.current.videoAudio && !track.mvId) {
         const mv = peekMusicVideo(track);
         if (mv) track = { ...track, mvId: mv };
       }
       flushListenTime();
       playLogRef.current = null;
-      const isCurrent = () => token === playTokenRef.current;
+      const isCurrent = () => token === playTokenRef.current && !signal?.aborted;
       const vi = prefsRef.current.language === 'vi';
 
       setCurrentTrack(track);
@@ -1159,12 +1513,13 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await SourceMemory.load();
       if (!isCurrent()) return 'superseded';
 
-      let offlineMeta: DownloadedTrackMeta | undefined = downloadsRef.current[track.id];
+      let offlineMeta = matchingDownload(track,downloadsRef.current);
+      if(track.savedAlbumAt!==undefined && !samePinnedCopy(track,offlineMeta))offlineMeta=undefined;
       const preSteps: DiagnosticStep[] = [];
       // Local Files: play straight from the app folder (follows the file if it was moved, even
       // before the first library scan has finished)
       const isLocal = isLocalTrack(track);
-      const located = isLocal ? await LocalLibrary.locate(track) : undefined;
+      const located = confirmed??(isLocal ? await LocalLibrary.locate(track).catch(()=>({uri:undefined,how:'missing',detail:vi?'Không đọc được tệp':'Could not read local file'})) : undefined);
       if (!isCurrent()) return 'superseded';
       const localUri = located?.uri;
       if (located) {
@@ -1185,15 +1540,10 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           detail: located.detail,
           latencyMs: 1,
         });
-        if (!located.uri)
-          showToast(
-            vi
-              ? 'Không tìm thấy tệp trên máy — đang thử tìm bài này trực tuyến'
-              : 'File not found on device — trying to find it online'
-          );
+
       }
       // Downloads: the file may have been moved into a folder of the on-device library
-      if (offlineMeta && Platform.OS !== 'web' && /^file:/i.test(offlineMeta.localUri)) {
+      if (offlineMeta && track.savedAlbumAt===undefined && Platform.OS !== 'web' && /^file:/i.test(offlineMeta.localUri)) {
         const facts = StreamFileCache.sniffLocal(offlineMeta.localUri);
         if (facts && !facts.exists) {
           const name = decodeURIComponent(offlineMeta.localUri.split('/').pop() || '');
@@ -1218,13 +1568,15 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         track,
         prefsRef.current,
         serversRef.current,
-        offlineMeta?.localUri || localUri
+        localUri || offlineMeta?.localUri,
+        deviceOnly || !isOnlineRef.current,
+        signal
       );
       baseQueue.diagnostics.unshift(...preSteps);
       // A stream preloaded while the previous song played goes first (unless offline exists)
       const pre = preloadRef.current;
       let preloaded: ResolvedStream | null =
-        !offlineMeta && pre && pre.trackId === track.id && Date.now() - pre.at < 20 * 60 * 1000
+        !track.exactAppleRecording && !deviceOnly && isOnlineRef.current && !offlineMeta && pre && pre.trackId === track.id && Date.now() - pre.at < 20 * 60 * 1000
           ? pre.stream
           : null;
       if (preloaded) preloadRef.current = null;
@@ -1257,6 +1609,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           const cand = await queue.next();
           if (!isCurrent()) return 'superseded';
           if (!cand) break;
+          // A copied Songs row may outlive the network operation or a preference change.
+          if (track.exactAppleRecording && (!isOnlineRef.current || !prefsRef.current.enabledModules.itunes || !prefsRef.current.allowPreviewFallback)) break;
 
           lastTried = cand;
           setResolvedStream(cand);
@@ -1360,7 +1714,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
               });
               setResolvedStream({ ...cand, diagnostics: [...queue.diagnostics] });
               try {
-                const midi = await MidiRender.wavFor(playUrl, midiPlayOptions(vi, isCurrent));
+                const midi = await MidiRender.wavFor(playUrl, midiPlayOptions(vi, isCurrent,deviceOnly||!isOnlineRef.current));
                 if (!isCurrent()) return 'superseded';
                 midiMissingNotice(midi, vi);
                 queue.diagnostics.push({
@@ -1434,7 +1788,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ) {
             // web preview: local MIDI through the same synth (TypeScript version)
             try {
-              const midi = await MidiRender.wavFor(playUrl, midiPlayOptions(vi, isCurrent));
+              const midi = await MidiRender.wavFor(playUrl, midiPlayOptions(vi, isCurrent,deviceOnly||!isOnlineRef.current));
               if (!isCurrent()) return 'superseded';
               midiMissingNotice(midi, vi);
               queue.diagnostics.push({
@@ -1464,7 +1818,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           // Bit-perfect: ask the output to run at this song's sample rate (USB DACs follow)
           if (prefsRef.current.bitPerfect)
             await AudioOutput.matchSampleRate(sourceFacts(track, cand).rateHz);
-          await audioEngine.loadAndPlay(playUrl, track, volumeRef.current, playHeaders);
+          if(!isCurrent())return 'superseded';
+          await audioEngine.loadAndPlay(playUrl, track, volumeRef.current, playHeaders,isCurrent,startAtSec);
           if (!isCurrent()) return 'superseded';
 
           const local = cand.isOffline || cand.source === 'synth' || /^file:/i.test(playUrl);
@@ -1500,7 +1855,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             });
             setResolvedStream({ ...cand, diagnostics: [...queue.diagnostics] });
             if (copy) {
-              await audioEngine.loadAndPlay(copy, track, volumeRef.current);
+              await audioEngine.loadAndPlay(copy, track, volumeRef.current,undefined,isCurrent);
               if (!isCurrent()) return 'superseded';
               result = await audioEngine.waitUntilAudible(timeoutMs);
               if (!isCurrent() || result === 'superseded') return 'superseded';
@@ -1518,9 +1873,12 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             played = { ...cand, diagnostics: [...queue.diagnostics] };
             setResolvedStream(played);
             Loudness.remember(track, cand);
-            if (startAtSec > 5) {
-              audioEngine.seekTo(startAtSec);
-              setPositionSec(startAtSec);
+            if (Number.isFinite(startAtSec) && startAtSec > 0 && !track.isLive) {
+              const now = audioEngine.positionNow() ?? 0;
+              const alreadyPositioned = Platform.OS === 'web' && playUrl.startsWith('blob:') &&
+                now >= startAtSec - 0.05 && now < startAtSec + 1.5;
+              if (!alreadyPositioned) audioEngine.seekTo(startAtSec);
+              setPositionSec(alreadyPositioned ? now : startAtSec);
             }
             if (prefsRef.current.rememberSources && !track.isLive && track.source !== 'audius') {
               SourceMemory.rememberSuccess(track, cand, Date.now() - startedAt, localUri);
@@ -1578,10 +1936,12 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           diagnostics: [...queue.diagnostics],
         });
         if (!quietFailure) showToast(
-          isLocal
-            ? vi
-              ? 'Không phát được tệp này trên máy. Mở “Chẩn đoán luồng” trong trình phát để xem lý do.'
-              : "This file couldn't be played. Open Stream Diagnostics in the player to see why."
+          track.exactAppleRecording
+            ? vi ? 'Không phát được đúng bản thu này. Không thay bằng bản khác.' : 'This exact recording could not be played; no other version was substituted.'
+            : deviceOnly
+            ? !localUri&&!offlineMeta
+              ? vi?'Không tìm thấy tệp. Hãy nhập hoặc tải lại rồi thử lại; không tìm trực tuyến.':'Device file missing. Re-import or download it again; no online search was made.'
+              : vi?'Không phát được tệp trên máy. Kiểm tra tệp rồi thử lại.':'The device file could not be played. Check the file and try again.'
             : vi
               ? 'Không tìm được bản đầy đủ phát được cho bài này. Xem “Chẩn đoán luồng” trong trình phát để biết lý do.'
               : 'No full-length source could play this track. Check Stream Diagnostics in the player.'
@@ -1599,36 +1959,18 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         );
       }
 
-      const eventId = `ev-${Date.now()}-${track.id}`;
-      playLogRef.current = {
-        track,
-        startedAt: Date.now(),
-        listened: 0,
-        lastPos: startAtSec,
-        scrobbled: played.isPreview === true || track.isLive === true,
-        eventId,
-        flushed: 0,
-      };
-      if (track.isLive) registerStationClick(track.id);
-      else if (!played.isPreview) Scrobbler.nowPlaying(track).catch(() => undefined);
-
-      // Log listening event for HolySic Recap & History
-      setHistory((prev) => {
-        const event: ListeningEvent = {
-          id: eventId,
-          track,
-          playedAt: Date.now(),
-          // real time is filled in as the song actually plays (flushListenTime)
-          listenedSec: 0,
-        };
-        const updated = [
-          event,
-          ...prev.filter((e) => e.track.id !== track.id || Date.now() - e.playedAt > 60000),
-        ].slice(0, HISTORY_CAP); // Recap, Home (shelves, memories, throwbacks), History
-        StorageService.saveHistory(updated);
-        return updated;
-      });
+      recordPlayback(track,played,startAtSec,deviceOnly);
+      // A web import is memory-only. Let a later reattachment of the exact
+      // recording resume this cursor; never authorize a filename match.
+      if(Platform.OS==='web'&&isLocalTrack(track)&&track.localIdentity&&
+          prefsRef.current.resumeQueue&&!isPlaybackForgotten()){
+        void LocalLibrary.attest([track]).catch(()=>{
+          if(isCurrent()&&prefsRef.current.resumeQueue)showToast(prefsRef.current.language==='vi'?
+            'Chưa xác nhận được tệp để nghe tiếp.':'Could not verify this file for resume.');
+        });
+      }
       return 'started';
+      }finally{releaseOutput();signal?.removeEventListener('abort',abortPending);}
     },
     [showToast]
   );
@@ -1636,48 +1978,58 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   /** Offline, a swipe / skip lands only on songs that can play without the network */
   const playableNow = useCallback(
     (t: Track) =>
+      t.savedAlbumAt!==undefined ? samePinnedCopy(t,downloadsRef.current[t.id]) :
       isOnlineRef.current ||
-      isLocalTrack(t) ||
-      !!downloadsRef.current[t.id] ||
+      privateDeviceTrack(t) ||
+      !!matchingDownload(t,downloadsRef.current) ||
       t.source === 'synth' ||
       !!t.synthPreset,
     []
   );
 
-  /** a queue that is one of your playlists (same songs, any order) → “Recently played” */
-  const markPlaylistPlayed = useCallback((queue: Track[]) => {
+  /** The actual playlist the listener opened, not another list containing the same IDs. */
+  const markPlaylistPlayed = useCallback((queue: Track[],playlistId?:string) => {
     setPlaylists((prev) => {
-      let hit = prev.findIndex((pl) => pl.tracks === queue);
-      if (hit < 0) {
-        const n = queue.length;
-        hit = prev.findIndex((pl) => {
-          if (pl.trackIds.length !== n || n === 0) return false;
-          const ids = new Set(pl.trackIds);
-          return queue.every((t) => ids.has(t.id));
-        });
-      }
+      const hit=prev.findIndex(pl=>playlistId?pl.id===playlistId:pl.tracks===queue);
       if (hit < 0) return prev;
       const now = Date.now();
       const pl = prev[hit];
       if (pl.lastPlayedAt && now - pl.lastPlayedAt < 60_000) return prev;
       const next = [...prev];
       next[hit] = { ...pl, lastPlayedAt: now };
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
   }, []);
 
+  useEffect(()=>{void refreshShelf();if(Platform.OS==='web')return watchSavedRemoval()},[]);
+  const snapshotForSave=useCallback(():Capture|null=>{
+    const queue=queueRef.current,index=queueIndexRef.current,t=currentTrackRef.current;
+    if(!t||sessionBusy.current||queue[index]?.id!==t.id||queue[index]?.source!==t.source)return null;
+    return {queue,index,positionSec:t.isLive?0:PlaybackClock.get(),shuffle:shuffleRef.current,
+      repeat:repeatRef.current,paused:!isPlayingLyricRef.current,stopAfterQueue:stopAfterQueue.current,look:sessionLook()};
+  },[]);
+  const warnSave=useCallback((e:unknown)=>{
+    const vi=prefsRef.current.language==='vi';
+    showToast(e instanceof Error&&e.message==='review'?
+      (vi?'Không tự cất được toàn bộ hàng chờ. Hãy dùng Cất phiên trước khi đổi.':'Queue needs review. Save manually before switching.'):
+      (vi?'Chưa lưu được mốc nghe. Kiểm tra Phiên đã cất.':'Could not save progress. Check Saved sessions.'));
+  },[showToast]);
   const playTrack = useCallback(
-    async (track: Track, newQueue?: Track[], startAtSec = 0): Promise<PlayTrackOutcome> => {
+    async (track: Track, newQueue?: Track[], startAtSec = 0, signal?:AbortSignal,playlistId?:string,intent?:'collection'|'quick'): Promise<PlayTrackOutcome> => {
+      if(signal?.aborted)return 'superseded';
+      const intentId=++replacementIntent.current;
       triggerHaptic('light');
       const asked = track;
       // offline in a mixed list: an online-only song can't start — take the next one that can
       if (!playableNow(track)) {
+        if(track.savedAlbumAt!==undefined || intent==='quick'){
+          showToast(prefsRef.current.language==='vi'?'Bản tải này không còn trên máy.':'This download is no longer available.');
+          return 'blocked';
+        }
         const list = newQueue && newQueue.length ? newQueue : queueRef.current;
-        const at = Math.max(
-          0,
-          list.findIndex((t) => t.id === track.id)
-        );
+        const occurrence=list.indexOf(track);
+        const at = occurrence>=0?occurrence:Math.max(0,list.findIndex(t=>t.id===track.id&&t.source===track.source));
         const order = [...list.slice(at + 1), ...list.slice(0, at)];
         const alt = order.find(playableNow);
         const vi = prefsRef.current.language === 'vi';
@@ -1694,26 +2046,83 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         );
         track = alt;
       }
+      const replacing=!!newQueue?.length&&newQueue!==queueRef.current;
+      const previous=replacing?snapshotForSave():null;
+      let discard=false;
+      if(previous&&prefsRef.current.resumeQueue&&currentShelf()?.autoKeep&&!isPlaybackForgotten()){
+        const range=inspect(previous.queue,previous.index);
+        if(range.outside||range.omitted||range.blocked){
+          // A toast after starting B is too late. This decision belongs to
+          // this exact live owner; a link cancelled while waiting never plays.
+          const vi=prefsRef.current.language==='vi',epoch=transportEpoch.current,token=playTokenRef.current;
+          const engine=audioEngine.sessionEpoch(),book=currentShelf();
+          const reason=range.blocked?(vi?'Bài hiện tại không thể cất.':'The current track cannot be saved.'):
+            (vi?'Không tự cất một phần. Có thể cất ':'No automatic trimming. You can manually save ')+range.count+
+            (vi?' bài · Dòng ':' tracks · Rows ')+(range.start+1)+'–'+range.end+'/'+previous.queue.length+
+            (range.omitted?(vi?' · Không hỗ trợ ':' · Unsupported ')+range.omitted:'');
+          const question=vi?'Chuyển không cất?':'Switch without saving?';
+          const detail=reason+(vi?' Hủy để dùng Hàng chờ → Cất phiên.':' Cancel to use Queue → Save session.');
+          discard=Platform.OS==='web'?typeof window!=='undefined'&&window.confirm(detail+'\n\n'+question):
+            await new Promise<boolean>(resolve=>Alert.alert(question,detail,[
+              {text:vi?'Hủy':'Cancel',style:'cancel',onPress:()=>resolve(false)},
+              {text:vi?'Chuyển không cất':'Switch without saving',onPress:()=>resolve(true)}],
+              {cancelable:true,onDismiss:()=>resolve(false)}));
+          if(!discard||signal?.aborted||intentId!==replacementIntent.current||epoch!==transportEpoch.current||
+            token!==playTokenRef.current||engine!==audioEngine.sessionEpoch()||queueRef.current!==previous.queue||
+            queueIndexRef.current!==previous.index||currentShelf()!==book)return 'superseded';
+        }
+      }
+      // Resolve a quick pick before publishing a new queue. A disappeared
+      // file must not displace the listener's queue, even if it vanished
+      // during the long-queue confirmation above.
+      let checkedFile:Awaited<ReturnType<typeof LocalLibrary.locate>>|undefined;
+      if(intent==='quick'&&isLocalTrack(track)){
+        const token=playTokenRef.current,epoch=transportEpoch.current;
+        checkedFile=await LocalLibrary.locate(track,true).catch(()=>undefined);
+        if(intentId!==replacementIntent.current||signal?.aborted||token!==playTokenRef.current||
+          epoch!==transportEpoch.current)return 'superseded';
+        if(!checkedFile?.uri){
+          showToast(prefsRef.current.language==='vi'?'Không tìm thấy tệp trên máy.':'File no longer available.');
+          return 'blocked';
+        }
+      }
+      const finish=!discard&&previous&&(intent||signal||playlistId)?planReplacement(previous,prefsRef.current.resumeQueue):undefined;
+      // A cancellable link is provisional until audio actually starts. Don't write a stale
+      // queue/recent-playlist record or open the player simply because lookup succeeded.
+      if(signal){
+        const result=await internalStartTrack(track,track===asked&&!track.isLive?startAtSec:0,false,false,signal);
+        if(result!=='started'||signal.aborted)return result==='started'?'superseded':result;
+      }
       if (newQueue && newQueue.length > 0) {
-        const idx = newQueue.findIndex((t) => t.id === track.id);
-        markPlaylistPlayed(newQueue);
-        setQueue(newQueue);
+        const exact = newQueue.indexOf(track);
+        const idx = exact>=0 ? exact : newQueue.findIndex((t) => t.id === track.id);
+        markPlaylistPlayed(newQueue,playlistId);
+        if (newQueue !== queueRef.current) {
+          // A cancellable inbound link is not a space-controlled user queue.
+          stopAfterQueue.current=!signal && queuePolicy(currentSpace());
+          notifyQueueReplacement();
+        }
+        setQueue(newQueue===queueRef.current ? newQueue : newQueue.map(t=>entry(t,playlistId)));
         setQueueIndex(idx >= 0 ? idx : 0);
       } else {
-        const existingIdx = queueRef.current.findIndex((t) => t.id === track.id);
+        const occurrence=queueRef.current.indexOf(track);
+        const existingIdx=occurrence>=0?occurrence:queueRef.current.findIndex(t=>t.id===track.id&&t.source===track.source);
         if (existingIdx >= 0) {
           setQueueIndex(existingIdx);
         } else {
-          const nextQ = [track, ...queueRef.current];
+          if(!queueRef.current.length)stopAfterQueue.current=!signal && queuePolicy(currentSpace());
+          const nextQ = [entry(track), ...queueRef.current];
           setQueue(nextQ);
           setQueueIndex(0);
         }
       }
       if (prefsRef.current.openPlayerOnPlay) setIsPlayerOpen(true);
       // a start position (Home's "Tiếp tục nghe") only for the song asked for, never a stand-in
-      return await internalStartTrack(track, track === asked && !track.isLive ? startAtSec : 0);
+      const outcome=signal?'started':await internalStartTrack(track, track === asked && !track.isLive ? startAtSec : 0,false,false,undefined,intent==='quick',checkedFile);
+      if(outcome==='started'&&finish)void finish(prefsRef.current.resumeQueue).catch(warnSave);
+      return outcome;
     },
-    [internalStartTrack, markPlaylistPlayed, playableNow, showToast]
+    [internalStartTrack, markPlaylistPlayed, playableNow, showToast,snapshotForSave,warnSave]
   );
 
   const playNext = useCallback(() => {
@@ -1775,6 +2184,15 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const startIndex = (index: number, firstFailure?: Track): void => {
       if (!q[index] || attempted.has(index)) return;
       attempted.add(index);
+      const from=queueIndexRef.current;
+      if(!isOnlineRef.current && !shuffleRef.current && repeatRef.current==='OFF' && index>from+1){
+        const prefs=prefsRef.current;
+        const waiting=q.slice(from+1,index).filter(track=>!playableNow(track)&&!isBlacklisted(track,prefs.blacklist));
+        if(waiting.length){
+          const networkRows=new Set(waiting);
+          setOfflineQueueRecovery(old=>recordOfflineAdvance(old,q,from,index,track=>networkRows.has(track)));
+        }
+      }
       setQueueIndex(index);
       const expectedToken = playTokenRef.current + 1;
       void internalStartTrack(q[index], 0, false, true).then((result) => {
@@ -1790,8 +2208,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           return;
         }
         reportSkipped(failed, null);
-        if (prefsRef.current.autoPlaySimilar && isOnlineRef.current && q.length > 0) {
-          continueWithSimilarRef.current?.(failed);
+        if ((!stopAfterQueue.current && prefsRef.current.autoPlaySimilar) && isOnlineRef.current && q.length > 0) {
+          if(!privateDeviceTrack(failed))continueWithSimilarRef.current?.(failed);
         }
       }).catch(() => {
         if (playTokenRef.current === expectedToken) reportSkipped(firstFailure || q[index], null);
@@ -1808,11 +2226,11 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     if (nextIdx >= 0) {
       startIndex(nextIdx, pendingFailure || undefined);
-    } else if (prefsRef.current.autoPlaySimilar && isOnlineRef.current && q.length > 0) {
+    } else if ((!stopAfterQueue.current && prefsRef.current.autoPlaySimilar) && isOnlineRef.current && q.length > 0) {
       // Autoplay radio (Musike): keep the music going with songs like the last one.
       const seed = q[queueIndexRef.current] || q[q.length - 1];
       if (pendingFailure) reportSkipped(pendingFailure, null);
-      continueWithSimilarRef.current?.(seed);
+      if(!privateDeviceTrack(seed))continueWithSimilarRef.current?.(seed);
     } else {
       if (pendingFailure) reportSkipped(pendingFailure, null);
       audioEngine.pause();
@@ -1824,8 +2242,10 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const crossfadeFiredRef = useRef(-1);
 
   const playPrevious = useCallback(() => {
+    transportEpoch.current++;
     triggerHaptic('light');
     if (PlaybackClock.get() > 3.5 && !currentTrackRef.current?.isLive) {
+      if (!audioEngine.hasActiveSource()) resumeAtRef.current = 0;
       audioEngine.seekTo(0);
       setPositionSec(0);
       return;
@@ -1872,7 +2292,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         !sleepEndTrackRef.current &&
         (queueIndexRef.current + 1 < queueRef.current.length ||
           repeatRef.current === 'ALL' ||
-          prefsRef.current.autoPlaySimilar)
+          (!stopAfterQueue.current && prefsRef.current.autoPlaySimilar))
       ) {
         crossfadeFiredRef.current = playTokenRef.current;
         const upcoming = !shuffleRef.current
@@ -1893,6 +2313,16 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         handledPlaybackErrorTokenRef.current !== playToken
       ) {
         handledPlaybackErrorTokenRef.current = playToken;
+        if (automaticAction(repeatRef.current, 'error') === 'hold') {
+          audioEngine.pause();
+          setIsPlaying(false);
+          setResolvedStream(null);
+          resumeAtRef.current = 0;
+          showToast(prefsRef.current.language === 'vi'
+            ? 'Không phát được bài đang lặp. Nhấn Phát để thử lại.'
+            : 'Could not repeat this track. Press Play to retry.');
+          return;
+        }
         pendingPlaybackFailureRef.current = failedTrack;
         playNext();
         return;
@@ -1917,8 +2347,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (timingTrack && isLyricsEditorActive(timingTrack.id)) {
           const end = st.durationSec > 0 ? st.durationSec : timingTrack.durationSec || 0;
           audioEngine.pause();
-          audioEngine.seekTo(Math.max(0, end - 3));
-          setPositionSec(Math.max(0, end - 3));
+          // Retain the edited track at the real end. Rewinding/playing again is a user action.
+          setPositionSec(Math.max(0, end));
           setIsPlaying(false);
           if (lyricsEndHoldTokenRef.current !== playTokenRef.current) {
             lyricsEndHoldTokenRef.current = playTokenRef.current;
@@ -1928,7 +2358,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
           return;
         }
-        if (repeatRef.current === 'ONE') {
+        if (automaticAction(repeatRef.current, 'finish') === 'restart') {
           audioEngine.seekTo(0);
           audioEngine.play();
         } else {
@@ -1940,6 +2370,11 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [playNext, playPrevious, showToast]);
 
   // Scrobble accounting + next-track preload, driven by playback status
+  const habitsActive=!!prefs.homeLayout?.habits && !prefs.homeLayout.hidden.includes('quick') &&
+    !prefs.homeLayout.folded.includes('quick') && !prefs.homeLayout.hidden.includes('resume') &&
+    !prefs.homeLayout.folded.includes('resume') && prefs.homeLayout.showSessions!==false;
+  useEffect(()=>{wiredResume.prune(habitsActive,history)},[habitsActive,history]);
+  useEffect(()=>{if(prefsReady && !prefs.homeLayout?.habits)clearFoldDays()},[prefsReady,prefs.homeLayout?.habits]);
   const trackListeningRef = useRef<((pos: number, dur: number, playing: boolean) => void) | null>(
     null
   );
@@ -1965,10 +2400,20 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const delta = pos - log.lastPos;
     log.lastPos = pos;
     // count only real forward progress (seeks jump by more than a few seconds)
-    if (playing && delta > 0 && delta < 3) log.listened += delta;
+    if (playing && delta > 0 && delta < 3) {
+      log.listened += delta;
+      if(habitsActive){
+        const owner=activeSavedId();
+        if(owner){
+          const output=AudioOutput.snapshot();
+          wiredResume.progress(owner,origin(queueRef.current[queueIndexRef.current])?.key,log.eventId,delta,
+            wired(confirmedOutput(),output.supported,output.route?.outputs));
+        }
+      }
+    }
     if (log.listened - (log.flushed || 0) >= 15) flushListenTime();
     const total = dur > 0 ? dur : log.track.durationSec;
-    if (!log.scrobbled && Scrobbler.qualifies(total, log.listened)) {
+    if (!devicePlaybackOnly(log.track,isOnlineRef.current) && !log.scrobbled && Scrobbler.qualifies(total, log.listened)) {
       log.scrobbled = true;
       Scrobbler.scrobble({ ...log.track, durationSec: Math.round(total) }, log.startedAt).catch(
         () => undefined
@@ -1983,8 +2428,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           : undefined;
       if (
         nextTrack &&
-        !nextTrack.isLive &&
-        !isLocalTrack(nextTrack) &&
+        !nextTrack.isLive && !nextTrack.exactAppleRecording &&
+        !devicePlaybackOnly(nextTrack,isOnlineRef.current) && !privateDeviceTrack(log.track) &&
         !log.track.isLive &&
         preloadingRef.current !== nextTrack.id &&
         !downloadsRef.current[nextTrack.id]
@@ -2010,33 +2455,62 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
+  // The first append can come from Chat or a track menu before the player
+  // has ever opened. Give the committed row a paused mini player and a
+  // resumable cursor without starting audio or changing the user's screen.
+  useEffect(()=>{
+    const first=queue[queueIndex];
+    if(!first||currentTrack||isPlaying||isBuffering||transfer.busy()||
+        queueRef.current!==queue||currentTrackRef.current||audioEngine.hasActiveSource())return;
+    resumeAtRef.current=0;
+    setPositionSec(0);
+    setDurationSec(first.durationSec||180);
+    setCurrentTrack(first);
+  },[queue,queueIndex,currentTrack,isPlaying,isBuffering,transfer,setPositionSec]);
+
   // Persist the playback session for "resume queue" (throttled)
   const lastSessionSaveRef = useRef(0);
-  const saveSessionNow = () => {
+  const saveSessionNow = useCallback(() => {
+    if (transfer.busy() || shelfNeedsRecovery() || isPlaybackForgotten() || !hydratedRef.current || !prefsRef.current.resumeQueue) return;
+    const queue = queueRef.current;
+    const index = queueIndexRef.current;
+    const track = currentTrackRef.current;
+    // Link playback can start provisionally while the previous queue is still selected.
+    if (queue.length && (!track || queue[index]?.id !== track.id)) return;
     lastSessionSaveRef.current = Date.now();
-    StorageService.saveSession({
-      queue: queueRef.current,
-      index: queueIndexRef.current,
-      positionSec: PlaybackClock.get(),
+    const snapshot=snapshotForSave();
+    if(snapshot)void updateLinked(snapshot,prefsRef.current.resumeQueue).catch(warnSave);
+    void StorageService.saveSession({
+      savedSessionId:activeSavedId(),queue,
+      index,
+      positionSec: track && !track.isLive ? PlaybackClock.get() : 0,
       shuffle: shuffleRef.current,
       repeat: repeatRef.current,
+      stopAfterQueue: stopAfterQueue.current || undefined,
+      look:sessionLook(),
       savedAt: lastSessionSaveRef.current,
     });
-  };
+  }, [transfer,snapshotForSave,warnSave]);
+  useEffect(()=>onManualSave(saveSessionNow),[saveSessionNow]);
   useEffect(() => {
-    if (!hydratedRef.current || !prefs.resumeQueue) return;
-    if (isPlaying && Date.now() - lastSessionSaveRef.current < 10000) return;
+    // Deliberate queue edits, mode changes and pauses are checkpoints.
+    // Throttle clock reports, never a user's deletion or reordering.
     saveSessionNow();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queue, queueIndex, isPlaying, shuffle, repeatMode, prefs.resumeQueue]);
+  }, [queue, queueIndex, currentTrack, isPlaying, shuffle, repeatMode, prefs.resumeQueue, saveSessionNow]);
+  useEffect(() => {
+    if (!prefs.resumeQueue) return;
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'background') saveSessionNow();
+    });
+    return () => sub.remove();
+  }, [prefs.resumeQueue, saveSessionNow]);
   // while playing, the position is saved every ~10 s straight from the clock (no re-render)
   useEffect(() => {
     if (!isPlaying || !prefs.resumeQueue) return;
     return PlaybackClock.subscribe(() => {
-      if (hydratedRef.current && Date.now() - lastSessionSaveRef.current >= 10000) saveSessionNow();
+      if (Date.now() - lastSessionSaveRef.current >= 10000) saveSessionNow();
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPlaying, prefs.resumeQueue]);
+  }, [isPlaying, prefs.resumeQueue, saveSessionNow]);
 
   // Sleep Timer — counts against the wall clock (a throttled background timer can't drift it),
   // and the final 20 s fade the music out gently instead of cutting it mid-phrase
@@ -2048,6 +2522,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!end) return;
       const left = (end - Date.now()) / 1000;
       if (left <= 0) {
+        transportEpoch.current++;
         sleepEndAtRef.current = null;
         audioEngine.pause();
         setIsPlaying(false);
@@ -2084,12 +2559,15 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [sleepActive, showToast]);
 
   const togglePlay = useCallback(() => {
+    transportEpoch.current++;
     triggerHaptic('light');
     if (!currentTrack) return;
     if (!resolvedStream || !audioEngine.hasActiveSource()) {
-      const at = resumeAtRef.current;
-      resumeAtRef.current = 0;
-      internalStartTrack(currentTrack, at);
+      const at=resumeAtRef.current;
+      // Clear only after the exact local preflight. A missing web file is
+      // recoverable; repeated attempts must retain the original position.
+      const exact=Platform.OS==='web'&&at>0&&isLocalTrack(currentTrack)&&!!currentTrack.localIdentity;
+      void internalStartTrack(currentTrack,at,false,false,undefined,exact);
       return;
     }
     if (isPlaying) {
@@ -2101,10 +2579,19 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [currentTrack, internalStartTrack, isPlaying, resolvedStream]);
 
+  const listeningSeek=useRef(0);
   const seekTo = useCallback((sec: number) => {
+    listeningSeek.current++;
+    transportEpoch.current++;
+    if (!Number.isFinite(sec) || sec < 0) return;
+    // A restored, paused queue has no audio source yet. Play must honor the latest seek.
+    if (!sessionBusy.current && currentTrackRef.current && !audioEngine.hasActiveSource()) {
+      resumeAtRef.current = sec;
+    }
     setPositionSec(sec);
     audioEngine.seekTo(sec);
-  }, []);
+    saveSessionNow();
+  }, [saveSessionNow]);
 
   const setVolume = useCallback((vol: number) => {
     const clamped = Math.max(0, Math.min(1, vol));
@@ -2114,13 +2601,22 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const toggleShuffle = useCallback(() => {
     triggerHaptic('selection');
-    setShuffle((s) => !s);
-  }, []);
+    shuffleRef.current = !shuffleRef.current;
+    setShuffle(shuffleRef.current);
+    if (shuffleRef.current && repeatRef.current === 'ONE') {
+      showToast(prefsRef.current.language === 'vi' ? 'Vẫn lặp bài này. Nhấn Tiếp để trộn.' : 'Repeating this track. Press Next to shuffle.');
+    }
+  }, [showToast]);
 
   const cycleRepeat = useCallback(() => {
     triggerHaptic('selection');
-    setRepeatMode((m) => (m === 'OFF' ? 'ALL' : m === 'ALL' ? 'ONE' : 'OFF'));
-  }, []);
+    const mode = nextLoopMode(repeatRef.current);
+    repeatRef.current = mode;
+    setRepeatMode(mode);
+    const vi = prefsRef.current.language === 'vi';
+    showToast(mode === 'ONE' ? (vi ? 'Lặp bài hiện tại' : 'Repeat this track')
+      : mode === 'ALL' ? (vi ? 'Lặp cả hàng chờ' : 'Repeat queue') : (vi ? 'Đã tắt lặp' : 'Repeat off'));
+  }, [showToast]);
 
   const addToQueue = useCallback(
     (track: Track, next = false) => {
@@ -2128,9 +2624,9 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setQueue((prev) => {
         const copy = [...prev];
         if (next && copy.length > 0) {
-          copy.splice(queueIndexRef.current + 1, 0, track);
+          copy.splice(queueIndexRef.current + 1, 0, entry(track));
         } else {
-          copy.push(track);
+          copy.push(entry(track));
         }
         return copy;
       });
@@ -2172,9 +2668,242 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (next !== cur) setQueueIndex(next);
   }, []);
 
-  const clearUpcoming = useCallback(() => {
+  const [claimHome] = useState(claimChange);
+  const applyHomeChange=useCallback((change:HomeChange)=>{
+    const review=(list:Track[],index:number):HomeReview=>({
+      queue:list,index,token:playTokenRef.current,current:currentTrackRef.current,
+      shuffle:shuffleRef.current,repeat:repeatRef.current,revision:prefsRef.current.djCatalogueRevision,
+      downloads:change.before.downloads && !isOnlineRef.current ? downloadsRef.current : undefined,
+      online:isOnlineRef.current && prefsRef.current.enabledModules.itunes &&
+        (Platform.OS!=='web' || navigator.onLine!==false),
+    });
+    const safe=()=>change.undo || change.rows.every(t=>!isBlacklisted(t,prefsRef.current.blacklist) &&
+      (!change.before.downloads || sameDownload(t,downloadsRef.current[t.id])));
+    if(!safe() || !claimHome(change,review(queueRef.current,queueIndexRef.current)))return false;
+    setQueueState(prev=>matchesHome(change.before,review(prev.queue,prev.queueIndex)) && safe()
+      ? {...prev,queue:change.after} : prev);
+    return true;
+  },[claimHome]);
+
+  const captureSession=useCallback((expected:Track[],index:number,token:number):Capture|null=>{
+    const t=currentTrackRef.current;
+    if(!t||expected!==queueRef.current||index!==queueIndexRef.current||token!==playTokenRef.current||
+      expected[index]?.id!==t.id||expected[index]?.source!==t.source||sessionBusy.current)return null;
+    return {queue:expected,index,positionSec:t.isLive?0:PlaybackClock.get(),shuffle:shuffleRef.current,
+      repeat:repeatRef.current,paused:!isPlayingLyricRef.current,stopAfterQueue:stopAfterQueue.current,look:sessionLook()};
+  },[]);
+
+  const openSavedSession=useCallback(async (s:Saved,expected:Track[],index:number,token:number,target:number,
+      atStart:boolean,controls:TransferControls):Promise<Outcome>=>{
+    const remember=prefsRef.current.resumeQueue;
+    if(remember&&shelfNeedsRecovery())return 'uncertain';
+    let engineEpoch=audioEngine.sessionEpoch();
+    let media:StagedMedia|undefined;
+    let adopted=false,armed=false;
+    let releaseOutput:(()=>void)|undefined;
+    let preparedSource:ReturnType<typeof sessionSource>;
+    const epoch=transportEpoch.current;
+    let playing=isPlayingLyricRef.current;
+    const sourceFiles=LocalLibrary.getState().files;
+    const files=new Map(sourceFiles.map(f=>[f.track.id,f]));
+    const favorites=prefsRef.current.favoriteStations;
+    const sourceRows=restored(s).map(t=>{
+      if(t.isLive)return liveRow(t,favorites??[])??t;
+      const file=t.source==='local'?files.get(t.id)?.track:undefined;
+      const art=downloadsRef.current[t.id]?.artworkLocalUri;
+      return file&&sameLocalFile(t,file)?withOrigin(file,t):art?{...t,artworkUrl:art}:t;
+    });
+    const t=sourceRows[target];
+    if(!t||!Number.isInteger(target)||!s.queue[target]?._playerRow?.key)return 'unavailable';
+    const offset=atStart||target!==s.index||t.isLive?0:s.positionSec;
+    const file=t.source==='local'?files.get(t.id):undefined;
+    const downloaded=downloadsRef.current[t.id];
+    const hasFiles=sourceRows.some(r=>r.source==='local');
+    const hasRadio=sourceRows.some(r=>r.isLive);
+    const {rows,missing,cursor,reviewed}=reviewRows(sourceRows,target,r=>
+      !!(r.isLive&&!r.streamUrl)||(r.source==='local'&&!sameLocalFile(r,files.get(r.id)?.track))||
+      (r.source==='offline'&&!downloadsRef.current[r.id]),controls.accepted);
+    if(cursor<0)return 'unavailable';
+    if(!reviewed){controls.reviewMissing?.(missing);return 'missing'}
+    const check=():Outcome|undefined=>{
+      if(!hydratedRef.current||sessionBusy.current||expected!==queueRef.current||
+          index!==queueIndexRef.current||token!==playTokenRef.current||epoch!==transportEpoch.current||
+          playing!==isPlayingLyricRef.current||remember!==prefsRef.current.resumeQueue)return 'changed';
+      if(sleepEndTrackRef.current||(sleepEndAtRef.current&&sleepEndAtRef.current<=Date.now()))return 'timer';
+      if(engineEpoch!==audioEngine.sessionEpoch())return 'changed';
+      if(controls.play){
+        if(audioEngine.isCrossfading())return 'changed';
+        if(preparedSource&&preparedSource!=='device'&&
+            preparedSource!==sessionSource(t,undefined,isOnlineRef.current,prefsRef.current.enabledModules))return 'unavailable';
+        if(armed&&!media?.ready())return 'unavailable';
+      }
+      if(downloadsRef.current[t.id]!==downloaded||(hasFiles&&LocalLibrary.getState().files!==sourceFiles)||
+          (hasRadio&&prefsRef.current.favoriteStations!==favorites))return 'changed';
+      if(isBlacklisted(t,prefsRef.current.blacklist)||!playableNow(t)||
+          (t.source==='offline'&&!downloaded)||(t.isLive&&!isOnlineRef.current))return 'unavailable';
+      if(t.exactAppleRecording&&(!isOnlineRef.current||!prefsRef.current.enabledModules.itunes||
+          !prefsRef.current.allowPreviewFallback))return 'unavailable';
+      if(!downloaded&&!file&&!t.isLive&&!Object.values(prefsRef.current.enabledModules).some(Boolean))return 'unavailable';
+    };
+    const unlock=holdSpace();
+    try{
+      return await transfer.run({...controls,remember,check,id:s.id+'|'+target+'|'+token+'|'+atStart+'|'+!!controls.play,
+        inherit(){
+          // Only a successful, immediately preceding transfer authorizes the
+          // newest waiting destination to acquire the new outgoing owner.
+          // Transport commands, queue edits and explicit user choices win.
+          const prior=publishedSession.current;
+          if(!prior||prior.from!==expected||prior.to!==queueRef.current||prior.token!==token+1||
+              prior.token!==playTokenRef.current||prior.epoch!==epoch||epoch!==transportEpoch.current||
+              prior.engine!==audioEngine.sessionEpoch()||!activeSavedId()||
+              (controls.keep&&!controls.automatic))return;
+          const fresh={queue:prior.to,queueIndex:queueIndexRef.current,token:prior.token};
+          if(controls.rebase&&!controls.rebase(fresh))return;
+          expected=fresh.queue;index=fresh.queueIndex;token=fresh.token;
+          playing=isPlayingLyricRef.current;engineEpoch=prior.engine;
+        },
+        arm:controls.play?async signal=>{
+          if(!media)return 'unavailable';
+          const error=await media.arm(signal);
+          armed=!error;
+          return error;
+        }:undefined,
+        async probe(signal){
+          if(file&&!await LocalLibrary.verifyLocal(t))return 'unavailable';
+          const uri=file?LocalLibrary.fileUri(file.path):!t.exactAppleRecording?downloaded?.localUri:undefined;
+          if(controls.play){
+            const source=sessionSource(t,uri,isOnlineRef.current,prefsRef.current.enabledModules);
+            if(!source)return 'unknownSource';
+            preparedSource=source;
+            if(source==='device'&&/^file:/i.test(uri??'')){
+              const facts=StreamFileCache.sniffLocal(uri!);
+              if(!facts?.exists||!facts.size)return 'unavailable';
+            }
+            const stream=await withinRequest(resolveSessionSource(t,source,uri),signal);
+            if(!stream||check()||!controls.valid()||signal.aborted)return 'unavailable';
+            releaseOutput=audioEngine.reservePrimaryOutput();
+            const candidate=await audioEngine.stageSession(stream,t,offset,signal);
+            if(typeof candidate==='string')return candidate;
+            media=candidate;
+            return;
+          }
+          if(!uri)return file||downloaded&&!t.exactAppleRecording?'unavailable':undefined;
+          if(Platform.OS==='web')return inspectBlob(uri,offset,signal);
+          if(/^file:/i.test(uri)){
+            const facts=StreamFileCache.sniffLocal(uri);
+            if(!facts?.exists||!facts.size)return 'unavailable';
+          }
+        },
+        async checkpoint(phase,rotationTicket){
+          if(!prefsRef.current.resumeQueue)return false;
+          const outgoing=phase!=='committed';
+          if(outgoing&&isPlaybackForgotten())return StorageService.forgetSession();
+          const current=queueRef.current[queueIndexRef.current];
+          if(outgoing&&current&&current.id!==currentTrackRef.current?.id)return false;
+          return StorageService.checkpointSession(outgoing?{
+            phase,savedSessionId:activeSavedId(),queue:queueRef.current,index:queueIndexRef.current,
+            positionSec:current&&!current.isLive?PlaybackClock.get():0,shuffle:shuffleRef.current,
+            repeat:repeatRef.current,stopAfterQueue:stopAfterQueue.current,look:sessionLook(),savedAt:Date.now(),
+          }:{
+            phase,rotationTicket,savedSessionId:missing.length?undefined:s.id,queue:rows,index:cursor,positionSec:offset,shuffle:s.shuffle,repeat:s.repeat,
+            stopAfterQueue:s.stopAfterQueue,look:s.look,savedAt:Date.now(),
+          });
+        },
+        publish(){
+          ++playTokenRef.current;
+          flushListenTime();
+          playLogRef.current=null;
+          if(media){
+            audioEngine.adoptSession(media,t,volumeRef.current);
+            adopted=true;
+            playbackStartedTokenRef.current=playTokenRef.current;
+            handledPlaybackErrorTokenRef.current=-1;
+          }else{
+            audioEngine.stop();
+            playbackStartedTokenRef.current=-1;
+          }
+          preloadRef.current=null;
+          pendingPlaybackFailureRef.current=null;
+          resumeAtRef.current=media?0:offset;
+          queueRef.current=rows;
+          queueIndexRef.current=cursor;
+          currentTrackRef.current=t;
+          shuffleRef.current=s.shuffle;
+          repeatRef.current=s.repeat;
+          stopAfterQueue.current=s.stopAfterQueue;
+          setResolvedStream(media?.stream??null);setIsPlaying(!!media);setIsBuffering(false);
+          setQueueState({queue:rows,queueIndex:cursor});setCurrentTrack(t);
+          setDurationSec(t.isLive?0:(media?.web?.duration||media?.native?.duration||t.durationSec||180));
+          setPositionSec(offset);
+          if(media)recordPlayback(t,media.stream,offset,devicePlaybackOnly(t,isOnlineRef.current));
+          setShuffle(s.shuffle);setRepeatMode(s.repeat);
+          setOfflineQueueRecovery(undefined);
+          notifyQueueReplacement();
+          setSavedLook(s.look);
+          bindSaved(missing.length?undefined:s.id);
+          isPlayingLyricRef.current=!!media;
+          publishedSession.current={from:expected,to:rows,token:playTokenRef.current,epoch,engine:audioEngine.sessionEpoch()};
+        },
+      });
+    }finally{
+      if(!adopted)media?.dispose();
+      releaseOutput?.();
+      unlock();
+      // A newer user command during preparation may have skipped a normal autosave.
+      if(queueRef.current!==rows&&(expected!==queueRef.current||token!==playTokenRef.current||epoch!==transportEpoch.current))saveSessionNow();
+    }
+  },[transfer,flushListenTime,playableNow,saveSessionNow,recordPlayback]);
+  const queuePlaybackToken=useCallback(()=>playTokenRef.current,[]);
+  const listeningQueueStamp=useCallback(()=>(
+    !hydratedRef.current||sessionBusy.current||transfer.busy()||stopAfterQueue.current||
+    sleepEndTrackRef.current||sleepEndAtRef.current!==null||shuffleRef.current||repeatRef.current!=='OFF'||
+    crossfadeFiredRef.current===playTokenRef.current ? -1:listeningSeek.current
+  ),[transfer]);
+  const [queueAppendOwner] = useState(createQueueAppendOwner);
+  useEffect(()=>queueAppendOwner.observe(queue),[queue,queueAppendOwner]);
+  const readQueueAppendReceipt=useCallback((id:string)=>queueAppendOwner.read(id),[queueAppendOwner]);
+  const appendReviewedQueue=useCallback((id:string,expected:QueueAppendSnapshot,tracks:Track[],guard?:()=>boolean)=>{
+    const snapshot = (list:readonly Track[]):QueueAppendSnapshot =>
+      ({queue:list,index:queueIndexRef.current,token:playTokenRef.current});
+    const allowed = () => !transfer.busy() && (!guard || guard()) && tracks.every(track=>!isBlacklisted(track,prefsRef.current.blacklist));
+    const next = queueAppendOwner.begin(id,expected,snapshot(queueRef.current),allowed()?tracks.map(t=>entry(t)):[]);
+    if (!next) return Promise.resolve(queueAppendOwner.read(id));
+    setQueue(prev=>sameQueueAppendSnapshot(expected,snapshot(prev)) && allowed() ? next : prev);
+    return queueAppendOwner.wait(id);
+  },[queueAppendOwner,transfer]);
+  const continueOfflineQueue=useCallback((expected:readonly Track[],index:number,token:number)=>{
+    if(expected!==queueRef.current || index!==queueIndexRef.current || token!==playTokenRef.current ||
+       isOnlineRef.current || shuffleRef.current || repeatRef.current!=='OFF' ||
+       !expected.slice(index+1).some(track=>!isBlacklisted(track,prefsRef.current.blacklist)&&playableNow(track)))return false;
+    playNext();
+    return true;
+  },[playableNow,playNext]);
+  const restoreOfflineQueue=useCallback((expected:OfflineQueueRecovery<Track>,index:number,token:number)=>{
+    if(offlineQueueRecovery!==expected || claimedOfflineRecovery.current.has(expected) ||
+       index!==queueIndexRef.current || token!==playTokenRef.current || !isOnlineRef.current ||
+       (Platform.OS==='web' && navigator.onLine===false) || shuffleRef.current || repeatRef.current!=='OFF')return false;
+    const current=queueRef.current;
+    const draft=restoreOfflineOccurrences(current,index,expected,t=>!isBlacklisted(t,prefsRef.current.blacklist));
+    if(!draft || current[index]?.id!==currentTrackRef.current?.id)return false;
+    claimedOfflineRecovery.current.add(expected);
+    setQueueState(previous=>previous.queue===current && previous.queueIndex===index
+      ? {queue:draft.queue,queueIndex:draft.index} : previous);
+    setOfflineQueueRecovery(undefined);
+    return true;
+  },[offlineQueueRecovery]);
+  const promoteQueueSelection=useCallback((expected:readonly Track[],index:number,token:number,positions:readonly number[])=>{
+    const matches=(list:readonly Track[])=>matchesQueueReview(list,queueIndexRef.current,playTokenRef.current,shuffleRef.current,expected,index,token);
+    if(!matches(queueRef.current))return false;
+    const picks=[...positions];
+    setQueue(prev=>matches(prev)
+      ? promoteUpcoming(prev,index,picks) : prev);
+    return true;
+  },[]);
+
+  const clearUpcoming = useCallback((expected: readonly Track[], index: number) => {
+    if (queueRef.current !== expected || queueIndexRef.current !== index) return;
     triggerHaptic('light');
-    setQueue((prev) => prev.slice(0, queueIndexRef.current + 1));
+    setQueue((prev) => prev===expected && queueIndexRef.current===index ? prev.slice(0,index+1) : prev);
   }, []);
 
   const jumpToQueueIndex = useCallback(
@@ -2218,7 +2947,53 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [currentTrack, playTrack, prefs.language, showToast, vnTrending]
   );
 
+  const savingLook = useRef(false);
+  const saveAppearance = useCallback(async (patch: CheckedSettings, look?: LookSave, expect?: StylePatch & {signatureStyles:string}) => {
+    if (!prefsLoadedRef.current || savingLook.current) return false;
+    const startLayout=prefsRef.current.homeLayout;
+    const newPins=patch.homeLayout?.doors.filter(id=>id.startsWith('playlist:') && !startLayout?.doors.includes(id)) ?? [];
+    const valid=()=>!patch.homeLayout || (prefsRef.current.homeLayout===startLayout &&
+      newPins.every(id=>livePlaylists.current.filter(p=>p.id===id.slice(9)).length===1));
+    if(!valid())return false;
+    savingLook.current = true;
+    try {
+      // A coalesced write might contain newer unrelated preferences. Rebase on those.
+      for (let attempt=0; attempt<3; attempt++) {
+        const before=prefsRef.current;
+        const latest = look || expect ? await StorageService.readSetupPrefs() : before;
+        if (prefsRef.current !== before) continue;
+        if (!latest || (look && (latest.onboarded || latest.setupProgress !== before.setupProgress))) return false;
+        if (expect && Object.keys(expect).some(k=>latest[k as keyof typeof expect]!==expect[k as keyof typeof expect]))return false;
+        const plan = look && planLook(look.draft, latest);
+        if (plan?.conflict) { look?.onConflict(plan.conflict); return false; }
+        const next={...latest,...plan?.patch,...patch};
+        if (!await StorageService.savePreferencesChecked(next)) return false;
+        if(!valid()){
+          await StorageService.savePreferencesChecked(prefsRef.current);
+          return false;
+        }
+        // writeChecked can succeed for *another* coalesced value. Verify
+        // ownership before advancing setup or dismissing its draft.
+        const owns = (!look && !expect) || await StorageService.ownsPreferences(next);
+        if (prefsRef.current!==before) continue;
+        if (!owns) return false;
+        prefsRef.current=next;
+        setPrefs(prev=>look || expect ? next : {...prev,...patch});
+        return true;
+      }
+      if (!look && !expect) await StorageService.savePreferences(prefsRef.current);
+      return false;
+    } catch { return false; }
+    finally { savingLook.current=false; }
+  }, []);
+
   const updatePrefs = useCallback((patch: Partial<HolySicPreferences>) => {
+    if(patch.resumeQueue===false){
+      transportEpoch.current++;
+      if(prefsLoadedRef.current)void StorageService.forgetSession().then(ok=>{if(!ok)warnSave(Error('disk'))});
+    }
+    if(patch.enabledModules || patch.blacklist)patch={...patch,djCatalogueRevision:
+      globalThis.crypto?.randomUUID?.()??(Date.now().toString(36)+'-'+Math.random().toString(36).slice(2))};
     // before the saved settings are read, saving would overwrite them with defaults (and bring the
     // first-run screen back): remember the change and merge it in once they are loaded
     if (!prefsLoadedRef.current) {
@@ -2234,79 +3009,37 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const searchTracks = useCallback(
-    async (
-      query: string,
-      sourceFilter: SearchFilter = 'all'
-    ): Promise<{ tracks: Track[]; albums: AlbumSummary[] }> => {
-      const q = query.trim();
-      if (!q) return { tracks: [], albums: [] };
-
-      const tasks: Promise<Track[]>[] = [];
-      if (sourceFilter === 'all' || sourceFilter === 'itunes') {
-        tasks.push(searchItunesTracks(q, 20, 'VN'));
-      }
-      if (
-        (sourceFilter === 'all' && prefs.enabledModules.jiosaavn) ||
-        sourceFilter === 'jiosaavn'
-      ) {
-        tasks.push(searchJioSaavnTracks(q, prefs.preferredJioSaavnQuality, 14));
-      }
-      if (
-        (sourceFilter === 'all' && prefs.enabledModules.monochrome) ||
-        sourceFilter === 'monochrome'
-      ) {
-        tasks.push(searchMonochromeCatalog(q, monochromeServers, 10));
-      }
-      if (
-        (sourceFilter === 'all' && prefs.enabledModules.innertube) ||
-        sourceFilter === 'innertube'
-      ) {
-        tasks.push(searchInnerTubeTracks(q, 10));
-      }
-      // Zing MP3: the Vietnamese catalogue (iPhone app only — no CORS in the browser)
-      if (
-        (sourceFilter === 'all' && prefs.enabledModules.zing && Platform.OS !== 'web') ||
-        sourceFilter === 'zing'
-      ) {
-        tasks.push(searchZingTracks(q, sourceFilter === 'zing' ? 30 : 8).catch(() => []));
-      }
-      // Catalog-only extras: Audius (artist uploads) and live radio stations
-      if (sourceFilter === 'audius') tasks.push(searchAudiusTracks(q, 25));
-      // SoundCloud (free streams) / Bandcamp (artist streams) / Deezer (catalog, plays elsewhere)
-      if (sourceFilter === 'soundcloud') tasks.push(searchSoundCloudTracks(q, 25));
-      if (sourceFilter === 'bandcamp') tasks.push(searchBandcampTracks(q, 25));
-      if (sourceFilter === 'deezer') tasks.push(searchDeezerTracks(q, 25));
-      if (sourceFilter === 'radio') tasks.push(searchStations({ name: q, limit: 30 }));
-      // music videos (YouTube): the picture plays in the player, the sound from the same video
-      if (sourceFilter === 'video')
-        tasks.push(searchYouTubeVideos(q, 24).then((hits) => hits.map(videoHitToTrack)));
-
-      const [albums, ...trackGroups] = await Promise.all([
-        sourceFilter === 'all' || sourceFilter === 'itunes'
-          ? searchItunesAlbums(q, 8, 'VN')
-          : Promise.resolve([]),
-        ...tasks,
-      ]);
-
-      // Interleave & deduplicate by normalized title+artist when 'all'
+    async (query: string, sourceFilter: Selection<SearchFilter> = 'all', signal?: AbortSignal): Promise<SearchReport> => {
+      const q = query.trim(), current = prefsRef.current;
+      const lanes: SearchLane[] = [];
+      const add = (id: SearchFilter, enabled: boolean, run: (sig: AbortSignal) => Promise<Track[]>, all = false) => {
+        if (selected(sourceFilter, id) || (all && sourceFilter === 'all')) lanes.push({ id, enabled,
+          run: async sig => ({ tracks: await run(sig) }) });
+      };
+      if (!isOnlineRef.current || deviceQueryMode(query, looksLikeLink(query)) !== 'normal') return collectSearch([], signal);
+      const m = searchSourceAccess(current.enabledModules, Platform.OS);
+      add('itunes', m.itunes, s => searchItunesTracks(q, 20, 'VN', s), true);
+      if (selected(sourceFilter, 'itunes') || sourceFilter === 'all') lanes.push({
+        id: 'itunes-albums', enabled: m.itunes, run: async s => ({albums: await searchItunesAlbums(q, 8, 'VN', s)}) });
+      add('jiosaavn', m.jiosaavn, s => searchJioSaavnTracks(q, current.preferredJioSaavnQuality, 14, s), true);
+      add('monochrome', m.monochrome, s => searchMonochromeCatalog(q, monochromeServers, 10, s), true);
+      add('innertube', m.innertube, s => searchInnerTubeTracks(q, 10, s), true);
+      add('zing', m.zing, s => searchZingTracks(q, selected(sourceFilter, 'zing') ? 30 : 8, s), true);
+      add('audius', m.audius, s => searchAudiusTracks(q, 25, s));
+      add('radio', m.radio, s => searchStations({name:q, limit:30}, s));
+      add('soundcloud', m.soundcloud, s => searchSoundCloudTracks(q, 25, s));
+      add('bandcamp', m.bandcamp, s => searchBandcampTracks(q, 25, s));
+      add('deezer', m.deezer, s => searchDeezerTracks(q, 25, s));
+      add('video', m.video, async s => (await searchYouTubeVideos(q, 24, s)).map(videoHitToTrack));
+      const result = await collectSearch(lanes, signal);
       const seen = new Set<string>();
-      const merged: Track[] = [];
-      for (const group of trackGroups) {
-        for (const item of group) {
-          const sig =
-            sourceFilter === 'all'
-              ? `${item.title.toLowerCase().trim()}|${item.artist.toLowerCase().trim()}`
-              : item.id;
-          if (!seen.has(sig)) {
-            seen.add(sig);
-            merged.push(item);
-          }
-        }
-      }
-
-      return { tracks: filterBlacklisted(merged, prefsRef.current.blacklist), albums };
-    },
-    [monochromeServers, prefs.enabledModules, prefs.preferredJioSaavnQuality]
+      result.tracks = filterBlacklisted(result.tracks.filter(t => {
+        const key = sourceFilter === 'all' ? t.title.trim().toLowerCase() + '|' + t.artist.trim().toLowerCase() : t.id;
+        if (seen.has(key)) return false;
+        seen.add(key); return true;
+      }), prefsRef.current.blacklist);
+      return result;
+    }, [monochromeServers, prefs.enabledModules, prefs.preferredJioSaavnQuality]
   );
 
   const searchAiDjCatalog = useCallback(
@@ -2314,20 +3047,24 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       queries: readonly string[],
       requestedSources?: readonly AiDjCatalogSource[],
       signal?: AbortSignal,
-      timeoutMs = 30_000,
-      onProgress?: (event: AiDjCatalogSearchProgress) => void
+      timeoutMs?: number,
+      onProgress?: (event: AiDjCatalogSearchProgress) => void,
+      exactEditions = false
     ): Promise<AiDjCatalogSearchResult> => {
       const current = prefsRef.current;
       const available = enabledAiDjCatalogSources(current.enabledModules, Platform.OS);
       const allowedSources = requestedSources
         ? available.filter((source) => requestedSources.includes(source))
         : available;
+      // These adapters distinguish a failed request from a real empty catalogue when
+      // given the job signal. Forward this child signal, not just the parent signal:
+      // the bounded fan-out can time out a job even when its caller stays alive.
       const searchers = {
-        itunes: (query: string) => searchItunesTracks(query, 10, 'VN'),
-        jiosaavn: (query: string) => searchJioSaavnTracks(query, current.preferredJioSaavnQuality, 10),
-        monochrome: (query: string) => searchMonochromeCatalog(query, monochromeServers, 10),
-        innertube: (query: string) => searchInnerTubeTracks(query, 10),
-        zing: (query: string) => searchZingTracks(query, 10),
+        itunes: (query: string, jobSignal: AbortSignal) => searchItunesTracks(query, 10, 'VN', jobSignal),
+        jiosaavn: (query: string, jobSignal: AbortSignal) => searchJioSaavnTracks(query, current.preferredJioSaavnQuality, 10, jobSignal),
+        monochrome: (query: string, jobSignal: AbortSignal) => searchMonochromeCatalog(query, monochromeServers, 10, jobSignal),
+        innertube: (query: string, jobSignal: AbortSignal) => searchInnerTubeTracks(query, 10, jobSignal),
+        zing: (query: string, jobSignal: AbortSignal) => searchZingTracks(query, 10, jobSignal),
       };
       return runAiDjCatalogSearch({
         queries,
@@ -2336,6 +3073,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         signal,
         maxConcurrency: 3,
         maxCandidates: 80,
+        exactEditions,
         timeoutMs,
         onProgress,
         isBlocked: (track) => isBlacklisted(track, prefsRef.current.blacklist),
@@ -2434,66 +3172,62 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const createPlaylist = useCallback(
-    (name: string, description?: string, creator?: string): Playlist => {
-      triggerHaptic('medium');
-      const hues = ['#6366F1', '#EC4899', '#10B981', '#F59E0B', '#3B82F6', '#8B5CF6'];
-      const pl: Playlist = {
-        id: `pl-${Date.now()}`,
-        name: name.trim() || 'HolySic Playlist',
-        description: description?.trim(),
-        creator: creator?.trim() || undefined,
-        coverTint: hues[playlists.length % hues.length],
-        trackIds: [],
-        tracks: [],
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      };
-      setPlaylists((prev) => {
-        const next = [pl, ...prev];
-        StorageService.savePlaylists(next);
-        return next;
-      });
-      showToast(prefs.language === 'vi' ? `Đã tạo "${pl.name}"` : `Created "${pl.name}"`);
-      return pl;
+    async (name: string, description?: string, creator?: string, target = newPlaylistTarget(name)): Promise<Playlist | null> => {
+      const vi = prefsRef.current.language === 'vi';
+      const result: PlaylistAddResult = libraryOpen.current && target.name === name.trim()
+        ? await applyPlaylistAdd(playlistOwner, target, null, {
+            description: description?.trim() || undefined, creator: creator?.trim() || undefined,
+          })
+        : { kind: 'failed' };
+      if (result.kind !== 'added' && result.kind !== 'duplicate') {
+        showToast(playlistAddMessage(result, vi));
+        return null;
+      }
+      if (result.kind === 'duplicate') void syncPlaylists();
+      else triggerHaptic('medium');
+      showToast(vi ? `Đã tạo “${result.playlist.name}”` : `Created “${result.playlist.name}”`);
+      return result.playlist;
     },
-    [playlists.length, prefs.language, showToast]
+    [showToast, syncPlaylists]
   );
 
-  const deletePlaylist = useCallback((id: string) => {
-    TagStore.forgetPlaylist(id);
-    setPlaylists((prev) => {
-      LocalLibrary.forgetImage(prev.find((p) => p.id === id)?.coverUrl);
-      const next = prev.filter((p) => p.id !== id);
-      StorageService.savePlaylists(next);
+  // Mutate the confirmed revision under the same lock used by the playlist editor.
+  // A lost write must not drop tags, delete cover files or close the collection.
+  const deletePlaylist = useCallback(async (id: string, expected?: Playlist) => {
+    const base = expected ?? livePlaylists.current.find(p => p.id === id);
+    if (!libraryOpen.current || !base || base.id !== id || base.isSystem) return false;
+    let obsoleteCover: string | undefined;
+    const ok = await playlistOwner.mutate(current => {
+      if (!current.some(p => p.id === id)) throw Error('playlist_removed');
+      const next = mergePlaylistIntent([base], [], current);
+      if (base.coverUrl && !next.some(p => p.coverUrl === base.coverUrl)) obsoleteCover = base.coverUrl;
       return next;
     });
-  }, []);
+    if (!ok) {
+      void syncPlaylists();
+      showToast(prefsRef.current.language === 'vi'
+        ? 'Không thể xoá. Hãy kiểm tra lại playlist và dung lượng trống.'
+        : 'Could not delete. Check the playlist and free space.');
+      return false;
+    }
+    TagStore.forgetPlaylist(id);
+    if (obsoleteCover) LocalLibrary.forgetImage(obsoleteCover);
+    return true;
+  }, [showToast, syncPlaylists]);
 
   const addTrackToPlaylist = useCallback(
-    (playlistId: string, track: Track) => {
-      triggerHaptic('light');
-      chartEditNoticeRef.current(playlistId);
-      setPlaylists((prev) => {
-        const next = prev.map((pl) => {
-          if (pl.id !== playlistId) return pl;
-          if (pl.trackIds.includes(track.id)) return pl;
-          const updatedTracks = [...pl.tracks, track];
-          return {
-            ...detachChart(pl),
-            trackIds: updatedTracks.map((t) => t.id),
-            tracks: updatedTracks,
-            coverUrl: pl.coverUrl || track.artworkUrl,
-            updatedAt: Date.now(),
-          };
-        });
-        StorageService.savePlaylists(next);
-        return next;
-      });
-      showToast(
-        prefs.language === 'vi' ? 'Đã thêm bài hát vào Playlist' : 'Added track to playlist'
-      );
+    async (target: PlaylistAddTarget, selection: Track | readonly Track[],
+      metadata?: Pick<Playlist, 'description' | 'coverUrl'>): Promise<PlaylistAddResult> => {
+      const result: PlaylistAddResult = libraryOpen.current
+        ? await applyPlaylistAdd(playlistOwner, target, selection, metadata)
+        : { kind: 'failed' };
+      // The owner publishes real writes. No-ops can still expose a missed cross-tab change.
+      if (result.kind === 'added') triggerHaptic('light');
+      else if (result.kind !== 'failed') void syncPlaylists();
+      showToast(playlistAddMessage(result, prefsRef.current.language === 'vi'));
+      return result;
     },
-    [prefs.language, showToast]
+    [showToast, syncPlaylists]
   );
 
   const removeTrackFromPlaylist = useCallback((playlistId: string, trackId: string) => {
@@ -2509,7 +3243,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           updatedAt: Date.now(),
         };
       });
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
   }, []);
@@ -2519,14 +3253,14 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const matchSongList = useCallback(
     async (
       raw: string | TextItem[],
-      onProgress?: (done: number, total: number) => void
+      onProgress?: (done: number, total: number) => void, signal?:AbortSignal
     ): Promise<Track[]> => {
       const items = typeof raw === 'string' ? parseTextList(raw) : raw;
       if (items.length === 0) return [];
       const found = await matchTextItems(
         items,
-        async (q) => (await searchTracksRef.current(q)).tracks.slice(0, 8),
-        onProgress
+        async (q) => signal?.aborted?[]:(await searchTracksRef.current(q,'all',signal)).tracks.slice(0, 8),
+        (done,total)=>{if(!signal?.aborted)onProgress?.(done,total);}, 4,signal
       );
       return filterBlacklisted(found, prefsRef.current.blacklist);
     },
@@ -2550,13 +3284,47 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       };
       setPlaylists((prev) => {
         const next = [pl, ...prev];
-        StorageService.savePlaylists(next);
+        void commitPlaylistChange(prev,next);
         return next;
       });
       return pl;
     },
     []
   );
+
+  const saveAiDjPlaylistChecked = useCallback(async (name:string,tracks:Track[],description:string)=>{
+    if(!libraryOpen.current)return false;
+    const now=Date.now(),item:Playlist={id:`pl-ai-${now}-${Math.random().toString(36).slice(2)}`,name,description,tracks,
+      trackIds:tracks.map(t=>t.id),coverUrl:tracks[0]?.artworkUrl,coverTint:'#10B981',createdAt:now,updatedAt:now};
+    const before=livePlaylists.current,next=[item,...before];
+    setPlaylists(next);
+    return commitPlaylistChange(before,next);
+  },[setPlaylists,commitPlaylistChange]);
+
+  // Read only on a listener's gesture. Adopt the exact authoritative row, even when another tab
+  // renamed it and its storage event has not arrived. Never infer by title or repair on open.
+  const inspectDjPlaylist=useCallback(async(r:ChatPlaylistReceipt,open:boolean,current:()=>boolean):Promise<'verified'|'missing'|'unavailable'>=>{
+    const generation=playlistGeneration.current;
+    if(!libraryOpen.current||pendingPlaylistEdits.current||!current())return 'unavailable';
+    try{
+      const rows=await StorageService.loadPlaylists(true);
+      if(generation!==playlistGeneration.current||pendingPlaylistEdits.current||!current())return 'unavailable';
+      const row=exactReceiptRow(r,rows);
+      if(!row)return 'missing';
+      if(Platform.OS==='web'&&typeof window!=='undefined'){
+        const raw:unknown=JSON.parse(window.localStorage.getItem(PLAYLIST_KEY)??'[]');
+        if(!Array.isArray(raw))return 'unavailable';
+        const currentRow=exactReceiptRow(r,raw);if(!currentRow)return 'missing';
+        // The full row may be sanitized by normal Library loading; compare identity, revision
+        // and visible contents rather than matching a cached display name.
+        if(currentRow.name!==row.name||currentRow.updatedAt!==row.updatedAt||
+          JSON.stringify(currentRow.trackIds)!==JSON.stringify(row.trackIds))return 'unavailable';
+      }
+      if(!current())return 'unavailable';
+      if(open){setPlaylists(rows);setCollectionTarget({kind:'playlist',playlistId:r.id});}
+      return 'verified';
+    }catch{return 'unavailable';}
+  },[setPlaylists]);
 
   const importPlaylistText = useCallback(
     async (name: string, rawText: string): Promise<Playlist | null> => {
@@ -2577,9 +3345,40 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [matchSongList, prefs.language, savePlaylistFromTracks, showToast]
   );
 
+  const repairing=useRef(new Set<string>());
+  const completeDownload=useCallback(async(m:DownloadedTrackMeta,allowNetwork:boolean)=>{
+    const id=m.track.id;
+    const valid=()=>sameAudio(m,downloadsRef.current[id]);
+    const {row,release}=await prepareDetails(m,()=>allowNetwork&&isOnlineRef.current,valid);
+    const newCover=!!row.artworkCopy&&row.artworkCopy!==m.artworkCopy;
+    try{
+      if(!newCover&&JSON.stringify(row.track)===JSON.stringify(m.track))return false;
+      if(!valid()||!await mutateDownloads([{kind:'details',expected:m,row}])){
+        if(newCover)await discardCopy(row,{},true);
+        return false;
+      }
+      return newCover;
+    }finally{release()}
+  },[mutateDownloads]);
+  const repairDownloadArtwork=useCallback(async(id:string,allowNetwork=true)=>{
+    const m=downloadsRef.current[id];
+    if(!m?.track||activeDownloadIds.current.has(id)||repairing.current.has(id))return false;
+    if(m.artworkLocalUri)return true;
+    repairing.current.add(id);
+    try{return await completeDownload(m,allowNetwork&&isOnlineRef.current)}
+    catch{return false}
+    finally{repairing.current.delete(id)}
+  },[completeDownload]);
+
   const downloadTrack = useCallback(
     async (track: Track, extras?: DownloadExtras) => {
-      if (downloads[track.id] || activeDownloadIds.current.has(track.id)) return;
+      if (downloadsRef.current[track.id] || activeDownloadIds.current.has(track.id)) return;
+      if(!libraryOpen.current||!isOnlineRef.current){
+        const vi=prefsRef.current.language==='vi';
+        showToast(!libraryOpen.current?(vi?'Đang mở Thư viện. Thử lại sau giây lát.':'Library is still opening. Try again shortly.'):
+          (vi?'Đang ngoại tuyến. Hãy tải khi có mạng.':'Offline. Try downloading when connected.'));
+        return;
+      }
       if (track.isLive) {
         showToast(
           prefsRef.current.language === 'vi'
@@ -2589,7 +3388,6 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return;
       }
       activeDownloadIds.current.add(track.id);
-      let artworkTask: Promise<string | undefined> | undefined;
       try {
         triggerHaptic('medium');
         setDownloadingIds((prev) => ({ ...prev, [track.id]: true }));
@@ -2614,35 +3412,26 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
         if (!stream) throw new Error('No downloadable source');
         DownloadJobs.downloading(track.id, stream.qualityLabel);
-        // The Track record already carries whatever verified title/artist/album/IDs the catalogue
-        // supplied. Copy its cover while audio streams, but keep artwork optional and bounded so
-        // a missing or inaccessible image can never fail the actual audio download.
-        artworkTask = StorageService.downloadTrackArtwork(track).catch(() => undefined);
         const withLyrics = extras?.lyrics ?? prefs.downloadLyrics !== false;
         const withMv = extras?.mv ?? !!prefs.downloadMv;
-        const [audioMeta, artworkLocalUri] = await Promise.all([
-          StorageService.downloadTrackFile(
-            track,
-            stream.url,
-            stream.qualityLabel,
-            stream.headers,
-            (got, total) => DownloadJobs.progress(track.id, got, total)
-          ),
-          artworkTask,
-        ]);
+        const {row,release}=await StorageService.downloadTrackFile(
+          track,stream.url,stream.qualityLabel,stream.headers,
+          (got,total)=>DownloadJobs.progress(track.id,got,total)
+        );
         DownloadJobs.saving(track.id);
-        const meta = {
-          ...audioMeta,
-          ...(artworkLocalUri ? { artworkLocalUri } : {}),
-          withLyrics,
-          // a video saved earlier on its own stays when the download is removed
-          withMv: withMv && !MvCache.byTrack(track.id),
-        };
-        setDownloads((prev) => {
-          const next = { ...prev, [track.id]: meta };
-          StorageService.saveDownloads(next);
-          return next;
-        });
+        const meta={...row,withLyrics,withMv:withMv&&!MvCache.byTrack(track.id)};
+        // Commit audio first. Losing connectivity or quitting while reading a cover
+        // must not erase an otherwise finished download.
+        try{
+          if(!await mutateDownloads([{kind:'add',row:meta}])){
+            await discardCopy(meta,{});
+            throw Error('Download index unavailable');
+          }
+        }finally{release()}
+        await completeDownload(meta,true).catch(()=>false);
+        if(!sameAudio(meta,downloadsRef.current[track.id])){
+          DownloadJobs.failed(track.id);return;
+        }
         DownloadJobs.done(track.id);
         const vi = prefs.language === 'vi';
         // the lyrics come along (if chosen), so the song is complete offline
@@ -2672,7 +3461,6 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
               );
           });
       } catch {
-        void artworkTask?.then((uri) => uri ? StorageService.removeTrackArtwork(track.id, uri) : undefined).catch(() => undefined);
         DownloadJobs.failed(track.id);
         showToast(
           prefs.language === 'vi'
@@ -2688,26 +3476,24 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
       }
     },
-    [downloads, monochromeServers, prefs, showToast]
+    [completeDownload,mutateDownloads, monochromeServers, prefs, showToast]
   );
 
-  const removeDownload = useCallback(
-    async (trackId: string) => {
-      const existing = downloads[trackId];
-      if (!existing) return;
-      await StorageService.removeDownloadedFile(existing);
-      // a video saved together with the download goes with it
-      if (existing.withMv) MvCache.removeForTracks([trackId]);
-      setDownloads((prev) => {
-        const copy = { ...prev };
-        delete copy[trackId];
-        StorageService.saveDownloads(copy);
-        return copy;
-      });
-      showToast(prefs.language === 'vi' ? 'Đã xoá bản tải ngoại tuyến' : 'Removed offline file');
-    },
-    [downloads, prefs.language, showToast]
-  );
+  const removeItems=useCallback(async(trackIds:string[])=>{
+    // Bind a visible selection to its exact audio generation, not the row
+    // that happens to occupy its slot when the filesystem call completes.
+    const metas=[...new Set(trackIds)].map(id=>downloads[id]).filter(Boolean);
+    if(!metas.length)return;
+    const vi=prefsRef.current.language==='vi';
+    if(!await mutateDownloads(metas.map(expected=>({kind:'remove',expected})))){
+      showToast(vi?'Chưa xóa được. Kiểm tra lại bản tải.':'Could not remove. Check the current download.');
+      return;
+    }
+    const withMv=metas.filter(m=>m.withMv).map(m=>m.track.id);
+    if(withMv.length)MvCache.removeForTracks(withMv);
+    showToast(vi?'Đã xoá '+metas.length+' bản tải':'Removed '+metas.length+' download'+(metas.length===1?'':'s'));
+  },[downloads,mutateDownloads,showToast]);
+  const removeDownload=useCallback((id:string)=>removeItems([id]),[removeItems]);
 
   const updateAudioLab = useCallback((patch: Partial<AudioLabSettings>) => {
     setAudioLab((prev) => {
@@ -2836,7 +3622,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
       setPlaylists((prev) => {
         const next = [pl, ...prev];
-        StorageService.savePlaylists(next);
+        void commitPlaylistChange(prev,next);
         return next;
       });
       return pl;
@@ -2850,7 +3636,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const { chartSource: _drop, ...rest } = p;
         return { ...rest, updatedAt: Date.now() };
       });
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
   }, []);
@@ -2868,7 +3654,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const c = chartSourceOf(p);
         return c && sameChart(c, cc, genre) ? refreshChartPlaylist(p, tracks, now, vi) : p;
       });
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
   }, []);
@@ -2921,7 +3707,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return;
       }
       const start = queueRef.current.length;
-      setQueue((prev) => [...prev, ...uniq]);
+      const rows=uniq.map(t=>entry(t));
+      setQueue((prev) => [...prev, ...rows]);
       setQueueIndex(start);
       internalStartTrack(uniq[0]);
       showToast(
@@ -2932,14 +3719,28 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     })().catch(() => undefined);
   };
 
+  const linkRequest=useRef(0);
   const openMusicLink = useCallback(
     async (
       text: string,
-      onProgress?: (done: number, total: number) => void
+      onProgress?: (done: number, total: number) => void, signal?:AbortSignal
     ): Promise<LinkResult> => {
       let link = parseMusicLink(text);
       const isVi = prefsRef.current.language === 'vi';
+      // An explicit newer link from either surface supersedes the outstanding resolver.
+      const request=++linkRequest.current;
+      const active=()=>request===linkRequest.current && !signal?.aborted && isOnlineRef.current;
+      const cancelled:LinkResult={kind:'none',message:isVi?'Yêu cầu đã dừng hoặc đang ngoại tuyến.':'Request stopped or offline.'};
+      if(!active())return cancelled;
+      const actions=linkActions(isVi,active,t=>!isBlacklisted(t,prefsRef.current.blacklist),t=>playTrack(t,[t],0,signal),()=>setIsPlayerOpen(true),
+        async(name,tracks,description,cover,check)=>{
+          if(!libraryOpen.current||!check())return null;
+          const now=Date.now(),item:Playlist={id:`pl-import-${now}-${Math.random().toString(36).slice(2)}`,name,tracks,trackIds:tracks.map(t=>t.id),description,coverUrl:cover||tracks[0]?.artworkUrl,coverTint:'#10B981',createdAt:now,updatedAt:now};
+          const ok=await playlistOwner.mutate(rows=>{if(!check())throw Error('stale_link');return [item,...rows];});return ok?item:null;
+        });
+
       if (link?.kind === 'spotify-short') link = await expandSpotifyShortLink(link.url);
+      if(!active())return cancelled;
       if (!link)
         return { kind: 'none', message: isVi ? 'Không nhận ra liên kết này' : 'Unrecognised link' };
       // SoundCloud / Bandcamp (played from there) and Deezer (catalog: plays through the other
@@ -2982,25 +3783,18 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           };
         }
         if (res.single) {
-          await playTrack(tracks[0], tracks);
-          setIsPlayerOpen(true);
-          return { kind: 'played', title: tracks[0].title };
+          return actions.play(tracks[0]);
         }
-        return {
-          kind: 'playlist',
-          playlist: savePlaylistFromTracks(
+        return actions.save(
             res.name,
             tracks,
             `${name} · ${tracks.length}`,
             res.coverUrl
-          ),
-        };
+          );
       }
       if (link.kind === 'youtube-video') {
         const t = await youtubeVideoTrack(link.id);
-        await playTrack(t, [t]);
-        setIsPlayerOpen(true);
-        return { kind: 'played', title: t.title };
+        return actions.play(t);
       }
       if (link.kind === 'youtube-playlist') {
         const pl = await fetchYouTubePlaylist(link.id);
@@ -3015,10 +3809,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           };
         }
         const tracks = filterBlacklisted(pl.tracks, prefsRef.current.blacklist);
-        return {
-          kind: 'playlist',
-          playlist: savePlaylistFromTracks(pl.name, tracks, `YouTube · ${tracks.length}`),
-        };
+        return actions.save(pl.name, tracks, `YouTube · ${tracks.length}`);
       }
       if (link.kind === 'spotify') {
         const ent = await fetchSpotifyEntity(link.type, link.id);
@@ -3032,48 +3823,39 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
               : 'Could not read this Spotify link (must be public)',
           };
         }
-        const tracks = await matchSongList(ent.items, onProgress);
+        if(!active())return cancelled;
+        const tracks = await matchSongList(ent.items, onProgress,signal);
         if (tracks.length === 0)
           return {
             kind: 'none',
             message: isVi ? 'Không tìm thấy bài nào khớp' : 'No matches found',
           };
         if (link.type === 'track') {
-          await playTrack(tracks[0], tracks);
-          setIsPlayerOpen(true);
-          return { kind: 'played', title: tracks[0].title };
+          return actions.play(tracks[0]);
         }
-        return {
-          kind: 'playlist',
-          playlist: savePlaylistFromTracks(
+        return actions.save(
             ent.name,
             tracks,
             `Spotify · ${tracks.length}/${ent.items.length} ${isVi ? 'bài khớp' : 'matched'}`,
             ent.coverUrl
-          ),
-        };
+          );
       }
       if (link.kind === 'apple') {
         if (link.type === 'song') {
           const album = await fetchAlbumDetails(link.id);
-          const t = album?.tracks?.find((x) => x.id.endsWith(link.id)) || album?.tracks?.[0];
+          const t = album?.tracks?.find((x) => x.id===`itunes-${link.id}`||x.id===link.id);
           if (t) {
-            await playTrack(t, [t]);
-            setIsPlayerOpen(true);
-            return { kind: 'played', title: t.title };
+            return actions.play(t);
           }
         } else if (link.type === 'album') {
           const album = await fetchAlbumDetails(link.id);
           if (album?.tracks?.length) {
-            return {
-              kind: 'playlist',
-              playlist: savePlaylistFromTracks(
+            return actions.save(
                 album.title,
                 album.tracks,
                 `Apple Music · ${album.artist}`,
                 album.artworkUrl
-              ),
-            };
+              );
           }
         }
         return {
@@ -3088,23 +3870,28 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           : 'Supported: YouTube / YouTube Music, Spotify, Apple Music, SoundCloud, Deezer, Bandcamp and Zing MP3 links',
       };
     },
-    [matchSongList, playTrack, savePlaylistFromTracks]
+    [matchSongList, playTrack]
   );
 
   const searchSuggestions = useCallback(
-    async (q: string): Promise<string[]> => {
+    async (q: string, filter: Selection<SearchFilter> = 'all', signal?: AbortSignal): Promise<string[]> => {
+      checkSearch(signal);
       const term = q.trim().toLowerCase();
-      if (term.length < 2) return [];
+      if (term.length < 2 || deviceQueryMode(q, looksLikeLink(q)) !== 'normal') return [];
       const local = searchHistory.filter((s) => s.toLowerCase().startsWith(term)).slice(0, 3);
-      let remote: string[] = [];
-      if (prefsRef.current.searchSuggestions) {
-        remote = await fetchInnerTubeSuggestions(term).catch(() => []);
-        if (remote.length === 0) {
-          // browser preview: Apple catalog titles as hints (CORS-enabled)
-          const hits = await searchItunesTracks(term, 6, 'VN').catch(() => [] as Track[]);
-          remote = hits.map((t) => `${t.title} ${t.artist}`.trim());
+      const remote = await withSearchDeadline(async secureSignal => {
+        const canSuggest = () => !secureSignal.aborted && isOnlineRef.current && prefsRef.current.searchSuggestions;
+        if (canSuggest() && Platform.OS !== 'web' && (filter === 'all' || selected(filter, 'innertube')) && prefsRef.current.enabledModules.innertube) {
+          const hints = await fetchInnerTubeSuggestions(term, secureSignal).catch(() => []);
+          if (hints.length) return hints;
         }
-      }
+        if (canSuggest() && (filter === 'all' || selected(filter, 'itunes')) && prefsRef.current.enabledModules.itunes) {
+          const hits = await searchItunesTracks(term, 6, 'VN', secureSignal);
+          return hits.map(t => (t.title + ' ' + t.artist).trim());
+        }
+        return [];
+      }, signal, 3500).catch(() => []);
+      checkSearch(signal);
       const seen = new Set<string>();
       return [...local, ...remote]
         .filter((s) => {
@@ -3115,36 +3902,17 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         })
         .slice(0, 8);
     },
-    [searchHistory]
+    [searchHistory, prefs.enabledModules, prefs.searchSuggestions]
   );
 
-  const addTracksToPlaylist = useCallback(
-    (playlistId: string, tracks: Track[]) => {
-      chartEditNoticeRef.current(playlistId);
-      setPlaylists((prev) => {
-        const next = prev.map((pl) => {
-          if (pl.id !== playlistId) return pl;
-          const have = new Set(pl.trackIds);
-          const merged = [...pl.tracks, ...tracks.filter((t) => !have.has(t.id))];
-          return {
-            ...detachChart(pl),
-            tracks: merged,
-            trackIds: merged.map((t) => t.id),
-            coverUrl: pl.coverUrl || merged[0]?.artworkUrl,
-            updatedAt: Date.now(),
-          };
-        });
-        StorageService.savePlaylists(next);
-        return next;
-      });
-      showToast(
-        prefsRef.current.language === 'vi'
-          ? `Đã thêm ${tracks.length} bài vào playlist`
-          : `Added ${tracks.length} songs`
-      );
-    },
-    [showToast]
-  );
+  const addTracksToPlaylist = useCallback(async (id: string, tracks: Track[]) => {
+    const pl = livePlaylists.current.find(p => p.id === id);
+    if (!pl) {
+      showToast(playlistAddMessage({ kind: 'missing' }, prefsRef.current.language === 'vi'));
+      return;
+    }
+    await addTrackToPlaylist(existingPlaylistTarget(pl), tracks);
+  }, [addTrackToPlaylist, showToast]);
 
   const removeTracksFromPlaylist = useCallback((playlistId: string, trackIds: string[]) => {
     const drop = new Set(trackIds);
@@ -3160,85 +3928,54 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           updatedAt: Date.now(),
         };
       });
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
   }, []);
 
-  const updatePlaylist = useCallback(
-    (
-      id: string,
-      patch: {
-        name?: string;
-        description?: string;
-        coverUrl?: string | null;
-        tracks?: Track[];
-        creator?: string | null;
-      }
-    ) => {
-      setPlaylists((prev) => {
-        const next = prev.map((pl) => {
-          if (pl.id !== id) return pl;
-          const out = { ...pl, updatedAt: Date.now() };
-          if (patch.name !== undefined) out.name = patch.name.trim() || pl.name;
-          if (patch.creator !== undefined) out.creator = patch.creator?.trim() || undefined;
-          if (patch.description !== undefined)
-            out.description = patch.description.trim() || undefined;
-          if (patch.coverUrl !== undefined && patch.coverUrl !== pl.coverUrl) {
-            LocalLibrary.forgetImage(pl.coverUrl);
-            out.coverUrl = patch.coverUrl || undefined;
-          }
-          if (patch.tracks) {
-            const same =
-              patch.tracks.length === pl.trackIds.length &&
-              patch.tracks.every((t, i) => t.id === pl.trackIds[i]);
-            out.tracks = patch.tracks;
-            out.trackIds = patch.tracks.map((t) => t.id);
-            if (!same && out.chartSource) {
-              chartEditNoticeRef.current(pl.id);
-              return detachChart(out);
-            }
-          }
-          return out;
-        });
-        StorageService.savePlaylists(next);
-        return next;
-      });
-    },
-    []
-  );
+  const updatePlaylist=useCallback(async(id:string,patch:PlaylistPatch,frozenBase?:Playlist)=>{
+    const base=frozenBase??livePlaylists.current.find(p=>p.id===id);if(!libraryOpen.current||!base||base.id!==id)return false;
+    if(!Object.keys(patch).length)return true;
+    let wanted=editedPlaylist(base,patch,Date.now());
+    const detach=!!base.chartSource&&!!patch.tracks&&JSON.stringify(wanted.trackIds)!==JSON.stringify(base.trackIds);
+    if(detach)wanted=detachChart(wanted);
+    let oldCover:string|undefined;
+    const ok=await playlistOwner.mutate(current=>{
+      const old=current.find(p=>p.id===id);if(!old)throw Error('playlist_removed');
+      const next=mergePlaylistIntent([base],[wanted],current);
+      if(patch.coverUrl!==undefined && old.coverUrl!==wanted.coverUrl && old.coverUrl &&
+          !next.some(p=>p.coverUrl===old.coverUrl))oldCover=old.coverUrl;
+      return next;
+    });
+    if(ok){if(oldCover)LocalLibrary.forgetImage(oldCover);if(detach)chartEditNoticeRef.current(id);}
+    return ok;
+  },[]);
 
-  const togglePinPlaylist = useCallback(
-    (id: string) => {
-      triggerHaptic('light');
-      let pinned = false;
-      let name = '';
-      setPlaylists((prev) => {
-        const next = prev.map((pl) => {
-          if (pl.id !== id) return pl;
-          pinned = !pl.pinnedAt;
-          name = pl.name;
-          return { ...pl, pinnedAt: pl.pinnedAt ? undefined : Date.now() };
-        });
-        StorageService.savePlaylists(next);
-        return next;
-      });
-      const vi = prefsRef.current.language === 'vi';
-      setTimeout(() => {
-        if (!name) return;
-        showToast(
-          pinned
-            ? vi
-              ? `Đã ghim “${name}” lên đầu`
-              : `Pinned “${name}” to the top`
-            : vi
-              ? `Đã bỏ ghim “${name}”`
-              : `Unpinned “${name}”`
-        );
-      }, 0);
-    },
-    [showToast]
-  );
+  const togglePinPlaylist = useCallback(async (id: string, expected?: Playlist) => {
+    const base = expected ?? livePlaylists.current.find(p => p.id === id);
+    if (!libraryOpen.current || !base || base.id !== id) return false;
+    const pin = !base.pinnedAt;
+    const ok = await playlistOwner.mutate(current => {
+      const pl = current.find(p => p.id === id);
+      if (!pl || pl.createdAt !== base.createdAt || pl.name !== base.name ||
+          pl.pinnedAt !== base.pinnedAt) throw Error('playlist_changed');
+      // A pin can merge with unrelated track edits, but must not toggle a newer pin.
+      const next = { ...pl, pinnedAt: pin ? Date.now() : undefined };
+      return current.map(p => p === pl ? next : p);
+    });
+    const vi = prefsRef.current.language === 'vi';
+    if (!ok) {
+      void syncPlaylists();
+      showToast(vi ? 'Không lưu được thay đổi ghim. Hãy kiểm tra lại playlist.'
+        : 'Pin change could not be saved. Check the playlist.');
+      return false;
+    }
+    triggerHaptic('light');
+    showToast(pin
+      ? vi ? `Đã ghim “${base.name}” lên đầu` : `Pinned “${base.name}” to the top`
+      : vi ? `Đã bỏ ghim “${base.name}”` : `Unpinned “${base.name}”`);
+    return true;
+  }, [showToast, syncPlaylists]);
 
   const movePlaylistTrack = useCallback((id: string, from: number, to: number) => {
     if (from !== to) chartEditNoticeRef.current(id);
@@ -3256,7 +3993,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           updatedAt: Date.now(),
         };
       });
-      StorageService.savePlaylists(next);
+      void commitPlaylistChange(prev,next);
       return next;
     });
   }, []);
@@ -3266,51 +4003,33 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const cur = currentTrackRef.current;
       if (!cur || (cur.mvId || null) === mvId) return;
       const next = { ...cur, mvId: mvId || undefined };
-      setQueue((prev) => prev.map((t) => (t.id === cur.id ? next : t)));
+      setQueue((prev) => prev.map((t) => (t.id === cur.id ? withOrigin(next,t) : t)));
       // same song, sound from the video instead: keep the old stream going until it takes over
       internalStartTrack(next, PlaybackClock.get(), true);
     },
     [internalStartTrack]
   );
 
-  const removeDownloads = useCallback(
-    async (trackIds: string[]) => {
-      const cur = downloadsRef.current;
-      const metas = trackIds.map((id) => cur[id]).filter(Boolean);
-      for (const m of metas) await StorageService.removeDownloadedFile(m);
-      const withMv = metas.filter((m) => m.withMv).map((m) => m.track.id);
-      if (withMv.length) MvCache.removeForTracks(withMv);
-      setDownloads((prev) => {
-        const copy = { ...prev };
-        trackIds.forEach((id) => delete copy[id]);
-        StorageService.saveDownloads(copy);
-        return copy;
-      });
-      showToast(
-        prefsRef.current.language === 'vi'
-          ? `Đã xoá ${metas.length} bản tải`
-          : `Removed ${metas.length} downloads`
-      );
-    },
-    [showToast]
-  );
-
+  const removeDownloads=removeItems;
   const setDownloadsFolder = useCallback((trackIds: string[], folder: string | null) => {
-    const name = folder?.trim() || undefined;
-    setDownloads((prev) => {
-      const copy = { ...prev };
-      trackIds.forEach((id) => {
-        if (copy[id]) copy[id] = { ...copy[id], folder: name };
-      });
-      StorageService.saveDownloads(copy);
-      return copy;
+    const name=folder?.trim()||undefined;
+    const changes=[...new Set(trackIds)].map(id=>downloads[id]).filter(m=>m&&m.folder!==name)
+      .map(expected=>({kind:'folder' as const,expected,folder:name}));
+    if(!changes.length)return;
+    void mutateDownloads(changes).then(ok=>{
+      const vi=prefsRef.current.language==='vi';
+      if(!ok)showToast(vi?'Chưa lưu được thư mục.':'Could not save the folder.');
+      else if(name)showToast(vi?'Đã xếp vào “'+name+'”':'Moved to “'+name+'”');
+      else showToast(vi?'Đã bỏ khỏi thư mục':'Removed from folder');
     });
-  }, []);
+  },[downloads,mutateDownloads,showToast]);
 
   const moveDownloadsToLocal = useCallback(
     async (trackIds: string[], dir: string) => {
+      // Local Files on web is session-only. Never move durable downloads into RAM.
+      if(Platform.OS==='web')return 0;
       const cur = downloadsRef.current;
-      const metas = trackIds.map((id) => cur[id]).filter(Boolean);
+      const metas = [...new Set(trackIds)].map((id)=>cur[id]).filter(m=>m&&!activeDownloadIds.current.has(m.track.id)&&!repairing.current.has(m.track.id));
       if (!metas.length) return 0;
       const items = metas.map((m) => {
         const t = m.track;
@@ -3324,8 +4043,11 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
             title: t.title,
             artist: t.artist,
             album: t.album,
+            trackNo: t.albumPosition?.number,
+            year: t.releaseYear,
+            genre: t.genre,
           },
-          cover: /^https?:/i.test(t.artworkUrl || '') ? t.artworkUrl : undefined,
+          cover: m.artworkLocalUri,
         };
       });
       const moved = await LocalLibrary.adopt(items, dir);
@@ -3338,17 +4060,22 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
           done.push(m.track.id);
         }
       });
+      let lyricConflict=false;
+      for(const id of done){
+        try{await copyLyricsToLocal(cur[id].track,map[id])}
+        catch{lyricConflict=true}
+      }
       applyTrackRemap(map);
-      // the files were moved, so only the records go
-      setDownloads((prev) => {
-        const copy = { ...prev };
-        done.forEach((id) => delete copy[id]);
-        StorageService.saveDownloads(copy);
-        return copy;
-      });
+      const vi=prefsRef.current.language==='vi';
+      if(!done.length)return 0;
+      if(!await mutateDownloads(done.map(id=>({kind:'remove',expected:cur[id]}))))
+        showToast(vi?'Đã sao chép tệp nhưng chưa cập nhật được danh sách tải.':'Copied files. Could not update Downloads.');
+      else if(lyricConflict)
+        showToast(vi?'Đã chuyển nhạc. Một số lời chưa chuyển được, bản gốc vẫn còn.':'Moved music. Some lyrics could not be copied; originals kept.');
+      else showToast(vi?'Đã chuyển '+done.length+'/'+trackIds.length+' bài sang Tệp trên máy':'Moved '+done.length+' of '+trackIds.length+' to Local Files');
       return done.length;
     },
-    [applyTrackRemap]
+    [applyTrackRemap,mutateDownloads,showToast]
   );
 
   const likeTracks = useCallback(
@@ -3369,11 +4096,12 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const queueTracks = useCallback(
-    (tracks: Track[], next = false) => {
+    (tracks: Track[], next = false, playlistId?:string) => {
+      const rows=tracks.map(t=>entry(t,playlistId));
       setQueue((prev) => {
         const copy = [...prev];
-        if (next && copy.length > 0) copy.splice(queueIndexRef.current + 1, 0, ...tracks);
-        else copy.push(...tracks);
+        if (next && copy.length > 0) copy.splice(queueIndexRef.current + 1, 0, ...rows);
+        else copy.push(...rows);
         return copy;
       });
       showToast(
@@ -3385,6 +4113,37 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [showToast]
   );
 
+  const readListeningDayReplay=useCallback(async(day:string,authorized?:()=>boolean|Promise<boolean>)=>{
+    const unavailable=()=>projectLocalDayReplay(day,null,()=>true);
+    try{
+      if(!libraryOpen.current||authorized&&!await authorized())return unavailable();
+      const source=await readStoredReplaySource();
+      if(!libraryOpen.current||authorized&&!await authorized())return unavailable();
+      const latest=replaySourceAtCommit(source);
+      const preview=projectLocalDayReplay(day,latest.history,t=>latest.blocked(t)||isBlacklisted(t,prefsRef.current.blacklist));
+      replayOwners.current.set(preview,replayLiveHistory.current);return preview;
+    }catch{return unavailable();}
+  },[]);
+  const appendDayReplaySelection=useCallback(async(preview:LocalDayReplay,keys:readonly string[],authorized?:()=>boolean|Promise<boolean>)=>{
+    // The receipt is attached to this locally displayed preview only; no durable extra diary,
+    // identifier or account transfer. A second click on the same preview cannot append twice.
+    if(!libraryOpen.current||!replayOwners.current.has(preview)||replayClaimed.current.has(preview))return false;
+    replayClaimed.current.add(preview);let committed=false;
+    try{
+      if(authorized&&!await authorized())return false;
+      const source=await readStoredReplaySource();
+      if(!libraryOpen.current||authorized&&!await authorized())return false;
+      const latest=replaySourceAtCommit(source);
+      const blocked=(t:Track)=>latest.blocked(t)||isBlacklisted(t,prefsRef.current.blacklist);
+      const result=validateLocalDayReplay(preview,keys,latest.history,blocked);
+      if(!result.ok)return false;
+      if(replayOwners.current.get(preview)!==replayLiveHistory.current&&!validateLocalDayReplay(preview,keys,replayLiveHistory.current,blocked).ok)return false;
+      // Append to the current queue, preserving unrelated edits, duplicate occurrences and playhead.
+      // No player start, stream resolution, seek or playlist write occurs here.
+      const rows=result.tracks.map(t=>entry(t));
+      setQueue(prev=>[...prev,...rows]);committed=true;return true;
+    }catch{return false;}finally{if(!committed)replayClaimed.current.delete(preview);}
+  },[]);
   const isBlocked = useCallback(
     (track: Track) => isBlacklisted(track, prefs.blacklist),
     [prefs.blacklist]
@@ -3435,7 +4194,11 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const exportLibrary = useCallback(async () => {
     try {
-      const { onboarded: _o, ...prefsToSave } = prefsRef.current;
+      const { onboarded: _o, setupProgress: _progress, ...prefsToSave } = prefsRef.current;
+      if(!libraryOpen.current||listening.epoch!==await historyEpoch()){
+        showToast(prefsRef.current.language==='vi'?'Lịch sử đã đổi. Hãy thử xuất lại.':'History changed. Try exporting again.');
+        return;
+      }
       const name = await exportBackupFile(
         buildBackup({
           likedTracks,
@@ -3451,7 +4214,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     } catch (e: any) {
       showToast(String(e?.message || 'Export failed'));
     }
-  }, [audioLab, history, likedTracks, playlists, searchHistory, showToast]);
+  }, [audioLab, history, listening.epoch, likedTracks, playlists, searchHistory, showToast]);
 
   const pickLibraryBackup = useCallback(async () => {
     const text = await pickBackupFile();
@@ -3462,8 +4225,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   // ── automatic daily backup ──
   /** the newest library for the backup writer (which runs from AppState, outside render) */
-  const libSnapRef = useRef({ likedTracks, playlists, history, searchHistory, audioLab });
-  libSnapRef.current = { likedTracks, playlists, history, searchHistory, audioLab };
+  const libSnapRef = useRef({ likedTracks, playlists, history, epoch:listening.epoch, searchHistory, audioLab });
+  libSnapRef.current = { likedTracks, playlists, history, epoch:listening.epoch, searchHistory, audioLab };
   const writeTodaysBackup = useCallback(async (force: boolean) => {
     // only once the saved library is in — never back up the empty start state
     if (!hydratedRef.current || Platform.OS === 'web') return false;
@@ -3471,9 +4234,10 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!L.likedTracks.length && !L.playlists.length && !L.history.length) return false;
     const today = new Date().toISOString().slice(0, 10);
     if (!force && listAutoBackups()[0]?.day === today) return false;
-    const { onboarded: _o, ...prefsToSave } = prefsRef.current;
-    return writeAutoBackup(
-      buildBackup({
+    const { onboarded: _o, setupProgress: _progress, ...prefsToSave } = prefsRef.current;
+    return listeningLock(async()=>{
+      if(L.epoch!==await historyEpoch())return false;
+      return writeAutoBackup(buildBackup({
         likedTracks: L.likedTracks,
         playlists: L.playlists,
         history: L.history,
@@ -3481,8 +4245,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
         prefs: prefsToSave,
         audioLab: L.audioLab,
         tags: TagStore.count() ? TagStore.exportData() : undefined,
-      })
-    ).catch(() => false);
+      }));
+    }).catch(() => false);
   }, []);
   // Settings › Tab bar › Open on: once the settings are in, start on the chosen tab (unless
   // something — a shortcut, a link — already moved you elsewhere)
@@ -3496,7 +4260,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [prefsReady]);
 
   useEffect(() => {
-    if (!prefsReady || !prefs.autoBackup) return;
+    if (!prefsReady || !prefs.onboarded || !prefs.autoBackup) return;
     // a while after launch (the library is surely loaded), and whenever the app is left
     const t = setTimeout(() => writeTodaysBackup(false), 45000);
     const sub = AppState.addEventListener('change', (st) => {
@@ -3506,7 +4270,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       clearTimeout(t);
       sub.remove();
     };
-  }, [prefsReady, prefs.autoBackup, writeTodaysBackup]);
+  }, [prefsReady, prefs.onboarded, prefs.autoBackup, writeTodaysBackup]);
   const autoBackups = useCallback(() => listAutoBackups(), []);
   const pickAutoBackup = useCallback(
     async (uri: string) => {
@@ -3563,16 +4327,15 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setLikedTracks(merged.likedTracks);
       StorageService.saveLikedTracks(merged.likedTracks);
       setPlaylists(merged.playlists);
-      StorageService.savePlaylists(merged.playlists);
-      setHistory(merged.history);
-      StorageService.saveHistory(merged.history);
+      void commitPlaylistChange(playlists,merged.playlists);
+      setHistory(()=>merged.history);
       setSearchHistory(merged.searchHistory);
       StorageService.saveSearchHistory(merged.searchHistory);
       // tags: merged by name, or replaced along with the library
       if (backup.tags) TagStore.importData(backup.tags, mode);
       else if (mode === 'replace') TagStore.importData(null, 'replace');
       if (includeSettings && backup.prefs) {
-        const { onboarded: _o, ...rest } = backup.prefs;
+        const { onboarded: _o, setupProgress: _progress, ...rest } = backup.prefs;
         updatePrefs({
           ...StorageService.preparePrefsImport(
             prefsRef.current,
@@ -3642,9 +4405,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const seekBy = useCallback((deltaSec: number) => {
     const target = Math.max(0, PlaybackClock.get() + deltaSec);
-    setPositionSec(target);
-    audioEngine.seekTo(target);
-  }, []);
+    seekTo(target);
+  }, [seekTo]);
 
   // Bit-perfect: engine bypass + output sample rate follows the song (back to normal when off)
   useEffect(() => {
@@ -3802,7 +4564,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const extras = useMemo<HolySicExtras>(
     () => ({
-      isOnline,
+      isOnline,networkReady,
       prefsReady,
       importSheet,
       openImport,
@@ -3821,11 +4583,11 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       syncFollowedChart,
       openMusicLink,
       matchSongList,
-      savePlaylistFromTracks,
+      savePlaylistFromTracks, saveAiDjPlaylistChecked, inspectDjPlaylist,
       searchSuggestions,
       addTracksToPlaylist,
       likeTracks,
-      queueTracks,
+      queueTracks,appendReviewedQueue,readQueueAppendReceipt,readListeningDayReplay,appendDayReplaySelection,
       removeTracksFromPlaylist,
       updatePlaylist,
       togglePinPlaylist,
@@ -3856,7 +4618,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       loudnessLabel,
     }),
     [
-      isOnline,
+      isOnline,networkReady,
       prefsReady,
       importSheet,
       openImport,
@@ -3875,11 +4637,11 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       syncFollowedChart,
       openMusicLink,
       matchSongList,
-      savePlaylistFromTracks,
+      savePlaylistFromTracks, saveAiDjPlaylistChecked, inspectDjPlaylist,
       searchSuggestions,
       addTracksToPlaylist,
       likeTracks,
-      queueTracks,
+      queueTracks,appendReviewedQueue,readQueueAppendReceipt,readListeningDayReplay,appendDayReplaySelection,
       removeTracksFromPlaylist,
       updatePlaylist,
       togglePinPlaylist,
@@ -3913,7 +4675,30 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const openCollection = useCallback((target: CollectionTarget | null) => {
     triggerHaptic('light');
+    // null is a deliberate exit (Play, Search or DJ hand-off), not Back.
     setCollectionTarget(target);
+  }, [setCollectionTarget]);
+
+  const backCollection = useCallback((from: CollectionTarget) => {
+    const lists = livePlaylists.current;
+    const tags = TagStore.list();
+    triggerHaptic('light');
+    setCollectionPath(path => {
+      // Ignore a delayed animation from a previous visit; don't reopen a
+      // parent that was deleted in the meantime.
+      let i = path.length - 1;
+      if (path[i] !== from) return path;
+      while (--i >= 0) {
+        const parent = path[i];
+        if (parent.kind === 'playlist' && !lists.some(p =>
+          p.id === parent.playlistId &&
+          (parent.playlistCreatedAt === undefined || p.createdAt === parent.playlistCreatedAt)
+        )) continue;
+        if (parent.kind === 'tag' && !tags.some(t => t.id === parent.tagId)) continue;
+        break;
+      }
+      return path.slice(0, i + 1);
+    });
   }, []);
 
   const baseValue = useMemo<Omit<HolySicContextValue, keyof HolySicExtras>>(
@@ -3921,11 +4706,14 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       activeTab,
       setActiveTab,
       collectionTarget,
+      collectionDepth,
+      backCollection,
       openCollection,
       isPlayerOpen,
       setIsPlayerOpen,
       isAudioLabOpen,
       setIsAudioLabOpen,
+      recapYear,
       isRecapOpen,
       setIsRecapOpen,
       actionTrack,
@@ -3934,6 +4722,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       prefs: effPrefs,
       rawPrefs: prefs,
       perfSaver,
+      syncPlaylists,saveAppearance,
       updatePrefs,
       palette,
       darkPalette,
@@ -3951,7 +4740,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       addSearchHistory,
       clearSearchHistory,
       removeSearchHistory,
-      currentTrack,
+      currentTrack:currentDisplay,
       resolvedStream,
       isPlaying,
       isBuffering,
@@ -3973,6 +4762,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       removeFromQueue,
       moveInQueue,
       clearUpcoming,
+      applyHomeChange,queuePlaybackToken,listeningQueueStamp,captureSession,openSavedSession,
+      promoteQueueSelection,offlineQueueRecovery,restoreOfflineQueue,continueOfflineQueue,
       shareTrack,
       exportDownload,
       jumpToQueueIndex,
@@ -3997,7 +4788,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       importPlaylistText,
       downloads,
       downloadingIds,
-      downloadTrack,
+      downloadTrack, repairDownloadArtwork,
       removeDownload,
       history,
       audioLab,
@@ -4014,15 +4805,19 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [
       activeTab,
       collectionTarget,
+      collectionDepth,
+      backCollection,
       openCollection,
       isPlayerOpen,
       isAudioLabOpen,
+      recapYear,
       isRecapOpen,
       actionTrack,
       showToast,
       prefs,
       effPrefs,
       perfSaver,
+      syncPlaylists,saveAppearance,
       updatePrefs,
       palette,
       darkPalette,
@@ -4040,7 +4835,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       addSearchHistory,
       clearSearchHistory,
       removeSearchHistory,
-      currentTrack,
+      currentDisplay,
       resolvedStream,
       isPlaying,
       isBuffering,
@@ -4062,6 +4857,8 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       removeFromQueue,
       moveInQueue,
       clearUpcoming,
+      applyHomeChange,queuePlaybackToken,listeningQueueStamp,captureSession,openSavedSession,
+      promoteQueueSelection,offlineQueueRecovery,restoreOfflineQueue,continueOfflineQueue,
       shareTrack,
       exportDownload,
       jumpToQueueIndex,
@@ -4086,7 +4883,7 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
       importPlaylistText,
       downloads,
       downloadingIds,
-      downloadTrack,
+      downloadTrack, repairDownloadArtwork,
       removeDownload,
       history,
       audioLab,
@@ -4104,7 +4901,9 @@ export const HolySicProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [baseValue, extras]
   );
 
-  return <HolySicContext.Provider value={value}>{children}</HolySicContext.Provider>;
+  return <HolySicContext.Provider value={value}>
+    <OfflineArtworkProvider onMissing={missingArtwork} downloads={downloads} online={networkReady&&isOnline}>{children}</OfflineArtworkProvider>
+  </HolySicContext.Provider>;
 };
 
 /**

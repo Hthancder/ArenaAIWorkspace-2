@@ -80,6 +80,8 @@ const policy: AiRuntimePolicy = {
 
 interface RunOptions {
   readonly script: readonly Step[];
+  readonly shortReadMs?: number;
+  readonly disclosed?: (track: Track) => void;
   readonly search?: (queries: readonly string[]) => Promise<readonly Track[]>;
   readonly offer?: (tracks: readonly Track[]) => Promise<{ proposalId: string; tracks: readonly Track[] } | undefined>;
   readonly nowPlaying?: () => Promise<{ title: string; artist: string } | undefined>;
@@ -97,6 +99,7 @@ async function runTurn(options: RunOptions) {
   // against that set. The registry cannot do this itself — it only knows IDs, not track objects.
   const searched = new Map<string, Track>();
   const { registry } = createAiDjAgentToolRegistry({
+    onCatalogueDisclosed: options.disclosed,
     search: async (queries) => {
       const tracks = options.search ? await options.search(queries) : [track('t1'), track('t2')];
       tracks.forEach((item) => searched.set(item.id, item));
@@ -115,7 +118,10 @@ async function runTurn(options: RunOptions) {
   const orchestrator = new AiOrchestrator({
     features,
     providers: { get: (id) => (id === provider.id ? provider : undefined), supportsModel: () => true },
-    tools: { get: (id) => registry.get(id) as AiToolDefinition | undefined },
+    tools: { get(id) {
+      const tool = registry.get(id) as AiToolDefinition | undefined;
+      return tool && id === SEARCH && options.shortReadMs ? { ...tool, timeoutMs: options.shortReadMs } : tool;
+    } },
     policy,
     createRequestId: () => 'conv-1',
   });
@@ -123,7 +129,7 @@ async function runTurn(options: RunOptions) {
     featureId: AI_DJ_AGENT_FEATURE_ID,
     // `replaceExisting: true` and a signal are what `appRuntime.runAiDjAgentTurn` passes too.
     replaceExisting: true,
-    deadlineMs: 30_000,
+    idleTimeoutMs: 30_000,
     // The input contract the app actually sends: `context` is required, and it is what the tools'
     // declared data access is checked against.
     input: {
@@ -195,6 +201,29 @@ async function main() {
       assert.ok(!('result' in payload));
     }],
 
+    ['a stalled catalogue read reports a failed step, never discloses late results, and does not kill the next round', async () => {
+      let release!: (rows: Track[]) => void;
+      const rows = new Promise<Track[]>(resolve => { release=resolve; });
+      const disclosed: string[] = [];
+      let searches=0;
+      const { result, record, offered } = await runTurn({
+        shortReadMs: 30,
+        search: async () => { ++searches; return rows; },
+        disclosed: t => disclosed.push(t.id),
+        script: [
+          { kind: 'tools', calls: [{ callId: 'slow', toolId: SEARCH, args: { queries: ['nhạc nhẹ'] } }] },
+          { kind: 'tools', calls: [{ callId: 'repeat', toolId: SEARCH, args: { queries: ['nhạc nhẹ'] } }] },
+          { kind: 'answer', reply: 'Nguồn nhạc chưa phản hồi.' },
+        ],
+      });
+      release([track('late')]);
+      await new Promise(resolve=>setTimeout(resolve,0));
+      assert.equal(searches, 1);
+      assert.deepEqual(disclosed, []);
+      assert.equal(offered, undefined);
+      assert.match(record[1].messages.find(m=>m.toolCallId==='slow')?.content as string,/did not answer in time/);
+      assert.equal((result.value as {reply:string}).reply,'Nguồn nhạc chưa phản hồi.');
+    }],
     ['a call the feature may not make never reaches a tool, and the run fails loudly', async () => {
       // Two layers, and they are not the same test. A *response* naming a disallowed tool is a
       // request-shape violation: the orchestrator refuses to even send the replay, so the run ends
@@ -247,19 +276,21 @@ async function main() {
       assert.match(String(payload.result.reason), /search first/i);
     }],
 
-    ['tool rounds are capped: tools are withdrawn, and the model is made to answer', async () => {
-      // The cap is the design, so the test is about what happens *at* the cap: after the allowed
-      // tool rounds the agent asks for an answer with no tools on the table at all. A model that
-      // keeps emitting tool calls when none were offered would be malformed, not stubborn.
+    ['an exact successful replay reuses one receipt and goes straight to the forced answer', async () => {
+      // Replaying the same successful call is not new work and must not
+      // consume another catalogue query, even if the provider is insistent.
+      let transfers=0;
       const endless: Step = { kind: 'tools', calls: [{ callId: 'loop', toolId: SEARCH, args: { queries: ['nữa'] } }] };
       const calls: Array<{ offered: boolean }> = [];
       const { result } = await runTurn({
-        search: async () => [track('t1')],
-        script: [endless, endless, endless, endless, { kind: 'answer', reply: 'Thôi, mình trả lời luôn.' }],
+        search: async () => {++transfers;return [track('t1')];},
+        script: [endless, endless, { kind: 'answer', reply: 'Thôi, mình trả lời luôn.' }],
         observe: (request) => calls.push({ offered: !!request.tools?.length }),
       });
       assert.equal((result.value as { reply: string }).reply, 'Thôi, mình trả lời luôn.');
-      assert.equal(calls.length, 5, 'five provider calls: four tool rounds and the forced answer');
+      assert.equal(transfers,1);
+      assert.equal(calls.length, 3, 'one search, one cached reply and the forced answer');
+      assert.deepEqual(calls.map(v=>v.offered),[true,true,false]);
       assert.equal(calls[calls.length - 1].offered, false, 'the last call has no tools, so answering is the only option');
       assert.ok((result.value as { toolCallCount: number }).toolCallCount <= 8);
     }],
@@ -282,18 +313,22 @@ async function main() {
       );
     }],
     ['the agent asks for its answer one round before the runtime would refuse a call', async () => {
-      // `maxProviderCalls` is 5. The loop used to allow four tool rounds plus a fifth call for the
-      // answer, which the runtime refused as `policy_rejected` — so a busy turn ended in "blocked by
-      // the data policy" instead of words. The arithmetic is now derived from the budget.
-      const endless: Step = { kind: 'tools', calls: [{ callId: 'loop', toolId: SEARCH, args: { queries: ['nữa'] } }] };
+      // Four distinct, eligible reads reach the original boundary. Exact
+      // duplicates now finish earlier and are tested separately above.
+      const reads:Step[]=['jazz','ambient','piano','classical'].map((q,i)=>({
+        kind:'tools',calls:[{callId:'loop-'+i,toolId:SEARCH,args:{queries:[q]}}],
+      }));
+      let transfers=0;
       const offered: boolean[] = [];
       const { result } = await runTurn({
-        search: async () => [track('t1')],
+        search: async () => {++transfers;return [track('t1')];},
         // Four tool rounds, then the answer the agent has to ask for because the budget is spent.
-        script: [endless, endless, endless, endless, { kind: 'answer', reply: 'Xong, mình trả lời bằng lời.' }],
+        script: [...reads, { kind: 'answer', reply: 'Xong, mình trả lời bằng lời.' }],
         observe: (request) => offered.push(!!request.tools?.length),
       });
-      assert.equal(offered.length, aiDjAgentFeature.budget.maxProviderCalls, 'exactly the provider budget, no more');
+      assert.equal(transfers,4);
+      assert.equal(offered.length, 5, 'ordinary chat stays at five calls; only a verified queue goal may use two extra');
+      assert.ok(offered.length <= aiDjAgentFeature.budget.maxProviderCalls);
       assert.equal(offered[offered.length - 1], false, 'the last call asks for prose');
       assert.equal((result.value as { reply: string }).reply, 'Xong, mình trả lời bằng lời.');
     }],
