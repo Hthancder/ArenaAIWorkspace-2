@@ -57,7 +57,7 @@ const IPOD_PALETTES: Record<
   },
 };
 
-export const IpodClassicView: React.FC = () => {
+export const IpodClassicView: React.FC<{finale?:React.ReactNode}> = ({finale}) => {
   const {
     currentTrack,
     isPlaying,
@@ -163,11 +163,11 @@ export const IpodClassicView: React.FC = () => {
           ) : (
             <View style={styles.lcdBody}>
               <View style={styles.lcdMainRow}>
-                <ArtworkImage
-                  source={{ uri: currentTrack.artworkUrl }}
-                  fallbackSeed={currentTrack.title}
-                  style={styles.lcdArt}
-                />
+                <View style={[styles.lcdArt,{overflow:'hidden'}]}>
+                  <ArtworkImage source={{uri:currentTrack.artworkUrl}} fallbackSeed={currentTrack.title}
+                    style={StyleSheet.absoluteFill}/>
+                  {finale}
+                </View>
                 <View style={{ flex: 1 }}>
                   <Text
                     style={{

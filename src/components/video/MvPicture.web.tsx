@@ -1,0 +1,161 @@
+// On web Expo's replace() plays before React applies src, and its video views
+// seek one another on both seeking and seeked. Keep ONE muted decoder instead.
+// The existing host still owns the source, live/idle policy, audio clock and sync.
+import { EventEmitter } from 'expo';
+import type { VideoPlayer, VideoPlayerStatus, VideoSourceObject, VideoViewProps } from 'expo-video';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { View } from 'react-native';
+
+type Layer = 'ambient' | 'stage' | 'full';
+type Slot = { node: HTMLDivElement; layer: Layer; fit: string };
+const rank = { ambient: 0, stage: 1, full: 2 };
+const fill = { width: '100%', height: '100%', display: 'block' };
+
+class BrowserPicture extends EventEmitter<{
+  statusChange: (e: { status: VideoPlayerStatus }) => void;
+  videoTrackChange: (e: { videoTrack: { size: { width: number; height: number } } }) => void;
+}> {
+  private video?: HTMLVideoElement;
+  private slots = new Set<Slot>();
+  private ambient?: HTMLCanvasElement;
+  private stopFrame?: () => void;
+  status: VideoPlayerStatus = 'idle';
+  get playing() { return !!this.video && !this.video.paused; }
+  get duration() { return this.video?.duration || 0; }
+  get currentTime() { return this.video?.currentTime || 0; }
+  set currentTime(t: number) { if (this.video) this.video.currentTime = t; }
+  get playbackRate() { return this.video?.playbackRate ?? 1; }
+  set playbackRate(r: number) { if (this.video) this.video.playbackRate = r; }
+
+  private update(status: VideoPlayerStatus) {
+    // A blocked/failed source is terminal until an explicit retry or replacement.
+    if (status === this.status || this.status === 'error') return;
+    this.status = status;
+    this.emit('statusChange', { status });
+  }
+
+  play() {
+    const v = this.video;
+    if (!v || !v.isConnected || !v.paused || this.status === 'error') return;
+    v.play().catch((e) => {
+      // Pause, withdrawal of a surface and a replacement can cancel pending play.
+      if (v === this.video && e?.name !== 'AbortError') this.update('error');
+    });
+  }
+
+  pause() { this.video?.pause(); }
+
+  async replaceAsync(source: (VideoSourceObject & { uri: string }) | null) {
+    this.release();
+    if (!source) return;
+    const v = this.video = document.createElement('video');
+    v.muted = v.defaultMuted = true;
+    v.playsInline = true;
+    v.disablePictureInPicture = true;
+    v.preload = 'auto';
+    Object.assign(v.style, fill);
+    this.status = 'loading';
+    v.onloadedmetadata = () => this.emit('videoTrackChange', {
+      videoTrack: { size: { width: v.videoWidth, height: v.videoHeight } },
+    });
+    v.onloadeddata = () => {
+      // Reattach if a fast same-track replacement retained the mounted surface.
+      if (this.slots.size) this.place();
+      this.update('readyToPlay');
+    };
+    v.oncanplay = () => this.update('readyToPlay');
+    v.onwaiting = () => this.update('loading');
+    v.onerror = () => this.update('error');
+    v.onplaying = v.onpause = v.onseeked = () => this.mirror();
+    v.src = source.uri;
+  }
+
+  release() {
+    this.stopFrame?.();
+    this.stopFrame = undefined;
+    this.ambient?.remove();
+    this.ambient = undefined;
+    const v = this.video;
+    if (!v) return;
+    this.video = undefined;
+    this.status = 'idle';
+    v.onloadedmetadata = v.onloadeddata = v.oncanplay = v.onwaiting = v.onerror = null;
+    v.onplaying = v.onpause = v.onseeked = null;
+    v.pause();
+    v.remove();
+    v.removeAttribute('src');
+    v.load();
+  }
+
+  attach(slot: Slot) {
+    this.slots.add(slot);
+    this.place();
+    return () => {
+      this.slots.delete(slot);
+      this.place();
+    };
+  }
+
+  private place() {
+    const v = this.video;
+    if (!v) return;
+    const [front, other] = [...this.slots].sort((a, b) => rank[b.layer] - rank[a.layer]);
+    if (front) {
+      v.style.objectFit = front.fit;
+      if (v.parentNode !== front.node) front.node.appendChild(v);
+    } else v.remove();
+    // Only the blurred backdrop needs a copy. It never opens a second stream.
+    if (front?.layer === 'stage' && other?.layer === 'ambient') {
+      const canvas = this.ambient ??= document.createElement('canvas');
+      Object.assign(canvas.style, fill, { objectFit: other.fit });
+      if (canvas.parentNode !== other.node) other.node.appendChild(canvas);
+    } else {
+      this.ambient?.remove();
+      this.ambient = undefined;
+    }
+    this.mirror();
+  }
+
+  private mirror() {
+    this.stopFrame?.();
+    this.stopFrame = undefined;
+    const v = this.video, canvas = this.ambient;
+    if (!v || !canvas) return;
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) return;
+    const paint = () => {
+      if (v.readyState >= 2 && v.videoWidth && v.videoHeight) {
+        if (canvas.width !== v.videoWidth) canvas.width = v.videoWidth;
+        if (canvas.height !== v.videoHeight) canvas.height = v.videoHeight;
+        context.drawImage(v, 0, 0);
+      }
+      if (v.paused || v.ended || v.readyState < 2) return;
+      if (typeof v.requestVideoFrameCallback === 'function') {
+        const id = v.requestVideoFrameCallback(paint);
+        this.stopFrame = () => v.cancelVideoFrameCallback(id);
+      } else {
+        const id = requestAnimationFrame(paint);
+        this.stopFrame = () => cancelAnimationFrame(id);
+      }
+    };
+    paint();
+  }
+}
+
+export function useMvPlayer(_nativeSetup: (p: VideoPlayer) => void) {
+  const [player] = useState(() => new BrowserPicture());
+  useEffect(() => () => player.release(), [player]);
+  return player;
+}
+
+export function VideoView({ player, layer, style, contentFit = 'contain', onFirstFrameRender }:
+  Omit<VideoViewProps, 'player'> & { player: BrowserPicture; layer: Layer }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!ref.current) return;
+    const detach = player.attach({ node: ref.current, layer, fit: contentFit });
+    onFirstFrameRender?.();
+    return detach;
+  }, [player, layer, contentFit, onFirstFrameRender]);
+  return <View style={style} pointerEvents="none"><div ref={ref} style={fill} /></View>;
+}

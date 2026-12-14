@@ -42,6 +42,16 @@ const set = (patch: Partial<OutputState>) => {
   subs.forEach((f) => f());
 };
 
+// A route event or a resume supersedes in-flight sample-rate callbacks.
+// Don't let an older hardware response resurrect an unplugged output.
+let routeEpoch = 0;
+let rateRequest = 0;
+let ratePending = false;
+function reread(m: HolySicAudioSessionNative) {
+  routeEpoch++;
+  try { set({ route: m.getRoute() }); }
+  catch { set({ route: null }); }
+}
 let started = false;
 function start() {
   if (started) return;
@@ -49,8 +59,9 @@ function start() {
   const m = mod();
   if (!m) return;
   try {
-    set({ supported: true, route: m.getRoute() });
-    m.addListener('onRouteChange', (route) => set({ route }));
+    m.addListener('onRouteChange', (route) => { routeEpoch++; set({ route }); });
+    set({ supported: true });
+    reread(m);
   } catch {
     set({ supported: false });
     return;
@@ -62,18 +73,15 @@ function start() {
       if (Date.now() - lastVolumeWrite < 400) return;
       set({ systemVolume: volume });
     });
-    // volume can change while HolySic is in the background (Control Center, other apps)
-    AppState.addEventListener('change', (st) => {
-      if (st !== 'active') return;
-      try {
-        set({ systemVolume: m.getSystemVolume(), route: m.getRoute() });
-      } catch {
-        // ignore
-      }
-    });
   } catch {
     // older native build without the volume functions
   }
+  // Route ownership does not depend on availability of volume APIs.
+  AppState.addEventListener('change', (st) => {
+    if (st !== 'active') return;
+    reread(m);
+    try { set({ systemVolume: m.getSystemVolume() }); } catch { /* optional */ }
+  });
 }
 
 let lastVolumeWrite = 0;
@@ -109,6 +117,10 @@ export function useAudioOutput(): OutputState {
 }
 
 export const AudioOutput = {
+  subscribe, snapshot,
+  onClockChange(callback:()=>void){
+    try{return mod()?.addListener('onClockChange',callback)}catch{return undefined}
+  },
   /** The in-app slider can move the real iPhone volume (IPA builds) */
   hasSystemVolume(): boolean {
     start();
@@ -147,32 +159,38 @@ export const AudioOutput = {
     start();
     const m = mod();
     if (!m || !rateHz || rateHz < 8000) return;
-    if (state.requestedRate === rateHz && state.route?.sampleRate === rateHz) return;
+    if (!ratePending && state.requestedRate === rateHz && state.route?.sampleRate === rateHz) return;
+    const request = ++rateRequest;
+    ratePending = true;
     try {
+      const epoch = routeEpoch;
       const route = await m.setPreferredSampleRate(rateHz);
-      set({ route, requestedRate: rateHz });
+      if (request !== rateRequest) return;
+      set({ ...(epoch === routeEpoch ? { route } : {}), requestedRate: rateHz });
       // DACs switch clocks asynchronously — read the route again once it has settled
-      setTimeout(() => {
-        try {
-          set({ route: m.getRoute() });
-        } catch {
-          // ignore
-        }
-      }, 700);
+      setTimeout(() => { if (request === rateRequest) reread(m); }, 700);
     } catch {
       // ignore
+    } finally {
+      if (request === rateRequest) ratePending = false;
     }
   },
 
   /** Back to the rate the system used before (bit-perfect switched off) */
   async reset(): Promise<void> {
     const m = mod();
-    if (!m || !state.requestedRate) return;
+    if (!m || (!ratePending && !state.requestedRate)) return;
+    const request = ++rateRequest;
+    ratePending = true;
     try {
+      const epoch = routeEpoch;
       const route = await m.resetPreferredSampleRate();
-      set({ route, requestedRate: 0 });
+      if (request !== rateRequest) return;
+      set({ ...(epoch === routeEpoch ? { route } : {}), requestedRate: 0 });
     } catch {
-      set({ requestedRate: 0 });
+      if (request === rateRequest) set({ requestedRate: 0 });
+    } finally {
+      if (request === rateRequest) ratePending = false;
     }
   },
 };

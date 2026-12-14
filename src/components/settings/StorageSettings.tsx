@@ -12,6 +12,7 @@ import { DISPLAY_SERIF } from '../../constants/theme';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, LayoutAnimation, Platform, Text, View } from 'react-native';
+import { downloadBytes } from '../../services/download/downloadLibrary';
 import { useHolySic } from '../../context/HolySicContext';
 import { INSTRUMENTS, Instruments, useInstruments } from '../../services/audio/sf/instruments';
 import { MvCache, useMvCache } from '../../services/video/mvCache';
@@ -259,7 +260,9 @@ export const StorageSettings: React.FC<{
       showToast(vi ? `Đã giải phóng ${formatBytes(n, vi)}` : `Freed ${formatBytes(n, vi)}`);
   };
 
-  const uris = () => downloadsRef.current.map((d) => d.localUri);
+  const uris = () => downloadsRef.current.flatMap(d =>
+    [d.localUri, d.artworkLocalUri].filter((uri): uri is string => !!uri)
+  );
   const clearCat = (c: StorageCat) => freeing(() => StorageUsage.clear(c, uris()));
   const clearCaches = () =>
     freeing(() => {
@@ -294,7 +297,7 @@ export const StorageSettings: React.FC<{
         id: d.track.id,
         title: d.track.title,
         subtitle: [d.track.artist, d.qualityLabel].filter(Boolean).join(' · '),
-        bytes: d.sizeBytes || 0,
+        bytes: downloadBytes(d),
         date: d.downloadedAt,
         artworkUrl: d.artworkLocalUri || d.track.artworkUrl || '',
       })),
