@@ -1,3 +1,4 @@
+import type {AiTransferBinding} from '../contracts/types';
 import {
   AiConfirmationAuthority,
   AiConfirmationGrant,
@@ -17,7 +18,7 @@ import {
 } from '../contracts/types';
 import { AiServiceError, makeAiServiceError, toAiServiceError } from './errors';
 import { AiFeatureRegistry } from '../registry/featureRegistry';
-import { isPlainRecord, normalizeProviderCapabilities, utf8ByteLength, validateJsonValue } from '../contracts/validation';
+import { isAiModelId, isPlainRecord, normalizeProviderCapabilities, utf8ByteLength, validateJsonValue } from '../contracts/validation';
 
 export interface AiResolvedConfiguration {
   masterEnabled: boolean;
@@ -80,11 +81,17 @@ export interface AiRunOptions<I> {
   signal?: AbortSignal;
   /** Cancels an older interactive request for this feature before starting the new one. */
   replaceExisting?: boolean;
+  /** Closed, app-owned capabilities bound to this run, never a globally mutable host. */
+  readonly toolRegistry?: AiToolResolver;
   /** Optional shorter interactive deadline; it can never exceed the registered feature budget. */
   deadlineMs?: number;
+  /** Optional inactivity interval for interactive generations. Never moves the absolute safety budget. */
+  idleTimeoutMs?: number;
   onEvent?: (event: AiRunEvent) => void;
   /** Ephemeral text/tool telemetry, delivered only to this interactive caller. */
   onStreamEvent?: (event: AiStreamEvent) => void;
+  /** Host-owned lease, checked immediately before real transfers or local tool dispatch. */
+  assertCurrent?: (route?:AiTransferBinding) => Promise<void>;
 }
 
 export interface AiRunResult<O> {
@@ -109,8 +116,11 @@ interface ActiveRun {
   controller: AbortController;
   deadlineAt: number;
   timedOut: boolean;
+  idle?: { windowMs: number; expiresAt: number; runningTools: number };
   onEvent?: (event: AiRunEvent) => void;
   onStreamEvent?: (event: AiStreamEvent) => void;
+  /** Host-owned lease, checked immediately before real transfers or local tool dispatch. */
+  assertCurrent?: (route?:AiTransferBinding) => Promise<void>;
   toolCalls: number;
   providerRetryUsed: boolean;
   providerInputBytes: number;
@@ -144,7 +154,9 @@ async function raceAbort<T>(
   signal: AbortSignal,
   error: () => Error
 ): Promise<T> {
-  if (signal.aborted) throw error();
+  // The host may have synchronously revoked the grant while constructing this
+  // promise. Subscribe to its late rejection before checking the aborted signal
+  // below; otherwise a cancelled catalogue request can escape as an unhandled error.
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     const cleanup = () => signal.removeEventListener('abort', onAbort);
@@ -276,6 +288,7 @@ function assertValidRequest(
     if (seenTools.has(toolId)) throw makeAiServiceError('policy_rejected');
     seenTools.add(toolId);
   }
+  if (request.maxOutputTokens !== undefined && (!Number.isSafeInteger(request.maxOutputTokens) || request.maxOutputTokens < 1)) throw makeAiServiceError('policy_rejected');
   if (!Number.isSafeInteger(request.maxOutputBytes) || request.maxOutputBytes < 1) {
     throw makeAiServiceError('policy_rejected');
   }
@@ -320,13 +333,53 @@ class AiRunScope {
       featureId: this.feature.id,
       signal: this.run.controller.signal,
       deadlineAt: this.run.deadlineAt,
+      remainingGeneration:()=>({
+        calls:this.feature.budget.maxProviderCalls-this.providerCalls,
+        inputBytes:this.feature.budget.maxInputBytes-this.run.providerInputBytes,
+        outputBytes:this.feature.budget.maxOutputBytes-this.run.providerOutputBytes,
+      }),
+      declaredToolChars: ids => {
+        // Descriptors only, from this turn's sealed registry. Charge actual definitions, not a fixed
+        // token count per tool: nested argument schemas + descriptions vary widely. The extra 80
+        // characters per entry cover the larger of our two provider adapters’ function wrappers.
+        let chars = 0;
+        for (const id of ids) {
+          const tool = this.tools.get(id);
+          if (!tool || !this.feature.allowedToolIds.includes(id)) throw makeAiServiceError('policy_rejected', this.run.requestId);
+          chars += JSON.stringify({ name: id, description: tool.description, parameters: tool.argsSchema.jsonSchema }).length + 80;
+        }
+        return chars;
+      },
       generate: (request) => this.generate(request),
-      executeTool: (toolId, args, confirmation) => this.executeTool(toolId, args, confirmation),
+      reportBlockedTool:(toolId)=>{
+        if(this.feature.allowedToolIds.includes(toolId)&&this.tools.get(toolId))
+          this.stream({type:'tool_failed',toolId,code:'policy_rejected'});
+      },
+      executeTool: async (toolId, args, confirmation) => {
+        try { return await this.executeTool(toolId, args, confirmation); }
+        catch (error) {
+          // Only identify registered operations. No raw errors or model-generated labels in UI telemetry.
+          if (this.feature.allowedToolIds.includes(toolId) && this.tools.get(toolId)) {
+            this.stream({type:'tool_failed',toolId,code:toAiServiceError(error,this.run.requestId).code});
+          }
+          throw error;
+        }
+      },
     };
   }
 
+  private progress(): void {
+    const idle = this.run.idle;
+    if (idle) idle.expiresAt = this.now() + idle.windowMs;
+  }
+
   private stream(event: AiStreamEvent): void {
-    if (!this.run.isCurrent) return;
+    if (!this.run.isCurrent || this.run.controller.signal.aborted) return;
+    // A keepalive, whitespace or a repeated status label cannot keep a stalled provider alive.
+    if ((event.type === 'text_delta' || event.type === 'public_summary_delta') && event.delta.trim() ||
+        event.type === 'tool_call_delta' && (event.toolId?.trim() || event.argumentsDelta?.trim())) {
+      this.progress();
+    }
     try { this.run.onStreamEvent?.(event); } catch { /* UI observers never affect execution. */ }
   }
 
@@ -341,6 +394,20 @@ class AiRunScope {
       this.run.controller.abort();
       checkAbort(this.run);
     }
+  }
+
+  private async checkHostLease(route?:AiTransferBinding): Promise<void> {
+    this.assertLive();
+    if (!this.run.assertCurrent) return;
+    try {
+      await raceAbort(Promise.resolve().then(()=>this.run.assertCurrent!(route)), this.run.controller.signal,
+        () => makeAiServiceError('cancelled', this.run.requestId));
+    } catch {
+      this.assertLive(); // Preserve a real timeout rather than disguising it as a stale session.
+      this.run.controller.abort();
+      throw makeAiServiceError('cancelled', this.run.requestId);
+    }
+    this.assertLive();
   }
 
   private async providerCaps() {
@@ -442,6 +509,7 @@ class AiRunScope {
       } : {}),
       dataCategories: [...request.dataCategories],
       ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+      ...(request.maxOutputTokens !== undefined ? { maxOutputTokens: request.maxOutputTokens } : {}),
       maxOutputBytes: Math.min(request.maxOutputBytes, remainingOutputBytes, caps.maxOutputBytes),
       responseSchema: providerSchema.value,
     };
@@ -467,10 +535,14 @@ class AiRunScope {
         this.run.controller.signal,
         () => (this.run.timedOut ? makeAiServiceError('timeout', this.run.requestId) : makeAiServiceError('cancelled', this.run.requestId))
       );
-      this.assertLive();
+      await this.checkHostLease();
       this.run.providerInputBytes += inputBytes;
       this.providerCalls++;
       this.emit('provider_call');
+      this.progress();
+      let receiving = true;
+      let receivedText = false;
+      let handedOff = false;
       try {
         const raw = await raceAbort(
           this.provider.generate(boundedRequest, {
@@ -478,13 +550,24 @@ class AiRunScope {
             deadlineAt: this.run.deadlineAt,
             requestId: this.run.requestId,
             attempt: this.providerCalls,
+            ...(this.run.assertCurrent ? {beforeTransfer:route=>this.checkHostLease(route)} : {}),
             ...(this.modelId ? { modelId: this.modelId } : {}),
-            ...(this.run.onStreamEvent ? { onStreamEvent: (event) => this.stream(event) } : {}),
+            ...(this.run.onStreamEvent ? { onStreamEvent: (event) => {
+              if (!receiving) return;
+              if ((event.type === 'text_delta' || event.type === 'public_summary_delta') && event.delta) receivedText = true;
+              if (event.type === 'transport_handoff' && !handedOff) {
+                handedOff = true;
+                this.progress();
+              }
+              this.stream(event);
+            } } : {}),
           }),
           this.run.controller.signal,
           () => (this.run.timedOut ? makeAiServiceError('timeout', this.run.requestId) : makeAiServiceError('cancelled', this.run.requestId))
         );
-        this.assertLive();
+        receiving = false;
+        this.progress();
+        await this.checkHostLease();
         const safeRaw = validateJsonValue(raw, {
           maxDepth: 20,
           maxNodes: 10_000,
@@ -514,10 +597,13 @@ class AiRunScope {
         }
         break;
       } catch (error) {
+        receiving = false;
         const safeError = error instanceof AiServiceError ? error : toAiServiceError(error, this.run.requestId);
         const retryDelayMs = safeError.retryAfterMs ?? 150;
         const canRetry =
           !this.run.controller.signal.aborted &&
+          !receivedText &&
+          !(handedOff && this.run.assertCurrent) &&
           !this.run.providerRetryUsed &&
           safeError.retryable &&
           this.providerCalls < this.feature.budget.maxProviderCalls &&
@@ -735,6 +821,7 @@ class AiRunScope {
     parentSignal.addEventListener('abort', abortChild, { once: true });
     const toolDeadline = Math.min(this.run.deadlineAt, this.now() + tool.timeoutMs);
     let toolTimedOut = false;
+    let executing = false;
     const timeout = setTimeout(() => {
       toolTimedOut = true;
       operationController.abort();
@@ -754,14 +841,22 @@ class AiRunScope {
         );
         if (!accepted) throw makeAiServiceError('policy_rejected', this.run.requestId);
       }
+      await this.checkHostLease();
+      // Only the bounded operation itself owns the clock. A blocked authorization or lease
+      // cannot suspend the provider watchdog; an expired lease must never dispatch a tool.
+      if (operationController.signal.aborted) throw makeAiServiceError('timeout', this.run.requestId);
+      executing = true;
+      if (this.run.idle) this.run.idle.runningTools++;
       this.emit('tool_dispatch');
       this.stream({ type: 'tool_started', toolId, arguments: safeArgs.value });
+      this.assertLive();
       const operation = tool.execute(safeArgs.value, {
         requestId: this.run.requestId,
         featureId: this.feature.id,
         signal: operationController.signal,
         deadlineAt: toolDeadline,
         reportProgress: (event) => {
+          if (!executing || operationController.signal.aborted) return;
           if (!event || typeof event.title !== 'string' || !event.title.trim() || event.title.length > 120 ||
               (event.detail !== undefined && (typeof event.detail !== 'string' || event.detail.length > 500))) return;
           let data: unknown;
@@ -805,6 +900,11 @@ class AiRunScope {
       if (error instanceof AiServiceError) throw error;
       throw new AiServiceError({ code: 'tool_error', retryable: false, requestId: this.run.requestId });
     } finally {
+      if (executing) {
+        executing = false;
+        if (this.run.idle) this.run.idle.runningTools--;
+        this.progress();
+      }
       clearTimeout(timeout);
       parentSignal.removeEventListener('abort', abortChild);
       release();
@@ -894,12 +994,17 @@ export class AiOrchestrator {
   async run<I, O>(options: AiRunOptions<I>): Promise<AiRunResult<O>> {
     const feature = this.options.features.get<I, O>(options.featureId);
     if (!feature) throw makeAiServiceError('unsupported');
+    if (options.signal?.aborted) throw makeAiServiceError('cancelled');
     const superseded = options.replaceExisting ? this.cancelFeature(options.featureId) : 0;
     if (this.active.size - superseded >= this.maxConcurrentRequests) {
       throw new AiServiceError({ code: 'rate_limited', retryable: true, retryAfterMs: 250 });
     }
     const deadlineMs = options.deadlineMs ?? feature.budget.deadlineMs;
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > feature.budget.deadlineMs) {
+      throw makeAiServiceError('policy_rejected');
+    }
+    const idleMs = options.idleTimeoutMs;
+    if (idleMs !== undefined && (!Number.isSafeInteger(idleMs) || idleMs < 1 || idleMs > deadlineMs)) {
       throw makeAiServiceError('policy_rejected');
     }
     const requestId = this.createRequestId();
@@ -914,8 +1019,10 @@ export class AiOrchestrator {
       controller,
       deadlineAt: this.now() + deadlineMs,
       timedOut: false,
+      idle: idleMs ? { windowMs: idleMs, expiresAt: this.now() + idleMs, runningTools: 0 } : undefined,
       onEvent: options.onEvent,
       onStreamEvent: options.onStreamEvent,
+      assertCurrent: options.assertCurrent,
       toolCalls: 0,
       providerRetryUsed: false,
       providerInputBytes: 0,
@@ -933,11 +1040,24 @@ export class AiOrchestrator {
     };
     options.signal?.addEventListener('abort', abortFromCaller, { once: true });
     if (options.signal?.aborted) abortFromCaller();
-    const timeout = setTimeout(() => {
+    const expire = () => {
+      if (controller.signal.aborted) return;
       run.timedOut = true;
       run.isCurrent = false;
       controller.abort();
-    }, deadlineMs);
+    };
+    const timeout = setTimeout(expire, deadlineMs);
+    // Constant timer count even for token-heavy streams. The adapter and every tool keep
+    // their own fixed deadlines; a tool can neither spend nor extend a generation's wait.
+    let idleAlarm: ReturnType<typeof setTimeout> | undefined;
+    const checkIdle = () => {
+      const idle = run.idle;
+      if (!idle || !run.isCurrent || controller.signal.aborted) return;
+      const remaining = idle.runningTools ? idle.windowMs : idle.expiresAt - this.now();
+      if (remaining <= 0) expire();
+      else idleAlarm = setTimeout(checkIdle, Math.ceil(remaining));
+    };
+    if (idleMs) idleAlarm = setTimeout(checkIdle, idleMs);
     const emit = (stage: AiRunStage, errorCode?: string) => {
       if (!run.isCurrent && stage !== 'cancelled' && stage !== 'failed') return;
       try {
@@ -988,8 +1108,7 @@ export class AiOrchestrator {
       }
       if (configuration.modelId !== undefined) {
         if (
-          typeof configuration.modelId !== 'string' ||
-          !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(configuration.modelId) ||
+          !isAiModelId(configuration.modelId) ||
           !this.options.providers.supportsModel?.(configuration.providerId, configuration.modelId)
         ) throw makeAiServiceError('unsupported', requestId);
       }
@@ -1012,7 +1131,7 @@ export class AiOrchestrator {
         configuration.providerId,
         configuration.modelId,
         provider,
-        this.options.tools,
+        options.toolRegistry ?? this.options.tools,
         this.options.confirmations,
         this.options.policy,
         this.now,
@@ -1056,7 +1175,9 @@ export class AiOrchestrator {
         requestId,
       });
     } finally {
+      run.isCurrent = false;
       clearTimeout(timeout);
+      if (idleAlarm !== undefined) clearTimeout(idleAlarm);
       options.signal?.removeEventListener('abort', abortFromCaller);
       if (this.active.get(requestId) === run) this.active.delete(requestId);
     }

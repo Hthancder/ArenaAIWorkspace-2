@@ -1,0 +1,77 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const fs = require('node:fs');
+const ts = require('typescript');
+const vm = require('node:vm');
+const policy = require('../../src/services/playback/repeatPolicy.ts');
+const selection = require('../../src/services/search/sourceSelection.ts');
+const { searchDeviceIndex } = require('../../src/services/search/deviceSearch.ts');
+const { newYearReplayDate, replayHistory, buildListeningReplayStats } = require('../../src/services/home/listeningReplay.ts');
+
+// Exercise the provider's actual event subscription without mounting Expo or starting audio.
+const source = fs.readFileSync('src/context/HolySicContext.tsx', 'utf8');
+function callback(start, end, globals) {
+  const i = source.indexOf(start);
+  const j = source.indexOf(end, i);
+  assert.ok(i >= 0 && j > i);
+  const js = ts.transpileModule(source.slice(i, j) + ');', {
+    compilerOptions: {target: ts.ScriptTarget.ES2022}
+  }).outputText;
+  return vm.runInNewContext(js, globals);
+}
+const ref = current => ({current});
+const noop = () => {};
+function simulate(mode, shuffle, status, editing = false) {
+  const calls = [];
+  const engine = {onStatus: fn => fn, pause: () => calls.push('pause'), play: () => calls.push('play'),
+    seekTo: at => calls.push(at), beginCrossfade: () => calls.push('fade')};
+  const fn = callback('audioEngine.onStatus((st) => {', ');\n    return unsub;', {
+    ...policy, audioEngine:engine, setIsPlaying:noop, setIsBuffering:noop, setPositionSec:noop,
+    setDurationSec:noop, trackListeningRef:ref(null), prefsRef:ref({crossfadeSec:5}),
+    currentTrackRef:ref({id:'A'}), isLyricsEditorActive:()=>editing, repeatRef:ref(mode),
+    shuffleRef:ref(shuffle), sleepEndTrackRef:ref(false), playTokenRef:ref(7),
+    playbackStartedTokenRef:ref(7), handledPlaybackErrorTokenRef:ref(-1), crossfadeFiredRef:ref(-1),
+    pendingPlaybackFailureRef:ref(null), setResolvedStream:noop, resumeAtRef:ref(0),
+    showToast:noop, playNext:()=>calls.push('next'), queueRef:ref([{},{}]), queueIndexRef:ref(0),
+    continuesAlbum:()=>false, lyricsEndHoldTokenRef:ref(-1)
+  });
+  fn({durationSec:180,currentTimeSec:179,...status});
+  return calls;
+}
+for (const shuffle of [false,true]) {
+  test('repeat one holds across fade, end and error with shuffle '+shuffle, () => {
+    assert.deepEqual(simulate('ONE',shuffle,{isPlaying:true}),[]);
+    assert.deepEqual(simulate('ONE',shuffle,{didJustFinish:true}),[0,'play']);
+    assert.deepEqual(simulate('ONE',shuffle,{error:'failed',didJustFinish:true}),['pause']);
+    assert.deepEqual(simulate('ONE',shuffle,{didJustFinish:true},true),['pause']);
+    assert.deepEqual(simulate('ALL',shuffle,{didJustFinish:true}),['next']);
+    assert.deepEqual(simulate('OFF',shuffle,{error:'failed'}),['next']);
+  });
+}
+test('two source choices limit both catalog requests and device copies', async () => {
+  const filter = selection.toggleSource(['itunes'],'radio');
+  const search = callback('useCallback(\n    async (query: string, sourceFilter:', ', [monochromeServers, prefs.enabledModules, prefs.preferredJioSaavnQuality]', {
+    ...selection, useCallback:fn=>fn, prefsRef:ref({enabledModules:{}}), isOnlineRef:ref(true),
+    deviceQueryMode:()=> 'normal', looksLikeLink:()=>false, Platform:{OS:'web'},
+    searchSourceAccess:()=>({itunes:true,radio:true,innertube:true}),
+    collectSearch:lanes=>({tracks:[],lanes:lanes.map(l=>l.id)}), filterBlacklisted:tracks=>tracks
+  });
+  const result = await search('music',filter);
+  assert.deepEqual([...result.lanes],['itunes','itunes-albums','radio']);
+  const index=['itunes','radio','innertube'].map(id=>({track:{source:id,id},hay:'music'}));
+  assert.deepEqual(searchDeviceIndex(index,'music',filter,()=>false).map(row=>row.track.id),filter);
+  assert.deepEqual(selection.toggleSource(filter,'radio'),['itunes']);
+});
+test('New Year uses local calendar boundaries, excludes radio and does not alter history',()=>{
+  const jan = new Date(2027,0,1);
+  assert.equal(newYearReplayDate(jan),2026);
+  assert.equal(newYearReplayDate(new Date(2027,0,2)),undefined);
+  assert.equal(newYearReplayDate(new Date(+jan-1)),undefined);
+  const rows=[+new Date(2026,0,1)-1,+new Date(2026,0,1),+jan-1,+jan,+jan-2].map((playedAt,i)=>({
+    playedAt,track:{id:String(i),isLive:i===4},listenedSec:30}));
+  const stats=buildListeningReplayStats(replayHistory(rows,2026));
+  assert.equal(stats.totalSeconds,60);
+  assert.deepEqual(stats.events.map(e=>e.track.id),['1','2']);
+  assert.equal(replayHistory(rows),rows);
+  assert.deepEqual(replayHistory(rows,2028),[]);
+});

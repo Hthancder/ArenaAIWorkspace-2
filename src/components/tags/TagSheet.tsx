@@ -15,6 +15,7 @@ import {
   ScrollView,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -91,6 +92,8 @@ const SheetBody: React.FC<{ target: TagSheetTarget }> = ({ target: tgt }) => {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
+  const { height, width, fontScale } = useWindowDimensions();
+  const tight = height < 480 || width < 365 || fontScale > 1.25;
   const { prefs, palette, haptic, openCollection } = useHolySic();
   const vi = prefs.language === 'vi';
   useTags();
@@ -98,6 +101,9 @@ const SheetBody: React.FC<{ target: TagSheetTarget }> = ({ target: tgt }) => {
     tgt.kind === 'manage' ? 'manage' : 'assign'
   );
   const [q, setQ] = useState('');
+  const results = React.useRef<ScrollView>(null);
+  // A long tag library may still be at its old tail when a new filter is typed.
+  useEffect(() => { results.current?.scrollTo({ y: 0, animated: false }); }, [q, mode]);
   useEffect(() => {
     setMode(tgt.kind === 'manage' ? 'manage' : 'assign');
     setQ('');
@@ -189,13 +195,11 @@ const SheetBody: React.FC<{ target: TagSheetTarget }> = ({ target: tgt }) => {
             ) : (
               <View style={{ minWidth: 64 }} />
             )}
-            <View style={{ flex: 1, alignItems: 'center' }}>
-              <Text style={s.title}>
+            <View style={{ flex: 1, minWidth: 0, alignItems: 'center' }}>
+              {(!tight || tgt.kind === 'manage') && <Text numberOfLines={1} accessibilityRole="header" style={s.title}>
                 {mode === 'assign' ? (vi ? 'Gắn thẻ' : 'Tags') : vi ? 'Quản lý thẻ' : 'Manage tags'}
-              </Text>
-              <Text style={s.subtitle} numberOfLines={1}>
-                {subtitle}
-              </Text>
+              </Text>}
+              {!tight && <Text style={s.subtitle} numberOfLines={1}>{subtitle}</Text>}
             </View>
             <Tap feedback="opacity" hitSlop={10} onPress={close} accessibilityRole="button">
               <Text style={[s.sideBtn, s.doneBtn, { color: palette.accent }]}>
@@ -204,6 +208,7 @@ const SheetBody: React.FC<{ target: TagSheetTarget }> = ({ target: tgt }) => {
             </Tap>
           </View>
 
+          {tight && height >= 420 && <Text numberOfLines={1} style={[s.subtitle, { marginBottom: 8 }]}>{subtitle}</Text>}
           {/* find or create */}
           <View style={s.inputRow}>
             <Ionicons name={mode === 'assign' ? 'search' : 'add'} size={16} color={c.text3} />
@@ -228,28 +233,17 @@ const SheetBody: React.FC<{ target: TagSheetTarget }> = ({ target: tgt }) => {
               accessibilityLabel={vi ? 'Tên thẻ' : 'Tag name'}
             />
             {q ? (
-              <Tap hitSlop={8} feedback="opacity" onPress={() => setQ('')}>
+              <Tap hitSlop={8} feedback="opacity" onPress={() => setQ('')} accessibilityRole="button"
+                accessibilityLabel={vi ? 'Xoá từ khoá' : 'Clear search'}>
                 <Ionicons name="close-circle" size={17} color={c.text3} />
               </Tap>
             ) : null}
           </View>
-          {query && !exact ? (
-            <Tap onPress={createFromQuery} style={s.createRow} accessibilityRole="button">
-              <View style={[s.createIcon, { backgroundColor: palette.accent }]}>
-                <Ionicons name="add" size={16} color={palette.onAccent} />
-              </View>
-              <Text style={s.createText} numberOfLines={1}>
-                {vi ? `Tạo thẻ “${query}”` : `Create tag “${query}”`}
-                {mode === 'assign' && tgt.kind !== 'manage' ? (vi ? ' và gắn' : ' and add') : ''}
-              </Text>
-            </Tap>
-          ) : null}
-
           <ScrollView
             keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="on-drag"
+            keyboardDismissMode={Platform.OS === 'web' ? 'none' : 'on-drag'}
             showsVerticalScrollIndicator={false}
-            style={{ flexGrow: 0 }}
+            ref={results} testID="tag-results" style={{ flexGrow: 0, minHeight: 0, flexShrink: 1 }}
             contentContainerStyle={{ paddingBottom: 8 }}
           >
             {all.length === 0 && !query ? (
@@ -276,14 +270,26 @@ const SheetBody: React.FC<{ target: TagSheetTarget }> = ({ target: tgt }) => {
             ) : (
               <ManageList tags={filtered} vi={vi} onOpen={openTagPage} />
             )}
+            {query && !exact ? (
+              <Tap onPress={createFromQuery} style={s.createRow} accessibilityRole="button">
+                <View style={[s.createIcon, { backgroundColor: palette.accent }]}>
+                  <Ionicons name="add" size={16} color={palette.onAccent} />
+                </View>
+                <Text style={s.createText}>
+                  {vi ? `Tạo thẻ “${query}”` : `Create tag “${query}”`}
+                  {mode === 'assign' && tgt.kind !== 'manage' ? (vi ? ' và gắn' : ' and add') : ''}
+                </Text>
+              </Tap>
+            ) : null}
+
+            {mode === 'assign' && all.length > 0 && !query ? (
+              <Text style={s.hint}>
+                {vi
+                  ? 'Chạm thẻ để gắn / bỏ. Mở thẻ trong Thư viện › Thẻ hoặc tìm “#tên thẻ”.'
+                  : 'Tap a tag to add / remove it. Open tags in Library › Tags or search “#tag”.'}
+              </Text>
+            ) : null}
           </ScrollView>
-          {mode === 'assign' && all.length > 0 ? (
-            <Text style={s.hint}>
-              {vi
-                ? 'Chạm thẻ để gắn / bỏ. Mở thẻ trong Thư viện › Thẻ hoặc tìm “#tên thẻ”.'
-                : 'Tap a tag to add / remove it. Open tags in Library › Tags or search “#tag”.'}
-            </Text>
-          ) : null}
         </View>
       </KeyboardAvoidingView>
     </View>
@@ -466,14 +472,14 @@ const makeStyles = (c: UiColors) => ({
   topBar: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
-    paddingVertical: 8,
+    minHeight: 44,
     marginBottom: 6,
     gap: 8,
   },
   sideBtn: { color: c.text2, fontSize: 15.5, fontWeight: '600' as const, minWidth: 64 },
   doneBtn: { textAlign: 'right' as const, fontWeight: '800' as const },
   title: { color: c.text, fontSize: 16, fontWeight: '800' as const },
-  subtitle: { color: c.text3, fontSize: 12, marginTop: 1, maxWidth: 220 },
+  subtitle: { color: c.text3, fontSize: 12, marginTop: 1, maxWidth: '100%' as const },
   inputRow: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
@@ -481,9 +487,9 @@ const makeStyles = (c: UiColors) => ({
     backgroundColor: c.field,
     borderRadius: 12,
     paddingHorizontal: 12,
-    height: 42,
+    minHeight: 44,
   },
-  input: { flex: 1, color: c.text, fontSize: 15, paddingVertical: 0 },
+  input: { flex: 1, minWidth: 0, color: c.text, fontSize: 15, paddingVertical: 0 },
   createRow: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,

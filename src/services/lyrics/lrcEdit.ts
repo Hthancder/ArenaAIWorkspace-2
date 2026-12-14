@@ -8,6 +8,8 @@
 //    ("<…>beau<…>ti<…>ful" lights up piece by piece and reads "beautiful")
 //  • text with a space inside one tag lights up together ("<…>một hai" = one jump)
 
+import { lrcTime } from './lyricWords';
+
 export interface LrcRow {
   /** index of the line in the text */
   line: number;
@@ -56,7 +58,7 @@ const ANY_STAMP = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
 const META = /^\s*\[[a-z]+:.*\]\s*$/i;
 /** an [ar:] / [offset:]-style tag line (not a line to sing) */
 export const isMetaLine = (raw: string) => META.test(raw);
-const VOICE_TAG = /^\s*(\{bg\}|\{agent:[^}]*\})\s*/i;
+const VOICE_TAG = /^\s*(\{bg\}(?:\{agent:[^}]*\})?|\{agent:[^}]*\}(?:\{bg\})?)\s*/i;
 const WORD_TAG = /<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
 const HAS_WORD_TAG = /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/;
 /** Chinese / Japanese / Korean: written without spaces, each character is a word to sing */
@@ -69,9 +71,7 @@ const r2 = (s: number) => Math.round(s * 100) / 100;
 
 /** [mm:ss.cc] */
 export function lrcStamp(sec: number): string {
-  const c = Math.max(0, r2(sec));
-  const m = Math.floor(c / 60);
-  return `[${String(m).padStart(2, '0')}:${(c - m * 60).toFixed(2).padStart(5, '0')}]`;
+  return '[' + lrcTime(sec) + ']';
 }
 
 /** <mm:ss.cc> */
@@ -79,9 +79,8 @@ const wordStamp = (sec: number) => '<' + lrcStamp(sec).slice(1, -1) + '>';
 
 /** m:ss.cc for the screen */
 export function fmtLrcTime(sec: number): string {
-  const c = Math.max(0, sec);
-  const m = Math.floor(c / 60);
-  return `${m}:${(c - m * 60).toFixed(2).padStart(5, '0')}`;
+  // Space in the controls is sized for two decimal places.
+  return lrcTime(r2(sec)).replace(/^0(?=\d:)/, '');
 }
 
 // ───────────────────────────── one line ─────────────────────────────
@@ -152,7 +151,7 @@ export function splitText(body: string): LrcWordEdit[] {
 }
 
 export function voiceOf(tag: string): LrcVoice {
-  if (/^\{bg\}$/i.test(tag)) return 'bg';
+  if (/\{bg\}/i.test(tag)) return 'bg';
   const a = tag.match(/^\{agent:([^}]*)\}$/i);
   if (a && /2/.test(a[1])) return 'v2';
   return 'main';
@@ -261,11 +260,22 @@ export function lineParts(text: string, line: number): LrcLineParts | null {
   return raw === undefined ? null : parseLrcLine(raw);
 }
 
+/** Keep source millisecond precision and separators; use integer units for minute carry. */
+function editedStamp(original: string, sec: number): string {
+  const m = original.match(/^([\[<])(\d+):(\d+)(?:([.:])(\d+))?([\]>])$/);
+  if (!m) return original;
+  const ms = Math.max(0, Math.round(sec * 1000));
+  const digits = Math.max(m[5]?.length ?? 0, ms % 10 ? 3 : ms % 100 ? 2 : ms % 1000 ? 1 : 0);
+  return m[1] + String(Math.floor(ms / 60000)).padStart(m[2].length, '0') + ':' +
+    String(Math.floor(ms / 1000) % 60).padStart(m[3].length, '0') +
+    (digits ? (m[4] ?? '.') + String(ms % 1000).padStart(3, '0').slice(0,digits) : '') + m[6];
+}
+
 /** move every word tag in a line by `delta` seconds */
 function shiftWordTags(s: string, delta: number): string {
   if (!delta || !HAS_WORD_TAG.test(s)) return s;
   return s.replace(new RegExp(WORD_TAG.source, 'g'), (...m) =>
-    wordStamp(Math.max(0, toSec(m as unknown as string[]) + delta))
+    editedStamp(m[0], toSec(m as unknown as string[]) + delta)
   );
 }
 
@@ -287,19 +297,19 @@ export function setLrcTime(text: string, line: number, sec: number | null): stri
       return rest + body;
     }
     if (old) body = shiftWordTags(body, sec - toSec(old));
+    if (old && lead) return lead[0].replace(old[0], editedStamp(old[0], sec)) + body;
     return lrcStamp(sec) + rest + body;
   });
 }
 
 /** move the line's time by `delta` s — and, with `ripple`, every timed line written after it */
 export function shiftLrcTimes(text: string, line: number, delta: number, ripple: boolean): string {
-  let next = text;
-  for (const r of lrcRows(text)) {
-    if (r.time === null) continue;
-    if (r.line === line || (ripple && r.line > line))
-      next = setLrcTime(next, r.line, Math.max(0, r.time + delta));
+  const lines = text.split('\n');
+  for (const row of lrcRows(text)) {
+    if (row.time === null || row.line < line || (!ripple && row.line !== line)) continue;
+    lines[row.line] = setLrcTime(lines[row.line], 0, Math.max(0, row.time + delta));
   }
-  return next;
+  return lines.join('\n');
 }
 
 /** every time in the text (all stamps of every line and its words) moved by `delta` s */
@@ -310,8 +320,8 @@ export function shiftAllTimes(text: string, delta: number): string {
       if (META.test(raw)) return raw;
       const lead = raw.match(LEAD_STAMPS);
       if (!lead) return raw;
-      const stamps = lead[1].replace(new RegExp(ANY_STAMP.source, 'g'), (...m) =>
-        lrcStamp(Math.max(0, toSec(m as unknown as string[]) + delta))
+      const stamps = lead[0].replace(new RegExp(ANY_STAMP.source, 'g'), (...m) =>
+        editedStamp(m[0], toSec(m as unknown as string[]) + delta)
       );
       return stamps + shiftWordTags(raw.slice(lead[0].length), delta);
     })
@@ -542,7 +552,11 @@ export function distributeWords(
 ): LrcWordEdit[] {
   const n = words.length;
   if (!n) return words;
-  const span = Math.max(0.2 * n, (lineEnd - lineStart) * 0.9);
+  // Estimated word starts are useful; a generated trailing <time> would
+  // incorrectly certify when the singer stopped. Retain only a real tag.
+  const lastEnd = words[n - 1].end;
+  const estimate = Math.max(0.2 * n, (lineEnd - lineStart) * 0.9);
+  const span = lastEnd !== null && lastEnd > lineStart ? Math.min(lastEnd - lineStart, estimate) : estimate;
   const ws = words.map((w) => (mode === 'even' ? 1 : weight(w.text)));
   const total = ws.reduce((a, b) => a + b, 0);
   let acc = 0;
@@ -552,7 +566,7 @@ export function distributeWords(
     return {
       ...w,
       start,
-      end: i === n - 1 ? r2(lineStart + span) : null,
+      end: i === n - 1 && lastEnd !== null && lastEnd > start ? lastEnd : null,
     };
   });
 }
@@ -666,4 +680,36 @@ export function setLineWords(
       first < p.time - 0.005 ? p.stamps.replace(FIRST_STAMP, lrcStamp(first)) : p.stamps;
     return buildLrcLine({ ...p, stamps }, filled);
   });
+}
+
+/** Estimate or remove word marks in a single pass, rather than rebuilding the entire
+ * score twice for every line. Times need not be ordered (duets, replies, repeated cues). */
+export function batchWordTiming(text: string, duration: number, mode: 'estimate' | 'clear') {
+  const rows = lrcRows(text);
+  const lines = text.split('\n');
+  const starts = mode === 'clear' ? [] :
+    rows.flatMap(r => r.time === null ? [] : [r.time]).sort((a,b) => a-b);
+  let count = 0;
+  for (const row of rows) {
+    const raw = lines[row.line];
+    if (mode === 'clear') {
+      if (!row.wordTimed) continue;
+      lines[row.line] = setLineWords(raw, 0, null, 0);
+    } else {
+      if (row.time === null || row.wordTimed || row.wordCount < 2) continue;
+      // Same next-distinct-time rule as lineEndOf, including the 10 ms tolerance.
+      let lo=0, hi=starts.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (starts[mid] <= row.time + 0.01) lo = mid + 1;
+        else hi = mid;
+      }
+      const end = starts[lo] ?? lineEndOf([row], 0, duration);
+      const words = distributeWords(editWords(parseLrcLine(raw)), row.time, end, 'length');
+      lines[row.line] = setLineWords(raw, 0, words, end);
+    }
+    if (raw.endsWith('\r') && !lines[row.line].endsWith('\r')) lines[row.line] += '\r';
+    count++;
+  }
+  return { text: count ? lines.join('\n') : text, count };
 }
