@@ -5,9 +5,11 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { Image, ImageProps, ImageStyle, StyleProp, StyleSheet, View } from 'react-native';
 import { SvgXml } from 'react-native-svg';
+
+import type { DownloadIndex } from '../services/download/downloadRecord';
 
 const FALLBACK_GRADIENTS: [string, string][] = [
   ['#4F46E5', '#0F172A'],
@@ -64,19 +66,57 @@ export function decodeSvgDataUri(uri: string): string | null {
   }
 }
 
+// Track-aware views can repair an expired blob URI by recording ID. Album
+// collages that have only an exact catalogue URL never guess by artist or title.
+const ArtworkLookup=createContext<(raw:string,id?:string)=>string>(raw=>raw);
+const MissingLocalImage=createContext<((uri:string)=>void)|undefined>(undefined);
+export function OfflineArtworkProvider({downloads,online,children,onMissing}:{
+  onMissing?:(uri:string)=>void;
+  downloads:DownloadIndex;online:boolean;children:React.ReactNode;
+}){
+  const lookup=useMemo(()=>{
+    const urls=new Map<string,string>();
+    for(const m of Object.values(downloads)){
+      const source=normalizeArtworkUrl(m.track.artworkUrl);
+      if(m.artworkLocalUri&&/^https?:\/\//i.test(source)){
+        const known=urls.get(source);
+        // A common placeholder URL is not proof two embedded covers match.
+        urls.set(source,known===undefined||known===m.artworkLocalUri?m.artworkLocalUri:'');
+      }
+    }
+    return (raw:string,id?:string)=>{
+      if(/^(?:file:|content:|data:)/i.test(raw))return raw; // custom local override
+      const meta=id?downloads[id]:undefined;
+      if(meta?.artworkLocalUri&&(!raw||/^blob:/i.test(raw)||normalizeArtworkUrl(meta.track.artworkUrl)===raw))
+        return meta.artworkLocalUri;
+      if(!/^https?:\/\//i.test(raw))return raw;
+      return urls.get(raw) || (online?raw:'');
+    };
+  },[downloads,online]);
+  return <MissingLocalImage.Provider value={onMissing}>
+    <ArtworkLookup.Provider value={lookup}>{children}</ArtworkLookup.Provider>
+  </MissingLocalImage.Provider>;
+}
+export function useArtworkUri(raw?:string|null,trackId?:string){
+  return useContext(ArtworkLookup)(normalizeArtworkUrl(raw),trackId);
+}
+
 export interface ArtworkImageProps extends Omit<ImageProps, 'source'> {
   source: { uri?: string | null } | undefined | null;
   /** Seed for the fallback gradient (defaults to the uri) */
   fallbackSeed?: string;
+  trackId?: string;
 }
 
 export const ArtworkImage: React.FC<ArtworkImageProps> = ({
   source,
   style,
   fallbackSeed,
+  trackId,
   ...rest
 }) => {
-  const uri = normalizeArtworkUrl(source?.uri);
+  const uri = useArtworkUri(source?.uri,trackId);
+  const reportMissing=useContext(MissingLocalImage);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -127,5 +167,9 @@ export const ArtworkImage: React.FC<ArtworkImageProps> = ({
     );
   }
 
-  return <Image {...rest} source={{ uri }} style={style} onError={() => setFailed(true)} />;
+  return <Image {...rest} source={{ uri }} style={style} onError={event=>{
+    setFailed(true);
+    if(/^(?:blob|file):/i.test(uri))reportMissing?.(uri);
+    rest.onError?.(event);
+  }} />;
 };

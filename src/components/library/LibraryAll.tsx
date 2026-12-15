@@ -1,5 +1,5 @@
 // Library › Tất cả — everything in one page, in sections (playlists, liked, downloads, on this
-// iPhone, tags, recently played), each with a few items and "Xem tất cả".
+// iPhone, tags, recently played), each with a preview and a tappable heading.
 //
 // With a search query (the bar above the tabs) it becomes one search over the whole library,
 // accent-insensitive ("son tung" finds "Sơn Tùng"): playlists and tags by name, songs by title /
@@ -7,15 +7,20 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { FlatList, Platform, ScrollView, Text, View } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
-import { HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
-import { foldText, LocalLibrary, playlistCoverOf } from '../../services/local/localLibrary';
+import { DISPLAY_SERIF, resolveFontFamily } from '../../constants/theme';
+import { deviceQueryMode } from '../../services/search/deviceSearch';
+import { looksLikeLink } from '../../services/import/musicLinkInput';
+import { SearchNav } from '../../services/ui/searchNav';
+import { foldText, LocalLibrary } from '../../services/local/localLibrary';
 import { TagStore, useTags } from '../../services/library/tags';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { Playlist, Track } from '../../types/music';
-import { ArtworkImage } from '../ArtworkImage';
+import { NativeMenu, nativeMenuAvailable } from '../ui/NativeMenu';
+import { PlaylistArtwork, usePlaylistMenu } from './PlaylistMenu';
 import { TrackRow } from '../TrackRow';
+import { ResultPlay, useListeningSet } from './ListeningSet';
 import { useLocalLibrary } from '../local/LocalLibraryScreen';
 import { EmptyState } from '../ui/EmptyState';
 import { Tap } from '../ui/Tap';
@@ -24,6 +29,19 @@ export type LibSection = 'playlists' | 'liked' | 'offline' | 'tags' | 'history';
 
 const PREVIEW = 4;
 const RESULT_STEP = 8;
+const CARD = 136;
+const GAP = 12;
+
+// Browsers use Home/End for vertical scroll even in a focused horizontal rail.
+const railKeys = Platform.OS === 'web' ? {
+  tabIndex: 0 as const,
+  onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Home' && event.key !== 'End') return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    event.currentTarget.scrollLeft = event.key === 'Home' ? 0 : event.currentTarget.scrollWidth;
+  },
+} : {};
 
 const matches = (words: string[], ...fields: (string | undefined)[]) => {
   const hay = foldText(fields.filter(Boolean).join(' '));
@@ -32,27 +50,30 @@ const matches = (words: string[], ...fields: (string | undefined)[]) => {
 
 export const LibraryAll: React.FC<{
   query: string;
+  historyQueue: Track[];
+  likedOrder:Track[];
+  likedQueue:ReturnType<typeof useListeningSet>;
   /** the section the user was on (its results come first) */
   first?: LibSection | 'all';
   onSection: (s: LibSection) => void;
-  onCreate: () => void;
-}> = ({ query, first = 'all', onSection, onCreate }) => {
+}> = ({ query, historyQueue, likedOrder, likedQueue, first = 'all', onSection }) => {
   const {
     prefs,
     palette,
-    likedTracks,
     playlists,
     downloads,
     history,
     openCollection,
+    isOnline,
     setActiveTab,
   } = useHolySic();
+  const { interactions, sheet } = usePlaylistMenu();
   const vi = prefs.language === 'vi';
   const fontFamily = resolveFontFamily(prefs.fontStyle);
   const local = useLocalLibrary();
-  useTags();
+  const tagsVersion = useTags();
   const tags = TagStore.list();
-  const tagCounts = TagStore.counts();
+  const tagCounts = useMemo(() => TagStore.counts(), [tagsVersion]);
   const offline = useMemo(
     () => Object.values(downloads).sort((a, b) => b.downloadedAt - a.downloadedAt),
     [downloads]
@@ -63,20 +84,31 @@ export const LibraryAll: React.FC<{
       .filter((h) => !seen.has(h.track.id) && !!seen.add(h.track.id))
       .map((h) => h.track);
   }, [history]);
+  const imported = useMemo(() => local.files.map(f => f.track), [local.files]);
   const words = foldText(query).split(/\s+/).filter(Boolean);
   const searching = words.length > 0;
+
+  const sample = useMemo(() => searching ? [] : [...playlists]
+    .sort((a, b) => (b.pinnedAt || 0) - (a.pinnedAt || 0) ||
+      (b.lastPlayedAt || b.updatedAt) - (a.lastPlayedAt || a.updatedAt))
+    .slice(0, 12), [searching, playlists]);
+  const downloadedTracks = useMemo(() => offline.map((d) => d.track), [offline]);
 
   // ── search over everything ──
   const results = useMemo(() => {
     if (!searching) return null;
     const taken = new Set<string>();
-    const pick = (list: Track[]) =>
-      list.filter((t) => {
-        if (taken.has(t.id) || !matches(words, t.title, t.artist, t.album)) return false;
+    // Scan each playlist directly. Avoid copying the entire library into a
+    // temporary array on every keystroke; keep first-matching-source order.
+    const pick = (list: Track[], found: Track[] = []) => {
+      for (const t of list) {
+        if (taken.has(t.id) || !matches(words, t.title, t.artist, t.album)) continue;
         taken.add(t.id);
-        return true;
-      });
-    const groups: { id: string; title: string; icon: string; tint: string; tracks: Track[] }[] = [];
+        found.push(t);
+      }
+      return found;
+    };
+    const groups: { id: string; title: string; tracks: Track[] }[] = [];
     const order: [LibSection | 'local' | 'inPl', () => void][] = [
       [
         'liked',
@@ -84,9 +116,7 @@ export const LibraryAll: React.FC<{
           groups.push({
             id: 'liked',
             title: vi ? 'Đã thích' : 'Liked',
-            icon: 'heart',
-            tint: HOLYSIC_COLORS.roseLike,
-            tracks: pick(likedTracks),
+            tracks: pick(likedOrder),
           }),
       ],
       [
@@ -95,9 +125,7 @@ export const LibraryAll: React.FC<{
           groups.push({
             id: 'offline',
             title: vi ? 'Đã tải' : 'Downloads',
-            icon: 'arrow-down-circle',
-            tint: HOLYSIC_COLORS.flacEmerald,
-            tracks: pick(offline.map((d) => d.track)),
+            tracks: pick(downloadedTracks),
           }),
       ],
       [
@@ -105,10 +133,8 @@ export const LibraryAll: React.FC<{
         () =>
           groups.push({
             id: 'local',
-            title: vi ? 'Trên máy' : 'On this iPhone',
-            icon: 'phone-portrait',
-            tint: '#F472B6',
-            tracks: pick(local.files.map((f) => f.track)),
+            title: vi ? 'Tệp đã nhập' : 'Imported files',
+            tracks: pick(imported),
           }),
       ],
       [
@@ -117,9 +143,7 @@ export const LibraryAll: React.FC<{
           groups.push({
             id: 'inPl',
             title: vi ? 'Trong playlist' : 'In playlists',
-            icon: 'albums',
-            tint: '#A78BFA',
-            tracks: pick(playlists.flatMap((p) => p.tracks)),
+            tracks: playlists.reduce<Track[]>((found, p) => pick(p.tracks, found), []),
           }),
       ],
       [
@@ -128,8 +152,6 @@ export const LibraryAll: React.FC<{
           groups.push({
             id: 'history',
             title: vi ? 'Đã nghe' : 'Played',
-            icon: 'time',
-            tint: '#60A5FA',
             tracks: pick(recent),
           }),
       ],
@@ -144,61 +166,56 @@ export const LibraryAll: React.FC<{
       groups: groups.filter((g) => g.tracks.length > 0),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, likedTracks, offline, local.files, playlists, recent, tags.length, first, vi]);
+  }, [query, likedOrder, downloadedTracks, imported, playlists, recent, tagsVersion, first, vi]);
 
-  const [more, setMore] = useState<Record<string, number>>({});
+  // A query is one listening sequence in the order shown, not a set of
+  // unrelated 8-row pages. The results retain their source labels and menus.
+  const orderedResults=useMemo(()=>results?.groups.flatMap(group=>group.tracks)??[],[results]);
+  const searchSet=useListeningSet(orderedResults);
 
-  const head = (
-    title: string,
-    count: number | null,
-    icon: string,
-    tint: string,
-    onAll?: () => void,
-    allLabel?: string
-  ) => (
-    <View style={styles.head}>
-      <View style={[styles.headIcon, { backgroundColor: tint + '22' }]}>
-        <Ionicons name={icon as any} size={14} color={tint} />
-      </View>
-      <Text style={[styles.headTitle, { fontFamily }]} numberOfLines={1}>
-        {title}
-        {count !== null ? <Text style={styles.headCount}>{`  ${count}`}</Text> : null}
-      </Text>
-      {onAll ? (
-        <Tap feedback="opacity" hitSlop={8} onPress={onAll} style={styles.headAll}>
-          <Text style={[styles.headAllText, { color: palette.accent }]}>
-            {allLabel || (vi ? 'Xem tất cả' : 'See all')}
-          </Text>
-          <Ionicons name="chevron-forward" size={13} color={palette.accent} />
-        </Tap>
-      ) : null}
-    </View>
-  );
+  const [page, setPage] = useState<{ query: string; counts: Record<string, number> }>({ query, counts: {} });
+  const more = query === page.query ? page.counts : {};
 
-  const plCard = (p: Playlist) => (
-    <Tap
-      key={p.id}
-      onPress={() => openCollection({ kind: 'playlist', playlistId: p.id })}
-      style={styles.plCard}
-      accessibilityLabel={`${p.name}, ${p.tracks.length} ${vi ? 'bài' : 'songs'}`}
-    >
-      <ArtworkImage
-        source={{ uri: playlistCoverOf(p) }}
-        fallbackSeed={p.name}
-        style={styles.plArt}
-      />
-      <Text numberOfLines={1} style={[styles.plName, { fontFamily }]}>
-        {p.name}
-      </Text>
-      <Text numberOfLines={1} style={[styles.plSub, p.chartSource && { color: UI.gold }]}>
-        {p.chartSource
-          ? vi
-            ? '⟳ Tự cập nhật'
-            : '⟳ Auto-updating'
-          : `${p.tracks.length} ${vi ? 'bài' : 'songs'}`}
-      </Text>
-    </Tap>
-  );
+  // One accessible target per shelf. A title leads straight into the collection;
+  // there is no second shortcut list above the music.
+  const head = (title: string, count: number | null, onAll?: () => void) => {
+    const label = <>
+      <Text style={styles.headTitle} accessibilityRole="header">{title}</Text>
+      {count !== null && <Text style={styles.headCount}>{count}</Text>}
+      {onAll && <Ionicons name="chevron-forward" size={17} color={UI.text2} />}
+    </>;
+    return onAll ? (
+      <Tap feedback="opacity" style={styles.head} onPress={onAll} accessibilityRole="button"
+        accessibilityLabel={vi ? `Xem tất cả: ${title}` : `See all: ${title}`}
+        accessibilityValue={count !== null ? {text: String(count)} : undefined}>
+        {label}
+      </Tap>
+    ) : <View style={styles.head}>{label}</View>;
+  };
+
+  const plCard = (p: Playlist) => {
+    const {pressProps, nativeProps} = interactions(p);
+    const count = `${p.tracks.length} ${vi ? 'bài' : p.tracks.length === 1 ? 'song' : 'songs'}`;
+    const mode = p.chartSource && (vi ? 'Tự cập nhật' : 'Auto-updating');
+    const label = [p.name, p.pinnedAt ? (vi ? 'đã ghim' : 'pinned') : '', mode, count, p.creator]
+      .filter(Boolean).join(', ');
+    const card = (
+      <Tap {...pressProps} key={p.id} style={nativeMenuAvailable ? undefined : styles.plCard}
+        feedback="opacity" accessibilityLabel={label}>
+        <PlaylistArtwork pl={p} size={CARD} radius={13} downloads={downloads} />
+        <Text numberOfLines={3} style={[styles.plName, {fontFamily}]}>{p.name}</Text>
+        <Text numberOfLines={1} style={[styles.plSub, p.chartSource && {color: UI.gold}]}>
+          {mode || [count, p.creator].filter(Boolean).join(' · ')}
+        </Text>
+      </Tap>
+    );
+    return nativeMenuAvailable ? (
+      <NativeMenu key={p.id} trigger="longPress" {...nativeProps} style={styles.plCard}
+        title={p.name} previewRadius={13} previewBackground={UI.surface('#14141B')}>
+        {card}
+      </NativeMenu>
+    ) : card;
+  };
 
   const tagChips = (list: typeof tags) => (
     <View style={styles.tagWrap}>
@@ -227,7 +244,9 @@ export const LibraryAll: React.FC<{
   // ───────── search results ─────────
   if (results) {
     const nothing = !results.playlists.length && !results.tags.length && !results.groups.length;
-    if (nothing)
+    if (nothing) {
+      // Local filenames, tags and pasted lists aren't ordinary catalogue requests.
+      const canSearch = isOnline && deviceQueryMode(query, looksLikeLink(query)) === 'normal';
       return (
         <EmptyState
           icon="search-outline"
@@ -237,39 +256,47 @@ export const LibraryAll: React.FC<{
               ? `Không có “${query.trim()}” trong thư viện`
               : `No “${query.trim()}” in your library`
           }
-          message={
-            vi
-              ? 'Thử tên khác, tên ca sĩ, album — hoặc tìm trên mạng.'
-              : 'Try another title, artist or album — or search online.'
-          }
-          actionLabel={vi ? 'Tìm trên mạng' : 'Search online'}
+          message={vi ? 'Thử tên bài, nghệ sĩ hoặc album khác.' : 'Try a different song, artist or album.'}
+          actionLabel={canSearch ? (vi ? 'Tìm trên mạng' : 'Search online') : undefined}
           actionIcon="globe-outline"
-          onAction={() => setActiveTab('search')}
+          onAction={() => {
+            if (!canSearch) return;
+            SearchNav.open(query.trim());
+            setActiveTab('search');
+          }}
         />
       );
-    const total = results.groups.reduce((n, g) => n + g.tracks.length, 0);
+    }
+    const total=orderedResults.length;
     return (
       <View>
-        <Text style={styles.summary}>
-          {vi
-            ? `${total} bài · ${results.playlists.length} playlist · ${results.tags.length} thẻ`
-            : `${total} songs · ${results.playlists.length} playlists · ${results.tags.length} tags`}
-        </Text>
+        {sheet}
+        {total>1&&<ResultPlay key={query} playable={searchSet.playable} total={total}/>}
         {results.playlists.length > 0 && (
           <>
-            {head(vi ? 'Playlist' : 'Playlists', results.playlists.length, 'albums', '#A78BFA')}
-            <ScrollView
+            {head(vi ? 'Playlist' : 'Playlists', results.playlists.length)}
+            <FlatList
+              key={query}
+              testID="library-playlist-matches"
               horizontal
+              keyboardShouldPersistTaps="handled"
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.hRow}
-            >
-              {results.playlists.map(plCard)}
-            </ScrollView>
+              data={results.playlists}
+              keyExtractor={(p) => p.id}
+              renderItem={({ item }) => plCard(item)}
+              getItemLayout={(_, i) => ({ index: i, length: CARD + GAP, offset: 16 + i * (CARD + GAP) })}
+              initialNumToRender={4}
+              maxToRenderPerBatch={5}
+              windowSize={5}
+              removeClippedSubviews={false}
+              {...railKeys}
+            />
           </>
         )}
         {results.tags.length > 0 && (
           <>
-            {head(vi ? 'Thẻ' : 'Tags', results.tags.length, 'pricetags', '#FBBF24')}
+            {head(vi ? 'Thẻ' : 'Tags', results.tags.length)}
             {tagChips(results.tags)}
           </>
         )}
@@ -277,14 +304,15 @@ export const LibraryAll: React.FC<{
           const shown = more[g.id] || RESULT_STEP;
           return (
             <View key={g.id}>
-              {head(g.title, g.tracks.length, g.icon, g.tint)}
+              {head(g.title, g.tracks.length)}
               {g.tracks.slice(0, shown).map((t) => (
-                <TrackRow key={`${g.id}-${t.id}`} track={t} queueContext={g.tracks} />
+                <TrackRow key={`${g.id}-${t.id}`} track={t} {...searchSet.row(t)} />
               ))}
               {g.tracks.length > shown && (
                 <Tap
                   feedback="opacity"
-                  onPress={() => setMore((m) => ({ ...m, [g.id]: shown + 20 }))}
+                  accessibilityRole="button"
+                  onPress={() => setPage({ query, counts: { ...more, [g.id]: shown + 20 } })}
                   style={styles.moreBtn}
                 >
                   <Text style={[styles.moreText, { color: palette.accent }]}>
@@ -304,9 +332,10 @@ export const LibraryAll: React.FC<{
   // ───────── everything, in sections ─────────
   const empty =
     !playlists.length &&
-    !likedTracks.length &&
+    !likedOrder.length &&
     !offline.length &&
     !local.files.length &&
+    !tags.length &&
     !recent.length;
   if (empty)
     return (
@@ -327,55 +356,29 @@ export const LibraryAll: React.FC<{
 
   return (
     <View>
-      {/* playlists */}
-      {head(
-        vi ? 'Playlist' : 'Playlists',
-        playlists.length,
-        'albums',
-        '#A78BFA',
-        playlists.length ? () => onSection('playlists') : undefined
-      )}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.hRow}
-      >
-        <Tap
-          onPress={onCreate}
-          style={styles.plCard}
-          accessibilityLabel={vi ? 'Tạo playlist' : 'New playlist'}
+      {sheet}
+      {playlists.length > 0 && <>
+        {head(vi ? 'Playlist' : 'Playlists', playlists.length, () => onSection('playlists'))}
+        <ScrollView
+          testID="library-playlist-overview"
+          horizontal
+          {...railKeys}
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.hRow}
         >
-          <View style={[styles.plArt, styles.plNew, { borderColor: palette.accent + '66' }]}>
-            <Ionicons name="add" size={30} color={palette.accent} />
-          </View>
-          <Text numberOfLines={1} style={[styles.plName, { fontFamily, color: palette.accent }]}>
-            {vi ? 'Tạo mới' : 'New'}
-          </Text>
-          <Text numberOfLines={1} style={styles.plSub}>
-            {vi ? 'playlist' : 'playlist'}
-          </Text>
-        </Tap>
-        {[...playlists]
-          .sort(
-            (a, b) =>
-              (b.pinnedAt || 0) - (a.pinnedAt || 0) ||
-              (b.lastPlayedAt || b.updatedAt) - (a.lastPlayedAt || a.updatedAt)
-          )
-          .slice(0, 12)
-          .map(plCard)}
-      </ScrollView>
+          {sample.map(plCard)}
+        </ScrollView>
+      </>}
 
-      {likedTracks.length > 0 && (
+      {likedOrder.length > 0 && (
         <>
           {head(
             vi ? 'Đã thích' : 'Liked',
-            likedTracks.length,
-            'heart',
-            HOLYSIC_COLORS.roseLike,
+            likedOrder.length,
             () => openCollection({ kind: 'liked' })
           )}
-          {likedTracks.slice(0, PREVIEW).map((t) => (
-            <TrackRow key={`l-${t.id}`} track={t} queueContext={likedTracks} />
+          {likedOrder.slice(0, PREVIEW).map((t) => (
+            <TrackRow key={`l-${t.id}`} track={t} {...likedQueue.row(t)} />
           ))}
         </>
       )}
@@ -385,15 +388,13 @@ export const LibraryAll: React.FC<{
           {head(
             vi ? 'Đã tải' : 'Downloads',
             offline.length,
-            'arrow-down-circle',
-            HOLYSIC_COLORS.flacEmerald,
             () => onSection('offline')
           )}
           {offline.slice(0, PREVIEW).map((d) => (
             <TrackRow
               key={`d-${d.track.id}`}
               track={d.track}
-              queueContext={offline.map((x) => x.track)}
+              queueContext={downloadedTracks}
             />
           ))}
         </>
@@ -402,18 +403,15 @@ export const LibraryAll: React.FC<{
       {local.files.length > 0 && (
         <>
           {head(
-            vi ? 'Trên máy' : 'On this iPhone',
+            vi ? 'Tệp đã nhập' : 'Imported files',
             local.files.length,
-            'phone-portrait',
-            '#F472B6',
-            () => LocalLibrary.open(),
-            vi ? 'Mở' : 'Open'
+            () => LocalLibrary.open()
           )}
           {local.files.slice(0, PREVIEW).map((f) => (
             <TrackRow
               key={`f-${f.track.id}`}
               track={f.track}
-              queueContext={local.files.slice(0, 200).map((x) => x.track)}
+              queueContext={imported}
             />
           ))}
         </>
@@ -421,18 +419,18 @@ export const LibraryAll: React.FC<{
 
       {tags.length > 0 && (
         <>
-          {head(vi ? 'Thẻ' : 'Tags', tags.length, 'pricetags', '#FBBF24', () => onSection('tags'))}
+          {head(vi ? 'Thẻ' : 'Tags', tags.length, () => onSection('tags'))}
           {tagChips(tags.slice(0, 14))}
         </>
       )}
 
       {recent.length > 0 && (
         <>
-          {head(vi ? 'Nghe gần đây' : 'Recently played', null, 'time', '#60A5FA', () =>
+          {head(vi ? 'Nghe gần đây' : 'Recently played', null, () =>
             onSection('history')
           )}
-          {recent.slice(0, PREVIEW).map((t) => (
-            <TrackRow key={`h-${t.id}`} track={t} queueContext={recent.slice(0, 100)} />
+          {historyQueue.slice(0, PREVIEW).map((t) => (
+            <TrackRow key={`h-${t.id}`} track={t} queueContext={historyQueue} />
           ))}
         </>
       )}
@@ -446,32 +444,16 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 16,
-    marginTop: 18,
-    marginBottom: 6,
+    paddingVertical: 6,
+    minHeight: 44,
+    marginTop: 8,
   },
-  headIcon: {
-    width: 24,
-    height: 24,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headTitle: { flex: 1, color: UI.text, fontSize: 17, fontWeight: '800' },
-  headCount: { color: UI.text3, fontSize: 13, fontWeight: '700' },
-  headAll: { flexDirection: 'row', alignItems: 'center', gap: 1 },
-  headAllText: { fontSize: 13, fontWeight: '700' },
-  hRow: { paddingHorizontal: 16, gap: 12, paddingTop: 4 },
-  plCard: { width: 112 },
-  plArt: { width: 112, height: 112, borderRadius: 14 },
-  plNew: {
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: UI.fg(0.04),
-  },
-  plName: { color: UI.text, fontSize: 13, fontWeight: '700', marginTop: 7 },
-  plSub: { color: UI.text3, fontSize: 11.5, marginTop: 1 },
+  headTitle: { flex: 1, color: UI.text, fontSize: 21, fontFamily: DISPLAY_SERIF, fontWeight: '600' },
+  headCount: { color: UI.text2, fontSize: 14, fontVariant: ['tabular-nums'] },
+  hRow: { paddingLeft: 16, paddingRight: 16 - GAP, paddingTop: 4 },
+  plCard: { width: CARD, marginRight: GAP },
+  plName: { color: UI.text, fontSize: 14, fontWeight: '600', marginTop: 7 },
+  plSub: { color: UI.text2, fontSize: 12.5, marginTop: 1 },
   tagWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 16, paddingTop: 4 },
   tagChip: {
     flexDirection: 'row',
@@ -486,13 +468,6 @@ const styles = themedSheet(() => ({
   tagDot: { width: 8, height: 8, borderRadius: 4 },
   tagText: { color: UI.text, fontSize: 13, fontWeight: '700', flexShrink: 1 },
   tagCount: { color: UI.text3, fontSize: 11.5, fontWeight: '700' },
-  summary: {
-    color: UI.text3,
-    fontSize: 12,
-    fontWeight: '600',
-    paddingHorizontal: 16,
-    marginTop: 4,
-  },
   moreBtn: { alignItems: 'center', paddingVertical: 10 },
   moreText: { fontSize: 13, fontWeight: '700' },
 }));

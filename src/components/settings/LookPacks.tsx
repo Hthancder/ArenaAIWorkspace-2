@@ -1,24 +1,18 @@
-// Settings › Look, the personal part on top: theme packs (one tap sets colours, background and
+// Settings › Look, the personal part on top: theme packs (preview colours, background and
 // fonts together — with Undo), the fonts with a live preview, and Settings › Tab bar (order,
 // the tab the app opens on, labels).
 
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
-import React, { useState } from 'react';
-import { Animated, ScrollView, Switch, Text, View } from 'react-native';
+import React from 'react';
+import { Animated, Switch, Text, View } from 'react-native';
 import { AppFontStyle } from '../../constants/preferences';
 import { DISPLAY_SERIF, resolveFontFamily, SERIF_FAMILY } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
 import {
-  activePack,
   moveTab,
   normalizeTabOrder,
-  PackPatch,
-  snapshotFor,
-  THEME_PACKS,
 } from '../../services/ui/appearance';
 import { T as UI, themedSheet } from '../../theme/ui';
-import { HALO_GOLD } from '../brand/HaloGlow';
 import { Tap } from '../ui/Tap';
 import { useDragReorder } from '../ui/useDragReorder';
 
@@ -45,111 +39,7 @@ const Head: React.FC<{ kick: string; a: string; b: string; first?: boolean }> = 
   </View>
 );
 
-let lastUndo: { name: string; prev: PackPatch } | null = null;
-
-export const ThemePacks: React.FC = () => {
-  const { prefs, updatePrefs, palette, haptic } = useHolySic();
-  const vi = prefs.language === 'vi';
-  const current = activePack(prefs);
-  // what the last pack replaced, so one tap puts your own mix back (kept outside the component:
-  // a pack that changes light / dark or the title font re-mounts the UI)
-  const [undo, setUndoState] = useState(() => lastUndo);
-  const setUndo = (u: typeof lastUndo) => {
-    lastUndo = u;
-    setUndoState(u);
-  };
-
-  return (
-    <>
-      <Head
-        first
-        kick={vi ? 'MỘT CHẠM' : 'ONE TAP'}
-        a={vi ? 'Bộ ' : 'Theme '}
-        b={vi ? 'giao diện' : 'packs'}
-      />
-      <Text style={styles.lead}>
-        {vi
-          ? 'Màu nhấn, nền, sáng/tối và phông chữ đổi cùng lúc. Bạn vẫn chỉnh lẻ từng thứ bên dưới.'
-          : 'Accent, background, light/dark and fonts change together. Fine-tune anything below.'}
-      </Text>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.packScroll}
-        contentContainerStyle={styles.packRow}
-      >
-        {THEME_PACKS.map((pk) => {
-          const on = current?.id === pk.id;
-          const ink = pk.light ? '#1C1A24' : '#FFFFFF';
-          const headFont =
-            pk.patch.headingFont === 'serif' ? SERIF_FAMILY : resolveFontFamily(pk.patch.fontStyle);
-          return (
-            <Tap
-              key={pk.id}
-              feedback="scale"
-              onPress={() => {
-                if (on) return;
-                haptic('selection');
-                setUndo({ name: vi ? pk.vi : pk.en, prev: snapshotFor(prefs) });
-                updatePrefs(pk.patch);
-              }}
-              style={[styles.pack, on && { borderColor: palette.accent }]}
-              accessibilityRole="button"
-              accessibilityState={{ selected: on }}
-              accessibilityLabel={`${vi ? pk.vi : pk.en}. ${vi ? pk.noteVi : pk.noteEn}`}
-            >
-              <LinearGradient colors={pk.bg} style={styles.packArt}>
-                {/* a tiny arch + the title font + the accent: the look in one glance */}
-                <View style={[styles.packArch, { backgroundColor: pk.accent + '55' }]} />
-                <Text style={[styles.packAa, { color: ink, fontFamily: headFont }]}>
-                  A<Text style={{ fontStyle: 'italic', color: pk.accent }}>a</Text>
-                </Text>
-                <View style={[styles.packBar, { backgroundColor: pk.accent }]} />
-                {on ? (
-                  <View style={[styles.packCheck, { backgroundColor: palette.accent }]}>
-                    <Ionicons name="checkmark" size={12} color={palette.onAccent} />
-                  </View>
-                ) : null}
-              </LinearGradient>
-              <Text style={styles.packName} numberOfLines={1}>
-                {vi ? pk.vi : pk.en}
-              </Text>
-              <Text style={styles.packNote} numberOfLines={2}>
-                {vi ? pk.noteVi : pk.noteEn}
-              </Text>
-            </Tap>
-          );
-        })}
-      </ScrollView>
-      {undo ? (
-        <View style={styles.undoRow}>
-          <Ionicons name="color-wand-outline" size={15} color={UI.text2} />
-          <Text style={styles.undoText} numberOfLines={1}>
-            {vi ? `Đã áp dụng “${undo.name}”` : `“${undo.name}” applied`}
-          </Text>
-          <Tap
-            onPress={() => {
-              haptic('light');
-              updatePrefs(undo.prev);
-              setUndo(null);
-            }}
-            hitSlop={8}
-            style={[styles.undoBtn, { borderColor: palette.accent + '66' }]}
-            accessibilityLabel={vi ? 'Hoàn tác' : 'Undo'}
-          >
-            <Text style={[styles.undoBtnText, { color: palette.accent }]}>
-              {vi ? 'Hoàn tác' : 'Undo'}
-            </Text>
-          </Tap>
-        </View>
-      ) : !current ? (
-        <Text style={styles.mixNote}>
-          {vi ? 'Đang dùng bộ của riêng bạn.' : 'Using your own mix.'}
-        </Text>
-      ) : null}
-    </>
-  );
-};
+export {SignatureEntry as ThemePacks} from './SignatureStudio';
 
 export const TypeSettings: React.FC = () => {
   const { prefs, updatePrefs, palette, haptic } = useHolySic();
@@ -429,64 +319,6 @@ const styles = themedSheet(() => ({
   kick: { color: UI.gold, fontSize: 10.5, fontWeight: '800', letterSpacing: 1.4 },
   title: { color: UI.text, fontSize: 24, lineHeight: 30, fontWeight: '500', marginTop: 2 },
   titleI: { fontStyle: 'italic' },
-  lead: { color: UI.text2, fontSize: 13, lineHeight: 18, marginBottom: 12 },
-  packScroll: { marginHorizontal: -16, flexGrow: 0 },
-  packRow: { paddingHorizontal: 16, gap: 10 },
-  pack: {
-    width: 118,
-    padding: 6,
-    paddingBottom: 10,
-    borderRadius: 20,
-    borderWidth: 1.5,
-    borderColor: UI.fg(0.08),
-    backgroundColor: UI.fg(0.04),
-  },
-  packArt: {
-    height: 120,
-    borderRadius: 15,
-    overflow: 'hidden',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    paddingBottom: 12,
-  },
-  packArch: {
-    position: 'absolute',
-    top: 14,
-    width: 52,
-    height: 60,
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
-    borderBottomLeftRadius: 6,
-    borderBottomRightRadius: 6,
-  },
-  packAa: { fontSize: 30, lineHeight: 36, fontWeight: '500' },
-  packBar: { width: 34, height: 4, borderRadius: 2, marginTop: 4 },
-  packCheck: {
-    position: 'absolute',
-    top: 8,
-    right: 8,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  packName: { color: UI.text, fontSize: 13.5, fontWeight: '800', marginTop: 8, marginLeft: 4 },
-  packNote: { color: UI.text3, fontSize: 11.5, lineHeight: 15, marginTop: 2, marginLeft: 4 },
-  undoRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 12,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 14,
-    backgroundColor: UI.fg(0.05),
-  },
-  undoText: { flex: 1, color: UI.text2, fontSize: 13 },
-  undoBtn: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, borderWidth: 1 },
-  undoBtnText: { fontSize: 13, fontWeight: '800' },
-  mixNote: { color: UI.text3, fontSize: 12.5, marginTop: 10 },
   card: {
     padding: 15,
     borderRadius: 22,

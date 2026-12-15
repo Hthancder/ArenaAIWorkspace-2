@@ -19,7 +19,26 @@ export interface NativeRouteInfo {
   outputLatency: number;
 }
 
+// No route names, application identity or content is exposed to scheduling.
+export interface ScheduledAudioState {
+  generation:number;
+  other:boolean;
+  secondary:boolean;
+  interrupted:boolean;
+  hasOutput:boolean;
+  volume:number;
+}
 export interface HolySicAudioSessionNative {
+  scheduledAudioState?():ScheduledAudioState;
+  claimScheduledAudio?(player:unknown,generation:number):string;
+  releaseScheduledAudio?(player:unknown,unmute:boolean):void;
+  addListener(event:'onScheduledAudioLoss',cb:(event:{ticket:string})=>void):{remove():void};
+  setTrackCommands?(enabled:boolean):Promise<void>;
+  addListener(event:'onClockChange',cb:()=>void):{remove():void};
+  addListener(event:'onTrackCommand', cb:(e:{action:'prev'|'next'})=>void):{remove():void};
+  prepareCue?(encoded:string):Promise<boolean>;
+  playCue?(encoded:string, volume:number):Promise<boolean>;
+  stopCue?():Promise<void>;
   getRoute(): NativeRouteInfo;
   setPreferredSampleRate(rate: number): Promise<NativeRouteInfo>;
   resetPreferredSampleRate(): Promise<NativeRouteInfo>;

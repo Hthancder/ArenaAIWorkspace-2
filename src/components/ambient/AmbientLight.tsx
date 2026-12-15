@@ -119,20 +119,26 @@ export function useCrossfade<T>(key: string, value: T, ms = 1000): Layer<T>[] {
   const [layers, setLayers] = useState<Layer<T>[]>(() => [
     { key, value, op: new Animated.Value(1) },
   ]);
+  const latest = useRef(layers[0]);
   useEffect(() => {
-    setLayers((prev) => {
-      if (prev[prev.length - 1]?.key === key) return prev;
-      const op = new Animated.Value(0);
-      Animated.timing(op, {
-        toValue: 1,
-        duration: ms,
-        easing: Easing.inOut(Easing.quad),
-        useNativeDriver: true,
-      }).start(({ finished }) => {
-        if (finished) setLayers((cur) => cur.filter((l) => l.key === key));
-      });
-      return [...prev.slice(-1), { key, value: valueRef.current, op }];
+    const previous = latest.current;
+    if (previous.key === key) {
+      previous.op.setValue(1);
+      setLayers(cur => cur.length === 1 ? cur : [previous]);
+      return;
+    }
+    const next = { key, value: valueRef.current, op: new Animated.Value(0) };
+    latest.current = next;
+    previous.op.setValue(1);
+    setLayers([previous, next]);
+    const transition = Animated.timing(next.op, {
+      toValue: 1, duration: ms, easing: Easing.inOut(Easing.quad), useNativeDriver: true,
     });
+    let active = true;
+    transition.start(({ finished }) => {
+      if (finished && active) setLayers(cur => cur[cur.length - 1] === next ? [next] : cur);
+    });
+    return () => { active = false; transition.stop(); };
   }, [key, ms]);
   return layers;
 }
