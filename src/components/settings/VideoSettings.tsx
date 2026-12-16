@@ -1,22 +1,27 @@
+import {idleVideoLabel,useMvCache} from '../../services/video/mvCache';
 // Settings › Music video: the song's official video in the player, its scenes as ambient light.
 // Everything is off until "Music video" is on; nothing is loaded otherwise.
 
+import {matchTitle} from '../../services/video/mvDiscovery';
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import { StyleSheet, Switch, Text, View } from 'react-native';
 import { HolySicPreferences } from '../../constants/preferences';
 import { DISPLAY_SERIF, HOLYSIC_COLORS } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
-import { useVideoState } from '../../services/video/videoStore';
+import { useVideoHidden, useVideoState } from '../../services/video/videoStore';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { Tap } from '../ui/Tap';
+import { MvSaveSettings } from './MvSaveSettings';
 
 type Opt<T> = readonly (readonly [T, string])[];
 
 export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily }) => {
-  const { prefs, updatePrefs, palette, haptic } = useHolySic();
+  const { prefs, updatePrefs, palette, haptic, currentTrack } = useHolySic();
   const vi = prefs.language === 'vi';
   const video = useVideoState();
+  const hidden = useVideoHidden();
+  useMvCache();
   const on = !!prefs.musicVideo;
 
   const set = (patch: Partial<HolySicPreferences>) => {
@@ -30,10 +35,12 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
       onValueChange={onChange}
       trackColor={{ false: UI.surface('#2A2A36'), true: palette.accent }}
       accessibilityLabel={label}
+      accessibilityState={{ checked: value, disabled }}
+      aria-checked={value}
     />
   );
-  const row = (title: string, desc: string, control: React.ReactNode, last = false) => (
-    <View style={[styles.switchRow, last && { borderBottomWidth: 0 }, !on && { opacity: 0.45 }]}>
+  const row = (title: string, desc: string, control: React.ReactNode, last = false, enabled = on) => (
+    <View style={[styles.switchRow, last && { borderBottomWidth: 0 }, !enabled && { opacity: 0.45 }]}>
       <View style={{ flex: 1, paddingRight: 10 }}>
         <Text style={styles.rowTitle}>{title}</Text>
         {!!desc && <Text style={styles.rowDesc}>{desc}</Text>}
@@ -62,10 +69,11 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
               onPress={() => onPick(id)}
               style={[styles.segment, sel && { backgroundColor: palette.accent }]}
               accessibilityRole="radio"
-              accessibilityState={{ selected: sel }}
+              accessibilityLabel={text}
+              accessibilityState={{ checked: sel, disabled: !on }}
+              aria-checked={sel}
             >
               <Text
-                numberOfLines={1}
                 style={[styles.segmentText, { color: sel ? palette.onAccent : UI.fg(0.9) }]}
               >
                 {text}
@@ -79,21 +87,22 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
 
   const statusText = (() => {
     if (!on) return '';
+    if (!currentTrack) return vi ? 'Chưa mở bài hát nào' : 'No song open';
+    if (video.trackId !== currentTrack.id) return '';
     switch (video.status) {
       case 'searching':
         return vi ? 'Đang tìm video cho bài đang phát…' : 'Finding a video for this song…';
       case 'loading':
         return vi ? 'Đang tải video…' : 'Loading the video…';
       case 'ready':
-        return `${vi ? 'Đang chiếu' : 'Showing'} · ${video.label || 'YouTube'}${
+        return `${hidden ? (vi ? 'MV sẵn sàng · ưu tiên ảnh bìa' : 'Video ready · cover preferred')
+          : (vi ? 'MV sẵn sàng' : 'Video ready')}${video.label ? ' · ' + video.label : ''}${
           video.local ? (vi ? ' · bản đã lưu' : ' · saved copy') : ''
         }${video.synced ? (vi ? ' · tiếng từ video' : ' · audio from video') : ''}`;
       case 'idle':
-        return vi
-          ? 'Chờ bạn bấm nút máy quay trên trình phát'
-          : 'Waiting for you to tap the camera button in the player';
+        return idleVideoLabel(currentTrack,vi);
       case 'none':
-        return vi ? 'Bài đang phát không có MV chính thức' : 'No official video for this song';
+        return matchTitle(video.issue,vi);
       case 'error':
         return vi
           ? 'Không mở được video — dùng ảnh bìa'
@@ -151,7 +160,7 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
                 },
               ]}
             />
-            <Text style={styles.statusText} numberOfLines={2}>
+            <Text testID="video-setting-status" accessibilityLiveRegion="polite" style={styles.statusText}>
               {statusText}
             </Text>
           </View>
@@ -166,12 +175,12 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
           vi
             ? 'Tắt: MV chỉ tải khi bạn bấm nút máy quay trên trình phát (tiết kiệm dữ liệu và pin). MV đã lưu cũng chờ bạn bấm.'
             : 'Off: a video loads only when you tap the camera button in the player (saves data and battery). Saved videos wait too.',
-          sw(prefs.videoAutoPlay !== false, (v) => set({ videoAutoPlay: v }), 'autoplay', !on)
+          sw(prefs.videoAutoPlay !== false, (v) => set({ videoAutoPlay: v }), vi ? 'Tự phát MV' : 'Play videos automatically', !on)
         )}
         {row(
           vi ? 'Chỉ tải qua Wi-Fi' : 'Wi-Fi only',
           vi ? 'Dùng ảnh bìa khi đang dùng dữ liệu di động.' : 'Show the cover on cellular data.',
-          sw(prefs.videoWifiOnly, (v) => set({ videoWifiOnly: v }), 'wifi', !on),
+          sw(prefs.videoWifiOnly, (v) => set({ videoWifiOnly: v }), vi ? 'Chỉ tải qua Wi-Fi' : 'Wi-Fi only', !on),
           true
         )}
         <Text style={[styles.subLabel, { marginTop: 8 }, !on && { opacity: 0.45 }]}>
@@ -186,14 +195,16 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
             [1080, '1080p'],
           ] as Opt<HolySicPreferences['videoQuality']>,
           (v) => set({ videoQuality: v }),
-          'quality'
+          vi ? 'Chất lượng tối đa' : 'Max quality'
         )}
         <Text style={styles.rowDesc}>
           {vi
-            ? 'Video luôn tắt tiếng và giải mã bằng phần cứng (H.264). Cũng là chất lượng khi lưu MV để xem offline; MV đã lưu được dùng khi mất mạng hoặc khi nét bằng mức này.'
-            : 'The picture is muted and hardware-decoded (H.264). Also the quality of saved videos; a saved video plays offline, or whenever it is at least this sharp.'}
+            ? 'Mức tối đa ưu tiên khi phát qua mạng. Khi ngoại tuyến, app dùng bản MV đã lưu nếu có, kể cả ở mức nét thấp hơn.'
+            : 'Limits streaming quality. Offline, a saved video can play even if it is lower quality.'}
         </Text>
       </View>
+
+      <MvSaveSettings />
 
       {/* ── Sound & timing ── */}
       <Text style={[styles.groupTitle, { fontFamily }]}>
@@ -205,7 +216,7 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
           vi
             ? 'Phát tiếng của chính MV để hình và tiếng khớp tuyệt đối (bản MV có thể khác bản thu âm).'
             : 'Plays the video’s own sound so picture and audio match exactly (an MV cut can differ from the album version).',
-          sw(prefs.videoAudio, (v) => set({ videoAudio: v }), 'audio', !on),
+          sw(prefs.videoAudio, (v) => set({ videoAudio: v }), vi ? 'Tiếng từ video' : 'Audio from the video', !on),
           true
         )}
         <Text style={[styles.subLabel, { marginTop: 8 }, !on && { opacity: 0.45 }]}>
@@ -255,6 +266,8 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
                 }
                 style={styles.stepBtn}
                 accessibilityRole="button"
+                accessibilityLabel={d < 0 ? (vi ? 'Hình trễ hơn 0,05 giây' : 'Picture 0.05 seconds later')
+                  : (vi ? 'Hình sớm hơn 0,05 giây' : 'Picture 0.05 seconds earlier')}
               >
                 <Text style={[styles.segmentText, { color: UI.fg(0.9) }]}>{t}</Text>
               </Tap>
@@ -276,19 +289,19 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
           vi
             ? 'Dòng đang hát (theo hiệu ứng lời bạn chọn) và dòng kế tiếp hiện ngay dưới khung MV. Bật/tắt nhanh: chạm MV rồi bấm nút lời, hoặc giữ vào dòng lời để ẩn.'
             : 'The line being sung (in your lyrics effect) and the next one sit right under the video. Quick switch: tap the video, then the lyrics button — or hold the lyrics to hide them.',
-          sw(prefs.mvLyrics !== false, (v) => set({ mvLyrics: v }), 'mv lyrics', !on)
+          sw(prefs.mvLyrics !== false, (v) => set({ mvLyrics: v }), vi ? 'Lời dưới MV' : 'Lyrics under the video', !on)
         )}
         {row(
-          vi ? 'Phụ đề khi xem toàn màn hình' : 'Subtitles in full screen',
+          vi ? 'Phụ đề toàn màn hình' : 'Full-screen lyrics',
           vi
-            ? 'Lời hiện như phụ đề trên hình khi xem toàn màn hình (đổi nhanh bằng nút chữ ở trên cùng).'
-            : 'The lyrics show as subtitles over the picture in full screen (the text button at the top switches them).',
+            ? 'Hiện lời ở cả màn hình bìa và MV. Cũng có thể đổi bằng nút Aa trong trình phát toàn màn hình.'
+            : 'Shows lyrics with either the cover or a video. The Aa button in the full-screen player switches the same setting.',
           sw(
             prefs.mvFullLyrics !== false,
             (v) => set({ mvFullLyrics: v }),
-            'full screen lyrics',
-            !on
+            vi ? 'Phụ đề toàn màn hình' : 'Full-screen lyrics'
           ),
+          true,
           true
         )}
       </View>
@@ -301,18 +314,18 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
           vi
             ? 'Cảnh của video (làm mờ) chiếu sáng nền trình phát, đổi màu theo từng cảnh.'
             : "The video's scenes, blurred, light the player background scene by scene.",
-          sw(prefs.videoAmbient, (v) => set({ videoAmbient: v }), 'ambient', !on)
+          sw(prefs.videoAmbient, (v) => set({ videoAmbient: v }), vi ? 'Ánh sáng từ video' : 'Video ambient light', !on)
         )}
         {row(
           vi ? 'Ánh sáng khi ẩn MV' : 'Light while the video is hidden',
           vi
-            ? 'Khi bạn bấm nút máy quay để xem ảnh bìa, cảnh video vẫn chiếu sáng nền phía sau. Tắt để nền về ánh sáng ảnh bìa.'
-            : 'When the camera button switches to the cover, the video’s scenes keep lighting the background. Off: the cover’s own light returns.',
+            ? 'Giữ ánh sáng từ MV khi chuyển sang bìa, ở những nơi anh đã bật ánh sáng video.'
+            : 'Keep the video’s light after switching to the cover, wherever video lighting is enabled.',
           sw(
             prefs.videoAmbientWhenHidden !== false,
             (v) => set({ videoAmbientWhenHidden: v }),
             vi ? 'Ánh sáng khi ẩn MV' : 'Light while the video is hidden',
-            !on || !prefs.videoAmbient
+            !on || (!prefs.videoAmbient && !prefs.videoAmbientApp)
           )
         )}
         {row(
@@ -320,13 +333,13 @@ export const VideoSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily })
           vi
             ? 'Ngoài trình phát, cảnh cuối đứng yên phía sau các menu (không chuyển động).'
             : 'Outside the player the last scene rests, still, behind the menus.',
-          sw(prefs.videoAmbientApp, (v) => set({ videoAmbientApp: v }), 'app ambient', !on),
+          sw(prefs.videoAmbientApp, (v) => set({ videoAmbientApp: v }), vi ? 'Giữ cảnh ở nền ứng dụng' : 'Keep the scene behind the app', !on),
           true
         )}
         <Text style={[styles.subLabel, { marginTop: 8 }, !on && { opacity: 0.45 }]}>
           {vi ? 'Độ sáng ambient' : 'Ambient strength'}
         </Text>
-        {segments(level, levels, (v) => set({ videoAmbientLevel: v }), 'ambient level')}
+        {segments(level, levels, (v) => set({ videoAmbientLevel: v }), vi ? 'Độ sáng ambient' : 'Ambient strength')}
       </View>
     </>
   );
@@ -399,6 +412,7 @@ const styles = themedSheet(() => ({
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: UI.fg(0.1), marginVertical: 14 },
   segments: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 4,
     padding: 3,
     borderRadius: 13,
@@ -406,13 +420,16 @@ const styles = themedSheet(() => ({
     marginTop: 8,
   },
   segment: {
-    flex: 1,
+    flexGrow: 1,
+    minWidth: 54,
+    minHeight: 44,
     paddingVertical: 8,
-    paddingHorizontal: 4,
+    paddingHorizontal: 5,
     borderRadius: 10,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  segmentText: { fontSize: 12.5, fontWeight: '700' },
+  segmentText: { fontSize: 12.5, fontWeight: '700', textAlign: 'center' },
   statusRow: {
     flexDirection: 'row',
     alignItems: 'center',

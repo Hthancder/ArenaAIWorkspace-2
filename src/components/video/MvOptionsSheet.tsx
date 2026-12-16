@@ -4,6 +4,7 @@
 // Settings › Music video (changed here, they apply everywhere). Its first row, "Wrong video?",
 // opens the chooser page (MvPicker): another video, a search or a link, or none at all.
 
+import {matchTitle} from '../../services/video/mvDiscovery';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import {
@@ -20,7 +21,8 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { HolySicPreferences } from '../../constants/preferences';
 import { useHolySic } from '../../context/HolySicContext';
-import { MvCache, useMvCache } from '../../services/video/mvCache';
+import { MvCache, useMvCache, idleVideoLabel } from '../../services/video/mvCache';
+import { mvSavedToast } from '../../services/video/mvSavedToast';
 import { isVideoSong, mvChoiceOf } from '../../services/video/videoService';
 import { useVideoState } from '../../services/video/videoStore';
 import { MvPicker } from './MvPicker';
@@ -95,12 +97,14 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
   useMvCache();
   const video = useVideoState();
   const quality = prefs.videoQuality || 720;
+  const saveQuality=prefs.mvSaveQuality||quality;
   const autoPlay = prefs.videoAutoPlay !== false;
   const saved =
     MvCache.byTrack(track.id) ||
     (video.trackId === track.id ? MvCache.byVideo(video.videoId) : undefined);
   const saving = MvCache.isSaving(track.id);
-  const close = () => openMvOptions(null);
+  const issue = opens;
+  const close = () => { if(opens===issue) openMvOptions(null) };
   const isThis = video.trackId === track.id;
   const canPick = !isVideoSong(track);
   const [page, setPage] = useState<'main' | 'pick'>(canPick ? startPage : 'main');
@@ -141,17 +145,9 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
                 ? 'Đang tải video…'
                 : 'Loading the video…'
               : video.status === 'idle'
-                ? vi
-                  ? 'Chưa tải — bấm nút máy quay để phát MV'
-                  : 'Not loaded — tap the camera button to play it'
+                ? idleVideoLabel(track,vi)
                 : video.status === 'none'
-                  ? pick && !pick.id
-                    ? vi
-                      ? 'Bạn đã đặt bài này không có MV'
-                      : 'You set this song to have no video'
-                    : vi
-                      ? 'Không tìm thấy MV — chọn tay ở trên'
-                      : 'No video found — pick one above'
+                  ? matchTitle(video.issue,vi)
                   : video.status === 'offline'
                     ? vi
                       ? 'Ngoại tuyến và chưa lưu MV này'
@@ -168,17 +164,19 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
 
   const save = () => {
     haptic('light');
-    MvCache.save(track, quality).then((r) => {
+    MvCache.save(track, saveQuality).then((r) => {
       const name = `“${track.title}”`;
-      if (r === 'saved') ToastStore.show(vi ? `Đã lưu MV ${name}` : `Saved the video ${name}`);
+      if (r === 'saved') mvSavedToast(track.id,track.title,vi,prefs.mvOptimize);
       else if (r === 'none')
-        ToastStore.show(vi ? `Không tìm thấy MV cho ${name}` : `No music video for ${name}`);
+        ToastStore.show(vi ? `Chưa chọn được MV cho ${name}` : `No confirmed video for ${name}`);
       else if (r === 'hls')
         ToastStore.show(
           vi
             ? 'Nguồn video này chỉ phát trực tuyến, không lưu được'
             : 'This video can only stream, it can’t be saved'
         );
+      else if (r==='quality')
+        ToastStore.show(vi?'Không có tệp đúng mức lưu. Đổi độ nét trong Cài đặt MV.':'No file at the selected download resolution. Change it in video settings.');
       else if (r === 'failed')
         ToastStore.show(vi ? `Không lưu được MV ${name}` : `Couldn’t save the video ${name}`);
     });
@@ -248,7 +246,7 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
                     </View>
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={s.rowTitle}>
-                        {vi ? 'Sai MV? Chọn MV khác' : 'Wrong video? Pick another'}
+                        {isThis && video.status==='ready' ? (vi ? 'Chọn MV khác' : 'Pick another video') : (vi ? 'Chọn MV' : 'Choose a video')}
                       </Text>
                       <Text style={s.rowDesc} numberOfLines={2}>
                         {pick
@@ -256,8 +254,8 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
                             ? (vi ? 'Bạn đã chọn: ' : 'Your pick: ') +
                               (pick.title || (vi ? 'video từ link' : 'a linked video'))
                             : vi
-                              ? 'Bạn đã đặt: bài này không có MV'
-                              : 'You set: no video for this song'
+                              ? 'Chọn một video để bật lại'
+                              : 'Choose a video to re-enable it'
                           : vi
                             ? 'Tìm, dán link YouTube, hoặc tắt MV bài này'
                             : 'Search, paste a YouTube link, or turn it off'}
@@ -367,8 +365,8 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
                               ? 'Đang lưu… (một video mỗi lần, nhạc vẫn phát bình thường)'
                               : 'Saving… (one video at a time, the music keeps playing)'
                             : vi
-                              ? `Tải MV ${quality}p về máy: xem khi mất mạng, mở tức thì`
-                              : `Keep the ${quality}p video on this device: plays offline, opens at once`}
+                              ? `Lưu tối đa ${saveQuality}p để xem khi mất mạng`
+                              : `Save up to ${saveQuality}p for offline playback`}
                         {Platform.OS === 'web' && !saved
                           ? vi
                             ? ' · trên web chỉ lưu được khi nguồn video cho phép'

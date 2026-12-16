@@ -90,13 +90,13 @@ const read = (p: string) => readFileSync(join(__dirname, '../..', p), 'utf8');
 const flat = (s: string) => s.replace(/\s+/g, ' ');
 
 test('LaunchIntro lands itself when the app returns mid-intro', () => {
-  const src = read('src/components/brand/LaunchIntro.tsx');
+  const view = flat(read('src/components/brand/LaunchIntro.tsx'));
+  const src = flat(read('src/components/brand/launchMotion.ts'));
+  assert.ok(view.includes('return playLaunch('), 'must connect the controller and its cleanup');
   assert.ok(src.includes('AppState.addEventListener'), 'must watch AppState');
-  assert.ok(/veil, \{ toValue: 0/.test(flat(src)), 'must take the veil down');
-  assert.ok(
-    /reveal, \{ toValue: 1/.test(flat(src)),
-    'must bring the shell in (reveal 1) — taking the veil down alone still shows nothing'
-  );
+  assert.ok(view.includes('if (!run') && view.includes('setRun(0)'), 'must unmount the veil');
+  assert.ok(src.includes('reveal.setValue(1); onRunning(false); end();'), 'must restore the shell');
+  assert.ok(src.includes('setTimeout(finish,'), 'must also recover a missing driver callback');
 });
 
 test('StandBy turns immediately when the player is already open', () => {

@@ -1,8 +1,9 @@
 // Shared state of the music video (one muted player for the whole app, see MusicVideoHost).
 // Outside React context on purpose: it changes often and only the video views care.
 
+import type { MatchIssue } from './mvDiscovery';
 import { useSyncExternalStore } from 'react';
-import type { VideoPlayer } from 'expo-video';
+import type { useMvPlayer } from '../../components/video/MvPicture';
 
 export type VideoStatus =
   | 'off'
@@ -20,6 +21,7 @@ export interface VideoState {
   trackId: string | null;
   videoId: string | null;
   status: VideoStatus;
+  issue?: MatchIssue;
   /** "720p · H.264 · YouTube visionOS" */
   label?: string;
   /** width / height of the picture */
@@ -55,12 +57,13 @@ export const VideoStore = {
   get: () => state,
   set(patch: Partial<VideoState>) {
     const next = { ...state, ...patch };
+    if (patch.status && patch.status !== 'none') next.issue = undefined;
     if ((Object.keys(next) as (keyof VideoState)[]).every((k) => next[k] === state[k])) return;
     state = next;
     subs.forEach((f) => f());
   },
   subscribe,
-  player: null as VideoPlayer | null,
+  player: null as ReturnType<typeof useMvPlayer> | null,
   /** load this song's video now (auto-play off) */
   request(trackId: string) {
     VideoStore.set({ requested: trackId });

@@ -1,9 +1,9 @@
+import {mixTransferCategories} from './contextDisclosure';
 import type {
   AiFeatureDefinition,
   AiFeatureRuntime,
   RuntimeSchema,
   ValidationResult,
-  AiDataCategory,
 } from '../ai/contracts/types';
 import { isPlainRecord, validateJsonValue } from '../ai/contracts/validation';
 import { makeAiServiceError } from '../ai/runtime/errors';
@@ -288,12 +288,12 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
   contextPolicy: Object.freeze({
     allowedLocalCategories: Object.freeze([]),
     allowedMemoryNamespaces: Object.freeze([]),
-    remoteCategories: Object.freeze(['prompt', 'local_preference', 'listening_history'] as const),
+    remoteCategories: Object.freeze(['prompt', 'local_preference', 'listening_history', 'memory'] as const),
   }),
   dataManifest: Object.freeze({
     localCategories: Object.freeze([]),
     destinations: Object.freeze([
-      Object.freeze({ id: 'ai-inference', kind: 'inference_provider' as const, label: 'AI inference provider', categories: Object.freeze(['prompt', 'local_preference', 'listening_history'] as const) }),
+      Object.freeze({ id: 'ai-inference', kind: 'inference_provider' as const, label: 'AI inference provider', categories: Object.freeze(['prompt', 'local_preference', 'listening_history', 'memory'] as const) }),
     ]),
   }),
   budget: Object.freeze({
@@ -307,10 +307,7 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
     maxToolResultBytes: 1_024,
   }),
   async run(input: AiDjInputV1, runtime: AiFeatureRuntime): Promise<AiDjIntentV1> {
-    const dataCategories: AiDataCategory[] = ['prompt'];
-    if (input.personalContext?.localTime) dataCategories.push('local_preference');
-    if (input.personalContext?.tasteProfile) dataCategories.push('listening_history');
-    if (input.memoryNotes?.length) dataCategories.push('memory');
+    const dataCategories=mixTransferCategories({taste:!!input.personalContext?.tasteProfile,clock:!!input.personalContext?.localTime,notes:input.memoryNotes?.length??0});
     const response = await runtime.generate({
       schemaId: aiDjIntentSchema.id,
       schemaVersion: aiDjIntentSchema.version,
@@ -323,23 +320,11 @@ export const aiDjFeature: AiFeatureDefinition<AiDjInputV1, AiDjIntentV1> = Objec
           role: 'system',
           content: AI_DJ_SYSTEM_OUTPUT_CONTRACT,
         },
-        // The person's own notes, labelled as theirs so the model can tell them from the request.
-        ...(input.memoryNotes?.length
-          ? [{
-              role: 'system' as const,
-              content: [
-                input.personalContext?.appLanguage === 'vi'
-                  ? 'Điều người dùng đã tự ghi nhớ (do họ đặt, không phải suy đoán):'
-                  : 'Notes the person chose to keep (their words, not guesses):',
-                // Trim again here: a caller that skips the schema must not leak raw spacing to the provider.
-                ...input.memoryNotes.map((note) => `- ${note.trim().slice(0, 160)}`),
-              ].join('\n'),
-            }]
-          : []),
         {
           role: 'user',
           content: JSON.stringify({
             request: input.prompt,
+            ...(input.memoryNotes?.length ? { savedTasteNotes: input.memoryNotes.map((note) => note.trim().slice(0, 160)) } : {}),
             appLanguage: input.personalContext?.appLanguage || 'en',
             target: input.target,
             explicitMode: input.explicitMode,

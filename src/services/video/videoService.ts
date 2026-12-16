@@ -13,14 +13,16 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { Track } from '../../types/music';
-import { coreTitle } from '../trackMatcher';
+import {privateDeviceTrack} from '../audio/devicePlayback';
+import {discoverVideos, suitable, type MatchIssue, type MvCandidate} from './mvDiscovery';
+export {scoreVideo, type MvCandidate} from './mvDiscovery';
 import {
   fetchInnerTubePlayer,
   fetchTimeout,
   PIPED_INSTANCES,
   probeMediaUrl,
   searchYouTubeVideos,
-  YouTubeVideoHit,
+  type YouTubeVideoHit,
 } from '../providers/innertubeProvider';
 import {
   invidiousAbs,
@@ -41,22 +43,26 @@ export interface VideoStream {
 }
 
 const CACHE_KEY = '@holysic/mv_ids_v1';
-// "no video" is remembered only half a day: a search that missed (a flaky mirror, a ranking
-// that didn't match) must not hide a real video for days
-const NONE_TTL = 12 * 3600 * 1000;
-
+// A failed search, weak shortlist or transient empty response is not a
+// permanent decision. Ignore legacy 12-hour negative entries at read time.
 type CacheEntry = { id: string | null; at: number };
 let cache: Record<string, CacheEntry> | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let opening:Promise<void>|undefined;
+
+async function readMap<T>(key:string):Promise<Record<string,T>> {
+  try {
+    const value=JSON.parse((await AsyncStorage.getItem(key)) || '{}');
+    if (value && typeof value==='object' && !Array.isArray(value)) return value;
+  } catch { /* a lookup can still work without storage */ }
+  return {};
+}
 
 async function loadCache() {
-  if (cache) return cache;
-  try {
-    cache = JSON.parse((await AsyncStorage.getItem(CACHE_KEY)) || '{}') || {};
-  } catch {
-    cache = {};
-  }
-  await loadPicks();
+  // A late warm-up must not overwrite a pick made from the first open sheet.
+  opening ??= Promise.all([readMap<CacheEntry>(CACHE_KEY),readMap<MvPick>(PICKS_KEY)])
+    .then(([ids,manual])=>{cache=ids;picks=manual});
+  await opening;
   return cache!;
 }
 
@@ -72,24 +78,7 @@ export interface MvPick {
 }
 let picks: Record<string, MvPick> | null = null;
 const pickSubs = new Set<() => void>();
-async function loadPicks() {
-  if (picks) return picks;
-  try {
-    picks = JSON.parse((await AsyncStorage.getItem(PICKS_KEY)) || '{}') || {};
-  } catch {
-    picks = {};
-  }
-  return picks!;
-}
-function savePicks() {
-  if (!picks) return;
-  const entries = Object.entries(picks)
-    .sort((a, b) => b[1].at - a[1].at)
-    .slice(0, 1500);
-  picks = Object.fromEntries(entries);
-  AsyncStorage.setItem(PICKS_KEY, JSON.stringify(picks)).catch(() => {});
-  pickSubs.forEach((f) => f());
-}
+let pendingPick=Promise.resolve();
 
 /** a song that is itself a video (Search › Video MV): its video is the song, nothing to pick */
 export const isVideoSong = (track: Pick<Track, 'id'>) => track.id.startsWith('ytv-');
@@ -97,7 +86,7 @@ export const isVideoSong = (track: Pick<Track, 'id'>) => track.id.startsWith('yt
 /** the user's pick for a song: a video id, null = "no video", undefined = automatic */
 export function mvChoiceOf(track: Pick<Track, 'id'>): MvPick | undefined {
   if (isVideoSong(track)) return undefined;
-  return picks?.[track.id];
+  return picks && Object.prototype.hasOwnProperty.call(picks,track.id) ? picks[track.id] : undefined;
 }
 
 /** choose the song's video: a video, `null` (it has none) or 'auto' (search again by itself) */
@@ -105,18 +94,24 @@ export async function setMvChoice(
   track: Pick<Track, 'id'>,
   pick: { id: string; title?: string; channel?: string } | null | 'auto'
 ): Promise<void> {
-  const p = await loadPicks();
-  const c = await loadCache();
-  if (pick === 'auto') {
-    delete p[track.id];
-    // what the search found before is what was wrong: look again from scratch
-    delete c[track.id];
-    saveCache();
-  } else
-    p[track.id] = pick
+  const run=pendingPick.then(async()=>{
+    const c=await loadCache();
+    const p={...picks};
+    if (pick === 'auto') delete p[track.id];
+    else p[track.id] = pick
       ? { id: pick.id, at: Date.now(), title: pick.title, channel: pick.channel }
       : { id: null, at: Date.now() };
-  savePicks();
+    const next=Object.fromEntries(Object.entries(p).sort((a,b)=>b[1].at-a[1].at).slice(0,1500));
+    const raw=JSON.stringify(next);
+    await AsyncStorage.setItem(PICKS_KEY,raw);
+    if (await AsyncStorage.getItem(PICKS_KEY)!==raw) throw Error('Video choice not stored');
+    picks=next;
+    if (pick==='auto') {delete c[track.id];saveCache();}
+    shortlists.delete(track.id);
+    pickSubs.forEach(f=>f());
+  });
+  pendingPick=run.catch(()=>{});
+  return run;
 }
 
 export const MvPicks = {
@@ -140,136 +135,72 @@ function saveCache() {
   }, 800);
 }
 
-const words = (s: string) =>
-  s
-    .toLowerCase()
-    .normalize('NFC')
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((w) => w.length > 0);
-
-const BAD =
-  /\b(lyrics?|lyric video|karaoke|cover|reaction|nightcore|8d|sped up|slowed|tutorial|instrumental|beat|loop|1 hour|fanmade|fan made|vietsub|tiktok)\b/i;
-const VERSION = /\b(remix|live|acoustic|unplugged|piano|orchestral)\b/i;
-const GOOD = /\b(official|mv|m\/v|music video|video chính thức)\b/i;
-
-/** 0..1: how likely this video is *the* music video of the song */
-export function scoreVideo(track: Track, v: YouTubeVideoHit): number {
-  const tWords = words(coreTitle(track.title));
-  if (!tWords.length) return 0;
-  const hay = new Set(words(`${v.title} ${v.channel}`));
-  const titleHit = tWords.filter((w) => hay.has(w)).length / tWords.length;
-  if (titleHit < 0.6) return 0;
-  const artists = track.artists?.length ? track.artists : [track.artist];
-  let artistHit = 0;
-  for (const a of artists) {
-    const aw = words(a);
-    if (aw.length) artistHit = Math.max(artistHit, aw.filter((w) => hay.has(w)).length / aw.length);
-  }
-  if (artistHit < 0.5) return 0;
-  let score = 0.45 * titleHit + 0.35 * artistHit;
-  if (GOOD.test(v.title)) score += 0.15;
-  if (BAD.test(v.title) && !BAD.test(track.title)) score -= 0.45;
-  if (VERSION.test(v.title) !== VERSION.test(track.title)) score -= 0.3;
-  if (/\b(official )?audio\b/i.test(v.title) && !/video/i.test(v.title)) score -= 0.2; // still image
-  if (/visuali[sz]er/i.test(v.title)) score -= 0.1;
-  if (track.durationSec > 40 && v.durationSec > 0) {
-    const d = v.durationSec - track.durationSec;
-    // a video may add an intro / outro, rarely cuts the song
-    if (d < -12 || d > 240) score -= 0.35;
-    else if (Math.abs(d) <= 6) score += 0.1;
-  }
-  if (v.views && v.views > 1_000_000) score += 0.05;
-  return Math.max(0, Math.min(1, score));
-}
-
-/** Known video id for a song, without any network (undefined = not looked up yet) */
 export function peekMusicVideo(track: Track): string | null | undefined {
-  const pick = mvChoiceOf(track);
+  const pick=mvChoiceOf(track);
   if (pick) return pick.id;
-  if (track.mvId) return track.mvId;
-  const hit = cache?.[track.id];
-  return hit ? hit.id : undefined;
+  if (privateDeviceTrack(track)) return;
+  return track.mvId || cache?.[track.id]?.id || undefined;
 }
 
-/** load the remembered video ids early (so the first song can use them) */
 export const warmVideoCache = () => loadCache().then(() => undefined);
 
-/** The video id for a song (null = no music video), cached on the device */
-export async function findMusicVideo(
-  track: Track,
-  opts?: { fresh?: boolean }
-): Promise<string | null> {
-  if (isVideoSong(track) && track.mvId) return track.mvId;
-  if (track.isLive || track.source === 'radio' || track.source === 'synth') return null;
-  const c = await loadCache();
-  // the user's own pick comes first (the search got it wrong once already)
-  const pick = mvChoiceOf(track);
-  if (pick) return pick.id;
-  if (track.mvId) return track.mvId;
-  const hit = c[track.id];
-  // `fresh` (the "search again" button): a remembered "no video" doesn't count
-  if (hit && (hit.id || (!opts?.fresh && Date.now() - hit.at < NONE_TTL))) return hit.id;
-  const artist = (track.artists?.[0] || track.artist || '').replace(/Không rõ nghệ sĩ/i, '');
-  const title = coreTitle(track.title) || track.title;
-  const best = (hits: YouTubeVideoHit[]) =>
-    hits
-      .map((v) => ({ v, s: scoreVideo(track, v) }))
-      .filter((x) => x.s >= 0.6)
-      .sort((a, b) => b.s - a.s)[0]?.v.videoId ?? null;
-  let list = await searchYouTubeVideos(`${artist} ${title} official music video`.trim(), 12);
-  let id = best(list);
-  if (!id) {
-    // a second wording: many videos (V-Pop, K-Pop) are titled "… | Official MV" / "M/V"
-    const more = await searchYouTubeVideos(`${artist} ${title} MV`.trim(), 12).catch(() => []);
-    id = best(more);
-    list = list.concat(more);
+// One short-lived chooser shortlist per recently inspected song. Never
+// share a list by title: a studio release and a concert can have both the
+// same title and the same credits. No directory names or local file tags.
+type List = {signature:string;at:number;items: MvCandidate[]};
+const shortlists=new Map<string,List>();
+const signature=(t:Track)=>JSON.stringify([t.source,t.artist,t.artists,t.title,t.durationSec]);
+const discovery=new Map<string,Promise<MvCandidate[]>>();
+
+function automatic(track:Track) {
+  const identity=JSON.stringify([track.id,signature(track)]);
+  let pending=discovery.get(identity);
+  if(!pending) {
+    pending=discoverVideos(track,undefined,searchYouTubeVideos,true)
+      .finally(()=>discovery.delete(identity));
+    discovery.set(identity,pending);
   }
-  // a failed search (offline / blocked) is not remembered as "no video"
-  if (id || list.length) {
-    c[track.id] = { id, at: Date.now() };
-    saveCache();
-  }
-  return id;
+  return pending;
 }
 
-export interface MvCandidate {
-  hit: YouTubeVideoHit;
-  /** 0..1, as the automatic choice scores it */
-  score: number;
+type Match = {id:string|null; issue?:MatchIssue};
+export async function matchMusicVideo(track:Track,opts?:{fresh?:boolean}):Promise<Match> {
+  if(isVideoSong(track)&&track.mvId)return {id:track.mvId};
+  if(track.isLive||track.source==='radio'||track.source==='synth')return {id:null,issue:'unsupported'};
+  await loadCache();
+  const pick=mvChoiceOf(track);
+  if (pick) return pick.id ? {id:pick.id} : {id:null,issue:'declined'};
+  if (privateDeviceTrack(track)) return {id:null,issue:'private'};
+  if (track.mvId) return {id:track.mvId};
+  const hit=cache?.[track.id]?.id;
+  if(hit&&!opts?.fresh)return {id:hit};
+  const list=await automatic(track);
+  // A user decision made during a slow search wins even for a pending save.
+  const newest=mvChoiceOf(track);
+  if (newest) return newest.id ? {id:newest.id} : {id:null,issue:'declined'};
+  if (!list.length) return {id:null,issue:'unknown'};
+  if (!suitable(list[0])) {
+    shortlists.set(track.id,{signature:signature(track),at:Date.now(),items:list});
+    if(shortlists.size>6)shortlists.delete(shortlists.keys().next().value!);
+    return {id:null,issue:'choice'};
+  }
+  const id=list[0].hit.videoId;
+  if(cache){cache[track.id]={id,at:Date.now()};saveCache()}
+  shortlists.delete(track.id);
+  return {id};
 }
 
-/** The videos a user can pick from for a song: best match first. With `query` (the picker's own
- *  search box) just that search; otherwise the same two wordings the automatic search uses plus
- *  the plain title, merged. Nothing is thrown away: a weak match may still be the right one. */
-export async function searchMvCandidates(track: Track, query?: string): Promise<MvCandidate[]> {
-  const artist = (track.artists?.[0] || track.artist || '').replace(/Không rõ nghệ sĩ/i, '');
-  const title = coreTitle(track.title) || track.title;
-  const q = query?.trim();
-  const lists = await Promise.all(
-    (q
-      ? [q]
-      : [`${artist} ${title} official music video`, `${artist} ${title} MV`, `${artist} ${title}`]
-    ).map((x) => searchYouTubeVideos(x.trim(), 15).catch(() => [] as YouTubeVideoHit[]))
-  );
-  const seen = new Map<string, MvCandidate>();
-  // interleaved, so each wording's best hits come before any one's tail
-  const longest = Math.max(0, ...lists.map((l) => l.length));
-  for (let i = 0; i < longest; i++)
-    for (const l of lists) {
-      const v = l[i];
-      if (v && !seen.has(v.videoId)) seen.set(v.videoId, { hit: v, score: scoreVideo(track, v) });
-    }
-  const all = [...seen.values()];
-  // own search: YouTube's order is what was asked for; a scored sort only floats real matches up
-  return all
-    .map((x, i) => ({ x, i }))
-    .sort((a, b) =>
-      q
-        ? Number(b.x.score >= 0.6) - Number(a.x.score >= 0.6) || a.i - b.i
-        : b.x.score - a.x.score || (b.x.hit.views || 0) - (a.x.hit.views || 0) || a.i - b.i
-    )
-    .map((y) => y.x)
-    .slice(0, 30);
+export async function findMusicVideo(track:Track,opts?:{fresh?:boolean}):Promise<string|null> {
+  return (await matchMusicVideo(track,opts)).id;
+}
+
+export async function searchMvCandidates(track:Track,query?:string,fresh=false):Promise<MvCandidate[]> {
+  if(!query?.trim()){
+    if(privateDeviceTrack(track))return [];
+    const found=shortlists.get(track.id);
+    if(!fresh&&found&&signature(track)===found.signature&&Date.now()-found.at<90_000)return found.items;
+  }
+  return discoverVideos(track,query,searchYouTubeVideos);
 }
 
 /** a YouTube link (watch, youtu.be, shorts, music, embed, live) or a bare id → the video id */
@@ -289,11 +220,12 @@ const streamCache = new Map<string, { s: VideoStream; at: number }>();
 /** A stream for the picture, ≤ maxHeight. Links expire after a few hours: cached for 1 h. */
 export async function resolveVideoStream(
   videoId: string,
-  maxHeight = 720
+  maxHeight = 720,
+  fresh = false
 ): Promise<VideoStream | null> {
   const key = `${videoId}@${maxHeight}`;
   const memo = streamCache.get(key);
-  if (memo && Date.now() - memo.at < 3600_000) return memo.s;
+  if (!fresh && memo && Date.now() - memo.at < 3600_000) return memo.s;
   const s =
     (await fromInnerTube(videoId, maxHeight)) ||
     (await fromPiped(videoId, maxHeight)) ||
@@ -372,7 +304,8 @@ async function fromInvidious(videoId: string, maxH: number): Promise<VideoStream
       const adaptive = ((data?.adaptiveFormats || []) as any[])
         .filter((v) => v?.url && isAvc(String(v.type || '')) && h(v) > 0 && h(v) <= maxH)
         .sort((a, b) => h(b) - h(a));
-      const muxed = ((data?.formatStreams || []) as any[]).filter((v) => v?.url);
+      const muxed = ((data?.formatStreams || []) as any[]).filter((v) =>
+        v?.url && h(v) <= maxH && (h(v) > 0 || maxH >= 360));
       // the player route first (reaches invidious-companion), then the API's proxied link
       for (const pick of [adaptive[0], muxed[muxed.length - 1]].filter(Boolean)) {
         const tries = [

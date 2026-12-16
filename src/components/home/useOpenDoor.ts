@@ -8,6 +8,7 @@ import { LibraryNav } from '../../services/ui/libraryNav';
 
 export function useOpenDoor(): (id: DoorId) => void {
   const {
+    playlists, prefs, isOnline, showToast,
     haptic,
     openCollection,
     startInstantMix,
@@ -21,6 +22,15 @@ export function useOpenDoor(): (id: DoorId) => void {
   return useCallback(
     (id: DoorId) => {
       if (id !== 'mixit') haptic('light');
+      const key=id.slice(id.indexOf(':')+1);
+      const missing=()=>showToast(prefs.language==='vi'?'Nguồn chưa khả dụng. Giữ ô ghim để chỉnh.':'Source unavailable. Hold to edit.');
+      if(id.startsWith('playlist:'))return playlists.some(p=>p.id===key)
+        ? openCollection({kind:'playlist',playlistId:key}) : missing();
+      if(id.startsWith('album:') || id.startsWith('artist:')){
+        if(!isOnline || !prefs.enabledModules.itunes)return missing();
+        if(id.startsWith('album:'))return openCollection({kind:'album',id:key});
+        return openCollection({kind:'artist',id:key,name:prefs.homeLayout?.sourceLabels?.[id]?.name || key});
+      }
       switch (id) {
         case 'liked':
           return openCollection({ kind: 'liked' });
@@ -49,6 +59,7 @@ export function useOpenDoor(): (id: DoorId) => void {
       }
     },
     [
+      playlists,prefs,isOnline,showToast,
       haptic,
       openCollection,
       startInstantMix,

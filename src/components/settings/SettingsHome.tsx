@@ -1,3 +1,4 @@
+import {useAiOnline} from '../../services/net/aiAvailability';
 // Settings › the front page: a short, grouped list of doors (iOS Settings style). Each row opens
 // its own page; the everyday, personal things come first, the technical ones sit lower down.
 
@@ -12,6 +13,7 @@ import { Tap } from '../ui/Tap';
 import { storageDetail } from './StorageSettings';
 import { scoreOf } from '../../services/perf/catalog';
 import { activePack } from '../../services/ui/appearance';
+import { LibraryNav } from '../../services/ui/libraryNav';
 
 export type SettingsPageId =
   | 'ai'
@@ -105,7 +107,7 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     // work, or the rename quietly broke search: "context window" and "temperature" are what the
     // old card said, "nhớ lâu" and "cách diễn đạt" are what the new ones say.
     'context window', 'cửa sổ ngữ cảnh', 'trí nhớ', 'nhớ lâu', 'longer memory',
-    'temperature', 'độ ngẫu hứng', 'cách diễn đạt', 'timeout', 'thời hạn chờ',
+    'thông số nâng cao', 'advanced parameters', 'top_p', 'top p', 'seed', 'suy luận', 'reasoning', 'verbosity', 'penalty', 'temperature', 'độ ngẫu hứng', 'cách diễn đạt', 'timeout', 'thời hạn chờ',
   ],
   player: [
     'standby',
@@ -147,7 +149,8 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'tab labels',
   ],
   look: [
-    'bộ giao diện',
+    'không gian', 'spaces', 'quy tắc', 'rules',
+    'phong cách', 'signature', 'my styles', 'bộ giao diện',
     'theme pack',
     'gói giao diện',
     'phông tiêu đề',
@@ -226,6 +229,9 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
   ],
   backdrop: [
     'nền',
+    'bìa nổi',
+    'cover depth',
+    'bìa toàn màn hình',
     'background',
     'ảnh nền',
     'wallpaper',
@@ -310,6 +316,9 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'flac',
     'bit-perfect',
     'crossfade',
+    'jukebox',
+    'nối theo nhịp',
+    'beat blend',
     'gapless',
     'chuyển bài',
     'âm lượng',
@@ -325,6 +334,9 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'hỏi khi tải',
   ],
   controls: [
+    'thuận tay', 'tay trái', 'tay phải', 'tầm với', 'dãy công cụ', 'cử chỉ',
+    'handedness', 'left hand', 'right hand', 'lower reach', 'toolbar', 'gestures',
+    'âm báo', 'tai nghe', 'headphones', 'chime',
     'banner',
     'banner đổi bài',
     'thông báo',
@@ -376,6 +388,7 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
   ],
   scrobble: ['scrobble', 'last.fm', 'lastfm', 'listenbrainz'],
   library: [
+    'xóa lịch sử nghe', 'lịch sử', 'xóa nhật ký', 'nhật ký', 'clear listening history', 'journal',
     'sao lưu tự động',
     'auto backup',
     'cập nhật',
@@ -498,8 +511,12 @@ export const SettingsSearchResults: React.FC<{
   vi: boolean;
   open: (id: SettingsPageId) => void;
 }> = ({ query, vi, open }) => {
-  const results = searchSettings(query, vi);
-  if (!results.length)
+  const online=useAiOnline();
+  const results = searchSettings(query, vi).filter(row=>online||row.id!=='ai');
+  const {setActiveTab}=useHolySic();
+  const term=fold(query);
+  const journal=term.length>1&&['nhat ky am nhac','music journal'].some(s=>s.includes(term));
+  if (!results.length&&!journal)
     return (
       <View style={styles.noResults}>
         <Ionicons name="search" size={28} color={UI.fg(0.3)} />
@@ -512,6 +529,14 @@ export const SettingsSearchResults: React.FC<{
     );
   return (
     <View style={[styles.group, { marginTop: 14 }]}>
+      {journal&&<Tap testID="settings-journal" accessibilityRole="button" feedback="opacity"
+        onPress={()=>{LibraryNav.open('journal');setActiveTab('library');}} style={styles.row}>
+        <View style={[styles.iconBox,{backgroundColor:'#0E7490'}]}><Ionicons name="calendar" size={16} color="#FFFFFF"/></View>
+        <View style={styles.rowBody}>
+          <Text style={styles.rowTitle}>{vi?'Nhật ký âm nhạc':'Music journal'}</Text>
+          <Ionicons name="chevron-forward" size={16} color={UI.text2}/>
+        </View>
+      </Tap>}
       {results.map((r, i) => {
         const m = PAGES[r.id];
         return (
@@ -614,9 +639,9 @@ export const SettingsHome: React.FC<{
                 {
                   plain: undefined,
                   color: vi ? 'Màu riêng' : 'Colour',
-                  artwork: vi ? 'Bài hát' : 'Song',
-                  ambient: 'Ambient',
-                  visualizer: 'Visualizer',
+                  artwork: vi ? 'Màu bài' : 'Song colour',
+                  ambient: vi ? 'Ánh bìa' : 'Cover glow',
+                  visualizer: vi ? 'Sóng âm' : 'Sound bars',
                   media: prefs.appBgMedia
                     ? prefs.appBgMedia.kind === 'video'
                       ? 'Video'
@@ -654,22 +679,19 @@ export const SettingsHome: React.FC<{
         { id: 'playback' },
         {
           id: 'controls',
-          adv: true,
           // the extras that are on, at a glance
           detail:
-            [prefs.trackBanner ? 'Banner' : '', prefs.shakeSkip ? (vi ? 'Lắc' : 'Shake') : '']
+            [prefs.songCue && prefs.songCue!=='off'?(vi?'Âm báo':'Chime'):'',prefs.songCueVibrate?(vi?'Rung':'Vibration'):'',prefs.trackBanner ? 'Banner' : '', prefs.shakeSkip ? (vi ? 'Lắc' : 'Shake') : '']
               .filter(Boolean)
               .join(' · ') || undefined,
         },
       ],
     },
     {
-      title: vi ? 'AI & Quyền riêng tư' : 'AI & Privacy',
-      rows: [{ id: 'ai', detail: vi ? 'Provider tuỳ chỉnh · mặc định tắt' : 'Custom provider · off by default' }],
-    },
-    {
+
       title: vi ? 'Hệ thống' : 'System',
       rows: [
+        { id: 'ai' },
         { id: 'performance', adv: true, detail: perfDetail },
         { id: 'sources', adv: true },
         { id: 'scrobble', adv: true },
@@ -681,8 +703,9 @@ export const SettingsHome: React.FC<{
     { title: '', rows: [{ id: 'credits' }] },
   ];
   // Basic: the everyday pages only (search still finds every setting)
+  const online=useAiOnline();
   const shown = groups
-    .map((g) => ({ ...g, rows: full ? g.rows : g.rows.filter((r) => !r.adv) }))
+    .map((g) => ({ ...g, rows: g.rows.filter(r=>(full||!r.adv)&&(online||r.id!=='ai')) }))
     .filter((g) => g.rows.length > 0);
   const hiddenCount = groups.reduce((n, g) => n + g.rows.filter((r) => r.adv).length, 0);
   const setMode = (m: 'basic' | 'full') => {
@@ -774,7 +797,8 @@ export const PageHeader: React.FC<{
   fontFamily?: string;
 }> = ({ title, back, onBack, accent, fontFamily }) => {
   // narrow phones: just the chevron (like UIKit when the title needs the room)
-  const narrow = useWindowDimensions().width < 360;
+  const {width,fontScale}=useWindowDimensions();
+  const narrow = width < 405 || fontScale>1.1 || title.length>22;
   return (
     <View style={styles.header}>
       <Tap
@@ -825,7 +849,7 @@ const styles = themedSheet(() => ({
     marginLeft: 16,
   },
   group: {
-    borderRadius: 14,
+    borderRadius: UI.radius??14,
     backgroundColor: UI.fg(0.06),
     overflow: 'hidden',
   },
@@ -848,6 +872,7 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     gap: 8,
     minHeight: 50,
+    paddingVertical: UI.spacing??undefined,
     marginLeft: 14,
     paddingRight: 14,
   },

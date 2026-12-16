@@ -6,7 +6,7 @@ import { DEFAULT_HOME, HomeLayout } from '../services/home/homeLayout';
 
 export type MainTab = 'home' | 'search' | 'library' | 'settings';
 
-export type PlayerStyle = 'FLAGSHIP' | 'TURNTABLE' | 'IPOD' | 'POSTER' | 'BEDSIDE';
+export type PlayerStyle = 'FLAGSHIP' | 'TURNTABLE' | 'IPOD' | 'POSTER' | 'BEDSIDE' | 'GALLERY' | 'CINEMATIC' | 'LIQUID' | 'TYPOGRAPHY';
 
 /** what the minimal player may keep besides cover, title, seek bar and ⏮ ⏯ ⏭ */
 export type MinimalItem =
@@ -89,19 +89,16 @@ export type BackdropVisualizer = 'bars' | 'mirror' | 'wave';
 export type DockVisualizer = 'off' | 'bars' | 'glow';
 /** how the synced lyrics come alive */
 export type LyricsEffect =
-  | 'glow'
+  | import('../services/lyrics/lyricStyle').WordMotion
   | 'wave'
-  | 'depth'
   | 'minimal'
-  // Phase 20 — from lyric-video typography (focus pull, typewriter, marker, RGB split)
-  | 'focus'
+  // Phase 20 — from lyric-video typography (typewriter, marker, RGB split)
   | 'typewriter'
   | 'marker'
   | 'glitch'
-  // Phase 22 — word by word: bloom, spectrum, falling words, Apple-style lift
+  // Phase 22 — word by word: bloom, spectrum and lift
   | 'bloom'
   | 'spectrum'
-  | 'rain'
   | 'lift'
   // Phase 25 — each with an idea of its own: letters decoding like a cipher, the sing-along
   // bouncing ball, a pen writing the line, and the lyrics as a chat conversation
@@ -113,7 +110,11 @@ export type LyricsEffect =
 /** effects taken out (Phase 24, 25) → the closest one still there (saved settings, PiP choice) */
 const RETIRED_EFFECTS: Record<string, LyricsEffect> = {
   karaoke: 'ball',
-  neon: 'glow',
+  neon: 'lift',
+  glow: 'lift',
+  depth: 'lift',
+  focus: 'lift',
+  rain: 'wave',
   dissolve: 'bloom',
   // Phase 25: too ordinary — replaced by effects with a concept
   slide: 'pen',
@@ -122,7 +123,7 @@ const RETIRED_EFFECTS: Record<string, LyricsEffect> = {
   cinema: 'bubble',
 };
 export function liveLyricsEffect<T extends string>(e: T | undefined): T | LyricsEffect | undefined {
-  return e && RETIRED_EFFECTS[e] ? RETIRED_EFFECTS[e] : e;
+  return e && Object.prototype.hasOwnProperty.call(RETIRED_EFFECTS, e) ? RETIRED_EFFECTS[e] : e;
 }
 export type LyricsSize = 'S' | 'M' | 'L';
 
@@ -199,6 +200,9 @@ export const ACCENT_PRESETS: { id: string; color: string; vi: string; en: string
 export interface HolySicPreferences {
   /** 'dynamic' or a #RRGGBB colour (readability is auto-adjusted for the dark UI) */
   accentColor: string;
+  musicColorMode: import('../theme/musicColors').MusicSettings['musicColorMode'];
+  musicBase: string;
+  musicInfluence: number;
   hiddenHomeSections: HomeSectionId[];
   /** Loudness normalisation from source ReplayGain / loudness data, with clipping prevention */
   normalizeVolume: boolean;
@@ -228,6 +232,7 @@ export interface HolySicPreferences {
   lyricsOffsets: Record<string, number>;
   /** Welcome tour finished */
   onboarded: boolean;
+  setupProgress: string;
   /** Mini player look: HolySic card or OpenSpot-style floating capsule */
   miniPlayerStyle: 'card' | 'capsule';
   language: AppLanguage;
@@ -236,7 +241,12 @@ export interface HolySicPreferences {
   pureBlack: boolean;
   enableBlur: boolean;
   fontStyle: AppFontStyle;
+  /** Closed visual record and versioned personal collection. Empty means the existing theme. */
+  signatureVisual: string;
+  signatureStyles: string;
   playerStyle: PlayerStyle;
+  playerPresets: Record<string,{name:string;look:import('../services/playback/playerLook').Look}>;
+  playerLooks: Record<string,import('../services/playback/playerLook').Look>;
   playerBackground: PlayerBackgroundStyle;
   ipodTheme: IpodTheme;
   bedsideClockFace: BedsideClockFace;
@@ -245,6 +255,10 @@ export interface HolySicPreferences {
   showMiniLyricsTicker: boolean;
   showRemainingTime: boolean;
   autoPlaySimilar: boolean;
+  /** Automatic transitions for verified consecutive device tracks. Audition is independent. */
+  jukeboxMode: 'off' | 'short' | 'flow' | 'long';
+  /** On an unfit pair, keep songs intact or use the already configured crossfade. */
+  jukeboxFallback: 'preserve' | 'crossfade';
   /** Crossfade between songs, in seconds (0 = off) */
   crossfadeSec: number;
   /** Shape of the crossfade (see services/audio/crossfadeCurves) */
@@ -265,6 +279,8 @@ export interface HolySicPreferences {
   /** iOS: prefer sources that start instantly; Monochrome FLAC (needs a one-time download) goes after them */
   preferInstantStart: boolean;
   enabledModules: Record<ModuleId, boolean>;
+  /** Invalidates a local public DJ draft even after a blocked source is enabled again. */
+  djCatalogueRevision?:string;
 
   // ── Background & effects (behind the tabs) ──
   appBackdrop: AppBackdrop;
@@ -306,6 +322,12 @@ export interface HolySicPreferences {
   // ── Lyrics & icon ──
   lyricsEffect: LyricsEffect;
   lyricsSize: LyricsSize;
+  lyricFamily: import('../services/lyrics/lyricStyle').LyricFamily;
+  lyricPoints: number;
+  lyricTransition: import('../services/lyrics/lyricStyle').LineTransition;
+  songLyricTypes: Record<string, import('../services/lyrics/lyricStyle').LyricType>;
+  hiddenLyricEffects: LyricsEffect[];
+  lyricFontNames: Record<string, string>;
   /** lyrics sources that may be asked (LyricsSourceId → on) */
   lyricsSources: Record<string, boolean>;
   /** keep lyrics on the device for downloaded and on-device songs (offline listening) */
@@ -347,6 +369,10 @@ export interface HolySicPreferences {
   videoQuality: 360 | 480 | 720 | 1080;
   /** play the audio from the same video, so picture and sound match exactly */
   videoAudio: boolean;
+  /** Saved video quality is independent of streamed quality; 0 follows playback. */
+  mvSaveQuality: 0 | 480 | 720 | 1080;
+  /** Prepare a review copy; never auto-replace. */
+  mvOptimize: 'off'|'ask'|'download'|'idle';
   /** only load videos on Wi-Fi */
   videoWifiOnly: boolean;
   /** load the video by itself when a song starts (off: only when the camera button is tapped) */
@@ -355,8 +381,13 @@ export interface HolySicPreferences {
   mvLyrics: boolean;
   /** full-screen video: lyrics as subtitles over the picture */
   mvFullLyrics: boolean;
+  /** Full-screen cover only. Never changes the video, inline player or stored fit. */
+  fullCoverEffect: 'auto' | 'off' | 'light' | 'mirror' | 'both';
+  /** Opt-in subject accent, independent of full-screen ambience and motion. */
+  fullCoverDepth: boolean;
   /** full-screen video: fit the whole picture ('contain') or fill the screen ('cover') */
   mvFullFit: 'contain' | 'cover';
+  mvLandscapeFit: 'inherit' | 'contain' | 'cover';
   /** the full player turns with the phone (two-column landscape layout); off = always portrait */
   playerRotate: boolean;
 
@@ -415,6 +446,9 @@ export interface HolySicPreferences {
   /** song-change banner: a new song while another app is in front → a small notification with
    *  the cover (local notification; off until turned on — it asks for permission) */
   trackBanner: boolean;
+  songCue?: import("../services/audio/cueModel").CueSound;
+  songCueVibrate?: boolean;
+  songCueLevel?: number;
   /** the banner's last line: what comes next (else the album) */
   trackBannerNext: boolean;
   /** the banner stays in Notification Centre (else it leaves a few seconds after showing) */
@@ -452,6 +486,8 @@ export interface HolySicPreferences {
 
   // ── Library ──
   /** how the playlists list is ordered (pinned ones always stay on top) */
+  /** Local listening lens. Does not reorder the saved likes or a live queue. */
+  likedOrder: LikedOrder;
   playlistSort: PlaylistSort;
   playlistView: PlaylistView;
   /** creator name typed last time — pre-filled for the next new playlist */
@@ -476,6 +512,7 @@ export interface HolySicPreferences {
   midiAutoDownload: boolean;
 }
 
+export type LikedOrder = 'saved'|'rotation'|'revisit'|'variety';
 export type PlaylistSort = 'custom' | 'recent' | 'added' | 'alpha' | 'creator';
 export type PlaylistView = 'list' | 'compact' | 'grid';
 /** lyrics / card / minimal: 16:9 · square: cover-first 1:1 · bar: lyrics-only strip · stack: portrait */
@@ -483,6 +520,7 @@ export type PipStyle = 'lyrics' | 'card' | 'minimal' | 'square' | 'bar' | 'stack
 
 export const DEFAULT_PREFERENCES: HolySicPreferences = {
   accentColor: 'dynamic',
+  musicColorMode: 'blend', musicBase: '#27212F', musicInfluence: 35,
   hiddenHomeSections: [],
   normalizeVolume: true,
   resumeQueue: true,
@@ -498,13 +536,18 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   ambientSpill: true,
   ambientIntroduced: false,
   onboarded: false,
+  setupProgress: '',
   miniPlayerStyle: 'card',
   language: 'vi',
   themeMode: 'dark',
   pureBlack: false,
   enableBlur: true,
   fontStyle: 'inter',
+  signatureVisual: '',
+  signatureStyles: '',
   playerStyle: 'FLAGSHIP',
+  playerLooks: {},
+  playerPresets: {},
   playerBackground: 'AMBIENT',
   ipodTheme: 'BLACK',
   bedsideClockFace: 'BIG',
@@ -513,6 +556,8 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   showMiniLyricsTicker: true,
   showRemainingTime: false,
   autoPlaySimilar: true,
+  jukeboxMode: 'off',
+  jukeboxFallback: 'preserve',
   crossfadeSec: 0,
   crossfadeCurve: 'equalPower',
   bitPerfect: false,
@@ -560,8 +605,14 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   sleepCustomMin: 90,
   keepAwakeLyrics: false,
   openPlayerOnPlay: false,
-  lyricsEffect: 'glow',
+  lyricsEffect: 'lift',
   lyricsSize: 'M',
+  lyricFamily: 'app',
+  lyricPoints: 0,
+  lyricTransition: 'cascade',
+  songLyricTypes: {},
+  hiddenLyricEffects: [],
+  lyricFontNames: {},
   lyricsSources: {},
   lyricsKeepOffline: true,
   appIcon: 'default',
@@ -581,11 +632,16 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   videoAmbientLevel: 0.6,
   videoQuality: 1080,
   videoAudio: true,
+  mvSaveQuality: 0,
+  mvOptimize: 'off',
   videoWifiOnly: false,
   videoAutoPlay: true,
   mvLyrics: true,
   mvFullLyrics: true,
+  fullCoverEffect: 'auto',
+  fullCoverDepth: false,
   mvFullFit: 'contain',
+  mvLandscapeFit: 'inherit',
   playerRotate: true,
   downloadAsk: true,
   downloadLyrics: true,
@@ -612,6 +668,7 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   shakeSkip: false,
   lockMode: 'karaoke',
   trackBanner: false,
+  songCue: "off", songCueVibrate: false, songCueLevel: 25,
   trackBannerNext: true,
   trackBannerKeep: false,
   trackBannerLocked: false,
@@ -626,6 +683,7 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   perfUndo: null,
   standbyAuto: true,
   standbyPrevStyle: '',
+  likedOrder: 'saved',
   playlistSort: 'custom',
   playlistView: 'list',
   playlistCreator: '',
@@ -651,7 +709,7 @@ export const PREF_ENUMS: {
   language: ['vi', 'en'],
   themeMode: ['dark', 'light', 'auto'],
   fontStyle: ['inter', 'system', 'rounded', 'mono', 'serif'],
-  playerStyle: ['FLAGSHIP', 'TURNTABLE', 'IPOD', 'POSTER', 'BEDSIDE'],
+  playerStyle: ['FLAGSHIP', 'TURNTABLE', 'IPOD', 'POSTER', 'BEDSIDE', 'GALLERY', 'CINEMATIC', 'LIQUID', 'TYPOGRAPHY'],
   playerBackground: ['APPLE_MUSIC', 'COVER_GRADIENT', 'AMBIENT', 'DARK_GRADIENT', 'SOLID'],
   ipodTheme: ['SILVER', 'BLACK', 'U2', 'TRUE_DARK'],
   bedsideClockFace: ['BIG', 'STACKED', 'COVER'],
@@ -666,22 +724,32 @@ export const PREF_ENUMS: {
   visualizerFps: [30, 60],
   haptics: ['off', 'subtle', 'full'],
   lyricsSize: ['S', 'M', 'L'],
+  lyricTransition: ['cascade', 'spring', 'horizon', 'cinema', 'cross', 'none'],
   videoQuality: [360, 480, 720, 1080],
   mvFullFit: ['contain', 'cover'],
+  fullCoverEffect: ['auto', 'off', 'light', 'mirror', 'both'],
+  mvSaveQuality: [0,480,720,1080],
+  mvOptimize: ['off','ask','download','idle'],
+  jukeboxMode: ['off', 'short', 'flow', 'long'],
+  jukeboxFallback: ['preserve', 'crossfade'],
+  mvLandscapeFit: ['inherit', 'contain', 'cover'],
   motionFx: ['off', 'low', 'medium', 'high'],
   motionTabLevel: ['low', 'medium', 'high'],
   motionRecenter: ['fast', 'normal', 'slow'],
   motionReach: ['normal', 'wide', 'full'],
   minimalOpen: ['last', 'full', 'minimal'],
+  songCue: ['off','glass','wood','pair','custom'],
   lockMode: ['off', 'karaoke', 'sub', 'title'],
   motionRate: ['smooth', 'eco'],
   lyricsTapCommit: ['rest', 'pause', 'line'],
   perfSaverLevel: ['light', 'strong'],
+  likedOrder: ['saved','rotation','revisit','variety'],
   playlistSort: ['custom', 'recent', 'added', 'alpha', 'creator'],
   playlistView: ['list', 'compact', 'grid'],
   pipStyle: ['lyrics', 'card', 'minimal', 'square', 'bar', 'stack'],
   midiSound: ['sampled', 'synth'],
   downloadIndicator: ['island', 'brief', 'off'],
+  musicColorMode: ['legacy','blend','art','theme','custom'],
   launchAnimation: ['full', 'quick', 'off'],
   settingsMode: ['basic', 'full'],
   headingFont: ['serif', 'body'],
@@ -696,6 +764,10 @@ export const PLAYER_STYLE_META: {
   descEn: string;
   badge: string;
 }[] = [
+  {id:'GALLERY',titleVi:'Gallery',titleEn:'Gallery',descVi:'Bìa đĩa như bản in',descEn:'Printed album sleeve',badge:'01'},
+  {id:'CINEMATIC',titleVi:'Cinematic',titleEn:'Cinematic',descVi:'Khung hình điện ảnh',descEn:'Wide frame',badge:'02'},
+  {id:'LIQUID',titleVi:'Liquid',titleEn:'Liquid',descVi:'Kính và ánh sáng',descEn:'Glass and light',badge:'03'},
+  {id:'TYPOGRAPHY',titleVi:'Typography',titleEn:'Typography',descVi:'Lời ở trung tâm',descEn:'Lyrics first',badge:'04'},
   {
     id: 'FLAGSHIP',
     titleVi: 'Flagship',

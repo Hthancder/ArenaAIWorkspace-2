@@ -54,14 +54,14 @@ test('an artist the user named is credited, ignoring accents and case', () => {
   assert.equal(r.artist, 'Ngọt');
 });
 
-test('rank 1 is reported as the best match, 2-5 as a close match, lower as new', () => {
+test('rank 1 is reported as the best match, 2-5 as a close match, lower as a catalogue pick', () => {
   assert.equal(aiDjReasonFor({ track: track('A', 'B'), matches: [m('itunes', 1)] }).kind, 'first_result');
   assert.equal(aiDjReasonFor({ track: track('A', 'B'), matches: [m('itunes', 4)] }).kind, 'closest_match');
-  assert.equal(aiDjReasonFor({ track: track('A', 'B'), matches: [m('itunes', 40)] }).kind, 'new_to_you');
+  assert.equal(aiDjReasonFor({ track: track('A', 'B'), matches: [m('itunes', 40)] }).kind, 'catalogue_pick');
 });
 
 test('a track with no provenance at all still gets a truthful reason', () => {
-  assert.equal(aiDjReasonFor({ track: track('A', 'B'), matches: [] }).kind, 'new_to_you');
+  assert.equal(aiDjReasonFor({ track: track('A', 'B'), matches: [] }).kind, 'catalogue_pick');
 });
 
 // ── play from here ───────────────────────────────────────────────────────
