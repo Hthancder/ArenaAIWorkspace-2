@@ -58,7 +58,7 @@ async function main() {
       } as unknown as AiFeatureRuntime;
       await aiDjFeature.run({ ...base, memoryNotes: ['  thích bossa  '] } as never, runtime);
       const text = captured.map((message) => (message as { content: string }).content).join('\n');
-      assert.ok(text.includes('- thích bossa'));
+      assert.ok(text.includes('savedTasteNotes') && text.includes('thích bossa'));
       assert.equal(text.includes('  thích bossa  '), false);
     }],
     ['intent parser accepts simple model output and normalizes it to bounded app-owned fields', async () => {

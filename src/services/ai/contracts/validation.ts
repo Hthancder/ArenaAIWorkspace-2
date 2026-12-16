@@ -6,6 +6,11 @@ import {
   ValidationResult,
 } from './types';
 
+// Model IDs are JSON values, never URL components. Use the same test at setup and dispatch.
+export function isAiModelId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/.test(value);
+}
+
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);

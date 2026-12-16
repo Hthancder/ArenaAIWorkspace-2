@@ -13,9 +13,13 @@ import { ToastHere } from '../overlay/ToastPill';
 
 export const SheetModal: React.FC<{
   visible: boolean;
+  still?: boolean;
   onClose: () => void;
   title: string;
+  wrapTitle?: boolean;
   subtitle?: string;
+  /** Fully labelled alternative header; other sheets retain their default header. */
+  headerContent?: React.ReactNode;
   fontFamily?: string;
   /** right side of the header (a text button, a menu…) */
   action?: React.ReactNode;
@@ -26,9 +30,12 @@ export const SheetModal: React.FC<{
   children: React.ReactNode;
 }> = ({
   visible,
+  still,
   onClose,
   title,
+  wrapTitle,
   subtitle,
+  headerContent,
   fontFamily,
   action,
   closeLabel,
@@ -40,7 +47,7 @@ export const SheetModal: React.FC<{
     <Modal
       supportedOrientations={ANY_ORIENTATION}
       visible={visible}
-      animationType="slide"
+      animationType={still ? "none" : "slide"}
       presentationStyle="pageSheet"
       onRequestClose={() => {
         if (!canGestureClose || canGestureClose()) onClose();
@@ -55,18 +62,18 @@ export const SheetModal: React.FC<{
           },
         ]}
       >
-        <View style={styles.header}>
+        {headerContent ?? <View style={styles.header}>
           <Tap
             onPress={onClose}
-            style={styles.iconBtn}
+            style={styles.iconTarget}
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel={closeLabel}
           >
-            <Ionicons name="chevron-down" size={22} color={UI.text} />
+            <View style={styles.iconBtn}><Ionicons name="chevron-down" size={22} color={UI.text} /></View>
           </Tap>
           <View style={{ flex: 1 }}>
-            <Text style={[styles.title, fontFamily ? { fontFamily } : null]} numberOfLines={1}>
+            <Text style={[styles.title, wrapTitle && { fontSize: 19 }, fontFamily ? { fontFamily } : null]} numberOfLines={wrapTitle ? 2 : 1}>
               {title}
             </Text>
             {subtitle ? (
@@ -76,7 +83,7 @@ export const SheetModal: React.FC<{
             ) : null}
           </View>
           {action}
-        </View>
+        </View>}
         {children}
       </View>
       <ToastHere visible={visible} />
@@ -93,6 +100,8 @@ const styles = themedSheet(() => ({
     paddingHorizontal: 16,
     paddingBottom: 10,
   },
+  // Keep the 36-point visual and hitSlop but give web a real 44-point button.
+  iconTarget: { width: 44, height: 44, margin: -4, alignItems: 'center', justifyContent: 'center' },
   iconBtn: {
     width: 36,
     height: 36,

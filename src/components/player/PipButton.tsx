@@ -47,8 +47,8 @@ export const PipButton: React.FC<{
             ? 'Tắt cửa sổ nổi (PiP)'
             : 'Close Picture in Picture'
           : vi
-            ? 'Mở lời trong cửa sổ nổi (PiP)'
-            : 'Lyrics in Picture in Picture'
+            ? 'Mở cửa sổ nổi (PiP)'
+            : 'Open Picture in Picture'
       }
       style={style}
     >

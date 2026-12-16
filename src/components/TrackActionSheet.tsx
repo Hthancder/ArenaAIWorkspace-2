@@ -1,10 +1,16 @@
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
+import {linkedMenuPlan,planForPickedSong} from '../services/ai-dj/scheduleLink';
+import {scheduleCopy} from '../services/ai-dj/scheduledTrack';
+import {MusicSchedulePanel,type SchedulePanelBack,type SchedulePanelView} from './screens/MusicSchedulePanel';
+import {QueueMark} from './ui/QueueMark';
+import { useAiDjEntries, withAiDjEntry, aiDjEntryTicket } from '../services/ai-dj/entryVisibility';
+import { askAiDjAboutTrack } from '../services/ai-dj/itemPickerActions';
 // iOS Action Sheet for Track Context Menu (Play Next, Queue, Add to Playlist, Offline, Artist/Album, Share, Save to Files, Radio, Block)
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
-  KeyboardAvoidingView,
   Modal,
   PanResponder,
   Platform,
@@ -12,12 +18,13 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
   useWindowDimensions,
 } from 'react-native';
+import { TrackPlaylistPicker } from './library/TrackPlaylistPicker';
 import { ArtworkImage } from './ArtworkImage';
 import { HOLYSIC_COLORS } from '../constants/theme';
+import {recordLink} from '../services/library/deviceArtists';
 import { useHolySic } from '../context/HolySicContext';
 import { GlassSurface } from './GlassSurface';
 import { isLocalTrack, LocalLibrary, localDirOf } from '../services/local/localLibrary';
@@ -33,21 +40,19 @@ import { ANY_ORIENTATION } from '../services/ui/orientations';
 import { ToastHere } from './overlay/ToastPill';
 
 /** set before opening the sheet to land straight on the playlist picker (native menu → "New…") */
-export const sheetIntent = { pickPlaylist: false };
+export const sheetIntent: { pickPlaylist: 'new' | 'all' | false } = { pickPlaylist: false };
 
 export const TrackActionSheet: React.FC = () => {
+  const djEntries = useAiDjEntries();
   const {
     actionTrack,
     setActionTrack,
     addToQueue,
     isLiked,
     toggleLike,
-    playlists,
-    createPlaylist,
-    addTrackToPlaylist,
     downloads,
     removeDownload,
-    openCollection,
+    openCollection, isOnline,
     setIsPlayerOpen,
     prefs,
     palette,
@@ -59,12 +64,20 @@ export const TrackActionSheet: React.FC = () => {
   } = useHolySic();
 
   const requestDownload = useDownloadRequest();
+  const guest='guestMode' in prefs&&prefs.guestMode!==false;
+  const insets=useSafeAreaInsets();
+  const [songPlan,setSongPlan]=useState(()=>linkedMenuPlan(actionTrack));
+  const [scheduleView,setScheduleView]=useState<SchedulePanelView>('proposal');
+  const scheduleBack=useRef<SchedulePanelBack>(null),scheduleLauncher=useRef<View>(null);
+  const currentAction=useRef(actionTrack);currentAction.current=actionTrack;
+  useEffect(()=>{setSongPlan(linkedMenuPlan(actionTrack))},[actionTrack]);
+  useEffect(()=>{if(!djEntries||guest)setSongPlan(undefined)},[djEntries,guest]);
   useTags();
   useMvCache();
   const [pickingPlaylist, setPickingPlaylist] = useState(false);
   const [blockOpen, setBlockOpen] = useState(false);
   const { height: winH } = useWindowDimensions();
-  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [focusName, setFocusName] = useState(false);
 
   // Keep the last track while the sheet fades out, so iOS can finish dismissing (onDismiss)
   const [lastTrack, setLastTrack] = useState(actionTrack);
@@ -119,10 +132,9 @@ export const TrackActionSheet: React.FC = () => {
   ).current;
   useEffect(() => {
     if (!open) return;
-    if (sheetIntent.pickPlaylist) {
-      sheetIntent.pickPlaylist = false;
-      setPickingPlaylist(true);
-    }
+    setFocusName(sheetIntent.pickPlaylist === 'new');
+    setPickingPlaylist(!!sheetIntent.pickPlaylist);
+    sheetIntent.pickPlaylist = false;
     dragY.setValue(0);
     listTopRef.current = true;
     rise.setValue(1);
@@ -140,6 +152,7 @@ export const TrackActionSheet: React.FC = () => {
   const sheetTrack = shown;
   const vi = prefs.language === 'vi';
   const liked = isLiked(sheetTrack.id);
+  const exact=djEntries&&!guest?scheduleCopy(sheetTrack):undefined;
   const isOffline = Boolean(downloads[sheetTrack.id]);
   // what this download brought along (chosen when it was downloaded)
   const dl = downloads[sheetTrack.id];
@@ -159,11 +172,20 @@ export const TrackActionSheet: React.FC = () => {
     : undefined;
 
   const close = () => {
-    setPickingPlaylist(false);
-    setNewPlaylistName('');
+    // Keep the current pane during the dismissal animation; reset on next open.
     setActionTrack(null);
   };
   dragRef.current = { close, enabled: !pickingPlaylist };
+  const songSchedule=!!songPlan&&djEntries&&!guest;
+  const nestedSchedule=scheduleView==='runs'||scheduleView==='editor';
+  const backToSong=()=>{
+    const leave=()=>{
+      if(currentAction.current!==sheetTrack)return;
+      setSongPlan(undefined);
+      if(Platform.OS==='web')requestAnimationFrame(()=>scheduleLauncher.current?.focus());
+    };
+    if(!scheduleBack.current?.back(leave))leave();
+  };
   const closeThen = (fn: () => void) => {
     pendingRef.current = fn;
     close();
@@ -177,17 +199,24 @@ export const TrackActionSheet: React.FC = () => {
       visible={Boolean(actionTrack)}
       transparent
       animationType="fade"
-      onRequestClose={close}
+      onRequestClose={songSchedule?backToSong:close}
       onDismiss={runPending}
     >
-      {/* lifts the sheet above the keyboard when naming a new playlist */}
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      {songSchedule?<View testID="dj-track-studio"
+        style={{flex:1,backgroundColor:UI.bg,paddingTop:Math.max(10,insets.top),paddingBottom:insets.bottom}}>
+        <Tap accessibilityRole="button" feedback="opacity" testID="dj-track-back"
+          accessibilityLabel={nestedSchedule?(vi?'Về lịch':'Back to schedules'):(vi?'Về bài hát':'Back to track')} onPress={backToSong}
+          style={{flexDirection:'row',alignSelf:'flex-start',minHeight:46,paddingHorizontal:12,alignItems:'center',gap:4}}>
+          <Ionicons name="chevron-back" size={20} color={UI.text}/>
+          <Text style={{color:UI.text,fontSize:16,flexShrink:1}} numberOfLines={1}>{nestedSchedule?(vi?'Lịch DJ':'DJ schedules'):sheetTrack.title}</Text>
+        </Tap>
+        <MusicSchedulePanel vi={vi} proposal={songPlan} request="" navigation={scheduleBack} onViewChange={setScheduleView}/>
+      </View>:pickingPlaylist ? (
+        <TrackPlaylistPicker key={sheetTrack.id} tracks={[sheetTrack]} single focusName={focusName} onClose={close} />
+      ) : (
         <Pressable style={styles.backdrop} onPress={close}>
           <Animated.View
-            style={{ transform: [{ translateY: Animated.add(riseY, dragY) }] }}
+            style={{ flexShrink: 1, transform: [{ translateY: Animated.add(riseY, dragY) }] }}
             {...pan.panHandlers}
           >
             <Tap feedback="none" style={styles.sheetOuter} onPress={(e) => e.stopPropagation?.()}>
@@ -219,50 +248,6 @@ export const TrackActionSheet: React.FC = () => {
                   </View>
                 </View>
 
-                {pickingPlaylist ? (
-                  <View style={styles.playlistPicker}>
-                    <View style={styles.newPlRow}>
-                      <TextInput
-                        value={newPlaylistName}
-                        onChangeText={setNewPlaylistName}
-                        placeholder={vi ? 'Tên playlist mới…' : 'New playlist name…'}
-                        placeholderTextColor={UI.text3}
-                        style={styles.input}
-                      />
-                      <Tap
-                        onPress={() => {
-                          if (!newPlaylistName.trim()) return;
-                          const created = createPlaylist(newPlaylistName);
-                          addTrackToPlaylist(created.id, sheetTrack);
-                          close();
-                        }}
-                        style={[styles.createBtn, { backgroundColor: palette.accent }]}
-                      >
-                        <Text style={{ color: palette.onAccent, fontWeight: '700', fontSize: 13 }}>
-                          {vi ? 'Tạo & Lưu' : 'Create'}
-                        </Text>
-                      </Tap>
-                    </View>
-
-                    <ScrollView style={{ maxHeight: 220 }}>
-                      {playlists.map((pl) => (
-                        <Tap
-                          key={pl.id}
-                          onPress={() => {
-                            addTrackToPlaylist(pl.id, sheetTrack);
-                            close();
-                          }}
-                          style={styles.menuItem}
-                        >
-                          <Ionicons name="musical-notes" size={20} color={palette.accent} />
-                          <Text style={styles.menuLabel}>
-                            {pl.name} ({pl.tracks.length})
-                          </Text>
-                        </Tap>
-                      ))}
-                    </ScrollView>
-                  </View>
-                ) : (
                   <ScrollView
                     style={{ maxHeight: Math.min(440, winH * 0.56) }}
                     showsVerticalScrollIndicator={false}
@@ -394,12 +379,8 @@ export const TrackActionSheet: React.FC = () => {
                         label={vi ? 'Xem nghệ sĩ' : 'Go to Artist'}
                         hint={sheetTrack.artist}
                         onPress={() => {
-                          const targetArtist = sheetTrack.artist;
-                          const targetId = sheetTrack.artistId || sheetTrack.artist;
-                          // opens on top of whatever is showing (player included)
-                          closeThen(() =>
-                            openCollection({ kind: 'artist', id: targetId, name: targetArtist })
-                          );
+                          const target=recordLink(sheetTrack,'artist',isOnline);
+                          closeThen(()=>openCollection(target));
                         }}
                       />
                       {sheetTrack.albumId && (
@@ -408,11 +389,17 @@ export const TrackActionSheet: React.FC = () => {
                           label={vi ? 'Xem album' : 'Go to Album'}
                           hint={sheetTrack.album || undefined}
                           onPress={() => {
-                            const albumId = sheetTrack.albumId!;
-                            closeThen(() => openCollection({ kind: 'album', id: albumId }));
+                            const target=recordLink(sheetTrack,'album',isOnline);
+                            closeThen(()=>openCollection(target));
                           }}
                         />
                       )}
+                      {exact && <SheetRow focusRef={scheduleLauncher} icon="time-outline" label={vi?'Hẹn phát bài này':'Schedule this song'}
+                        onPress={()=>{const ticket=aiDjEntryTicket();void withAiDjEntry(()=>{
+                          if(currentAction.current===sheetTrack)setSongPlan(planForPickedSong(vi,exact));
+                        },ticket)}}/>}
+                      {djEntries && <SheetRow icon="chatbubble-outline" label={vi?'Hỏi DJ về bài này':'Ask DJ about this track'}
+                        onPress={()=>{const ticket=aiDjEntryTicket();closeThen(()=>void withAiDjEntry(()=>askAiDjAboutTrack(sheetTrack),ticket));}} />}
                       <SheetRow
                         icon="radio-outline"
                         label={vi ? 'Radio từ bài này' : 'Start song radio'}
@@ -466,16 +453,15 @@ export const TrackActionSheet: React.FC = () => {
                       )}
                     </View>
                   </ScrollView>
-                )}
 
-                <Tap style={styles.cancelBtn} onPress={close}>
+                <Tap accessibilityRole="button" style={styles.cancelBtn} onPress={close}>
                   <Text style={styles.cancelText}>{vi ? 'Đóng' : 'Close'}</Text>
                 </Tap>
               </GlassSurface>
             </Tap>
           </Animated.View>
         </Pressable>
-      </KeyboardAvoidingView>
+      )}
       <ToastHere visible={Boolean(actionTrack)} />
     </Modal>
   );
@@ -487,19 +473,21 @@ const QuickTile: React.FC<{
   label: string;
   tint?: string;
   onPress: () => void;
-}> = ({ icon, label, tint, onPress }) => (
-  <Tap
-    style={styles.quickTile}
+}> = ({ icon, label, tint, onPress }) => {
+  const {width,fontScale}=useWindowDimensions();
+  const wide=width<370||fontScale>1.15;
+  return <Tap
+    style={[styles.quickTile,wide&&{flexBasis:'46%',flexDirection:'row',paddingHorizontal:10}]}
     onPress={onPress}
     accessibilityRole="button"
     accessibilityLabel={label}
   >
-    <Ionicons name={icon} size={22} color={tint || UI.text} />
-    <Text style={styles.quickLabel} numberOfLines={2}>
+    {icon==='list'?<QueueMark color={tint||UI.text}/>:<Ionicons name={icon} size={22} color={tint || UI.text} />}
+    <Text style={[styles.quickLabel,{flexShrink:1},wide&&{fontSize:13,lineHeight:18,textAlign:'left'}]}>
       {label}
     </Text>
   </Tap>
-);
+};
 
 /** a row inside a grouped card: icon, title, optional grey detail */
 const SheetRow: React.FC<{
@@ -509,20 +497,23 @@ const SheetRow: React.FC<{
   tint?: string;
   chevron?: 'chevron-up' | 'chevron-down';
   indent?: boolean;
+  focusRef?:React.Ref<View>;
   onPress: () => void;
-}> = ({ icon, label, hint, tint, chevron, indent, onPress }) => (
-  <Tap
+}> = ({ icon, label, hint, tint, chevron, indent, focusRef, onPress }) => (
+  <Tap ref={focusRef}
     style={[styles.groupRow, indent && styles.groupRowIndent]}
     onPress={onPress}
     accessibilityRole="button"
+    accessibilityLabel={label}
+    accessibilityHint={hint}
   >
     {icon ? <Ionicons name={icon} size={20} color={tint || UI.text} /> : null}
     <View style={{ flex: 1, minWidth: 0 }}>
-      <Text style={styles.menuLabel} numberOfLines={1}>
+      <Text style={styles.menuLabel}>
         {label}
       </Text>
       {hint ? (
-        <Text style={styles.groupHint} numberOfLines={1}>
+        <Text style={styles.groupHint} numberOfLines={2}>
           {hint}
         </Text>
       ) : null}
@@ -538,10 +529,12 @@ const styles = themedSheet(() => ({
     justifyContent: 'flex-end',
   },
   sheetOuter: {
+    flexShrink: 1,
     paddingHorizontal: 10,
     paddingBottom: 18,
   },
   sheet: {
+    flexShrink: 1,
     borderRadius: 28,
     paddingHorizontal: 18,
     paddingTop: 10,
@@ -584,21 +577,14 @@ const styles = themedSheet(() => ({
     fontWeight: '700',
     marginTop: 4,
   },
-  menuItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 13,
-    paddingHorizontal: 6,
-    gap: 14,
-  },
   quickRow: {
-    flexDirection: 'row',
+    flexDirection: 'row',flexWrap:'wrap',
     gap: 8,
     marginTop: 4,
     marginBottom: 10,
   },
   quickTile: {
-    flex: 1,
+    flexGrow:1,flexBasis:0,minHeight:50,
     minWidth: 0,
     alignItems: 'center',
     justifyContent: 'center',
@@ -634,7 +620,7 @@ const styles = themedSheet(() => ({
     minHeight: 44,
   },
   groupHint: {
-    color: UI.fg(0.5),
+    color: UI.text2,
     fontSize: 12.5,
     marginTop: 1,
   },
@@ -643,29 +629,6 @@ const styles = themedSheet(() => ({
     fontSize: 15,
     fontWeight: '500',
     flex: 1,
-  },
-  playlistPicker: {
-    paddingVertical: 8,
-  },
-  newPlRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 10,
-  },
-  input: {
-    flex: 1,
-    backgroundColor: UI.fg(0.08),
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: UI.text,
-    fontSize: 14,
-  },
-  createBtn: {
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    justifyContent: 'center',
-    alignItems: 'center',
   },
   cancelBtn: {
     marginTop: 10,

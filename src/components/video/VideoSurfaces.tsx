@@ -3,9 +3,10 @@
 //   <VideoAmbient>      the scenes, blurred and dimmed, lighting the background
 //                       (`live` = it moves; otherwise it rests on the last scene)
 
+import {matchTitle} from '../../services/video/mvDiscovery';
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
-import { VideoView } from 'expo-video';
+import { VideoView } from './MvPicture';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -36,6 +37,46 @@ function useLive(on: boolean) {
     return VideoLive.hold();
   }, [on]);
 }
+
+// A remounted surface (including a return from full screen) may not yet have a
+// decoded frame. Keep the artwork only through the first fade, then release it.
+const StageFrame = React.memo(({ artworkUrl, accent }: { artworkUrl?: string; accent: string }) => {
+  const [visible, setVisible] = useState(false);
+  const shown = useRef(new Animated.Value(0)).current;
+  const started = useRef(false);
+  const reveal = useCallback(() => {
+    if (started.current) return;
+    started.current = true;
+    Animated.timing(shown, { toValue: 1, duration: 180, useNativeDriver: true })
+      .start(({ finished }) => { if (finished) setVisible(true); });
+  }, [shown]);
+  useEffect(() => {
+    if (visible) return;
+    const timer = setTimeout(reveal, 1200);
+    return () => clearTimeout(timer);
+  }, [reveal, visible]);
+  return (
+    <>
+      {!visible && (
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: accent + '50' }]}>
+          {!!artworkUrl && <Image source={{ uri: artworkUrl }} resizeMode="cover"
+            style={StyleSheet.absoluteFill} />}
+        </View>
+      )}
+      <Animated.View style={[StyleSheet.absoluteFill, { opacity: shown }]}>
+        <VideoView layer="stage"
+          player={VideoStore.player!}
+          style={styles.fill}
+          contentFit="cover"
+          nativeControls={false}
+          allowsPictureInPicture={false}
+          pointerEvents="none"
+          onFirstFrameRender={reveal}
+        />
+      </Animated.View>
+    </>
+  );
+});
 
 export const MusicVideoStage: React.FC<{
   width: number;
@@ -82,9 +123,13 @@ export const MusicVideoStage: React.FC<{
     ? null
     : st.status === 'none'
       ? {
-          icon: 'videocam-off-outline',
-          title: vi ? 'Không tìm thấy MV cho bài này' : 'No music video for this song',
-          sub: vi ? 'Chạm nút camera để xem ảnh bìa' : 'Tap the camera button for the cover',
+          icon: st.issue === 'choice' ? 'film-outline' : 'videocam-outline',
+          title: matchTitle(st.issue,vi),
+          sub: st.issue === 'choice'
+            ? (vi ? 'Bản thu có thể khác bài đang nghe' : 'The recording may be different')
+            : st.issue === 'private'
+              ? (vi ? 'Nhập tên hoặc dán liên kết' : 'Search by name or paste a link')
+              : (vi ? 'Chạm nút camera để xem ảnh bìa' : 'Tap the camera button for the cover'),
         }
       : st.status === 'error'
         ? {
@@ -131,17 +176,6 @@ export const MusicVideoStage: React.FC<{
   }, [landscape]);
   const aspect = Math.max(0.5, Math.min(2.4, st.aspect || 16 / 9));
   const h = Math.round(width / aspect);
-  // the picture fades in on its first frame (no black flash while the layer attaches)
-  const shown = useRef(new Animated.Value(0)).current;
-  const onFirstFrame = () =>
-    Animated.timing(shown, { toValue: 1, duration: 280, useNativeDriver: true }).start();
-  useEffect(() => {
-    if (!ready) return;
-    // safety net: a layer that never reports its first frame still appears
-    const t = setTimeout(onFirstFrame, 1200);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready]);
   // the badge: hidden until the picture is tapped, then fades out again after a few seconds
   const [chrome, setChrome] = useState(false);
   const chromeOp = useRef(new Animated.Value(0)).current;
@@ -175,22 +209,12 @@ export const MusicVideoStage: React.FC<{
   }, [ready, showChrome]);
   return (
     <View style={[styles.stage, { width, height: h }, style]}>
-      {ready ? (
-        <Animated.View style={[StyleSheet.absoluteFill, { opacity: shown }]}>
-          <VideoView
-            key={layerKey}
-            player={VideoStore.player!}
-            style={styles.fill}
-            contentFit="cover"
-            nativeControls={false}
-            allowsPictureInPicture={false}
-            pointerEvents="none"
-            onFirstFrameRender={onFirstFrame}
-          />
-        </Animated.View>
-      ) : null}
+      {ready && (
+        <StageFrame key={JSON.stringify([trackId, st.videoId, layerKey])}
+          artworkUrl={artworkUrl} accent={accent} />
+      )}
       {!ready && notice && (
-        <View style={styles.wait}>
+        <View style={[styles.wait,{gap:6}]} testID="mv-discovery">
           {artworkUrl ? (
             <Image
               source={{ uri: artworkUrl }}
@@ -199,20 +223,23 @@ export const MusicVideoStage: React.FC<{
               blurRadius={Platform.OS === 'web' ? 0 : 18}
             />
           ) : null}
-          <View style={styles.noticeIcon}>
+          {(h>=185||!onPick)&&<View style={styles.noticeIcon}>
             <Ionicons name={notice.icon} size={20} color="#fff" />
-          </View>
+          </View>}
           <Text style={styles.noticeTitle} numberOfLines={2}>
             {notice.title}
           </Text>
-          <Text style={styles.waitText} numberOfLines={2}>
+          {(h>=134||!onPick)&&<Text style={styles.waitText} numberOfLines={2}>
             {notice.sub}
-          </Text>
+          </Text>}
           {onPick && (st.status === 'none' || st.status === 'error') && (
             <Tap
               feedback="opacity"
               hitSlop={6}
               onPress={onPick}
+              testID="mv-discovery-pick"
+              accessibilityLabel={st.status === 'none' ? (vi?'Chọn MV':'Choose a video') :
+                (vi?'Chọn MV khác':'Pick another video')}
               style={styles.pickBtn}
               accessibilityRole="button"
               accessibilityHint={vi ? 'Chọn MV khác cho bài này' : 'Choose a video for this song'}
@@ -376,7 +403,7 @@ export const VideoAmbient: React.FC<{
   if (!ready) return null;
   return (
     <View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: level }, style]}>
-      <VideoView
+      <VideoView layer="ambient"
         player={VideoStore.player!}
         // larger than the screen: the blur has no hard edges
         style={[styles.fill, { transform: [{ scale: 1.35 }] }]}
@@ -475,10 +502,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    marginTop: 10,
-    paddingHorizontal: 14,
-    height: 32,
-    borderRadius: 16,
+    paddingHorizontal: 18,
+    minHeight: 44,
+    borderRadius: 22,
     backgroundColor: 'rgba(255,255,255,0.18)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.28)',

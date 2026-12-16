@@ -11,10 +11,9 @@ import { useHolySic } from '../../context/HolySicContext';
 import { GlassSurface } from '../GlassSurface';
 import { T as UI, themedSheet } from '../../theme/ui';
 import {
-  ToastAction,
   ToastStore,
   useToastHost,
-  useToastMessage,
+  useToastNotice,
 } from '../../services/ui/toastStore';
 
 /** Put as the LAST child inside a sheet's <Modal>: the toast shows on top of the sheet */
@@ -24,32 +23,45 @@ export const ToastHere: React.FC<{ visible: boolean }> = ({ visible }) =>
 /** The app's toast, drawn in whichever layer is on top (it used to hide behind open modals).
  *  Drops in from the top with a spring and lifts away when it ends, like an iOS banner. */
 export const ToastPill: React.FC = () => {
-  const { palette } = useHolySic();
-  const toastMessage = useToastMessage();
+  const { palette, ambient } = useHolySic();
+  const notice = useToastNotice();
   const insets = useSafeAreaInsets();
-  const [shown, setShown] = useState<string | null>(toastMessage);
-  const [act, setAct] = useState<ToastAction | null>(null);
+  // Retain the label for exit motion, never the previous tap handler.
+  const [closing,setClosing] = useState('');
   const v = useRef(new Animated.Value(0)).current;
+  const still = ambient.reduceMotion || ambient.lowPower;
+  const message = notice?.text;
   useEffect(() => {
-    if (toastMessage) {
-      setShown(toastMessage);
-      setAct(ToastStore.action());
+    if (message) {
+      setClosing(message);
+      if (still) v.setValue(1);
+      else {
+        v.setValue(0);
+        Animated.spring(v, { toValue: 1, useNativeDriver: true, speed: 14, bounciness: 9 }).start();
+      }
+    } else if (still) {
+      setClosing('');
       v.setValue(0);
-      Animated.spring(v, { toValue: 1, useNativeDriver: true, speed: 14, bounciness: 9 }).start();
     } else {
       Animated.timing(v, {
         toValue: 0,
         duration: 180,
         easing: Easing.in(Easing.quad),
         useNativeDriver: true,
-      }).start(({ finished }) => finished && setShown(null));
+      }).start(({ finished }) => finished && setClosing(''));
     }
-  }, [toastMessage, v]);
+    return () => v.stopAnimation();
+  }, [message, v, still]);
+  const shown = message || closing;
+  const act = notice?.action;
   if (!shown) return null;
   const bad = /lỗi|không thể|thất bại|error|fail|couldn|can.t/i.test(shown);
   return (
     <Animated.View
-      pointerEvents={toastMessage ? 'box-none' : 'none'}
+      accessible={false}
+      accessibilityElementsHidden={!notice}
+      importantForAccessibility={notice ? 'auto' : 'no-hide-descendants'}
+      pointerEvents={notice ? 'box-none' : 'none'}
       accessibilityLiveRegion="polite"
       style={[
         styles.toastWrap,
@@ -66,11 +78,12 @@ export const ToastPill: React.FC = () => {
       <GlassSurface
         intensity={75}
         tintColor={UI.shade(22, 22, 32, 0.92)}
-        style={[styles.toastPill, { borderColor: palette.accent + '44' }]}
+        style={[styles.toastPill, act && {paddingVertical: 3}, { borderColor: palette.accent + '44' }]}
       >
         {/* tap the message to dismiss early; the action (e.g. Undo) is its own button */}
         <Pressable
-          onPress={ToastStore.hide}
+          disabled={!notice}
+          onPress={() => notice && ToastStore.dismiss(notice)}
           accessibilityRole="button"
           accessibilityLabel={shown}
           style={styles.toastMsg}
@@ -82,13 +95,9 @@ export const ToastPill: React.FC = () => {
           />
           <Text style={styles.toastText}>{shown}</Text>
         </Pressable>
-        {act && (
+        {notice && act && (
           <Pressable
-            onPress={() => {
-              act.onPress();
-              ToastStore.hide();
-            }}
-            hitSlop={10}
+            onPress={() => ToastStore.perform(notice)}
             accessibilityRole="button"
             accessibilityLabel={act.label}
             style={({ pressed }) => [styles.toastAction, pressed && { opacity: 0.6 }]}
@@ -115,6 +124,7 @@ const styles = themedSheet(() => ({
   toastMsg: { flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 1 },
   toastText: { color: UI.text, fontSize: 13, fontWeight: '700', flexShrink: 1 },
   toastAction: {
+    minHeight: 44, minWidth: 44, maxWidth: '44%', justifyContent: 'center',
     marginLeft: 4,
     paddingLeft: 10,
     borderLeftWidth: StyleSheet.hairlineWidth,
