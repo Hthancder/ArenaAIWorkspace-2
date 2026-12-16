@@ -1,8 +1,13 @@
+import {HolySicAudioSessionModule as sessionCommands} from '../../../modules/holysic-audio-session';
 // Cross-Platform HolySic Audio Engine:
 // - Native iOS/Android: expo-audio (AVPlayer background session, silent switch override, native Lock Screen & Dynamic Island controls!)
 // - Web: HTML5 Audio + WebAudio 10-Band Parametric EQ, Bass Boost, Reverb & 8D Spatial Panning + MediaSession Lock Screen API
 
 import { AppActivity, ScreenCover } from '../appActivity';
+import {scheduledOutputGuard,watchScheduledSound} from './scheduledOutput';
+import {locateTimeline,timelineSeek,type Timeline} from './jukeboxTimeline';
+import {prepareMedia,type StagedMedia} from '../playback/sessionMedia';
+import type {ResolvedStream} from '../../types/music';
 import { PlaybackClock } from './playbackClock';
 import { perfCount } from '../perfProbe';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
@@ -66,6 +71,7 @@ export interface EngineStatus {
   durationSec: number;
   didJustFinish: boolean;
   error: string | null;
+  jukeboxRow?:number;
 }
 
 type StatusCallback = (status: EngineStatus) => void;
@@ -92,11 +98,129 @@ class HolySicAudioEngine {
   private eightDTimer: ReturnType<typeof setInterval> | null = null;
   private dspAttachedElements = new WeakSet<HTMLAudioElement>();
 
+  // An ephemeral Workbench sample may only borrow silence. A primary play intent
+  // reclaims it synchronously, before the primary source starts, not on a later UI render.
+  private sampleInterrupt: (() => void) | null = null;
+  private resolving: symbol | null = null;
+
+  reservePrimaryOutput(): () => void {
+    this.claimPrimary();
+    const owner = this.resolving = Symbol();
+    return () => { if (this.resolving === owner) this.resolving = null; };
+  }
+
+  borrowSilence(interrupt: () => void): (() => void) | null {
+    if (this.sampleInterrupt || this.resolving || this.startTimer || this.isCrossfading()) return null;
+    try {
+      const p = this.nativePlayer, el = this.webAudio;
+      const status = p?.currentStatus;
+      if (p && (p.playing || status?.playing || status?.timeControlStatus === 'waitingToPlayAtSpecifiedRate') ||
+          el && !el.paused && !el.ended) return null;
+    } catch { return null; }
+    this.sampleInterrupt = interrupt;
+    return () => { if (this.sampleInterrupt === interrupt) this.sampleInterrupt = null; };
+  }
+
+  private claimPrimary(): void {
+    const interrupt = this.sampleInterrupt;
+    this.sampleInterrupt = null;
+    try { interrupt?.(); } catch { /* A sample UI must never block the primary transport. */ }
+  }
+  sampleVolume(): number { return this.userVolume; }
+
   private statusListeners = new Set<StatusCallback>();
   private remoteActionListener: RemoteActionCallback | null = null;
   private currentLab: AudioLabSettings | null = null;
   private initializedMode = false;
   private loadSeq = 0;
+  private commandEpoch=0;
+  sessionEpoch(){return this.loadSeq+'-'+this.commandEpoch}
+  private timed?:StagedMedia;
+  private jukebox?:{clock:Timeline; row:number; dispose:()=>void};
+  isJukebox(){return !!this.jukebox}
+  // Effect surfaces read the current logical row; never infer from a setting.
+  // undefined = ordinary transport, false = the last song in an admitted run.
+  jukeboxTailOverlap():boolean|undefined {
+    const run=this.jukebox;
+    return run ? run.row+1 < run.clock.spans.length : undefined;
+  }
+  jukeboxTailStart():number|undefined {
+    const run=this.jukebox;
+    if(!run)return;
+    const span=run.clock.spans[run.row],next=run.clock.spans[run.row+1];
+    return span&&next ? (span.inFrame+next.start-span.start)/run.clock.rate-.2 : undefined;
+  }
+  private releaseJukebox(){
+    const owner=this.jukebox;
+    this.jukebox=undefined;
+    owner?.dispose();
+  }
+  // Same player, output, artwork, DSP and status authority as a normal track.
+  // The temporary candidate is decoded, but hasn't started playing.
+  adoptJukebox(media:StagedMedia,track:Track,volume:number,clock:Timeline,dispose:()=>void){
+    this.claimPrimary();
+    this.stop();
+    this.killFades();
+    this.jukebox={clock,row:0,dispose};
+    this.userVolume=Math.max(0,Math.min(1,volume));
+    this.rampFactor=1;
+    this.awaitingAudible=true;
+    if(media.native)void this.loadNative(media.stream.url,track,this.effectiveVolume(),undefined,media.native);
+    else if(media.web)void this.loadWeb(media.stream.url,track,this.effectiveVolume(),false,0,media.web);
+  }
+  publishJukeboxTrack(track:Track){
+    if(!this.jukebox)return;
+    this.lockTrack=track;
+    this.lockText=null;
+    if(Platform.OS==='web')this.setupWebMediaSession(track);
+    else {
+      try{this.nativePlayer?.updateLockScreenMetadata(this.lockMetadata(track))}catch{}
+    }
+    this.audibleListener?.(track.id);
+  }
+  private timedWatch?:ReturnType<typeof watchScheduledSound>;
+  scheduledOutputGuard(){return scheduledOutputGuard(Platform.OS,sessionCommands)}
+  watchTimedPlayback(media:StagedMedia,signal:AbortSignal,onLoss:()=>void):Promise<boolean>{
+    if(!media.timedTicket || this.timed!==media ||
+       (media.native?media.native!==this.nativePlayer:!media.web||media.web!==this.webAudio))return Promise.resolve(false);
+    this.timedWatch=watchScheduledSound(media,sessionCommands,signal,onLoss);
+    return this.timedWatch.started.then(confirmed=>{
+      if(confirmed && this.timed===media && this.awaitingAudible)this.onAudible();
+      return confirmed;
+    });
+  }
+  private releaseTimed(manualPlay=false){
+    this.timedWatch?.close();this.timedWatch=undefined;
+    if(this.timed?.native){
+      try{sessionCommands?.releaseScheduledAudio?.(this.timed.native,manualPlay)}catch{/* Never unmute an unowned item. */}
+    }
+    this.timed=undefined;
+  }
+  async stageSession(stream:ResolvedStream,track:Track,offset:number,signal:AbortSignal){
+    await this.ensureInitialized();
+    if(signal.aborted)return 'cancelled' as const;
+    return prepareMedia(stream,offset,!!track.isLive,signal,Platform.OS==='web'?undefined:
+      ()=>createAudioPlayer({uri:stream.url,headers:stream.headers},
+        {updateInterval:250,keepAudioSessionActive:true,preferredForwardBufferDuration:10}));
+  }
+
+  // Prepared players have already sought and started muted. Reuse that exact
+  // instance. Installing listeners and switching output must have no await gap.
+  adoptSession(media:StagedMedia,track:Track,volume:number,startPrepared=false){
+    this.claimPrimary();
+    this.stop();
+    if(media.timedTicket)this.timed=media;
+    this.userVolume=Math.max(0,Math.min(1,volume));
+    this.rampFactor=1;
+    this.awaitingAudible=true;
+    const {url,headers}=media.stream;
+    if(media.native){
+      void this.loadNative(url,track,this.effectiveVolume(),headers,media.native,startPrepared);
+    }else if(media.web){
+      void this.loadWeb(url,track,this.effectiveVolume(),!media.web.crossOrigin,0,media.web,startPrepared);
+    }
+  }
+
   private nativeSub: { remove: () => void } | null = null;
 
   /** Audio Lab covers the visualizer, so stop its FFT and JS event traffic until the sheet closes. */
@@ -205,11 +329,44 @@ class HolySicAudioEngine {
     };
   }
 
+  private commandSub?:{remove():void};
+  private audibleListener?: (trackId:string|null)=>void;
+  onAudibleChange(cb:(trackId:string|null)=>void){
+    this.audibleListener=cb;
+    return ()=>{if(this.audibleListener===cb)this.audibleListener=undefined};
+  }
+
+  private trackCommands(active:boolean){
+    if(!sessionCommands?.setTrackCommands)return;
+    if(active&&!this.commandSub){
+      const sub=sessionCommands.addListener('onTrackCommand',({action})=>{
+        if(this.nativePlayer)this.remoteActionListener?.(action);
+      });
+      this.commandSub=sub;
+      void sessionCommands.setTrackCommands(true).catch(()=>{
+        if(this.commandSub===sub){sub.remove();this.commandSub=undefined}
+      });
+    }else if(!active&&this.commandSub){
+      this.commandSub.remove();this.commandSub=undefined;
+      void sessionCommands.setTrackCommands(false).catch(()=>{});
+    }
+  }
+
   onRemoteAction(cb: RemoteActionCallback): void {
     this.remoteActionListener = cb;
   }
 
   private emit(status: EngineStatus): void {
+    if (status.isPlaying) this.claimPrimary(); // Native remote controls can bypass play().
+    this.timedWatch?.status(status);
+    if(this.jukebox){
+      const {clock}=this.jukebox,row=locateTimeline(clock,status.currentTimeSec);
+      this.jukebox.row=row.index;
+      status={...status,currentTimeSec:row.time,durationSec:row.duration,jukeboxRow:row.index};
+      if(Platform.OS==='web'&&typeof navigator!=='undefined'){
+        try{navigator.mediaSession?.setPositionState({duration:row.duration,position:row.time,playbackRate:this.effRate()})}catch{}
+      }
+    }
     this.statusListeners.forEach((cb) => cb(status));
   }
 
@@ -221,9 +378,16 @@ class HolySicAudioEngine {
     url: string,
     track: Track,
     volume = 1.0,
-    headers?: Record<string, string>
+    headers?: Record<string, string>,
+    stillCurrent?:()=>boolean,
+    initialOffset = 0
   ): Promise<void> {
+    this.claimPrimary();
     await this.ensureInitialized();
+    // Initialization can outlast the user's request; never replace a newer player's source.
+    if(stillCurrent&&!stillCurrent())return;
+    this.releaseTimed();
+    this.releaseJukebox();
     this.loadSeq += 1;
     this.cancelPendingStart();
     if (this.fadeInSec <= 0) this.startAt = 0; // only a sequential crossfade delays the start
@@ -241,7 +405,11 @@ class HolySicAudioEngine {
     if (Platform.OS !== 'web') {
       await this.loadNative(url, track, volume, headers);
     } else {
-      await this.loadWeb(url, track, volume);
+      // A local blob is seekable. Set its initial position before the first play event
+      // so the listener never hears the intro while we wait for audible progress.
+      const offset = !track.isLive && url.startsWith('blob:') && Number.isFinite(initialOffset)
+        && initialOffset > 0 && initialOffset < track.durationSec ? initialOffset : 0;
+      await this.loadWeb(url, track, volume, false, offset);
     }
   }
 
@@ -254,6 +422,9 @@ class HolySicAudioEngine {
    */
   waitUntilAudible(timeoutMs: number): Promise<'ok' | 'error' | 'timeout' | 'superseded'> {
     const seq = this.loadSeq;
+    // A direct media element may have failed before this subscriber mounted.
+    // An anonymous CORS element still has one plain-element fallback below.
+    if(Platform.OS==='web'&&this.webAudio?.error&&!this.webAudio.crossOrigin)return Promise.resolve('error');
     // a sequential crossfade holds the start back on purpose
     timeoutMs += Math.max(0, this.startAt - Date.now());
     return new Promise((resolve) => {
@@ -270,7 +441,7 @@ class HolySicAudioEngine {
       const unsub = this.onStatus((st) => {
         if (seq !== this.loadSeq) return finish('superseded');
         if (st.error) return finish('error');
-        if (st.currentTimeSec > 0) {
+        if (st.currentTimeSec > 0 && !st.isBuffering && st.isPlaying) {
           if (firstTime === null) firstTime = st.currentTimeSec;
           if (st.currentTimeSec - firstTime > 0.2 || st.currentTimeSec > 0.6) finish('ok');
         }
@@ -289,7 +460,7 @@ class HolySicAudioEngine {
   /** the expo-audio player of the current song (iOS/Android; null on web, between songs, while
    *  a crossfade hands over) — PiP times its lyrics from it natively */
   currentNativePlayer(): AudioPlayer | null {
-    return this.nativePlayer;
+    return this.jukebox?null:this.nativePlayer;
   }
   subscribePlayer(cb: () => void): () => void {
     this.playerSubs.add(cb);
@@ -305,6 +476,14 @@ class HolySicAudioEngine {
 
   /** Stops and tears down the current player (used when every stream candidate failed). */
   stop(): void {
+    this.releaseTimed();
+    this.trackCommands(false);
+    this.audibleListener?.(null);
+    if(Platform.OS==='web'&&typeof navigator!=='undefined'&&navigator.mediaSession){
+      for(const k of ['play','pause','stop','nexttrack','previoustrack','seekto'] as const){
+        try{navigator.mediaSession.setActionHandler(k,null)}catch{}
+      }
+    }
     this.loadSeq += 1;
     this.cancelPendingStart();
     this.startAt = 0;
@@ -321,6 +500,7 @@ class HolySicAudioEngine {
         this.webPollTimer = null;
       }
     }
+    this.releaseJukebox();
   }
 
   // ───── Spectrum visualizer (Cog) — real PCM on iOS, AnalyserNode on web ─────
@@ -601,7 +781,9 @@ class HolySicAudioEngine {
     url: string,
     track: Track,
     volume: number,
-    headers?: Record<string, string>
+    headers?: Record<string, string>,
+    staged?: AudioPlayer,
+    startPrepared=false
   ): Promise<void> {
     try {
       // A fresh AVPlayer per track guarantees status events never leak from the previous item.
@@ -620,7 +802,7 @@ class HolySicAudioEngine {
         this.setSpectrumStatus(
           this.currentIsHls ? { state: 'unsupported', reason: 'hls' } : { state: 'waiting' }
         );
-      const player = createAudioPlayer(source, {
+      const player = staged ?? createAudioPlayer(source, {
         updateInterval: 250,
         keepAudioSessionActive: true,
         preferredForwardBufferDuration: 10,
@@ -633,7 +815,7 @@ class HolySicAudioEngine {
       this.nativeSub = player.addListener('playbackStatusUpdate', (st) => {
         if (seq !== this.loadSeq || this.nativePlayer !== player) return;
         this.nativePlaying = !!st.playing;
-        if (this.awaitingAudible && st.playing && (st.currentTime || 0) > 0.05) this.onAudible();
+        if (this.awaitingAudible && !this.timed && st.playing && (st.currentTime || 0) > 0.05) this.onAudible();
         const held = !!this.startTimer;
         this.emit({
           isPlaying: st.playing || held,
@@ -641,7 +823,7 @@ class HolySicAudioEngine {
           currentTimeSec: st.currentTime || 0,
           durationSec: st.duration > 0 ? st.duration : track.durationSec || 0,
           didJustFinish: st.didJustFinish,
-          error: st.playbackState === 'failed' ? 'Native playback failed' : null,
+          error: st.playbackState === 'failed' || (this.jukebox&&st.mediaServicesDidReset) ? 'Native playback failed' : null,
         });
       });
 
@@ -653,17 +835,33 @@ class HolySicAudioEngine {
       }
       PlaybackClock.setRate(this.effRate());
 
+      this.lockTrack = track;
+      this.lockText = null;
+      try { this.trackCommands(true); } catch { /* older native module */ }
       try {
-        this.lockTrack = track;
-        this.lockText = null;
         player.setActiveForLockScreen(true, this.lockMetadata(track), {
-          showSeekForward: true,
-          showSeekBackward: true,
+          showSeekForward: !this.commandSub && !track.isLive,
+          showSeekBackward: !this.commandSub && !track.isLive,
         });
       } catch {
         // Lock screen metadata is best-effort
       }
 
+      if(staged&&(this.jukebox||startPrepared)){
+        staged.muted=false;
+        staged.play();
+        return;
+      }
+      if(staged){
+        this.nativePlaying=true;
+        // A native timed claim already unmuted at zero gain. Never undo a
+        // revocation that arrived between the claim and this handoff.
+        if(this.timed?.native!==staged){
+          staged.muted=false;
+          this.onAudible();
+        }
+        return;
+      }
       this.startWhenDue(() => {
         if (this.nativePlayer === player && seq === this.loadSeq) player.play();
       });
@@ -686,6 +884,7 @@ class HolySicAudioEngine {
     return {
       title: text ? text.title : track.title,
       artist: text ? text.artist : track.artist,
+      ...(this.jukebox?this.nativeLogicalClock():{}),
       // '' = no album after the small line (iOS shows "artist — album")
       albumTitle: text && text.album !== undefined ? text.album : track.album || 'HolySic',
       // http covers + on-device ones (Local Files art, folder covers): MediaController loads
@@ -699,6 +898,13 @@ class HolySicAudioEngine {
    * title and artist. Only for the song still playing — a late line never lands on the next one.
    * Returns false when there is no card to write to.
    */
+  private nativeLogicalClock(){
+    const {clock,row}=this.jukebox!;
+    const s=clock.spans[row];
+    return {holyOrigin:(s.start-s.inFrame)/clock.rate,holyDuration:s.frames/clock.rate,
+      holyMin:s.publish/clock.rate,holyMax:(s.start+s.outFrame-s.inFrame-1)/clock.rate};
+  }
+
   setLockScreenText(
     trackId: string,
     text: { title: string; artist: string; album?: string } | null
@@ -763,20 +969,18 @@ class HolySicAudioEngine {
         album: track.album || 'HolySic',
         artwork,
       });
-      navigator.mediaSession.setActionHandler('play', () => this.play());
-      navigator.mediaSession.setActionHandler('pause', () => this.pause());
-      navigator.mediaSession.setActionHandler('previoustrack', () =>
-        this.remoteActionListener?.('prev')
-      );
-      navigator.mediaSession.setActionHandler('nexttrack', () =>
-        this.remoteActionListener?.('next')
-      );
-      navigator.mediaSession.setActionHandler('seekto', (details) => {
-        if (typeof details.seekTime === 'number') this.seekTo(details.seekTime);
-      });
-    } catch {
-      // ignore unsupported MediaSession handlers
-    }
+    } catch { /* an unavailable artwork/metadata API must not disable controls */ }
+    const bind=(key:MediaSessionAction,fn:MediaSessionActionHandler|null)=>{
+      try{navigator.mediaSession.setActionHandler(key,fn)}catch{}
+    };
+    bind('play',()=>this.play());
+    bind('pause',()=>this.pause());
+    bind('stop',()=>this.pause());
+    bind('nexttrack',()=>this.remoteActionListener?.('next'));
+    bind('previoustrack',()=>this.remoteActionListener?.('prev'));
+    bind('seekto',track.isLive?null:(details)=>{
+      if(typeof details.seekTime==='number')this.seekTo(details.seekTime);
+    });
   }
 
   private tryAttachWebDsp(el: HTMLAudioElement): void {
@@ -877,7 +1081,7 @@ class HolySicAudioEngine {
     }
   }
 
-  private async loadWeb(url: string, track: Track, volume: number): Promise<void> {
+  private async loadWeb(url: string, track: Track, volume: number, plain=false, offset=0, staged?:HTMLAudioElement,startPrepared=false): Promise<void> {
     if (typeof window === 'undefined' || typeof Audio === 'undefined') return;
 
     if (this.webAudio) {
@@ -892,18 +1096,22 @@ class HolySicAudioEngine {
 
     // bit-perfect: the element plays straight to the output, never through the Web Audio graph
     const canUseCorsDsp =
-      !this.bitPerfect &&
-      (url.startsWith('data:') ||
+      !plain && !this.bitPerfect &&
+      (track.source==='radio' || url.startsWith('data:') ||
         url.startsWith('blob:') ||
         url.includes('itunes.apple.com') ||
         url.includes('mzstatic.com'));
 
-    const el = new Audio();
-    if (canUseCorsDsp) {
-      el.crossOrigin = 'anonymous';
+    const el = staged ?? new Audio();
+    const timed = !!staged && this.timed?.web===staged;
+    if(!staged){
+      if (canUseCorsDsp) el.crossOrigin = 'anonymous';
+      el.preload = 'auto';
+      el.src = url;
+      if (offset > 0) {
+        try { el.currentTime = offset; } catch { /* fallback seek after the source loads */ }
+      }
     }
-    el.preload = 'auto';
-    el.src = url;
     el.volume = Math.max(0, Math.min(1, volume));
 
     if (this.currentLab || this.tempRate) {
@@ -923,7 +1131,7 @@ class HolySicAudioEngine {
 
     const pushCurrent = (didJustFinish = false, error: string | null = null) => {
       if (this.webAudio !== el) return;
-      if (this.awaitingAudible && !el.paused && el.currentTime > 0.05) this.onAudible();
+      if (this.awaitingAudible && !this.timed && !el.paused && el.currentTime > 0.05) this.onAudible();
       const rawDur = el.duration;
       const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : track.durationSec || 0;
       const held = !!this.startTimer;
@@ -942,12 +1150,14 @@ class HolySicAudioEngine {
     el.addEventListener('waiting', () => pushCurrent(false));
     el.addEventListener('ended', () => pushCurrent(true));
     el.addEventListener('error', () => {
-      // Retry on the same element without crossOrigin if a CDN rejected anonymous CORS
-      if (el.crossOrigin) {
-        el.crossOrigin = null;
-        el.src = url;
-        el.load();
-        el.play().catch(() => {});
+      if(this.webAudio!==el)return;
+      // MediaElementSource permanently owns an element. A CORS-blocked radio
+      // must retry on a fresh, direct element or Web Audio can silence it.
+      if (el.crossOrigin && !timed && !this.jukebox) {
+        this.claimPrimary();
+        this.webAudio=null;
+        el.removeAttribute('src');
+        void this.loadWeb(url,track,this.userVolume,true,offset);
         return;
       }
       pushCurrent(false, 'Audio stream unavailable');
@@ -959,10 +1169,23 @@ class HolySicAudioEngine {
       }
     }, 200);
 
+    if(staged&&(this.jukebox||startPrepared)){
+      if(this.audioCtx?.state==='suspended')this.audioCtx.resume().catch(()=>{});
+      staged.muted=false;
+      void staged.play().then(()=>pushCurrent(false),()=>pushCurrent(false,'Could not play local audio'));
+      return;
+    }
+    if(staged){
+      if(this.audioCtx?.state==='suspended')this.audioCtx.resume().catch(()=>{});
+      staged.muted=false;
+      if(!timed)this.onAudible();
+      return;
+    }
     try {
       if (this.audioCtx && this.audioCtx.state === 'suspended') {
         await this.audioCtx.resume();
       }
+      if(this.webAudio!==el)return;
       if (this.startAt > Date.now() + 30) {
         this.startWhenDue(() => {
           if (this.webAudio === el) el.play().catch(() => {});
@@ -971,8 +1194,11 @@ class HolySicAudioEngine {
         return;
       }
       this.startAt = 0;
-      await el.play();
-      pushCurrent(false);
+      // Do not await play(): Chromium can keep it pending indefinitely
+      // while a stream stalls, or reject it *after* 'error' was dispatched.
+      // Let waitUntilAudible own the timeout and actual start. pushCurrent
+      // already checks the element, so a late settlement cannot revive it.
+      void el.play().then(()=>pushCurrent(false),()=>pushCurrent(false));
     } catch {
       // Autoplay blocked until user gesture; keep ready to play
       pushCurrent(false);
@@ -980,6 +1206,9 @@ class HolySicAudioEngine {
   }
 
   play(): void {
+    this.releaseTimed(true);
+    this.commandEpoch++;
+    this.claimPrimary();
     if (this.startTimer) {
       // resumed while a sequential crossfade was holding the start: go now
       const fn = this.startFn;
@@ -999,6 +1228,9 @@ class HolySicAudioEngine {
   }
 
   pause(): void {
+    // A listener pause or normal ending does not rewrite the receipt.
+    this.timedWatch?.close();
+    this.commandEpoch++;
     this.cancelPendingStart();
     this.startAt = 0;
     this.killFades();
@@ -1010,7 +1242,10 @@ class HolySicAudioEngine {
   }
 
   seekTo(seconds: number): void {
-    const clamped = Math.max(0, seconds);
+    this.commandEpoch++;
+    this.claimPrimary();
+    const room=this.jukebox;
+    const clamped = room?timelineSeek(room.clock,room.row,seconds):Math.max(0, seconds);
     if (Platform.OS !== 'web') {
       this.nativePlayer?.seekTo(clamped).catch(() => {});
     } else if (this.webAudio) {
@@ -1039,6 +1274,7 @@ class HolySicAudioEngine {
 
   /** Hand the current song over to a crossfade; call right before starting the next one. */
   beginCrossfade(sec: number, curve: CrossfadeCurve = 'equalPower'): void {
+    this.releaseTimed();
     this.flushFadeHold(1.2);
     const s = Math.max(0, Math.min(12, sec));
     if (s <= 0 || this.bitPerfect) return;
@@ -1089,6 +1325,7 @@ class HolySicAudioEngine {
    * status no longer reaches the app. A crossfade hand-over in progress is left alone.
    */
   releaseForSwitch(sec = 0.25): void {
+    if(this.jukebox){this.stop();return}
     if (this.fadeInSec > 0) return;
     this.loadSeq += 1;
     this.cancelPendingStart();
@@ -1153,6 +1390,7 @@ class HolySicAudioEngine {
 
   private onAudible(): void {
     this.awaitingAudible = false;
+    if(this.lockTrack)this.audibleListener?.(this.lockTrack.id);
     const sec = this.fadeInSec;
     this.fadeInSec = 0;
     if (this.rampTimer) clearInterval(this.rampTimer);
@@ -1343,7 +1581,7 @@ class HolySicAudioEngine {
       this.webAudio.playbackRate = r;
       (this.webAudio as any).preservesPitch = this.effPitch();
     }
-    PlaybackClock.setRate(r);
+    PlaybackClock.setRate(r, this.positionNow());
   }
 
   getTempRate(): number {
@@ -1354,7 +1592,7 @@ class HolySicAudioEngine {
   positionNow(): number | null {
     try {
       const t = Platform.OS !== 'web' ? this.nativePlayer?.currentTime : this.webAudio?.currentTime;
-      return typeof t === 'number' && Number.isFinite(t) ? t : null;
+      return typeof t === 'number'&&Number.isFinite(t)?this.jukebox?locateTimeline(this.jukebox.clock,t).time:t:null;
     } catch {
       return null;
     }
@@ -1364,7 +1602,7 @@ class HolySicAudioEngine {
     this.currentLab = input;
     const lab = this.bitPerfect ? { ...input, enabled: false } : input;
     const rate = this.effRate();
-    PlaybackClock.setRate(rate);
+    PlaybackClock.setRate(rate, this.positionNow());
 
     if (Platform.OS !== 'web') {
       if (this.nativePlayer) {

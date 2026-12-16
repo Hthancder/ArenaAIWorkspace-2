@@ -3,20 +3,23 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
-import { Alert, LayoutAnimation, Platform, Text, useWindowDimensions, View } from 'react-native';
+import {
+  Animated, Platform, ScrollView, type ScrollViewProps,
+  Text, useWindowDimensions, View,
+} from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
 import { PlaylistSort, PlaylistView } from '../../constants/preferences';
 import { resolveFontFamily, SWIPE_COLORS } from '../../constants/theme';
-import { compareNames, isLocalTrack, playlistCoverOf } from '../../services/local/localLibrary';
+import {listenStats,recordingIdentity} from '../../services/library/likedListening';
+import {useListeningAvailability} from './ListeningSet';
+import { compareNames } from '../../services/local/localLibrary';
 import { T as UI, themedSheet } from '../../theme/ui';
-import { ListeningEvent, Playlist, Track } from '../../types/music';
-import { ArtworkImage } from '../ArtworkImage';
+import { DownloadedTrackMeta, ListeningEvent, Playlist, Track } from '../../types/music';
+import { PlaylistArtwork, usePlaylistMenu } from './PlaylistMenu';
 import { NativeMenu, nativeMenuAvailable, MenuItem } from '../ui/NativeMenu';
 import { Tap } from '../ui/Tap';
-import { swipedRecently, SwipeRow } from '../ui/SwipeRow';
-import { openPlaylistEditor } from './PlaylistEditor';
+import { SwipeRow } from '../ui/SwipeRow';
 import { TagStore, useTags } from '../../services/library/tags';
-import { openTagSheet } from '../tags/TagSheet';
 
 const SORTS: { id: PlaylistSort; vi: string; en: string; icon: string; sf: string }[] = [
   { id: 'recent', vi: 'Nghe gần đây', en: 'Recently played', icon: 'time-outline', sf: 'clock' },
@@ -47,12 +50,8 @@ const VIEWS: { id: PlaylistView; icon: keyof typeof Ionicons.glyphMap; vi: strin
 
 /** Last time any song of each playlist was heard — used until a playlist is played as a whole */
 function heardIndex(history: ListeningEvent[]): Map<string, number> {
-  const m = new Map<string, number>();
-  for (const h of history) {
-    const prev = m.get(h.track.id) || 0;
-    if (h.playedAt > prev) m.set(h.track.id, h.playedAt);
-  }
-  return m;
+  const stats=listenStats(history);
+  return new Map([...stats].map(([id,value])=>[id,value.last]));
 }
 
 export function sortPlaylists(
@@ -67,7 +66,7 @@ export function sortPlaylists(
   const recentOf = (p: Playlist) => {
     if (p.lastPlayedAt) return p.lastPlayedAt;
     let best = 0;
-    if (heard) for (const id of p.trackIds) best = Math.max(best, heard.get(id) || 0);
+    if (heard) for (const track of p.tracks) best = Math.max(best, heard.get(recordingIdentity(track)) || 0);
     return best;
   };
   switch (sort) {
@@ -111,25 +110,21 @@ const ago = (t: number, vi: boolean) => {
   });
 };
 
-const animate = () => {
-  if (Platform.OS !== 'web')
-    LayoutAnimation.configureNext(LayoutAnimation.create(220, 'easeInEaseOut', 'opacity'));
-};
-
-export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = ({ downloads }) => {
+export const PlaylistShelf: React.FC<{
+  downloads: Record<string, DownloadedTrackMeta>;
+  scrollRef: React.RefObject<ScrollView | null>;
+  onScroll?: ScrollViewProps['onScroll'];
+  bottomInset?: number;
+}> = ({ downloads, scrollRef, onScroll, bottomInset = 175 }) => {
   const {
     prefs,
     updatePrefs,
     palette,
     playlists,
     history,
-    playTrack,
-    setIsPlayerOpen,
-    openCollection,
-    deletePlaylist,
-    togglePinPlaylist,
     haptic,
   } = useHolySic();
+  const { interactions, sheet, animate } = usePlaylistMenu();
   const vi = prefs.language === 'vi';
   // sub-lines show each playlist's tags
   useTags();
@@ -137,9 +132,23 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
   const sort = prefs.playlistSort || 'custom';
   const view = prefs.playlistView || 'list';
   const [sortOpen, setSortOpen] = useState(false);
-  const width = useWindowDimensions().width;
-  const cols = width >= 700 ? 4 : width >= 520 ? 3 : 2;
-  const gridW = Math.floor((Math.min(width, 900) - 28 - (cols - 1) * 12) / cols);
+  const { width, fontScale } = useWindowDimensions();
+  const [measuredWidth, setMeasuredWidth] = useState(0);
+  const [webScale, setWebScale] = useState(1);
+  const scale = Platform.OS === 'web' ? webScale : fontScale;
+  const largeText = scale > 1.2;
+  const shelfWidth = measuredWidth || width;
+  const grid = view === 'grid';
+  const compact = view === 'compact';
+  const columns = grid ? (shelfWidth >= 700 ? 4 : shelfWidth >= 520 ? 3 : 2) : 1;
+  const gridW = Math.floor((shelfWidth - 32 - (columns - 1) * 12) / columns);
+  const titleLines = !largeText ? 1 : grid && gridW < 85 * scale ? 3 : 2;
+  // The shelf scrolls to the true end, even on a scrollbar jump before all rows
+  // have mounted. Measure one equal-height row, including the listener's text scaling.
+  const [headerHeight, setHeaderHeight] = useState(44);
+  const [measured, setMeasured] = useState({ key: '', height: 0 });
+  const layoutKey = [view, columns, grid ? gridW : 0, scale, fontFamily].join(':');
+  const rowHeight = measured.key === layoutKey ? measured.height : grid ? gridW + 60 : compact ? 52 : 68;
 
   const heard = useMemo(
     () => (sort === 'recent' ? heardIndex(history) : undefined),
@@ -148,16 +157,19 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
   const sorted = useMemo(() => sortPlaylists(playlists, sort, heard), [playlists, sort, heard]);
   const sortMeta = SORTS.find((s) => s.id === sort) || SORTS[4];
 
+  const allowed=useListeningAvailability();
   const offlineIn = (list: Track[]) =>
-    list.reduce((n, x) => n + (downloads[x.id] || isLocalTrack(x) ? 1 : 0), 0);
+    list.reduce((n, x) => n + (allowed(x,false) ? 1 : 0), 0);
 
   const setSort = (s: PlaylistSort) => {
     animate();
     setSortOpen(false);
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
     updatePrefs({ playlistSort: s });
   };
   const setView = (v: PlaylistView) => {
     animate();
+    setSortOpen(false);
     updatePrefs({ playlistView: v });
   };
 
@@ -186,277 +198,91 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
     return bits.join(' · ');
   };
 
-  const menuFor = (pl: Playlist): MenuItem[] => [
-    {
-      id: 'play',
-      title: vi ? 'Phát' : 'Play',
-      icon: 'play.fill',
-      disabled: !pl.tracks.length,
-      section: 0,
-    },
-    {
-      id: 'shuffle',
-      title: vi ? 'Trộn bài' : 'Shuffle',
-      icon: 'shuffle',
-      disabled: !pl.tracks.length,
-      section: 0,
-    },
-    {
-      id: 'pin',
-      title: pl.pinnedAt ? (vi ? 'Bỏ ghim' : 'Unpin') : vi ? 'Ghim lên đầu' : 'Pin to Top',
-      icon: pl.pinnedAt ? 'pin.slash' : 'pin',
-      section: 1,
-    },
-    {
-      id: 'open',
-      title: vi ? 'Mở playlist' : 'Open Playlist',
-      icon: 'music.note.list',
-      section: 1,
-    },
-    ...(pl.isSystem
-      ? []
-      : [
-          {
-            id: 'edit',
-            title: vi ? 'Sửa playlist…' : 'Edit Playlist…',
-            subtitle: vi ? 'Tên, người tạo, thứ tự' : 'Name, creator, order',
-            icon: 'pencil',
-            section: 1,
-          },
-          { id: 'cover', title: vi ? 'Đổi ảnh bìa…' : 'Change Cover…', icon: 'photo', section: 1 },
-          {
-            id: 'tags',
-            title: vi ? 'Gắn thẻ…' : 'Tags…',
-            subtitle:
-              TagStore.tagsOfPlaylist(pl.id)
-                .map((t) => t.name)
-                .join(' · ') || undefined,
-            icon: 'tag',
-            section: 1,
-          },
-          {
-            id: 'delete',
-            title: vi ? 'Xoá playlist' : 'Delete Playlist',
-            icon: 'trash',
-            destructive: true,
-            section: 2,
-          },
-        ]),
-  ];
-
-  const onMenu = (pl: Playlist, id: string) => {
-    if (id === 'play' && pl.tracks.length) {
-      playTrack(pl.tracks[0], pl.tracks);
-      setIsPlayerOpen(true);
-    } else if (id === 'shuffle' && pl.tracks.length) {
-      const list = [...pl.tracks].sort(() => Math.random() - 0.5);
-      playTrack(list[0], list);
-      setIsPlayerOpen(true);
-    } else if (id === 'pin') {
-      animate();
-      togglePinPlaylist(pl.id);
-    } else if (id === 'open') openCollection({ kind: 'playlist', playlistId: pl.id });
-    else if (id === 'edit') setTimeout(() => openPlaylistEditor(pl.id), 350);
-    else if (id === 'cover') setTimeout(() => openPlaylistEditor(pl.id, 'cover'), 350);
-    else if (id === 'tags')
-      setTimeout(() => openTagSheet({ kind: 'playlist', playlistId: pl.id, name: pl.name }), 350);
-    else if (id === 'delete')
-      setTimeout(
-        () =>
-          Alert.alert(
-            vi ? `Xoá playlist “${pl.name}”?` : `Delete “${pl.name}”?`,
-            vi ? 'Không thể hoàn tác.' : 'This can’t be undone.',
-            [
-              { text: vi ? 'Huỷ' : 'Cancel', style: 'cancel' },
-              {
-                text: vi ? 'Xoá' : 'Delete',
-                style: 'destructive',
-                onPress: () => deletePlaylist(pl.id),
-              },
-            ]
-          ),
-        350
-      );
-  };
-
-  const cover = (pl: Playlist, size: number, radius: number) => {
-    const uri = playlistCoverOf(pl);
-    return uri ? (
-      <ArtworkImage source={{ uri }} style={{ width: size, height: size, borderRadius: radius }} />
-    ) : (
-      <View
-        style={[
-          styles.coverFallback,
-          {
-            width: size,
-            height: size,
-            borderRadius: radius,
-            backgroundColor: pl.coverTint || palette.container,
-          },
-        ]}
-      >
-        <Ionicons name="musical-notes" size={Math.round(size * 0.42)} color={UI.text} />
-      </View>
-    );
-  };
-
-  const pinBadge = (pl: Playlist) => (
-    <>
-      {pl.pinnedAt ? (
-        <Ionicons
-          name="pin"
-          size={12}
-          color={palette.accent}
-          style={{ transform: [{ rotate: '45deg' }], marginRight: 4 }}
-        />
-      ) : null}
-      {pl.chartSource ? (
-        // follows a chart (Charts › Save › Follow)
-        <Ionicons name="sync" size={12} color={UI.gold} style={{ marginRight: 4 }} />
-      ) : null}
-    </>
-  );
-
-  const row = (pl: Playlist) => {
-    const compact = view === 'compact';
-    const grid = view === 'grid';
-    const open = () => !swipedRecently() && openCollection({ kind: 'playlist', playlistId: pl.id });
-    const a11y = `${pl.name}${pl.pinnedAt ? (vi ? ', đã ghim' : ', pinned') : ''}${pl.chartSource ? (vi ? ', tự cập nhật' : ', auto-updating') : ''}, ${subLine(pl)}`;
-    const body = grid ? (
+  const row = (pl: Playlist, first = false) => {
+    const detail = subLine(pl);
+    const a11y = `${pl.name}${pl.pinnedAt ? (vi ? ', đã ghim' : ', pinned') : ''}${pl.chartSource ? (vi ? ', tự cập nhật' : ', auto-updating') : ''}, ${detail}`;
+    const {pressProps, showOptions, nativeProps, label, onSelect} = interactions(pl);
+    const size = grid ? gridW : compact ? 36 : 50;
+    const body = (
       <Tap
-        onPress={open}
-        onLongPress={nativeMenuAvailable ? () => {} : undefined}
-        style={[styles.gridCard, { width: gridW }]}
+        {...pressProps}
+        feedback="opacity"
         accessibilityLabel={a11y}
+        style={grid ? undefined : [styles.body, compact && { paddingVertical: 8 }]}
       >
-        <View>
-          {cover(pl, gridW - 16, 14)}
-          {pl.pinnedAt ? (
-            <View style={[styles.gridPin, { backgroundColor: palette.accent }]}>
-              <Ionicons
-                name="pin"
-                size={11}
-                color={palette.onAccent}
-                style={{ transform: [{ rotate: '45deg' }] }}
-              />
-            </View>
-          ) : null}
-          {pl.chartSource ? (
-            <View style={[styles.gridPin, styles.gridSync]}>
-              <Ionicons name="sync" size={11} color="#1A1206" />
-            </View>
-          ) : null}
-        </View>
-        <Text numberOfLines={1} style={[styles.gridName, { fontFamily }]}>
-          {pl.name}
-        </Text>
-        <Text numberOfLines={1} style={styles.gridSub}>
-          {subLine(pl)}
-        </Text>
-      </Tap>
-    ) : (
-      <Tap
-        onPress={open}
-        // a hold belongs to the native context menu (and must not open the page on release)
-        onLongPress={nativeMenuAvailable ? () => {} : undefined}
-        style={compact ? styles.compactRow : styles.card}
-        accessibilityLabel={a11y}
-      >
-        {cover(pl, compact ? 40 : 58, compact ? 9 : 14)}
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <View style={styles.nameRow}>
-            {pinBadge(pl)}
-            <Text
-              numberOfLines={1}
-              style={[compact ? styles.compactName : styles.name, { fontFamily }]}
-            >
-              {pl.name}
-            </Text>
-          </View>
-          <Text numberOfLines={1} style={compact ? styles.compactSub : styles.sub}>
-            {subLine(pl)}
-            {!compact && pl.description ? ` · ${pl.description}` : ''}
+        <PlaylistArtwork pl={pl} size={size} radius={grid ? 13 : compact ? 8 : 10} downloads={downloads} />
+        <View style={grid ? styles.gridCaption : styles.caption}>
+          <Text
+            numberOfLines={titleLines}
+            style={[
+              compact || grid ? styles.smallName : styles.name, { fontFamily },
+              largeText && { minHeight: Math.ceil((compact || grid ? 18 : 21) * titleLines * scale) },
+            ]}
+          >
+            {pl.name}
+          </Text>
+          <Text numberOfLines={1} style={compact ? styles.compactSub : styles.sub}
+            onLayout={first && Platform.OS === 'web' ? (e) => {
+              // Browser text scaling is not reported by useWindowDimensions.
+              const h = e.nativeEvent.layout.height;
+              if (h > 0) setWebScale(h / (compact ? 15 : 17));
+            } : undefined}>
+            {detail}{!compact && !grid && pl.description ? ` · ${pl.description}` : ''}
           </Text>
         </View>
-        {!nativeMenuAvailable ? (
-          <>
-            <Tap
-              feedback="opacity"
-              hitSlop={8}
-              onPress={(e) => {
-                e.stopPropagation?.();
-                animate();
-                togglePinPlaylist(pl.id);
-              }}
-              style={[
-                styles.iconBtn,
-                pl.pinnedAt ? { backgroundColor: palette.accent + '26' } : null,
-              ]}
-              accessibilityLabel={
-                pl.pinnedAt
-                  ? vi
-                    ? `Bỏ ghim ${pl.name}`
-                    : `Unpin ${pl.name}`
-                  : vi
-                    ? `Ghim ${pl.name}`
-                    : `Pin ${pl.name}`
-              }
-            >
-              <Ionicons
-                name={pl.pinnedAt ? 'pin' : 'pin-outline'}
-                size={14}
-                color={pl.pinnedAt ? palette.accent : UI.text2}
-              />
-            </Tap>
-            {!pl.isSystem ? (
-              <Tap
-                feedback="opacity"
-                hitSlop={8}
-                onPress={(e) => {
-                  e.stopPropagation?.();
-                  openPlaylistEditor(pl.id);
-                }}
-                style={styles.iconBtn}
-                accessibilityLabel={vi ? `Sửa ${pl.name}` : `Edit ${pl.name}`}
-              >
-                <Ionicons name="pencil" size={14} color={UI.text2} />
-              </Tap>
-            ) : null}
-          </>
-        ) : null}
-        {!compact && <Ionicons name="chevron-forward" size={18} color={UI.text3} />}
       </Tap>
     );
-    const menu = (
-      <NativeMenu
-        key={pl.id}
-        trigger="longPress"
-        previewRadius={grid ? 18 : 16}
-        previewBackground={UI.surface('#14141B')}
-        items={menuFor(pl)}
-        onSelect={(id) => onMenu(pl, id)}
-      >
-        {body}
-      </NativeMenu>
+    // One discoverable alternative to swipe / hold. Keep it outside the open
+    // target so keyboard and screen readers never trigger both actions.
+    const dots = (
+      <View style={grid ? styles.gridDots : undefined}>
+        <Ionicons name="ellipsis-horizontal" size={20} color={grid ? '#FFFFFF' : UI.text2} />
+      </View>
     );
-    if (grid) return menu;
+    const moreStyle = grid ? styles.gridMore : styles.more;
+    const tile = (
+      <View style={grid ? { width: gridW, paddingBottom: 16 } : styles.row}>
+        {nativeMenuAvailable ? (
+          <>
+            <NativeMenu
+              trigger="longPress"
+              style={grid ? undefined : styles.caption}
+              previewRadius={12}
+              previewBackground={UI.surface('#14141B')}
+              {...nativeProps}
+            >
+              {body}
+            </NativeMenu>
+            <NativeMenu {...nativeProps} title={pl.name} label={label} style={moreStyle}>
+              {dots}
+            </NativeMenu>
+          </>
+        ) : (
+          <>
+            {body}
+            <Tap feedback="opacity" onPress={showOptions} accessibilityRole="button"
+              accessibilityLabel={label} style={moreStyle}>
+              {dots}
+            </Tap>
+          </>
+        )}
+      </View>
+    );
+    if (grid) return tile;
     // iOS list swipe: → pin · ← delete (asks first) · edit
     return (
       <SwipeRow
         key={pl.id}
         haptic={haptic}
-        radius={compact ? 12 : 18}
-        inset={0}
+        radius={12}
+        inset={3}
         leading={[
           {
             key: 'pin',
             icon: pl.pinnedAt ? 'remove-circle' : 'pin',
             label: pl.pinnedAt ? (vi ? 'Bỏ ghim' : 'Unpin') : vi ? 'Ghim' : 'Pin',
             color: SWIPE_COLORS.orange,
-            onPress: () => {
-              animate();
-              togglePinPlaylist(pl.id);
-            },
+            onPress: () => onSelect('pin'),
           },
         ]}
         trailing={
@@ -468,19 +294,19 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
                   icon: 'trash',
                   label: vi ? 'Xoá' : 'Delete',
                   color: SWIPE_COLORS.red,
-                  onPress: () => onMenu(pl, 'delete'),
+                  onPress: () => onSelect('delete'),
                 },
                 {
                   key: 'edit',
                   icon: 'pencil',
                   label: vi ? 'Sửa' : 'Edit',
                   color: SWIPE_COLORS.gray,
-                  onPress: () => openPlaylistEditor(pl.id),
+                  onPress: () => onSelect('edit'),
                 },
               ]
         }
       >
-        {menu}
+        {tile}
       </SwipeRow>
     );
   };
@@ -488,18 +314,22 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
   const sortButton = (
     <View style={styles.sortBtn}>
       <Ionicons name="swap-vertical" size={14} color={UI.text} />
-      <Text style={styles.sortText} numberOfLines={1}>
+      <Text style={styles.sortText} numberOfLines={2}>
         {vi ? sortMeta.vi : sortMeta.en}
       </Text>
       <Ionicons name="chevron-down" size={12} color={UI.text2} />
     </View>
   );
 
-  return (
-    <View>
+  const controls = (
+    <View onLayout={(e) => {
+      const h = e.nativeEvent.layout.height;
+      if (h > 0) setHeaderHeight(h);
+    }}>
       <View style={styles.toolbar}>
         {nativeMenuAvailable ? (
           <NativeMenu
+            style={styles.sortTarget}
             items={sortItems}
             onSelect={(id) => setSort(id as PlaylistSort)}
             title={vi ? 'Sắp xếp theo' : 'Sort by'}
@@ -509,14 +339,16 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
           </NativeMenu>
         ) : (
           <Tap
+            style={styles.sortTarget}
+            accessibilityRole="button"
             onPress={() => setSortOpen((o) => !o)}
             accessibilityLabel={vi ? `Sắp xếp: ${sortMeta.vi}` : `Sort: ${sortMeta.en}`}
+            aria-expanded={sortOpen}
             accessibilityState={{ expanded: sortOpen }}
           >
             {sortButton}
           </Tap>
         )}
-        <View style={{ flex: 1 }} />
         <View style={styles.segment} accessibilityRole="tablist">
           {VIEWS.map((v) => {
             const on = v.id === view;
@@ -525,12 +357,13 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
                 key={v.id}
                 feedback="opacity"
                 onPress={() => setView(v.id)}
-                style={[styles.segBtn, on && { backgroundColor: palette.accent }]}
+                style={styles.segBtn}
                 accessibilityRole="tab"
+                aria-selected={on}
                 accessibilityState={{ selected: on }}
                 accessibilityLabel={vi ? `Xem dạng ${v.vi}` : `${v.en} view`}
               >
-                <Ionicons name={v.icon} size={14} color={on ? palette.onAccent : UI.text2} />
+                <Ionicons name={v.icon} size={18} color={on ? palette.accent : UI.text2} />
               </Tap>
             );
           })}
@@ -546,6 +379,8 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
                 key={s.id}
                 feedback="opacity"
                 onPress={() => setSort(s.id)}
+                accessibilityRole="button"
+                accessibilityLabel={vi ? s.vi : s.en}
                 style={styles.sortOption}
                 accessibilityState={{ selected: on }}
               >
@@ -563,130 +398,78 @@ export const PlaylistShelf: React.FC<{ downloads: Record<string, unknown> }> = (
           })}
         </View>
       ) : null}
+    </View>
+  );
 
-      <View
-        style={
-          view === 'grid' ? styles.grid : view === 'compact' ? styles.compactList : styles.list
-        }
-      >
-        {sorted.map(row)}
-      </View>
+  return (
+    <View style={{ flex: 1 }} onLayout={(e) => {
+      const w = e.nativeEvent.layout.width;
+      if (w > 0) setMeasuredWidth(w);
+    }}>
+      <Animated.FlatList
+        key={view + columns}
+        testID="library-playlist-list"
+        ref={list => { scrollRef.current = (list?.getScrollResponder() ?? null) as ScrollView | null; }}
+        style={{ flex: 1 }}
+        data={sorted}
+        numColumns={columns}
+        columnWrapperStyle={grid ? styles.grid : undefined}
+        keyExtractor={(pl) => pl.id}
+        ListHeaderComponent={controls}
+        renderItem={({ item, index }) => index !== 0 ? row(item) : (
+          <View onLayout={(e) => {
+            const h = e.nativeEvent.layout.height;
+            if (h > 0 && h !== rowHeight) setMeasured({ key: layoutKey, height: h });
+          }}>{row(item, true)}</View>
+        )}
+        getItemLayout={(_, i) => ({ index: i, length: rowHeight, offset: headerHeight + rowHeight * i })}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{
+          paddingHorizontal: 16,
+          paddingBottom: bottomInset + Math.max(0, scale - 1) * 44,
+        }}
+        initialNumToRender={grid ? 4 : 9}
+        maxToRenderPerBatch={8}
+        windowSize={4}
+        updateCellsBatchingPeriod={24}
+        removeClippedSubviews={false}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={onScroll}
+        {...(Platform.OS === 'web' ? { tabIndex: 0 } : {})}
+      />
+      {sheet}
     </View>
   );
 };
 
 const styles = themedSheet(() => ({
-  toolbar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingBottom: 10,
-    gap: 8,
-  },
-  sortBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    height: 32,
-    paddingHorizontal: 12,
-    borderRadius: 16,
-    backgroundColor: UI.fg(0.07),
-    borderWidth: 1,
-    borderColor: UI.fg(0.08),
-    maxWidth: 220,
-  },
-  sortText: { color: UI.text, fontSize: 12.5, fontWeight: '700' },
-  segment: {
-    flexDirection: 'row',
-    padding: 3,
-    borderRadius: 16,
-    backgroundColor: UI.fg(0.07),
-    borderWidth: 1,
-    borderColor: UI.fg(0.08),
-    gap: 2,
-  },
-  segBtn: {
-    width: 32,
-    height: 26,
-    borderRadius: 13,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  toolbar: { flexDirection: 'row', alignItems: 'center' },
+  sortTarget: { flex: 1, minWidth: 0 },
+  sortBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 44 },
+  sortText: { flexShrink: 1, color: UI.text, fontSize: 13, fontWeight: '600' },
+  segment: { flexDirection: 'row' },
+  segBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   sortSheet: {
-    marginHorizontal: 14,
-    marginBottom: 10,
-    borderRadius: 16,
-    paddingVertical: 4,
-    backgroundColor: UI.surface('#1A1A24'),
-    borderWidth: 1,
-    borderColor: UI.fg(0.1),
+    marginBottom: 8, borderRadius: 14, paddingVertical: 4, backgroundColor: UI.surface('#1A1A24'),
+    borderWidth: 1, borderColor: UI.fg(0.1),
   },
   sortOption: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 14,
-    height: 42,
+    flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14,
+    minHeight: 44, paddingVertical: 6,
   },
   sortOptionText: { flex: 1, color: UI.text, fontSize: 14, fontWeight: '600' },
-  list: { paddingHorizontal: 14, gap: 10 },
-  compactList: { paddingHorizontal: 14, gap: 2 },
-  grid: {
-    paddingHorizontal: 14,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-  },
-  card: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 11,
-    borderRadius: 18,
-    backgroundColor: UI.fg(0.05),
-    borderWidth: 1,
-    borderColor: UI.fg(0.07),
-    gap: 13,
-  },
-  compactRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 6,
-    paddingHorizontal: 6,
-    borderRadius: 12,
-    gap: 11,
-  },
-  gridCard: {
-    padding: 8,
-    borderRadius: 18,
-    backgroundColor: UI.fg(0.05),
-    borderWidth: 1,
-    borderColor: UI.fg(0.07),
-  },
-  gridPin: {
-    position: 'absolute',
-    top: 6,
-    left: 6,
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  gridSync: { left: undefined, right: 6, backgroundColor: '#FCD34D' },
-  gridName: { color: UI.text, fontSize: 14, fontWeight: '700', marginTop: 8 },
-  gridSub: { color: UI.text2, fontSize: 11.5, marginTop: 2 },
-  coverFallback: { alignItems: 'center', justifyContent: 'center' },
-  nameRow: { flexDirection: 'row', alignItems: 'center' },
-  name: { color: UI.text, fontSize: 16, fontWeight: '700', flexShrink: 1 },
-  sub: { color: UI.text2, fontSize: 12.5, marginTop: 3 },
-  compactName: { color: UI.text, fontSize: 14.5, fontWeight: '600', flexShrink: 1 },
-  compactSub: { color: UI.text2, fontSize: 11.5, marginTop: 1 },
-  iconBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: UI.fg(0.07),
-  },
+  row: { flexDirection: 'row', alignItems: 'center' },
+  body: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 9, gap: 12 },
+  caption: { flex: 1, minWidth: 0 },
+  grid: { gap: 12 },
+  gridCaption: { marginTop: 7 },
+  name: { color: UI.text, fontSize: 16, lineHeight: 21, fontWeight: '600' },
+  smallName: { color: UI.text, fontSize: 14, lineHeight: 18, fontWeight: '600' },
+  sub: { color: UI.text2, fontSize: 13, lineHeight: 17, marginTop: 2 },
+  compactSub: { color: UI.text2, fontSize: 12, lineHeight: 15, marginTop: 1 },
+  more: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  gridMore: { position: 'absolute', top: 0, right: 0, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  gridDots: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.60)' },
 }));

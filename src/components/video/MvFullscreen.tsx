@@ -15,7 +15,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { LinearGradient } from 'expo-linear-gradient';
-import { VideoView } from 'expo-video';
+import { VideoView } from './MvPicture';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
@@ -32,12 +32,20 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHolySic } from '../../context/HolySicContext';
-import { ScreenCover } from '../../services/appActivity';
-import { usePositionSec } from '../../services/audio/playbackClock';
+import { ScreenCover, useAppActive } from '../../services/appActivity';
+import { usePositionSecWhile } from '../../services/audio/playbackClock';
 import { Orientation } from '../../services/ui/orientation';
 import { useVideoState, VideoLive, VideoStore } from '../../services/video/videoStore';
-import { ArtworkImage } from '../ArtworkImage';
+import { useAmbientColors } from '../ambient/AmbientLight';
+import { lyricType } from '../../services/lyrics/lyricStyle';
+import { useCoverDepth } from './useCoverDepth';
+import { FullscreenCover, CoverEffects, type CoverKind, type CoverEvidence } from './FullscreenCover';
+import { useArtworkUri } from '../ArtworkImage';
+import { coverEffect, coverStage } from './coverStage';
 import { formatTimeSec } from '../HolySicIcons';
+import { useClosing } from '../player/Ending';
+import { LyricCurtainStage, type CurtainReading } from '../player/LyricCurtain';
+import type { EndSurface } from '../../services/playback/ending';
 import { LyricsStrip } from '../player/LyricsView';
 import { ScrubBar } from '../player/ScrubBar';
 import { MorphIcon } from '../ui/MorphIcon';
@@ -49,19 +57,19 @@ const DOUBLE_TAP_MS = 260;
 
 type Lock = 'landscape' | 'portrait' | 'auto';
 
-export const MvFullscreen: React.FC<{ visible: boolean; onClose: () => void }> = ({
-  visible,
+export const MvFullscreen: React.FC<{ visible: boolean; motion: boolean; coverEnding: EndSurface; vocalTailAt?:number|null; curtainReading?:CurtainReading; row?: string; onClose: () => void }> = ({
+  visible, motion, coverEnding, vocalTailAt, curtainReading, row,
   onClose,
 }) => {
   if (!visible) return null;
-  return <Body onClose={onClose} />;
+  return <Body motion={motion} coverEnding={coverEnding} vocalTailAt={vocalTailAt} curtainReading={curtainReading} row={row} onClose={onClose} />;
 };
 
-const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+const Body: React.FC<{ motion: boolean; coverEnding: EndSurface; vocalTailAt?:number|null; curtainReading?:CurtainReading; row?: string; onClose: () => void }> = ({ motion, coverEnding, vocalTailAt, curtainReading, row, onClose }) => {
   const {
     currentTrack,
     isPlaying,
-    isBuffering,
+    isBuffering, ambient, perfSaver,
     togglePlay,
     playNext,
     playPrevious,
@@ -73,6 +81,7 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     darkPalette: palette,
     haptic,
   } = useHolySic();
+  const colors = useAmbientColors();
   const vi = prefs.language === 'vi';
   const insets = useSafeAreaInsets();
   const { width: winW, height: winH } = useWindowDimensions();
@@ -88,6 +97,29 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const loading = stale || st.status === 'searching' || st.status === 'loading';
   const autoPlay = prefs.videoAutoPlay !== false;
   const mvOn = prefs.musicVideo !== false;
+
+  const [editing, setEditing] = useState(false);
+  const choosing = editing && !ready && !!currentTrack;
+  const mode = coverEffect(prefs.fullCoverEffect, ambient.level);
+  const coverUri = useArtworkUri(currentTrack?.artworkUrl,currentTrack?.id);
+  const [coverEvidence,noteCoverEvidence]=useState<{trackId?:string;uri:string;status:CoverEvidence}>();
+  const reportCoverEvidence=useCallback((status:CoverEvidence)=>{
+    const id=currentTrack?.id;
+    noteCoverEvidence(last=>last?.trackId===id&&last?.uri===coverUri&&last.status===status
+      ? last : {trackId:id,uri:coverUri,status});
+  },[currentTrack?.id,coverUri]);
+  const coverKind:CoverKind=!coverUri?'missing':coverUri.startsWith('data:image/svg')?'vector':
+    coverEvidence?.uri===coverUri&&coverEvidence?.trackId===currentTrack?.id?coverEvidence.status:'loading';
+  const active = useAppActive();
+  const ending = active && !ready && !loading && !choosing && isPlaying && !isBuffering &&
+    !perfSaver.active ? coverEnding : 'off';
+  const closing = useClosing(ending !== 'off', isPlaying, durationSec, row);
+  const depthAccent = useCoverDepth(ready ? undefined : currentTrack?.id,
+    ready ? undefined : currentTrack?.artworkUrl, prefs.fullCoverDepth === true,
+    loading || ambient.lowPower || perfSaver.active || isBuffering);
+  useEffect(() => {
+    if (ready || !currentTrack) setEditing(false);
+  }, [ready, !!currentTrack]);
 
   // ── auto-play off, but a video was being watched here: the next song's video is wanted too
   // (the full screen is a video screen — it must not fall back to "no video" on a song change) ──
@@ -151,7 +183,10 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                     go: () => currentTrack && openMvOptions(currentTrack, 'pick'),
                   },
                 };
-  const fit = prefs.mvFullFit === 'cover' ? 'cover' : 'contain';
+  const portraitFit = prefs.mvFullFit === 'cover' ? 'cover' : 'contain';
+  const landscapeFit = prefs.mvLandscapeFit === 'cover' || prefs.mvLandscapeFit === 'contain'
+    ? prefs.mvLandscapeFit : portraitFit;
+  const fit = landscape ? landscapeFit : portraitFit;
   const lyricsOn = prefs.mvFullLyrics !== false;
   const wide = (st.aspect || 16 / 9) > 1.05;
 
@@ -175,7 +210,7 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [lock, setLock] = useState<Lock>(ready && wide ? 'landscape' : 'auto');
   const lockTouched = useRef(false);
   useEffect(() => {
-    if (ready && wide && !lockTouched.current) setLock((l) => (l === 'auto' ? 'landscape' : l));
+    if (ready && !lockTouched.current) setLock(wide ? 'landscape' : 'auto');
   }, [ready, wide]);
   useEffect(() => {
     Orientation.setTop(lock);
@@ -217,9 +252,24 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [reader, setReader] = useState(false);
   useEffect(() => {
+    // RN Web's screen reader query always resolves true. Keep controls reachable
+    // from the keyboard, but don't permanently pin them for mouse and touch.
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      const keyboard = (e: KeyboardEvent) => { if (e.key === 'Tab') setReader(true); };
+      const pointer = () => setReader(false);
+      document.addEventListener('keydown', keyboard, true);
+      document.addEventListener('pointerdown', pointer, true);
+      return () => {
+        document.removeEventListener('keydown', keyboard, true);
+        document.removeEventListener('pointerdown', pointer, true);
+      };
+    }
+    let live = true;
+    const listener = AccessibilityInfo.addEventListener('screenReaderChanged', setReader);
     AccessibilityInfo.isScreenReaderEnabled()
-      .then(setReader)
+      .then(enabled => { if (live) setReader(enabled); })
       .catch(() => undefined);
+    return () => { live = false; listener?.remove(); };
   }, []);
   const playingRef = useRef(isPlaying);
   playingRef.current = isPlaying;
@@ -247,7 +297,7 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     return () => {
       if (hideTimer.current) clearTimeout(hideTimer.current);
     };
-  }, [showControls]);
+  }, [showControls, reader, choosing]);
   // paused: the controls stay; playing again: they leave after a moment
   useEffect(() => {
     if (!isPlaying) showControls(true);
@@ -267,7 +317,8 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noteKey]);
-  const noteShown = !ready && !!currentTrack && (noteFresh || controls);
+  const hasNote = !ready && !!currentTrack && (mvOn || currentTrack.id.startsWith('ytv-')) && st.status !== 'off';
+  const noteShown = hasNote && !choosing && (noteFresh || controls);
   const noteOp = useRef(new Animated.Value(1)).current;
   useEffect(() => {
     Animated.timing(noteOp, {
@@ -367,7 +418,8 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const cycleFit = () => {
     haptic('selection');
     poke();
-    updatePrefs({ mvFullFit: fit === 'contain' ? 'cover' : 'contain' });
+    const next = fit === 'contain' ? 'cover' : 'contain';
+    updatePrefs(landscape ? { mvLandscapeFit: next } : { mvFullFit: next, mvLandscapeFit: landscapeFit });
   };
   const toggleLyrics = () => {
     haptic('selection');
@@ -384,11 +436,29 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 
   const padL = Math.max(insets.left, 16);
   const padR = Math.max(insets.right, 16);
-  const stripW = Math.min(winW - padL - padR - 24, landscape ? 760 : 520);
-  // the cover while there is no picture (a little smaller in landscape: the lyrics fit under it)
-  const coverSide = Math.min(winW, winH) * (landscape ? 0.5 : 0.62);
-  // upright with subtitles: the cover rises so the lyrics under it have their room
-  const coverLift = lyricsOn && !landscape ? Math.min(winH * 0.22, 180) : 0;
+  const showOptions = !!currentTrack && (ready || mvOn || currentTrack.id.startsWith('ytv-'));
+  const minHeader = 292 + (Platform.OS !== 'web' ? 48 : 0) - (showOptions ? 0 : 48);
+  const stacked = winW - padL - padR < (ready ? 460 : minHeader) && !landscape;
+  const top = Math.max(insets.top, 12) + (stacked ? 94 : 48);
+  const bottom = Math.max(insets.bottom, 14);
+  const stage = coverStage(winW, winH, padL, padR, top, bottom, lyricsOn, hasNote,
+    lyricType(prefs, currentTrack?.id).size);
+  const stripW = ready ? Math.min(winW - padL - padR - 24, landscape ? 760 : 520)
+    : Math.min(stage.column, 560);
+  const skipGap = Math.min(44, Math.max(12, (stage.column - 186) / 2));
+  const toolbar = controls && !choosing;
+  const canCurtain = active && !ready && !loading && !choosing && prefs.motionLyrics!==false &&
+    !ambient.reduceMotion && !ambient.lowPower && !perfSaver.active;
+  const subtitles = <LyricsStrip
+    motion={motion}
+    width={stripW}
+    variant="overlay"
+    holdLine={canCurtain ? curtainReading?.line : undefined}
+    scale={ready ? (landscape ? 0.84 : 1) : stage.scale}
+    // Upright on a tall screen: give a long line more room instead of cutting it.
+    rows={ready ? (!landscape && winH >= 700 ? 4 : 3) : stage.rows}
+    onPress={() => showControls(!controls)}
+  />;
 
   return (
     <Animated.View
@@ -413,14 +483,14 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           ],
         },
       ]}
-      {...pan.panHandlers}
+      {...(choosing ? {} : pan.panHandlers)}
       accessibilityViewIsModal
     >
       {Platform.OS === 'android' && <StatusBar hidden animated />}
 
       {/* the picture (or the cover while there is none) */}
       {ready ? (
-        <VideoView
+        <VideoView layer="full"
           player={VideoStore.player!}
           // a <video> on web keeps its own size unless told: width / height, not just the edges
           style={styles.fill}
@@ -430,22 +500,19 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           pointerEvents="none"
         />
       ) : currentTrack ? (
-        <View
-          style={[
-            styles.coverBox,
-            // upright with subtitles: the cover rises so the lyrics under it have their room
-            { paddingBottom: coverLift },
-          ]}
-          pointerEvents="none"
-        >
-          <ArtworkImage
-            source={{ uri: currentTrack.artworkUrl }}
-            fallbackSeed={currentTrack.title}
-            style={{ width: coverSide, height: coverSide, borderRadius: 18 }}
-          />
-        </View>
+        <FullscreenCover accent={depthAccent} ending={ending} phase={closing} onEvidence={reportCoverEvidence}
+          x={stage.artX} y={stage.artY} side={stage.side} depth={stage.depth} colors={colors} effect={mode}
+          level={ambient.level || (ambient.lowPower ? .45 : .8)}
+          motion={motion && ambient.breathing && isPlaying && !isBuffering &&
+            !ambient.reduceMotion && !ambient.lowPower && !perfSaver.active}
+          revealMotion={mode!=='off' && motion && isPlaying && !isBuffering && prefs.motionFx!=='off' &&
+            prefs.motionCover!==false && !ambient.reduceMotion && !ambient.lowPower && !perfSaver.active}
+          trackId={currentTrack.id} title={currentTrack.title} uri={currentTrack.artworkUrl} vi={vi}
+        />
       ) : null}
 
+      <View style={StyleSheet.absoluteFill} pointerEvents={choosing ? 'none' : 'box-none'}
+        accessibilityElementsHidden={choosing} aria-hidden={choosing} importantForAccessibility={choosing ? 'no-hide-descendants' : 'auto'}>
       {/* tap / double-tap surface */}
       <Pressable
         style={StyleSheet.absoluteFill}
@@ -455,18 +522,20 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       />
 
       {/* why there is no picture (5 s, then the lyrics have the room) + what to do about it */}
-      {!ready && !!currentTrack && (
+      {hasNote && (
         <Animated.View
+          testID="full-video-status"
           pointerEvents={noteShown ? 'box-none' : 'none'}
           style={[
             styles.noteBox,
-            { top: (winH - coverLift) / 2 + coverSide / 2 + 14, opacity: noteOp },
+            { top: stage.statusY, left: stage.x, width: stage.column, opacity: noteOp,
+              height: 48, justifyContent: 'center' },
           ]}
         >
-          <View style={styles.waitRow}>
+          {!note.action && <View style={styles.waitRow}>
             {loading && <ActivityIndicator color="#fff" size="small" />}
             <Text style={styles.waitText}>{note.text}</Text>
-          </View>
+          </View>}
           {(note.action || note.more) && (
             <View style={styles.noteBtns}>
               {note.action && (
@@ -477,6 +546,7 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                     poke();
                     note.action?.go();
                   }}
+                  accessibilityHint={note.text}
                   style={[styles.noteBtn, { backgroundColor: palette.accent }]}
                   accessibilityRole="button"
                 >
@@ -534,48 +604,54 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         </Animated.View>
       )}
 
-      {/* subtitles: above the seek bar while the controls are up, lower when they leave */}
-      {lyricsOn && (
+      {!ready && !lyricsOn && !controls && !choosing && currentTrack && (
+        <View style={[styles.subs, { top: stage.textY, left: stage.x, width: stage.column }]}
+          pointerEvents="none">
+          <Text numberOfLines={1} style={[styles.title, { fontSize: 20 }]}>{currentTrack.title}</Text>
+          <Text numberOfLines={1} style={[styles.artist, { fontSize: 15 }]}>{currentTrack.artist}</Text>
+        </View>
+      )}
+      {/* Only video subtitles move down when controls leave. Cover lyrics stay in their lane. */}
+      {lyricsOn && !choosing && (
         <View
           pointerEvents="box-none"
+          testID="full-subtitles"
           style={[
             styles.subs,
-            {
-              bottom: (controls ? (landscape ? 86 : 118) : 18) + Math.max(insets.bottom, 8),
-            },
+            ready ? { right: 0, bottom: (controls ? (landscape ? 86 : 118) : 18) + Math.max(insets.bottom, 8) }
+              : { top: stage.textY, left: stage.x, width: stage.column },
           ]}
         >
-          <LyricsStrip
-            width={stripW}
-            variant="overlay"
-            scale={landscape ? 0.84 : 1}
-            // upright on a tall screen: a fourth line of room (a long line never gets cut)
-            rows={!landscape && winH >= 700 ? 4 : 3}
-            onPress={() => showControls(!controls)}
-          />
+          {canCurtain && vocalTailAt!=null ? <LyricCurtainStage compact at={vocalTailAt}
+            playing={isPlaying&&!isBuffering} row={row} vi={vi} reading={curtainReading}>{subtitles}</LyricCurtainStage> : subtitles}
         </View>
       )}
 
       {/* the controls */}
       <Animated.View
-        pointerEvents={controls ? 'box-none' : 'none'}
-        style={[StyleSheet.absoluteFill, { opacity: fade }]}
+        pointerEvents={toolbar ? 'box-none' : 'none'}
+        accessibilityElementsHidden={!toolbar} aria-hidden={!toolbar}
+        importantForAccessibility={toolbar ? 'auto' : 'no-hide-descendants'}
+        style={[StyleSheet.absoluteFill, { opacity: fade }, choosing && { display: 'none' }]}
       >
+        {/* Video needs a broad toolbar scrim; the cover below the toolbar
+            keeps its original photograph tones. */}
         <LinearGradient
           pointerEvents="none"
           colors={['rgba(0,0,0,0.72)', 'rgba(0,0,0,0)']}
-          style={[styles.topShade, { height: 120 + insets.top }]}
+          style={[styles.topShade,{height:ready?120+insets.top:top}]}
         />
-        <LinearGradient
+        {ready && <LinearGradient
           pointerEvents="none"
           colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.78)']}
           style={[styles.bottomShade, { height: 170 + insets.bottom }]}
-        />
+        />}
 
         {/* top: close · title · switches */}
         <View
           style={[
             styles.topBar,
+            stacked && { flexWrap: 'wrap' },
             { paddingTop: Math.max(insets.top, 12), paddingLeft: padL, paddingRight: padR },
           ]}
         >
@@ -587,8 +663,8 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           >
             <Ionicons name="chevron-down" size={22} color="#fff" />
           </Tap>
-          <View style={styles.titleBox}>
-            <Text numberOfLines={1} style={styles.title}>
+          <View style={[styles.titleBox, stacked ? { width: winW - padL - padR - 60 } : { flex: 1 }]}>
+            <Text numberOfLines={1} style={[styles.title, stacked && { fontSize: 19 }]}>
               {currentTrack?.title ?? ''}
             </Text>
             <Text numberOfLines={1} style={styles.artist}>
@@ -597,83 +673,97 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               {ready && st.local ? (vi ? ' · đã lưu' : ' · saved') : ''}
             </Text>
           </View>
-          <Tap
-            hitSlop={8}
-            onPress={toggleLyrics}
-            style={[styles.roundBtn, lyricsOn && { backgroundColor: palette.accent }]}
-            accessibilityRole="switch"
-            accessibilityState={{ checked: lyricsOn }}
-            accessibilityLabel={vi ? 'Phụ đề lời bài hát' : 'Lyrics subtitles'}
-          >
-            <Ionicons
-              name={lyricsOn ? 'text' : 'text-outline'}
-              size={17}
-              color={lyricsOn ? palette.onAccent : '#fff'}
-            />
-          </Tap>
-          <Tap
-            hitSlop={8}
-            onPress={cycleFit}
-            disabled={!ready}
-            style={[styles.roundBtn, !ready && { opacity: 0.4 }]}
-            accessibilityLabel={
-              fit === 'contain'
-                ? vi
-                  ? 'Phóng đầy màn hình'
-                  : 'Fill the screen'
-                : vi
-                  ? 'Xem trọn khung hình'
-                  : 'Fit the whole picture'
-            }
-          >
-            <Ionicons
-              name={fit === 'contain' ? 'scan-outline' : 'contract'}
-              size={17}
-              color="#fff"
-            />
-          </Tap>
-          {Platform.OS !== 'web' && (
+          <View style={[styles.actions, stacked && { width: '100%', paddingLeft: 44, gap: 12 }]}>
             <Tap
-              hitSlop={8}
-              onPress={cycleLock}
-              style={[styles.roundBtn, lock === 'portrait' && { backgroundColor: palette.accent }]}
+              hitSlop={4}
+              onPress={toggleLyrics}
+              style={[styles.roundBtn, lyricsOn && { backgroundColor: palette.accent }]}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: lyricsOn }} aria-checked={lyricsOn}
+              accessibilityLabel={vi ? 'Phụ đề lời bài hát' : 'Lyrics subtitles'}
+            >
+              <Ionicons
+                name={lyricsOn ? 'text' : 'text-outline'}
+                size={17}
+                color={lyricsOn ? palette.onAccent : '#fff'}
+              />
+            </Tap>
+            {!ready ? (
+              <Tap hitSlop={4} style={styles.roundBtn} accessibilityRole="button"
+                accessibilityLabel={vi ? 'Hiệu ứng bìa' : 'Cover effects'}
+                onPress={() => {
+                  haptic('selection');
+                  if (singleTimer.current) clearTimeout(singleTimer.current);
+                  setEditing(true);
+                }}>
+                <Ionicons name="color-wand-outline" size={19} color="#fff" />
+              </Tap>
+            ) : <Tap
+              hitSlop={4}
+              onPress={cycleFit}
+              accessibilityHint={vi ? 'Ghi nhớ riêng cho màn hình dọc và ngang' : 'Remembered separately for portrait and landscape'}
+              style={[styles.roundBtn, fit === 'cover' && { backgroundColor: palette.accent }]}
               accessibilityLabel={
-                lock === 'portrait'
+                fit === 'contain'
                   ? vi
-                    ? 'Cho phép xoay màn hình'
-                    : 'Allow rotation'
+                    ? 'Phóng đầy màn hình'
+                    : 'Fill the screen'
                   : vi
-                    ? 'Giữ màn hình dọc'
-                    : 'Keep upright'
+                    ? 'Xem trọn khung hình'
+                    : 'Fit the whole picture'
               }
             >
               <Ionicons
-                name={lock === 'portrait' ? 'phone-portrait' : 'phone-landscape-outline'}
+                name={fit === 'contain' ? 'scan-outline' : 'contract'}
                 size={17}
-                color={lock === 'portrait' ? palette.onAccent : '#fff'}
+                color={fit === 'cover' && ready ? palette.onAccent : '#fff'}
               />
-            </Tap>
-          )}
-          {!!currentTrack && (
-            <Tap
-              hitSlop={8}
-              onPress={() => {
-                poke();
-                openMvOptions(currentTrack);
-              }}
-              style={styles.roundBtn}
-              accessibilityLabel={vi ? 'Tuỳ chọn MV' : 'Video options'}
-            >
-              <Ionicons name="ellipsis-horizontal" size={18} color="#fff" />
-            </Tap>
-          )}
+            </Tap>}
+            {Platform.OS !== 'web' && (
+              <Tap
+                hitSlop={4}
+                onPress={cycleLock}
+                style={[styles.roundBtn, lock === 'portrait' && { backgroundColor: palette.accent }]}
+                accessibilityLabel={
+                  lock === 'portrait'
+                    ? vi
+                      ? 'Cho phép xoay màn hình'
+                      : 'Allow rotation'
+                    : vi
+                      ? 'Giữ màn hình dọc'
+                      : 'Keep upright'
+                }
+              >
+                <Ionicons
+                  name={lock === 'portrait' ? 'phone-portrait' : 'phone-landscape-outline'}
+                  size={17}
+                  color={lock === 'portrait' ? palette.onAccent : '#fff'}
+                />
+              </Tap>
+            )}
+            {showOptions && !!currentTrack && (
+              <Tap
+                hitSlop={4}
+                onPress={() => {
+                  poke();
+                  openMvOptions(currentTrack);
+                }}
+                style={styles.roundBtn}
+                accessibilityLabel={vi ? 'Tuỳ chọn MV' : 'Video options'}
+              >
+                <Ionicons name="ellipsis-horizontal" size={18} color="#fff" />
+              </Tap>
+            )}
+          </View>
         </View>
 
         {/* middle: previous · play / pause · next */}
         {/* landscape: a little above the middle, so the subtitles fit under the buttons */}
         <View
           pointerEvents="box-none"
-          style={[styles.middle, landscape && { paddingBottom: winH * 0.2, gap: 56 }]}
+          testID="full-transport"
+          style={[styles.middle, ready ? (landscape && { paddingBottom: winH * 0.2, gap: 56 }) :
+            { bottom: undefined, right: undefined, top: stage.centerY - 32, height: 64, left: stage.x, width: stage.column, gap: skipGap }]}
         >
           <Tap
             hitSlop={12}
@@ -691,18 +781,18 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               poke();
               togglePlay();
             }}
-            style={styles.playBtn}
+            style={[styles.playBtn, !ready && { width: 60, height: 60, backgroundColor: '#fff' }, !isPlaying && { backgroundColor: palette.accent }]}
             accessibilityLabel={isPlaying ? (vi ? 'Tạm dừng' : 'Pause') : vi ? 'Phát' : 'Play'}
           >
             {isBuffering ? (
-              <ActivityIndicator color="#fff" />
+              <ActivityIndicator color={ready ? '#fff' : '#151519'} />
             ) : (
               <MorphIcon
                 on={isPlaying}
                 onIcon="pause"
                 offIcon="play"
                 size={36}
-                color="#fff"
+                color={isPlaying ? (ready ? '#fff' : '#151519') : palette.onAccent}
                 offShiftX={3}
               />
             )}
@@ -726,12 +816,13 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
             styles.bottomBar,
             {
               paddingBottom: Math.max(insets.bottom, 14),
-              paddingLeft: padL + 4,
+              paddingLeft: (!ready && stage.split ? stage.x : padL) + 4,
               paddingRight: padR + 4,
             },
           ]}
         >
           <FullSeek
+            visible={toolbar}
             live={!!currentTrack?.isLive}
             durationSec={durationSec}
             color={palette.accent}
@@ -742,12 +833,32 @@ const Body: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           />
         </View>
       </Animated.View>
+      </View>
+      {choosing && (
+        <View style={StyleSheet.absoluteFill} pointerEvents="box-none" accessibilityViewIsModal
+          onAccessibilityEscape={() => setEditing(false)}>
+          <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={() => setEditing(false)} />
+          <View pointerEvents="box-none" style={{ position: 'absolute', left: stage.x - 4,
+            width: stage.column + 8, bottom, alignItems: 'center' }}>
+            <CoverEffects vi={vi} accent={palette.accent} selected={mode} artwork={coverKind} done={() => setEditing(false)}
+              depth={depthAccent.state} toggle={() => {
+                haptic('selection');
+                updatePrefs({ fullCoverDepth: prefs.fullCoverDepth !== true });
+              }}
+              maxHeight={stage.trayHeight} choose={(id) => {
+                haptic('selection');
+                updatePrefs({ fullCoverEffect: id });
+              }} />
+          </View>
+        </View>
+      )}
     </Animated.View>
   );
 };
 
 /** the seek bar + times: the only part that follows the clock (4×/s) */
 const FullSeek: React.FC<{
+  visible: boolean;
   live: boolean;
   durationSec: number;
   color: string;
@@ -755,8 +866,8 @@ const FullSeek: React.FC<{
   seekTo: (s: number) => void;
   onTouch: () => void;
   onHaptic: () => void;
-}> = React.memo(({ live, durationSec, color, vi, seekTo, onTouch, onHaptic }) => {
-  const pos = usePositionSec();
+}> = React.memo(({ visible, live, durationSec, color, vi, seekTo, onTouch, onHaptic }) => {
+  const pos = usePositionSecWhile(visible);
   const [preview, setPreview] = useState<number | null>(null);
   const shown = preview ?? pos;
   const ratio = durationSec > 0 ? Math.min(1, Math.max(0, shown / durationSec)) : 0;
@@ -803,14 +914,8 @@ const FullSeek: React.FC<{
 const styles = StyleSheet.create({
   root: { backgroundColor: '#000', zIndex: 50, elevation: 50 },
   fill: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%' },
-  coverBox: {
-    ...StyleSheet.absoluteFillObject,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 16,
-  },
   waitRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  noteBox: { position: 'absolute', left: 0, right: 0, alignItems: 'center', gap: 10 },
+  noteBox: { position: 'absolute', alignItems: 'center', gap: 10 },
   noteBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -838,16 +943,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  titleBox: { flex: 1, marginHorizontal: 4 },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  titleBox: { minWidth: 0, marginHorizontal: 4 },
   title: { color: '#fff', fontSize: 15.5, fontWeight: '800' },
   artist: { color: 'rgba(255,255,255,0.7)', fontSize: 12.5, fontWeight: '600', marginTop: 1 },
   roundBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.14)',
+    backgroundColor: 'rgba(12,12,16,0.5)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.23)',
   },
   middle: {
     ...StyleSheet.absoluteFillObject,
@@ -882,7 +990,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
-  subs: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
+  subs: { position: 'absolute', left: 0, alignItems: 'center' },
   jump: {
     position: 'absolute',
     top: '30%',

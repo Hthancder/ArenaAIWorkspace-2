@@ -6,11 +6,11 @@ import React, { useMemo, useState } from 'react';
 import {
   Image,
   Platform,
-  ScrollView,
   StyleSheet,
   Switch,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -24,7 +24,7 @@ import {
 } from '../../constants/preferences';
 import { DISPLAY_SERIF, HOLYSIC_COLORS } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
-import { backgroundTone, isHex, mix } from '../../theme/colorMath';
+import { backgroundTone, isHex, mix, withAlpha } from '../../theme/colorMath';
 import { T as UI, themedSheet, useUi } from '../../theme/ui';
 import { useAmbientColors } from '../ambient/AmbientLight';
 import { resolveBackdropColor } from '../ambient/AppBackdrop';
@@ -46,6 +46,9 @@ export const EffectsSettings: React.FC<{
   const ui = useUi();
   const art = useAmbientColors();
   const vi = prefs.language === 'vi';
+  const {fontScale}=useWindowDimensions();
+  const [gridWidth,setGridWidth]=useState(0);
+  const cell=fontScale>1.35?'50%':gridWidth>=468&&fontScale<=1.18?'16.6666%':'33.3333%';
   const [hex1, setHex1] = useState(isHex(prefs.appBgColor) ? prefs.appBgColor : '');
   const [hex2, setHex2] = useState(isHex(prefs.appBgColor2) ? prefs.appBgColor2 : '');
 
@@ -87,7 +90,7 @@ export const EffectsSettings: React.FC<{
               onPress={() => onPick(id)}
               style={[styles.segment, on && { backgroundColor: palette.accent }]}
               accessibilityRole="radio"
-              accessibilityState={{ selected: on }}
+              accessibilityState={{ checked: on }} aria-checked={on}
             >
               <Text
                 numberOfLines={1}
@@ -118,18 +121,18 @@ export const EffectsSettings: React.FC<{
         en: 'Colour',
         colors: [customTop, customBottom ?? mix(ui.bg, customTop, 0.5)],
       },
-      { id: 'artwork' as const, vi: 'Bài hát', en: 'Song colour', colors: [songTop, ui.bg] },
+      { id: 'artwork' as const, vi: 'Màu bài', en: 'Song colour', colors: [songTop, ui.bg] },
       {
         id: 'ambient' as const,
-        vi: 'Ambient',
-        en: 'Ambient',
+        vi: 'Ánh bìa',
+        en: 'Cover glow',
         colors: [songTop, songMid, ui.bg],
         glow: true,
       },
       {
         id: 'visualizer' as const,
-        vi: 'Visualizer',
-        en: 'Visualizer',
+        vi: 'Sóng âm',
+        en: 'Sound bars',
         colors: [songMid, ui.bg],
         bars: true,
       },
@@ -169,20 +172,20 @@ export const EffectsSettings: React.FC<{
       {show('backdrop') && (
         <>
           {/* ───────── Background & effects ───────── */}
-          <Text style={styles.sectionTitle}>{vi ? 'Nền & hiệu ứng' : 'Background & effects'}</Text>
-          <View style={styles.card}>
+          {!part&&<Text style={styles.sectionTitle}>{vi ? 'Nền & hiệu ứng' : 'Background & effects'}</Text>}
+          <View style={[styles.card,{backgroundColor:withAlpha(ui.bg,.87)}]}>
             <Text style={styles.rowTitle}>{vi ? 'Nền ứng dụng' : 'App background'}</Text>
             <Text style={styles.rowDesc}>
               {vi
-                ? 'Nằm phía sau mọi tab. Chữ luôn dễ đọc, hiệu ứng đứng yên khi mở trình phát.'
-                : 'Sits behind every tab. Text stays readable; effects hold still while the player is open.'}
+                ? 'Nền dùng chung các tab. Khi mở trình phát, nền phía sau đứng yên.'
+                : 'Applies across tabs and rests behind the player.'}
             </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={{ marginHorizontal: -4, marginTop: 10 }}
-            >
-              <View style={styles.tileRow} accessibilityRole="radiogroup">
+            <View style={styles.tileRow} accessibilityRole="radiogroup"
+              accessibilityLabel={vi?'Kiểu nền ứng dụng':'App background style'}
+              testID="app-background-grid" onLayout={e=>{
+                const width=Math.round(e.nativeEvent.layout.width);
+                setGridWidth(old=>width===old?old:width);
+              }}>
                 {tiles.map((t) => {
                   const on = mode === t.id;
                   return (
@@ -197,9 +200,10 @@ export const EffectsSettings: React.FC<{
                         }
                         set({ appBackdrop: t.id });
                       }}
-                      style={styles.tileWrap}
+                      testID={'app-background-'+t.id}
+                      style={[styles.tileWrap,{width:cell}]}
                       accessibilityRole="radio"
-                      accessibilityState={{ selected: on }}
+                      accessibilityState={{ checked: on }} aria-checked={on}
                       accessibilityLabel={vi ? t.vi : t.en}
                     >
                       <View
@@ -253,12 +257,12 @@ export const EffectsSettings: React.FC<{
                               />
                             </View>
                           ))}
-                        {/* a fake list so the preview reads as "a screen" */}
-                        <View style={styles.tileLines}>
-                          <View style={[styles.tileLine, { width: '70%' }]} />
-                          <View style={[styles.tileLine, { width: '50%' }]} />
-                          <View style={[styles.tileLine, { width: '60%' }]} />
-                        </View>
+                        {/* A still glimpse of the tab surface, not another copy of
+                            the actual visualizer or a preview that runs offscreen. */}
+                        {!t.media&&<View style={styles.tileLines}>
+                          <View style={[styles.tileLine, { width: '61%' }]} />
+                          <View style={[styles.tileLine, { width: '43%' }]} />
+                        </View>}
                         {on && (
                           <View style={[styles.tileCheck, { backgroundColor: palette.accent }]}>
                             <Ionicons name="checkmark" size={11} color={palette.onAccent} />
@@ -266,7 +270,7 @@ export const EffectsSettings: React.FC<{
                         )}
                       </View>
                       <Text
-                        numberOfLines={1}
+                        numberOfLines={2}
                         style={[
                           styles.tileLabel,
                           on && { color: palette.accent, fontWeight: '800' },
@@ -277,8 +281,7 @@ export const EffectsSettings: React.FC<{
                     </Tap>
                   );
                 })}
-              </View>
-            </ScrollView>
+            </View>
 
             {off && mode !== 'plain' && (
               <Text style={styles.note}>
@@ -474,7 +477,7 @@ export const EffectsSettings: React.FC<{
             {mode === 'visualizer' && (
               <>
                 <Text style={[styles.subLabel, { marginTop: 14 }]}>
-                  {vi ? 'Kiểu visualizer' : 'Visualizer style'}
+                  {vi ? 'Kiểu sóng âm' : 'Sound bar style'}
                 </Text>
                 {segments<BackdropVisualizer>(
                   prefs.appBgVisualizer || 'mirror',
@@ -484,7 +487,7 @@ export const EffectsSettings: React.FC<{
                     ['wave', vi ? 'Sóng mềm' : 'Soft wave'],
                   ] as const,
                   (v) => set({ appBgVisualizer: v }),
-                  vi ? 'Kiểu visualizer' : 'Visualizer style'
+                  vi ? 'Kiểu sóng âm' : 'Sound bar style'
                 )}
               </>
             )}
@@ -535,8 +538,8 @@ export const EffectsSettings: React.FC<{
           <View style={styles.card}>
             <Text style={styles.rowDesc}>
               {vi
-                ? 'Từ màn hình chờ vào app: vầng hào quang toả ra từ biểu tượng, lời chào hiện lên rồi giao diện trượt vào. Chạm để bỏ qua.'
-                : 'From the splash into the app: a halo opens from the icon, a greeting rises, then the app slides in. Tap to skip.'}
+                ? 'Ở chế độ Đầy đủ, vòng vàng xoay theo rãnh đĩa và hiện lời chào. Chạm để bỏ qua. Khi tiết kiệm pin, app dùng chế độ Nhanh.'
+                : 'Full spins the halo over a record and greets you. Tap to skip. Low Power Mode uses Quick.'}
             </Text>
             {segments(
               prefs.launchAnimation || 'full',
@@ -605,21 +608,14 @@ export const EffectsSettings: React.FC<{
           <View style={styles.card}>
             <Text style={styles.rowDesc}>
               {vi
-                ? 'Dùng con quay hồi chuyển: bìa, nền và lời có chiều sâu 3D khi bạn nghiêng máy.'
-                : 'Uses the gyroscope: the cover, backgrounds and lyrics gain 3D depth as you tilt your phone.'}
+                ? 'Chỉnh độ nghiêng cho bìa, nền và lời nhạc. Xem thử trên bìa mẫu bên dưới.'
+                : 'Set how covers, backgrounds and lyrics tilt. Try it on the sample cover below.'}
             </Text>
-            {motionFx !== 'off' && !motionBlocked && (
-              <MotionPreview
-                cover={prefs.motionCover !== false}
-                edge={prefs.motionCoverEdge !== false}
-              />
-            )}
-            <Text
-              style={[
-                styles.subLabel,
-                { marginTop: motionFx !== 'off' && !motionBlocked ? 0 : 12 },
-              ]}
-            >
+            <MotionPreview
+              cover={prefs.motionCover !== false}
+              edge={prefs.motionCoverEdge !== false}
+            />
+            <Text style={styles.subLabel}>
               {vi ? 'Cường độ' : 'Strength'}
             </Text>
             {segments(
@@ -637,18 +633,11 @@ export const EffectsSettings: React.FC<{
               <Text style={styles.note}>
                 {ambient.reduceMotion
                   ? vi
-                    ? 'Đang tắt vì bạn bật “Giảm chuyển động” trong Cài đặt iPhone › Trợ năng.'
-                    : 'Paused because Reduce Motion is on (iPhone Settings › Accessibility).'
+                    ? 'Đang nghỉ vì hệ thống bật Giảm chuyển động.'
+                    : 'Paused because Reduce Motion is on.'
                   : vi
                     ? '⚡ Đang tắt vì bật Nguồn điện thấp, để tiết kiệm pin.'
                     : '⚡ Paused in Low Power Mode to save battery.'}
-              </Text>
-            )}
-            {Platform.OS === 'web' && (
-              <Text style={[styles.rowDesc, { marginTop: 8 }]}>
-                {vi
-                  ? 'Bản web: di chuột để xem trước (không có con quay).'
-                  : 'Web preview: move the mouse (there is no gyroscope).'}
               </Text>
             )}
           </View>
@@ -1066,36 +1055,36 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
   },
   segmentText: { fontSize: 12.5, fontWeight: '700' },
-  tileRow: { flexDirection: 'row', gap: 10, paddingHorizontal: 4, paddingVertical: 2 },
-  tileWrap: { alignItems: 'center', width: 70 },
+  tileRow: { flexDirection:'row',flexWrap:'wrap',marginHorizontal:-4,marginTop:9 },
+  tileWrap: { alignItems:'stretch',paddingHorizontal:4,paddingVertical:5,minHeight:62 },
   tile: {
-    width: 64,
-    height: 96,
-    borderRadius: 14,
+    width:'100%',
+    height:42,
+    borderRadius:10,
     borderWidth: 1,
     overflow: 'hidden',
   },
   tileGlow: {
     position: 'absolute',
-    top: -26,
-    left: -10,
-    width: 84,
-    height: 60,
-    borderRadius: 42,
+    top:-30,
+    left:'-14%',
+    width:'95%',
+    height:57,
+    borderRadius:32,
   },
   tileBars: {
     position: 'absolute',
     left: 6,
     right: 6,
-    bottom: 6,
-    height: 26,
+    bottom: 4,
+    height: 23,
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 2,
     opacity: 0.6,
   },
   tileBar: { flex: 1, borderRadius: 2 },
-  tileLines: { position: 'absolute', left: 8, right: 8, top: 34, gap: 5 },
+  tileLines: { position:'absolute',left:7,right:18,top:12,gap:5 },
   tileMediaIcon: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
@@ -1129,7 +1118,8 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  tileLabel: { color: UI.text2, fontSize: 11, marginTop: 5, fontWeight: '600' },
+  tileLabel:{color:UI.text2,fontSize:11,marginTop:4,fontWeight:'600',textAlign:'center',
+    ...(Platform.OS==='web'?{overflowWrap:'anywhere'}:{})},
   swatches: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 8 },
   swatchWrap: { alignItems: 'center', width: '25%', paddingVertical: 2 },
   swatch: { width: 38, height: 38, borderRadius: 19, borderWidth: 1 },

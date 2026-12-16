@@ -372,7 +372,8 @@ async function fromInvidious(videoId: string, maxH: number): Promise<VideoStream
       const adaptive = ((data?.adaptiveFormats || []) as any[])
         .filter((v) => v?.url && isAvc(String(v.type || '')) && h(v) > 0 && h(v) <= maxH)
         .sort((a, b) => h(b) - h(a));
-      const muxed = ((data?.formatStreams || []) as any[]).filter((v) => v?.url);
+      const muxed = ((data?.formatStreams || []) as any[]).filter((v) =>
+        v?.url && h(v) <= maxH && (h(v) > 0 || maxH >= 360));
       // the player route first (reaches invidious-companion), then the API's proxied link
       for (const pick of [adaptive[0], muxed[muxed.length - 1]].filter(Boolean)) {
         const tries = [

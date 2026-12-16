@@ -1,8 +1,23 @@
+import {useListeningAvailability} from '../library/ListeningSet';
+import {PlaylistJacket} from '../library/PlaylistJacket';
+import {ListeningFilters} from '../library/ListeningFilters';
+import {PlaylistHomeSheet,homeOption} from '../home/PlaylistHomeSheet';
+import {buildFilters,playWindow,listeningFilterLabel,type ListeningFilter} from '../../services/library/playlistView';
+import {likedLabel,orderLikes,likedRuntime} from '../../services/library/likedListening';
+import { collectionCursor, shuffledTracks } from '../../services/library/listeningQueue';
+import {newPlaylistTarget} from '../../services/library/playlistSingleAdd';
+import {TrackPlaylistModal} from '../library/TrackPlaylistPicker';
+import {StyleStudio} from '../player/StyleStudio';
+import {albumKey} from '../../services/playback/playerLook';
+import {SheetModal} from '../ui/SheetModal';
+import { useAiDjEntries, withAiDjEntry } from '../../services/ai-dj/entryVisibility';
+import { pickAiDjItem } from '../../services/ai-dj/itemPicker';
+import { askAiDjAboutPlaylist } from '../../services/ai-dj/itemPickerActions';
 // Dedicated Album / Artist / Playlist / Liked / Offline / Tag Detail View
 
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArtistBioCard } from '../ArtistBioCard';
 import {
   ActivityIndicator,
@@ -20,13 +35,17 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { ArtworkImage } from '../ArtworkImage';
+import {useDeviceArtists} from '../../hooks/useDeviceIndex';
+import {albumsOf} from '../../services/library/deviceArtists';
+import { ArtworkImage, useArtworkUri } from '../ArtworkImage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { t } from '../../constants/i18n';
-import { buildArtworkPalette, DISPLAY_SERIF, resolveFontFamily } from '../../constants/theme';
+import { buildArtworkPalette, DISPLAY_SERIF, relativeLuminance, resolveFontFamily } from '../../constants/theme';
 import { HALO_GOLD } from '../brand/HaloGlow';
-import { useHolySic } from '../../context/HolySicContext';
+import { type CollectionTarget, useHolySic } from '../../context/HolySicContext';
 import { AlbumSummary, ArtistSummary, Track } from '../../types/music';
+import {originalPositions} from '../../services/ui/handedness';
+import {swipeTouchOutside} from '../ui/SwipeRow';
 import { TrackRow } from '../TrackRow';
 import { SheetSlot, useModalLayer } from '../overlay/ModalLayers';
 import { exportPlaylistM3U } from '../../services/import/playlistFiles';
@@ -48,33 +67,101 @@ import { ToastStore } from '../../services/ui/toastStore';
 import { normTag, Tag, TagStore, useTags } from '../../services/library/tags';
 import { openTagSheet } from '../tags/TagSheet';
 import { TagChip } from '../tags/TagChip';
+import { downloadOffer, downloadOfferLabel } from '../../services/download/downloadOffer';
+import {foldDeviceText} from '../../services/search/deviceSearch';
 import { useDownloadRequest } from '../download/DownloadOptionsSheet';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
 
+type SortOrder = 'default' | 'title' | 'artist' | 'duration' | 'variety';
+type Bookmark = {
+  query: string; order: SortOrder; filters?: ListeningFilter[];
+  top: number; tags: number; items: number; origin?: string;
+  album: AlbumSummary | null; artist: ArtistSummary | null; extra: Track[];
+};
+
+// A visit stores offsets and identity only for local navigation. A new
+// entrance to the same album gets its own bookmark, never another visit's.
+function Shelf({ note, slot, ...props }: React.ComponentProps<typeof ScrollView> & {
+  note: Bookmark; slot: 'tags' | 'items';
+}) {
+  const ref = useRef<ScrollView>(null);
+  const restore = useRef(note[slot]);
+  return <ScrollView ref={ref} horizontal {...props}
+    onContentSizeChange={() => {
+      if (restore.current) ref.current?.scrollTo({ x: restore.current, animated: false });
+      restore.current = 0;
+    }}
+    scrollEventThrottle={16}
+    onScroll={event => { note[slot] = Math.max(0, event.nativeEvent.contentOffset.x); }}
+  />;
+}
+
+// One native presentation for the entire journey. Unmount the page, not the
+// modal, so returning never stacks native players or stale interactive rows.
 export const CollectionModal: React.FC = () => {
+  const { collectionTarget, collectionDepth } = useHolySic();
+  const [visits] = useState(() => new WeakMap<CollectionTarget, Bookmark>());
+  const back = useRef<() => void>(() => {});
+  useModalLayer('collection', !!collectionTarget);
+  if (!collectionTarget) return null;
+  return (
+    <Modal supportedOrientations={ANY_ORIENTATION} visible animationType="none"
+      transparent statusBarTranslucent onRequestClose={() => back.current()}>
+      <CollectionPage key={collectionDepth} target={collectionTarget} visits={visits} back={back} />
+      <SheetSlot layer="collection" />
+    </Modal>
+  );
+};
+
+function CollectionPage({ target: collectionTarget, visits, back }: {
+  target: CollectionTarget;
+  visits: WeakMap<CollectionTarget, Bookmark>;
+  back: React.RefObject<() => void>;
+}) {
+  const [initial] = useState(() => visits.get(collectionTarget));
+  const note = useRef<Bookmark>({
+    query: '', order: 'default', top: 0, tags: 0, items: 0,
+    album: null, artist: null, extra: [], ...initial,
+  });
+  const list = useRef<ScrollView>(null);
+  useLayoutEffect(() => {
+    if (!initial || Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const frame = requestAnimationFrame(() => {
+      const origin = initial.origin && document.getElementById(initial.origin);
+      (origin || document.getElementById('collection-back'))?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [initial]);
+  const pendingOffset = useRef(initial?.top || 0);
+  const viewport = useRef(0);
+  const restoreScroll = (height: number) => {
+    const y = pendingOffset.current;
+    if (!y || !list.current) return;
+    // Progressive contents grow in batches. Retry until the previous scroll
+    // position exists; if a list shrank, the platform clamps to its new end.
+    list.current.scrollTo({ y, animated: false });
+    if (viewport.current && height >= y + viewport.current - 1) pendingOffset.current = 0;
+  };
+  const djEntries = useAiDjEntries();
   const insets = useSafeAreaInsets();
   const {
-    collectionTarget,
+    backCollection,
     openCollection,
     loadAlbumFull,
     loadArtistFull,
     playlists,
-    likedTracks,
-    downloads,
+    likedTracks, history,
+    downloads, queue, queueIndex,
     playTrack,
-    removeTrackFromPlaylist,
     deletePlaylist,
     prefs,
-    savePlaylistFromTracks,
-    addTracksToPlaylist,
+    addTrackToPlaylist,
     likeTracks,
     queueTracks,
-    removeTracksFromPlaylist,
     removeDownloads,
     downloadingIds,
     searchTracks,
     showToast,
-    createPlaylist,
     isOnline,
     setActiveTab,
     palette,
@@ -84,60 +171,85 @@ export const CollectionModal: React.FC = () => {
     updatePlaylist,
     togglePinPlaylist,
   } = useHolySic();
+  const orderedLikes=React.useMemo(()=>collectionTarget.kind==='liked'?orderLikes(likedTracks,history,prefs.likedOrder):likedTracks,
+    [collectionTarget.kind,likedTracks,history,prefs.likedOrder]);
+  const scope=collectionTarget.kind==='offline'&&collectionTarget.artistKey?collectionTarget:undefined;
+  const artistKeys=React.useMemo(()=>scope?.artistKey?new Set([scope.artistKey]):undefined,[scope?.artistKey]);
+  const credits=useDeviceArtists(!!scope,artistKeys);
+  const credit=scope?credits.find(a=>a.key===scope.artistKey):undefined;
+  const records=React.useMemo(()=>albumsOf(credit,downloads),[credit,downloads]);
+  const record=scope?.albumId?records.find(a=>a.id===scope.albumId):undefined;
   const appActive = useAppActive();
   // tag pages, playlist tag chips and the filter follow tag changes
-  useTags();
+  const tagsVersion=useTags();
   const requestDownload = useDownloadRequest();
   const [reloadTick, setReloadTick] = useState(0);
-  useModalLayer('collection', Boolean(collectionTarget));
 
   // ── iOS navigation feel: the page is pushed in from the right, and a swipe from the left edge
   // (or the back button) slides it away while the app shows through, dimmed, behind it ──
-  const { width: screenW } = useWindowDimensions();
+  const { width: screenW, fontScale } = useWindowDimensions();
+  const narrow = screenW < 360 || fontScale > 1.25;
   const pushX = useRef(new Animated.Value(screenW)).current;
   // scroll offset (native-driven) for the pinned bar that materialises as the hero scrolls away
-  const scrollY = useRef(new Animated.Value(0)).current;
+  const scrollY = useRef(new Animated.Value(initial?.top || 0)).current;
   // a transformed layer only while the page moves; a plain view once it has settled
-  const [moving, setMoving] = useState(true);
-  const open = Boolean(collectionTarget);
-  useEffect(() => {
-    if (!open) return;
-    pushX.setValue(screenW);
-    setMoving(true);
-    Animated.timing(pushX, {
-      toValue: 0,
-      duration: 340,
-      easing: Easing.bezier(0.2, 0.9, 0.25, 1),
-      useNativeDriver: true,
-    }).start(({ finished }) => finished && setMoving(false));
-  }, [open, pushX, screenW]);
-  const nav = useRef({ close: () => openCollection(null), w: screenW });
-  nav.current = { close: () => openCollection(null), w: screenW };
+  const [moving, setMoving] = useState(!initial && !ambient.reduceMotion);
+  const closing = useRef(false);
+  const nav = useRef({ close: () => backCollection(collectionTarget), w: screenW, still: ambient.reduceMotion });
+  nav.current = { close: () => backCollection(collectionTarget), w: screenW, still: ambient.reduceMotion };
+  useLayoutEffect(() => {
+    if (initial || ambient.reduceMotion) {
+      pushX.setValue(0);
+      setMoving(false);
+      return;
+    }
+    const anim = Animated.timing(pushX, {
+      toValue: 0, duration: 300,
+      easing: Easing.bezier(0.2, 0.9, 0.25, 1), useNativeDriver: true,
+    });
+    anim.start(({ finished }) => finished && setMoving(false));
+    return () => anim.stop();
+  }, [initial, pushX, ambient.reduceMotion]);
   const goBack = useCallback(() => {
+    if (closing.current) return;
+    closing.current = true;
+    if (ambient.reduceMotion) { nav.current.close(); return; }
     setMoving(true);
     Animated.timing(pushX, {
-      toValue: nav.current.w,
-      duration: 240,
-      easing: Easing.in(Easing.quad),
-      useNativeDriver: true,
-    }).start(() => nav.current.close());
-  }, [pushX]);
+      toValue: nav.current.w, duration: 215,
+      easing: Easing.in(Easing.quad), useNativeDriver: true,
+    }).start(({ finished }) => {
+      closing.current = false;
+      if (finished) nav.current.close();
+    });
+  }, [pushX, ambient.reduceMotion]);
+  useLayoutEffect(() => {
+    back.current = goBack;
+    return () => { back.current = () => {}; pushX.stopAnimation(); };
+  }, [back, goBack, pushX]);
   const edgeSwipe = useRef(
     PanResponder.create({
       // only from the left edge, only horizontal — claims it before the lists inside can
       onMoveShouldSetPanResponderCapture: (_e, g) =>
-        g.x0 < 32 && g.dx > 8 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
+        // x0 is not populated until grant; at capture it reads 0 even mid-page.
+        !closing.current && g.numberActiveTouches === 1 && g.moveX - g.dx < 32 &&
+          g.dx > 8 && g.dx > Math.abs(g.dy) * 1.5,
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: () => setMoving(true),
       onPanResponderMove: (_e, g) => pushX.setValue(Math.max(0, g.dx)),
       onPanResponderRelease: (_e, g) => {
         if (g.dx > nav.current.w * 0.33 || (g.dx > 40 && g.vx > 0.5)) {
+          if (nav.current.still) { nav.current.close(); return; }
+          closing.current = true;
           Animated.timing(pushX, {
             toValue: nav.current.w,
             duration: 200,
             easing: Easing.out(Easing.quad),
             useNativeDriver: true,
-          }).start(() => nav.current.close());
+          }).start(({ finished }) => {
+            closing.current = false;
+            if (finished) nav.current.close();
+          });
         } else {
           Animated.spring(pushX, { toValue: 0, useNativeDriver: true, bounciness: 0 }).start(() =>
             setMoving(false)
@@ -153,38 +265,47 @@ export const CollectionModal: React.FC = () => {
 
   const [loading, setLoading] = useState(false);
   // Multi-select (Musike): pick songs, then play / like / queue / add to playlist / remove
+  const [lookOpen,setLookOpen]=useState(false);
+  const [pageOptions, setPageOptions] = useState(false);
+  const [pinOpen,setPinOpen]=useState(false);
+  const [filters,setFilters]=useState<ListeningFilter[]>(initial?.filters||[]);
+  const allowed=useListeningAvailability();
+  const matches=React.useMemo(()=>buildFilters(likedTracks,history,allowed),[likedTracks,history,allowed]);
+  const [sorting, setSorting] = useState(false);
+  const savingCopy = useRef(false);
+  const copyAttempt = useRef<{ scope: string; target: ReturnType<typeof newPlaylistTarget> } | null>(null);
+  const [moreInfo, setMoreInfo] = useState(false);
+  const delayed = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useLayoutEffect(() => () => {
+    if (delayed.current !== null) clearTimeout(delayed.current);
+  }, []);
+  const afterMenu = (action: () => void) => {
+    if (delayed.current !== null) clearTimeout(delayed.current);
+    delayed.current = setTimeout(() => { if (!closing.current) action(); }, Platform.OS==='web'?0:350);
+  };
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [pickPlaylist, setPickPlaylist] = useState(false);
   // Artist "load more" songs (OpenSpot paginated artist songs)
-  const [moreTracks, setMoreTracks] = useState<Track[]>([]);
+  const [moreTracks, setMoreTracks] = useState<Track[]>(initial?.extra || []);
   const [loadingMore, setLoadingMore] = useState(false);
   // Filter & sort inside a collection (Spotube / Musike library tools)
-  const [filterQ, setFilterQ] = useState('');
-  const [sortBy, setSortBy] = useState<'default' | 'title' | 'artist' | 'duration'>('default');
+  const [filterQ, setFilterQ] = useState(initial?.query || '');
+  const [sortBy, setSortBy] = useState<SortOrder>(initial?.order || 'default');
+  const [albumData, setAlbumData] = useState<AlbumSummary | null>(
+    initial?.album || (collectionTarget.kind === 'album' ? collectionTarget.summary : null) || null);
+  const [artistData, setArtistData] = useState<ArtistSummary | null>(
+    initial?.artist || (collectionTarget.kind === 'artist' ? collectionTarget.summary : null) || null);
+
+  useLayoutEffect(() => {
+    Object.assign(note.current, { query: filterQ, order: sortBy, filters, album: albumData, artist: artistData, extra: moreTracks });
+    visits.set(collectionTarget, note.current);
+  }, [visits, collectionTarget, filterQ, sortBy, filters, albumData, artistData, moreTracks]);
 
   useEffect(() => {
-    scrollY.setValue(0);
-    setSelecting(false);
-    setSelected({});
-    setFilterQ('');
-    setSortBy('default');
-    setPickPlaylist(false);
-    setMoreTracks([]);
-  }, [collectionTarget]);
-  const [albumData, setAlbumData] = useState<AlbumSummary | null>(null);
-  const [artistData, setArtistData] = useState<ArtistSummary | null>(null);
-
-  useEffect(() => {
-    if (!collectionTarget) {
-      setAlbumData(null);
-      setArtistData(null);
-      return;
-    }
-
+    if (initial && !reloadTick && (initial.album || initial.artist)) return;
     let cancelled = false;
     if (collectionTarget.kind === 'album') {
-      if (collectionTarget.summary) setAlbumData(collectionTarget.summary);
       setLoading(true);
       loadAlbumFull(collectionTarget.id)
         .then((res) => {
@@ -211,12 +332,10 @@ export const CollectionModal: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [collectionTarget, loadAlbumFull, loadArtistFull, reloadTick]);
+  }, [initial, collectionTarget, loadAlbumFull, loadArtistFull, reloadTick]);
 
-  // motion effects: the page's picture drifts behind the list (hook before the early return)
-  const hasPageBg =
-    !!collectionTarget &&
-    !!(
+  // Motion effects: the page's picture drifts behind the list.
+  const hasPageBg = !!(
       (prefs.pageBackdrops || {})[pageBgKey(collectionTarget as any)] ??
       (prefs.pagesUseAppBg && prefs.appBackdrop === 'media' ? prefs.appBgMedia : null)
     );
@@ -230,19 +349,19 @@ export const CollectionModal: React.FC = () => {
   );
   const pageTravel = useMotionReach();
 
-  if (!collectionTarget) return null;
   const vi = prefs.language === 'vi';
   const fontFamily = resolveFontFamily(prefs.fontStyle);
   // Halo Noir: albums & playlists get the arch cover, artists a circle; a small gold kicker
   // says what kind of page this is
-  const coverShape = collectionTarget.kind === 'artist' ? styles.coverCircle : styles.coverArch;
+  const coverShape = scope?.albumId ? {height:96,borderRadius:10}
+    : collectionTarget.kind === 'artist' ? styles.coverCircle : styles.coverArch;
   let kindKicker =
     {
       album: 'ALBUM',
       artist: vi ? 'NGHỆ SĨ' : 'ARTIST',
       playlist: 'PLAYLIST',
-      liked: vi ? 'BÀI ĐÃ THÍCH' : 'LIKED SONGS',
-      offline: vi ? 'ĐÃ TẢI VỀ' : 'DOWNLOADED',
+      liked: '',
+      offline: '',
       tag: '',
     }[collectionTarget.kind] ?? '';
 
@@ -251,7 +370,12 @@ export const CollectionModal: React.FC = () => {
   let creator = '';
   let pinned = false;
   let artworkUrl = '';
+  let coverTrackId: string | undefined;
   let tracks: Track[] = [];
+  const libraryPlaylist = collectionTarget.kind === 'playlist' ? playlists.find(p =>
+    p.id === collectionTarget.playlistId &&
+    (collectionTarget.playlistCreatedAt === undefined || p.createdAt === collectionTarget.playlistCreatedAt)
+  ) : undefined;
   let removablePlaylistId: string | null = null;
   let tag: Tag | undefined;
   let tagPlaylists: typeof playlists = [];
@@ -276,21 +400,32 @@ export const CollectionModal: React.FC = () => {
       ...moreTracks.filter((x) => !have.has(`${x.title}|${x.artist}`.toLowerCase())),
     ];
   } else if (collectionTarget.kind === 'playlist') {
-    const pl = playlists.find((p) => p.id === collectionTarget.playlistId);
+    const pl = libraryPlaylist;
     title = pl?.name || 'Playlist';
     subtitle = pl?.description || `${pl?.tracks.length || 0} ${vi ? 'bài hát' : 'songs'}`;
     creator = pl?.creator || '';
     pinned = !!pl?.pinnedAt;
     artworkUrl = playlistCoverOf(pl);
+    if (!pl?.coverUrl) coverTrackId = pl?.tracks[0]?.id;
     tracks = pl?.tracks || [];
-    removablePlaylistId = pl?.id || null;
+    removablePlaylistId = pl && !pl.isSystem ? pl.id : null;
     // follows a chart (Charts › Save › Follow): its songs refresh by themselves
     if (pl?.chartSource) kindKicker = vi ? 'PLAYLIST · TỰ CẬP NHẬT' : 'PLAYLIST · AUTO-UPDATING';
   } else if (collectionTarget.kind === 'liked') {
     title = t(prefs.language, 'likedSongs');
     subtitle = `${likedTracks.length} ${vi ? 'bài hát đã lưu' : 'saved tracks'}`;
-    artworkUrl = likedTracks[0]?.artworkUrl || '';
-    tracks = likedTracks;
+    artworkUrl = orderedLikes[0]?.artworkUrl || '';
+    coverTrackId=orderedLikes[0]?.id;
+    tracks = orderedLikes;
+  } else if (scope) {
+    // Never open the whole library when the requested edition disappeared.
+    tracks=scope.albumId?record?.tracks??[]:credit?.works??[];
+    kindKicker=scope.albumId?(vi?'ALBUM · TRÊN MÁY':'ALBUM · ON DEVICE'):(vi?'NGHỆ SĨ · TRÊN MÁY':'ARTIST · ON DEVICE');
+    title=(scope.albumId?record?.title:credit?.name)||scope.name||'';
+    const count=record?.trackCount&&record.trackCount!==tracks.length ? tracks.length+'/'+record.trackCount : tracks.length;
+    subtitle=[scope.albumId&&credit?.name,count+(vi?' bài':' tracks'),likedRuntime(tracks,vi)].filter(Boolean).join(' · ');
+    artworkUrl=scope.albumId?record?.artworkUrl||'':credit?.jacket.artworkUrl||'';
+    coverTrackId=scope.albumId?tracks.find(t=>t.artworkUrl)?.id:credit?.jacket.id;
   } else if (collectionTarget.kind === 'offline') {
     const dlList = Object.values(downloads).map((d) => d.track);
     title = t(prefs.language, 'offlineDownloads');
@@ -315,45 +450,125 @@ export const CollectionModal: React.FC = () => {
       .join(' · ');
     artworkUrl = tracks[0]?.artworkUrl || '';
   }
+  if (!scope && ['liked', 'offline', 'tag'].includes(collectionTarget.kind)) coverTrackId = tracks[0]?.id;
+  // Resolve only for display. Saved or exported playlists keep the original source, not a blob URI.
+  const heroUri = useArtworkUri(artworkUrl, coverTrackId);
   // the playlist's own tags (chips under its title)
   const plTags = removablePlaylistId ? TagStore.tagsOfPlaylist(removablePlaylistId) : [];
 
   const headerPalette = buildArtworkPalette(title);
+  // Pick dark ink on pale artwork tints (pinks in particular).
+  const buttonInk = relativeLuminance(headerPalette.accent) > 0.18 ? '#08080B' : '#fff';
   // the page's own photo / GIF / video (or the app's, when "also behind pages" is on)
   const bgKey = pageBgKey(collectionTarget as any);
-  const ownBg = (prefs.pageBackdrops || {})[bgKey];
+  const ownBg = scope?undefined:(prefs.pageBackdrops || {})[bgKey];
   const pageBg =
     ownBg ?? (prefs.pagesUseAppBg && prefs.appBackdrop === 'media' ? prefs.appBgMedia : null);
   const pageBgColor = prefs.pureBlack ? UI.surface('#000') : UI.surface('#0A0A0F');
   const allTracks = tracks;
-  const canFilter = collectionTarget.kind !== 'album' && allTracks.length >= 6;
-  if (canFilter && (filterQ.trim() || sortBy !== 'default')) {
-    const q = filterQ.trim().toLowerCase();
-    // songs match on title, artist, album — and their tags ("chill" finds songs tagged Chill)
-    const tq = normTag(q);
-    const tagHit = (x: Track) =>
-      !!tq && TagStore.tagsOfTrack(x.id).some((tg) => normTag(tg.name).includes(tq));
-    let list = q
-      ? allTracks.filter(
-          (x) => `${x.title} ${x.artist} ${x.album || ''}`.toLowerCase().includes(q) || tagHit(x)
-        )
-      : [...allTracks];
-    if (sortBy === 'title') list = list.sort((a, b) => a.title.localeCompare(b.title));
-    else if (sortBy === 'artist')
-      list = list.sort(
-        (a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title)
-      );
-    else if (sortBy === 'duration') list = list.sort((a, b) => a.durationSec - b.durationSec);
-    tracks = list;
-  }
+  // A replacement changes React's row key. The departing row can no longer
+  // see new props, so expose the last committed list for this visit only.
+  const liveSwipeList = useRef<Track[] | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (collectionTarget.kind !== 'playlist') return;
+    liveSwipeList.current = allTracks;
+    return () => { liveSwipeList.current = undefined; };
+  }, [collectionTarget, allTracks]);
+  const canFilter = collectionTarget.kind !== 'album' && allTracks.length > 0;
+  // Sorting is independent of filtering: changing a filter must not silently
+  // change the order or scope of a manually chosen batch.
+  const ordered=React.useMemo(()=>{
+    if(!canFilter||sortBy==='default')return allTracks;
+    if(sortBy==='variety')return orderLikes(allTracks,history,'variety');
+    const rows=allTracks.slice();
+    if(sortBy==='title')return rows.sort((a,b)=>a.title.localeCompare(b.title));
+    if(sortBy==='artist')return rows.sort((a,b)=>a.artist.localeCompare(b.artist)||a.title.localeCompare(b.title));
+    return rows.sort((a,b)=>a.durationSec-b.durationSec);
+  },[allTracks,canFilter,sortBy,history]);
+  const queryRows=React.useMemo(()=>{
+    if(!canFilter||!filterQ.trim())return ordered;
+    const q=foldDeviceText(filterQ),tq=normTag(q);
+    return ordered.filter(song=>foldDeviceText([song.title,song.artist,song.album].join(' ')).includes(q)||
+      (!!tq&&TagStore.tagsOfTrack(song.id).some(tg=>foldDeviceText(normTag(tg.name)).includes(tq))));
+  },[ordered,canFilter,filterQ,tagsVersion]);
+  // The listening view has two distinct indices: the stored occurrence to edit
+  // and the playable occurrence in the filtered queue. Neither is the visible row.
+  const scoped=canFilter&&filters.length>0;
+  tracks=React.useMemo(()=>scoped?queryRows.filter(song=>filters.every(k=>matches(song,k))):queryRows,
+    [scoped,queryRows,filters,matches]);
+  const filtered=canFilter&&(!!filterQ.trim()||scoped);
+  const {playable,positions:playIndex}=React.useMemo(()=>playWindow(tracks,allowed,isOnline),[tracks,allowed,isOnline]);
+  const cursor = collectionCursor(playable, queue, queueIndex);
+  const partial=playable.length!==tracks.length;
+  const count=partial?playable.length+'/'+tracks.length:tracks.length;
+  const here=partial&&!isOnline;
+  const lengthLabel=React.useMemo(()=>likedRuntime(playable,vi),[playable,vi]);
+  const emptyLabel=vi?isOnline?'Chưa phát được':'Chưa có trên máy':isOnline?'Not available':'Not on device';
+  const summary=[count+(vi?here?' bài trên máy':' bài':here?' available offline':' tracks'),lengthLabel].filter(Boolean).join(' · ');
+  const plainPlaylist=libraryPlaylist&&!libraryPlaylist.description;
+  const unavailable=()=>showToast(vi?isOnline?'Bản này chưa sẵn sàng phát.':'Bản này chưa có trên máy.':
+    isOnline?'This recording isn’t available.':'No offline copy for this recording.');
+  const starting=useRef(false);
+  const playOwner = useRef<CollectionTarget | null>(null);
+  useLayoutEffect(() => {
+    playOwner.current = collectionTarget;
+    return () => { playOwner.current = null; };
+  }, [collectionTarget]);
+  const playAndLeave = async (songs: Track[]) => {
+    if(starting.current)return;
+    if(!songs.length){unavailable();return;}
+    starting.current=true;
+    try{
+      const outcome = await playTrack(songs[0], songs, 0, undefined, libraryPlaylist?.id, 'collection');
+      if (outcome === 'started' && !closing.current && playOwner.current === collectionTarget) openCollection(null);
+    }finally{starting.current=false;}
+  };
+  const positions=React.useMemo(()=>removablePlaylistId&&tracks!==allTracks?originalPositions(allTracks,tracks):undefined,
+    [removablePlaylistId,tracks,allTracks]);
+  const sourceIndex=(i:number)=>positions?.[i]??i;
+  const orderPositions=selecting&&removablePlaylistId&&ordered!==allTracks?originalPositions(allTracks,ordered):undefined;
+  const listRevision=removablePlaylistId?playlists.find(p=>p.id===removablePlaylistId)?.updatedAt:undefined;
+  const selectionKey=(track:Track,i:number)=>removablePlaylistId
+    ?JSON.stringify([removablePlaylistId,listRevision,i,track.id]):track.id;
+  const keyAt=(track:Track,i:number)=>selectionKey(track,sourceIndex(i));
   const SORT_LABEL = {
-    default: vi ? 'Mặc định' : 'Default',
+    default: collectionTarget.kind==='liked'?likedLabel(prefs.likedOrder,vi):vi ? 'Mặc định' : 'Default',
     title: vi ? 'Tên A–Z' : 'Title A–Z',
     artist: vi ? 'Nghệ sĩ' : 'Artist',
     duration: vi ? 'Thời lượng' : 'Length',
+    variety:likedLabel('variety',vi),
   } as const;
-  const SORT_ORDER = ['default', 'title', 'artist', 'duration'] as const;
-  const chosen = tracks.filter((x) => selected[x.id]);
+  const SORT_ORDER:SortOrder[]=['default','title','artist','duration'];
+  if(SORT_LABEL.default!==SORT_LABEL.variety)SORT_ORDER.push('variety');
+  const chosenPositions:number[]=[];
+  const chosen = selecting ? ordered.filter((x,i)=>{
+    const at=orderPositions?.[i]??i;
+    if(selected[selectionKey(x,at)]!==true)return false;
+    chosenPositions.push(at);return true;
+  }) : [];
+  const playableChosen=chosen.filter(song=>allowed(song,isOnline));
+  const chosenScope=playableChosen.length!==chosen.length?' '+playableChosen.length+'/'+chosen.length:'';
+  const visibleSelected = selecting ? tracks.filter((x,i) => selected[keyAt(x,i)] === true).length : 0;
+  const hidden = chosen.length - visibleSelected;
+  const allVisible = tracks.length > 0 && visibleSelected === tracks.length;
+  const countLabel = vi ? `${chosen.length} đã chọn` : `${chosen.length} selected`;
+  const scopeLabel = countLabel + (hidden > 0 ? (vi ? ` · ${hidden} ngoài bộ lọc` : ` · ${hidden} hidden`) : '');
+  // The bottom commands act on the full selection. Never silently delete
+  // songs that a later filter took out of view.
+  const removeSelected = (action: () => void) => {
+    if (!hidden) return action();
+    const question = vi
+      ? `Gỡ cả ${chosen.length} bài đã chọn, kể cả ${hidden} bài ngoài bộ lọc?`
+      : `Remove all ${chosen.length} selected songs, including ${hidden} hidden by the filter?`;
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.confirm(question)) action();
+    } else {
+      Alert.alert(question, undefined, [
+        { text: vi ? 'Huỷ' : 'Cancel', style: 'cancel' },
+        { text: vi ? 'Gỡ' : 'Remove', style: 'destructive', onPress: action },
+      ]);
+    }
+  };
   const canSaveAsPlaylist =
     collectionTarget.kind === 'album' ||
     collectionTarget.kind === 'artist' ||
@@ -373,13 +588,29 @@ export const CollectionModal: React.FC = () => {
     setLoadingMore(false);
   };
 
-  // ── page actions (chips on web; one native "…" pull-down on iOS) ──
-  const saveAsPlaylist = () => {
-    const pl = savePlaylistFromTracks(title, tracks, subtitle, artworkUrl);
-    showToast(vi ? `Đã lưu thành playlist "${pl.name}"` : `Saved as playlist "${pl.name}"`);
+  // Shared menu actions, in addition to the primary playback controls.
+  const saveAsPlaylist = async () => {
+    if (savingCopy.current || !tracks.length) return;
+    savingCopy.current = true;
+    try {
+      // Keep an id only for retries of this exact result, never another filter.
+      const scope = JSON.stringify([title, subtitle, artworkUrl, tracks.map(t => t.id)]);
+      if (copyAttempt.current?.scope !== scope) {
+        copyAttempt.current = { scope, target: newPlaylistTarget(title) };
+      }
+      const saved = await addTrackToPlaylist(copyAttempt.current.target, tracks, {
+        description: subtitle, coverUrl: artworkUrl || undefined,
+      });
+      if (saved.kind === 'added' || saved.kind === 'duplicate') copyAttempt.current = null;
+    } finally {
+      savingCopy.current = false;
+    }
   };
   // asks what comes along (lyrics / video) when the user wants to be asked
-  const downloadAll = () => requestDownload(tracks.slice(0, 50));
+  const offer = downloadOffer(tracks, downloads, downloadingIds);
+  const downloadLabel = downloadOfferLabel(offer,vi,filtered);
+  // Confirm only the exact scoped batch. Opening or dismissing never starts transfers.
+  const downloadAll = () => requestDownload(offer.tracks,{confirm:true});
   // tag page: take the tag off songs (undo from the toast)
   const untagWithUndo = (list: Track[]) => {
     if (!tag) return;
@@ -431,11 +662,10 @@ export const CollectionModal: React.FC = () => {
     setPickPlaylist(false);
   };
   const confirmDelete = () => {
-    if (!removablePlaylistId) return;
+    if (!removablePlaylistId || !libraryPlaylist) return;
     const id = removablePlaylistId;
-    const doDelete = () => {
-      deletePlaylist(id);
-      goBack();
+    const doDelete = async () => {
+      if (await deletePlaylist(id, libraryPlaylist) && playOwner.current === collectionTarget) goBack();
     };
     const q = vi ? `Xoá playlist “${title}”?` : `Delete “${title}”?`;
     if (Platform.OS === 'web') {
@@ -448,48 +678,61 @@ export const CollectionModal: React.FC = () => {
       { text: vi ? 'Xoá' : 'Delete', style: 'destructive', onPress: doDelete },
     ]);
   };
-  // removing songs from a playlist can be undone from the toast (order is restored exactly)
-  const removeWithUndo = (ids: string[]) => {
-    if (!removablePlaylistId) return;
-    const plId = removablePlaylistId;
-    const before = playlists.find((p) => p.id === plId)?.tracks || [];
-    // the rows below slide up into the gap (and back down on undo), like UITableView
+  const removeWithUndo = async (ids: string[], positionsToDrop:number[]) => {
+    const before = playlists.find(p => p.id === removablePlaylistId);
+    if (!before) return false;
+    const drop=new Set(positionsToDrop);
+    if(drop.size!==ids.length||positionsToDrop.some((at,i)=>before.tracks[at]?.id!==ids[i])){
+      showToast(vi?'Danh sách đã thay đổi':'List changed');return false;
+    }
+    const kept=before.tracks.filter((_,i)=>!drop.has(i));
+    const removed = before.tracks.length - kept.length;
+    if (!removed) return false;
+
     const smooth = () =>
       LayoutAnimation.configureNext(LayoutAnimation.create(260, 'easeInEaseOut', 'opacity'));
     smooth();
-    if (ids.length === 1) removeTrackFromPlaylist(plId, ids[0]);
-    else removeTracksFromPlaylist(plId, ids);
+    if (!await updatePlaylist(before.id, { tracks: kept }, before)) {
+      showToast(vi ? 'Không thể xoá bài. Hãy kiểm tra playlist rồi thử lại.'
+        : 'Could not remove tracks. Check the playlist and try again.');
+      return false;
+    }
+
+    // Compare the track list against the removal we actually submitted. Taking
+    // a new base on tap would authorize overwriting someone else's later edit.
+    const after = { ...before, tracks: kept, trackIds: kept.map(track => track.id) };
     ToastStore.show(
-      ids.length === 1
-        ? vi
-          ? 'Đã xoá khỏi playlist'
-          : 'Removed from playlist'
-        : vi
-          ? `Đã xoá ${ids.length} bài`
-          : `Removed ${ids.length} songs`,
+      vi ? `Đã xoá ${removed} bài khỏi playlist`
+        : `Removed ${removed} ${removed === 1 ? 'track' : 'tracks'} from the playlist`,
       undefined,
       {
         label: vi ? 'Hoàn tác' : 'Undo',
-        onPress: () => {
+        onPress: async () => {
           smooth();
-          updatePlaylist(plId, { tracks: before });
+          if (!await updatePlaylist(before.id, { tracks: before.tracks }, after)) {
+            showToast(vi ? 'Không thể hoàn tác. Hãy kiểm tra danh sách bài hiện tại.'
+              : 'Could not undo. Check the current track list.');
+          }
         },
       }
     );
+    return true;
   };
-  const downloadingCount = Object.keys(downloadingIds).length;
+  const hasLook = !!removablePlaylistId || ((collectionTarget.kind === 'album'||!!record) && !!allTracks[0] && !!albumKey(allTracks[0]));
+  const titleLines = filtered ? 6 : 2;
   const pageMenu: MenuItem[] = [];
+  if(hasLook)pageMenu.push({id:'appearance',title:vi?'Diện mạo khi phát':'Player style',icon:'paintpalette'});
   if (tracks.length > 0) {
-    pageMenu.push({
-      id: 'select',
-      title: vi ? 'Chọn bài…' : 'Select Songs…',
-      icon: 'checkmark.circle',
-      section: 0,
-    });
+    if(filtered&&playable.length&&queue[queueIndex]){
+      pageMenu.push({id:'next-filtered',icon:'text.insert',section:1,
+        title:vi?'Phát kế '+playable.length+' bài đã lọc':'Play '+playable.length+' matches next',
+        subtitle:vi?'Sau bài đang nghe':'After the current track'});
+    }
     if (canSaveAsPlaylist) {
       pageMenu.push({
         id: 'save',
         title: vi ? 'Lưu thành playlist' : 'Save as Playlist',
+        subtitle: filtered ? (vi ? `${tracks.length} bài đã lọc` : `${tracks.length} matching`) : undefined,
         icon: 'bookmark',
         section: 1,
       });
@@ -497,13 +740,7 @@ export const CollectionModal: React.FC = () => {
     if (collectionTarget.kind !== 'offline') {
       pageMenu.push({
         id: 'download',
-        title: vi ? 'Tải tất cả' : 'Download All',
-        subtitle:
-          downloadingCount > 0
-            ? vi
-              ? `Đang tải ${downloadingCount} bài`
-              : `${downloadingCount} downloading`
-            : undefined,
+        title: downloadLabel, disabled: !offer.remaining,
         icon: 'arrow.down.circle',
         section: 1,
       });
@@ -511,18 +748,22 @@ export const CollectionModal: React.FC = () => {
     pageMenu.push({
       id: 'm3u',
       title: vi ? 'Xuất M3U vào Tệp' : 'Export M3U to Files',
+      subtitle: filtered ? (vi ? 'Toàn bộ danh sách' : 'Entire collection') : undefined,
       icon: 'square.and.arrow.up',
       section: 1,
     });
   }
-  pageMenu.push({
+  if(!scope)pageMenu.push({
     id: 'bg',
     title: vi ? 'Ảnh nền trang…' : 'Page Background…',
     subtitle: ownBg ? (vi ? 'Đang dùng ảnh riêng' : 'Using its own') : undefined,
     icon: 'photo.on.rectangle',
     section: 2,
   });
-  if (removablePlaylistId) {
+  if (libraryPlaylist) {
+    pageMenu.push(...homeOption(libraryPlaylist,vi,prefs.homeLayout?.doors));
+    if(removablePlaylistId&&!plTags.length)pageMenu.push({id:'tags',title:vi?'Gắn thẻ cho playlist':'Tag this playlist',icon:'tag',section:2});
+    if(djEntries && pickAiDjItem('playlist', title))pageMenu.push({id:'ask-dj',title:vi?'Hỏi DJ về playlist này':'Ask DJ about this playlist',icon:'bubble.left',section:1});
     pageMenu.push(
       {
         id: 'pin',
@@ -535,7 +776,11 @@ export const CollectionModal: React.FC = () => {
             : 'Pin to Top of Library',
         icon: pinned ? 'pin.slash' : 'pin',
         section: 2,
-      },
+      }
+    );
+  }
+  if (removablePlaylistId) {
+    pageMenu.push(
       {
         id: 'edit',
         title: vi ? 'Sửa playlist…' : 'Edit Playlist…',
@@ -576,43 +821,55 @@ export const CollectionModal: React.FC = () => {
       }
     );
   }
+  const inserted=useRef<Track[]|null>(null);
+  const target=useRef({queue,queueIndex,playable});
+  useLayoutEffect(()=>{target.current={queue,queueIndex,playable};});
+  // The menu may stay open across a natural track change, a playlist
+  // revision or going offline. A delayed select must not insert twice.
+
   const onPageMenu = (id: string) => {
-    if (id === 'select') toggleSelecting();
-    else if (id === 'tagManage') setTimeout(() => openTagSheet({ kind: 'manage' }), 350);
-    else if (id === 'tagDelete') setTimeout(deleteTag, 350);
-    else if (id === 'save') saveAsPlaylist();
+    if(id==='next-filtered'){
+      if(!filtered||!queue[queueIndex]||!playable.length||inserted.current===queue)return;
+      const current=target.current;
+      if(current.queue!==queue||current.queueIndex!==queueIndex||current.playable.length!==playable.length||
+        playable.some((row,i)=>row!==current.playable[i])){
+        showToast(vi?'Danh sách đã thay đổi. Chọn lại nhé.':'List changed. Please choose again.');return;
+      }
+      inserted.current=queue;
+      queueTracks(playable,true,libraryPlaylist?.id);
+      return;
+    }
+    if(id==='home'){afterMenu(()=>setPinOpen(true));return;}
+    if(id==='tags'){afterMenu(tagPlaylist);return;}
+    if(id==='appearance'){setLookOpen(true);return;}
+    if(id==='ask-dj' && libraryPlaylist)void withAiDjEntry(()=>askAiDjAboutPlaylist(libraryPlaylist.id,title));
+    else if (id === 'tagManage') afterMenu(() => openTagSheet({ kind: 'manage' }));
+    else if (id === 'tagDelete') afterMenu(deleteTag);
+    else if (id === 'save') void saveAsPlaylist();
     else if (id === 'download') downloadAll();
     else if (id === 'm3u') exportM3U();
     else if (id === 'bg')
-      setTimeout(
+      afterMenu(
         () =>
           openBackdropEditor({
             scope: 'page',
             key: bgKey,
             title,
             cover: artworkUrl || undefined,
-          }),
-        350
+          })
       );
-    else if (id === 'pin' && removablePlaylistId) togglePinPlaylist(removablePlaylistId);
+    else if (id === 'pin' && libraryPlaylist) void togglePinPlaylist(libraryPlaylist.id, libraryPlaylist);
     else if (id === 'edit' && removablePlaylistId)
-      setTimeout(() => openPlaylistEditor(removablePlaylistId), 350);
+      afterMenu(() => openPlaylistEditor(removablePlaylistId));
     else if (id === 'cover' && removablePlaylistId)
-      setTimeout(() => openPlaylistEditor(removablePlaylistId, 'cover'), 350);
+      afterMenu(() => openPlaylistEditor(removablePlaylistId, 'cover'));
     // the alert waits for the menu to finish closing
-    else if (id === 'delete') setTimeout(confirmDelete, 350);
+    else if (id === 'delete') afterMenu(confirmDelete);
   };
   const nativePage = nativeMenuAvailable && pageMenu.length > 0;
 
   return (
-    <Modal
-      supportedOrientations={ANY_ORIENTATION}
-      visible={Boolean(collectionTarget)}
-      animationType="none"
-      transparent
-      statusBarTranslucent
-      onRequestClose={goBack}
-    >
+    <>
       <Animated.View
         pointerEvents="none"
         style={[
@@ -628,6 +885,7 @@ export const CollectionModal: React.FC = () => {
         ]}
       />
       <Animated.View
+        onTouchStart={swipeTouchOutside}
         {...edgeSwipe.panHandlers}
         style={[
           styles.root,
@@ -648,191 +906,257 @@ export const CollectionModal: React.FC = () => {
             parallax={pageTilt.on ? Math.round(14 * pageTravel) : 0}
           />
         )}
+        {/* pinned bar: back stays in reach; once the hero has scrolled away a frosted bar with the
+            title fades in behind it (UINavigationBar scroll-edge behaviour) */}
+        <View
+          pointerEvents="box-none"
+          style={[styles.pinnedBar, { paddingTop: Math.max(insets.top, 16) }]}
+        >
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              {
+                opacity: scrollY.interpolate({
+                  inputRange: [10, 55],
+                  outputRange: [0, 1],
+                  extrapolate: 'clamp',
+                }),
+              },
+            ]}
+          >
+            <GlassSurface
+              intensity={70}
+              tintColor={UI.shade(12, 12, 18, 0.9)}
+              style={[StyleSheet.absoluteFill, styles.pinnedGlass]}
+            >
+              <View />
+            </GlassSurface>
+          </Animated.View>
+          <Tap
+            nativeID="collection-back"
+            onPress={goBack}
+            style={styles.backBtn}
+            accessibilityRole="button"
+            accessibilityLabel={vi ? 'Quay lại' : 'Back'}
+          >
+            <Ionicons name="chevron-back" size={22} color={UI.text} />
+          </Tap>
+          {selecting ? (
+            <Text numberOfLines={1} style={[styles.pinnedTitle, { fontFamily }]} accessibilityLabel={scopeLabel}>
+              {hidden ? (vi ? `${chosen.length} · ${hidden} ẩn` : `${chosen.length} · ${hidden} hidden`) : countLabel}
+            </Text>
+          ) : <Animated.Text
+            numberOfLines={1}
+            pointerEvents="none"
+            style={[
+              styles.pinnedTitle,
+              { fontFamily },
+              {
+                opacity: scrollY.interpolate({
+                  inputRange: [62, 115],
+                  outputRange: [0, 1],
+                  extrapolate: 'clamp',
+                }),
+                transform: [
+                  {
+                    translateY: scrollY.interpolate({
+                      inputRange: [62, 115],
+                      outputRange: [6, 0],
+                      extrapolate: 'clamp',
+                    }),
+                  },
+                ],
+              },
+            ]}
+          >
+            {title}
+          </Animated.Text>}
+          <View style={styles.navBar}>
+            {(allTracks.length > 0 || selecting) && (
+              <Tap onPress={toggleSelecting} style={styles.backBtn} accessibilityRole="button"
+                accessibilityLabel={selecting ? (vi ? 'Xong' : 'Done') : vi ? 'Chọn bài' : 'Select'}>
+                <Ionicons name={selecting ? 'close' : 'checkmark-done-outline'} size={20} color={UI.text}/>
+              </Tap>
+            )}
+            {!selecting && pageMenu.length>0 && (nativePage ? (
+              <NativeMenu items={pageMenu} onSelect={onPageMenu} title={title}
+                label={vi ? 'Tuỳ chọn' : 'Options'} style={styles.backBtn}>
+                <Ionicons name="ellipsis-horizontal" size={20} color={UI.text} />
+              </NativeMenu>
+            ) : (
+              <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Tuỳ chọn' : 'Options'}
+                style={styles.backBtn} onPress={() => setPageOptions(true)}>
+                <Ionicons name="ellipsis-horizontal" size={20} color={UI.text} />
+              </Tap>
+            ))}
+          </View>
+        </View>
         <Animated.ScrollView
+          style={{flex: 1}}
+          ref={list}
+          testID="collection-scroll"
+          onLayout={event => { viewport.current = event.nativeEvent.layout.height; }}
+          onContentSizeChange={(_, height) => restoreScroll(height)}
+          onScrollBeginDrag={() => { pendingOffset.current = 0; }}
           contentContainerStyle={{ paddingBottom: insets.bottom + 80 }}
           showsVerticalScrollIndicator={false}
           automaticallyAdjustKeyboardInsets
           keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
+          keyboardDismissMode={Platform.OS === 'web' ? 'none' : 'on-drag'}
           scrollEventThrottle={16}
           onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
             useNativeDriver: true,
+            listener: (event: {nativeEvent: {contentOffset: {y: number}}}) => {
+              note.current.top = Math.max(0, event.nativeEvent.contentOffset.y);
+            },
           })}
         >
           <LinearGradient
             colors={
               pageBg
                 ? ['rgba(0,0,0,0)', 'rgba(0,0,0,0)']
+                : scope&&!UI.dark ? [headerPalette.accent+'47', UI.surface('#0A0A0F')]
                 : [headerPalette.gradient[0], UI.surface('#0A0A0F')]
             }
             style={[styles.hero, { paddingTop: Math.max(insets.top, 16) }]}
           >
-            <View style={styles.navBar}>
-              {/* the back button lives in the pinned bar below (it stays put while you scroll) */}
-              <View style={{ width: 38, height: 38 }} />
-
-              <View style={{ flex: 1 }} />
-              {nativePage && !selecting ? (
-                <NativeMenu
-                  items={pageMenu}
-                  onSelect={onPageMenu}
-                  title={title}
-                  label={vi ? 'Tuỳ chọn' : 'More'}
-                  style={styles.backBtn}
+            {pinOpen&&libraryPlaylist&&<PlaylistHomeSheet pl={libraryPlaylist} close={()=>setPinOpen(false)}/>}
+            {lookOpen && hasLook && <SheetModal visible still={ambient.reduceMotion} title={title} closeLabel={vi?'Đóng':'Close'} onClose={()=>setLookOpen(false)}>
+              <StyleStudio target={{track:allTracks[0],playlist:removablePlaylistId||undefined}} close={()=>setLookOpen(false)}/>
+            </SheetModal>}
+            {pageOptions && <SheetModal visible still={ambient.reduceMotion} title={title}
+              closeLabel={vi?'Đóng':'Close'} onClose={()=>setPageOptions(false)}>
+              <ScrollView>
+                {pageMenu.map(item => (
+                  <Tap key={item.id} disabled={!!item.disabled} accessibilityRole="button" accessibilityLabel={item.title}
+                    style={{paddingVertical:15,paddingHorizontal:18,opacity:item.disabled ? 0.4 : 1}} onPress={()=>{
+                      setPageOptions(false);
+                      onPageMenu(item.id);
+                    }}>
+                    <Text style={{ fontSize: 16, fontWeight: '600', color: item.destructive ? '#F87171' : UI.text }}>{item.title}</Text>
+                    {item.subtitle && <Text style={{ marginTop: 4, fontSize: 13, color: UI.text2 }}>{item.subtitle}</Text>}
+                  </Tap>
+                ))}
+              </ScrollView>
+            </SheetModal>}
+            <View style={{ height: 56 }} />
+            <View style={styles.heroContent}>
+              <View style={styles.mast}>
+                {/* iOS stretchy header: the cover grows as you pull down, settles back as you scroll */}
+                <Animated.View
+                  style={ambient.reduceMotion?undefined:{
+                    transform: [
+                      {
+                        scale: scrollY.interpolate({
+                          inputRange: [-240, 0, 240],
+                          outputRange: [1.22, 1, 0.9],
+                          extrapolate: 'clamp',
+                        }),
+                      },
+                    ],
+                    opacity: scrollY.interpolate({
+                      inputRange: [0, 260],
+                      outputRange: [1, 0.35],
+                      extrapolate: 'clamp',
+                    }),
+                  }}
                 >
-                  <Ionicons name="ellipsis-horizontal" size={19} color={UI.text} />
-                </NativeMenu>
-              ) : (
-                <>
-                  {tracks.length > 0 && (
+                  {removablePlaylistId ? (
                     <Tap
-                      onPress={toggleSelecting}
+                      feedback="scale"
+                      onPress={() => openPlaylistEditor(removablePlaylistId, 'cover')}
+                      accessibilityLabel={vi ? 'Đổi ảnh bìa' : 'Change cover'}
+                    >
+                      {libraryPlaylist&&<PlaylistJacket pl={libraryPlaylist} downloads={downloads} style={[styles.heroCover,coverShape]}/>}
+                      <View style={styles.coverEditBadge}>
+                        <Ionicons name="pencil" size={13} color="#fff" />
+                      </View>
+                    </Tap>
+                  ) : heroUri ? (
+                    <ArtworkImage
+                      source={{ uri: heroUri }}
+                      style={[styles.heroCover, coverShape]}
+                    />
+                  ) : (
+                    <View
                       style={[
-                        styles.backBtn,
-                        { marginRight: removablePlaylistId && !selecting ? 8 : 0 },
+                        styles.heroCover,
+                        coverShape,
+                        styles.placeholderCover,
+                        { backgroundColor: tag ? tag.color + '33' : headerPalette.container },
                       ]}
-                      accessibilityLabel={
-                        selecting ? (vi ? 'Xong' : 'Done') : vi ? 'Chọn bài' : 'Select'
-                      }
                     >
                       <Ionicons
-                        name={selecting ? 'close' : 'checkmark-done-outline'}
-                        size={19}
-                        color={UI.text}
+                        name={tag ? 'pricetag' : 'musical-notes'}
+                        size={34}
+                        color={tag ? tag.color : headerPalette.accent}
                       />
-                    </Tap>
-                  )}
-                  {removablePlaylistId && !selecting && (
-                    <Tap
-                      onPress={confirmDelete}
-                      style={styles.backBtn}
-                      accessibilityLabel={vi ? 'Xoá playlist' : 'Delete playlist'}
-                    >
-                      <Ionicons name="trash-outline" size={19} color="#F87171" />
-                    </Tap>
-                  )}
-                </>
-              )}
-            </View>
-
-            <View style={styles.heroContent}>
-              {/* iOS stretchy header: the cover grows as you pull down, settles back as you scroll */}
-              <Animated.View
-                style={{
-                  transform: [
-                    {
-                      scale: scrollY.interpolate({
-                        inputRange: [-240, 0, 240],
-                        outputRange: [1.22, 1, 0.9],
-                        extrapolate: 'clamp',
-                      }),
-                    },
-                  ],
-                  opacity: scrollY.interpolate({
-                    inputRange: [0, 260],
-                    outputRange: [1, 0.35],
-                    extrapolate: 'clamp',
-                  }),
-                }}
-              >
-                {removablePlaylistId ? (
-                  <Tap
-                    feedback="scale"
-                    onPress={() => openPlaylistEditor(removablePlaylistId, 'cover')}
-                    accessibilityLabel={vi ? 'Đổi ảnh bìa' : 'Change cover'}
-                  >
-                    {artworkUrl ? (
-                      <ArtworkImage
-                        source={{ uri: artworkUrl }}
-                        style={[styles.heroCover, coverShape]}
-                      />
-                    ) : (
-                      <View
-                        style={[
-                          styles.heroCover,
-                          coverShape,
-                          styles.placeholderCover,
-                          { backgroundColor: headerPalette.container },
-                        ]}
-                      >
-                        <Ionicons name="musical-notes" size={56} color={headerPalette.accent} />
-                      </View>
-                    )}
-                    <View style={styles.coverEditBadge}>
-                      <Ionicons name="pencil" size={13} color="#fff" />
                     </View>
-                  </Tap>
-                ) : artworkUrl ? (
-                  <ArtworkImage
-                    source={{ uri: artworkUrl }}
-                    style={[styles.heroCover, coverShape]}
-                  />
-                ) : (
-                  <View
-                    style={[
-                      styles.heroCover,
-                      coverShape,
-                      styles.placeholderCover,
-                      { backgroundColor: tag ? tag.color + '33' : headerPalette.container },
-                    ]}
-                  >
-                    <Ionicons
-                      name={tag ? 'pricetag' : 'musical-notes'}
-                      size={56}
-                      color={tag ? tag.color : headerPalette.accent}
-                    />
-                  </View>
-                )}
-              </Animated.View>
+                  )}
+                </Animated.View>
 
-              {tag ? (
-                <View style={styles.tagKicker}>
-                  <View style={[styles.tagKickerDot, { backgroundColor: tag.color }]} />
-                  <Text style={styles.tagKickerText}>{vi ? 'THẺ' : 'TAG'}</Text>
-                </View>
-              ) : kindKicker ? (
-                <Text style={styles.kindKicker}>{kindKicker}</Text>
-              ) : null}
-              <Text style={styles.heroTitle} accessibilityRole="header">
-                {title}
-              </Text>
-              {creator || pinned ? (
-                <View style={styles.creatorLine}>
-                  {pinned ? (
-                    <Ionicons
-                      name="pin"
-                      size={12}
-                      color={headerPalette.accent}
-                      style={{ transform: [{ rotate: '45deg' }] }}
-                    />
+                <View style={styles.identity}>
+                  {tag ? (
+                    <View style={styles.tagKicker}>
+                      <View style={[styles.tagKickerDot, { backgroundColor: tag.color }]} />
+                      <Text style={styles.tagKickerText}>{vi ? 'THẺ' : 'TAG'}</Text>
+                    </View>
+                  ) : kindKicker ? (
+                    <Text style={[styles.kindKicker,scope&&{color:UI.text2,letterSpacing:1}]}>{kindKicker}</Text>
                   ) : null}
-                  {creator ? (
-                    <Tap
-                      feedback="opacity"
-                      disabled={!removablePlaylistId}
-                      onPress={() => removablePlaylistId && openPlaylistEditor(removablePlaylistId)}
-                      accessibilityLabel={
-                        vi
-                          ? `Người tạo: ${creator}. Chạm để sửa`
-                          : `Creator: ${creator}. Tap to edit`
-                      }
-                      style={styles.creatorTap}
-                    >
-                      <Ionicons name="person-circle" size={15} color={UI.text2} />
-                      <Text style={styles.creatorText} numberOfLines={1}>
-                        {vi ? `Tạo bởi ${creator}` : `By ${creator}`}
+                  <Text style={styles.heroTitle} accessibilityRole="header">
+                    {title}
+                  </Text>
+                  {creator || pinned ? (
+                    <View style={styles.creatorLine}>
+                      {pinned ? (
+                        <Ionicons
+                          name="pin"
+                          size={12}
+                          color={headerPalette.accent}
+                          style={{ transform: [{ rotate: '45deg' }] }}
+                        />
+                      ) : null}
+                      {creator ? (
+                        <Tap
+                          feedback="opacity"
+                          disabled={!removablePlaylistId}
+                          onPress={() => removablePlaylistId && openPlaylistEditor(removablePlaylistId)}
+                          accessibilityLabel={
+                            vi
+                              ? `Người tạo: ${creator}. Chạm để sửa`
+                              : `Creator: ${creator}. Tap to edit`
+                          }
+                          style={styles.creatorTap}
+                        >
+                          <Ionicons name="person-circle" size={15} color={UI.text2} />
+                          <Text style={styles.creatorText} numberOfLines={1}>
+                            {vi ? `Tạo bởi ${creator}` : `By ${creator}`}
+                          </Text>
+                        </Tap>
+                      ) : (
+                        <Text style={styles.creatorText}>{vi ? 'Đã ghim' : 'Pinned'}</Text>
+                      )}
+                    </View>
+                  ) : null}
+                  <Text style={styles.heroSub} numberOfLines={moreInfo || subtitle.length <= 40 ? undefined : 2}>
+                    {plainPlaylist?summary:subtitle}
+                  </Text>
+                  {!plainPlaylist&&(filtered||partial)&&<Text style={styles.heroSub}>{summary}</Text>}
+                  {subtitle.length > 40 && (
+                    <Tap onPress={() => setMoreInfo(!moreInfo)} hitSlop={5} accessibilityRole="button"
+                      accessibilityState={{ expanded: moreInfo }} aria-expanded={moreInfo}>
+                      <Text style={{ fontWeight: '700', color: UI.text2, marginTop: 4 }}>
+                        {moreInfo ? (vi ? 'Thu gọn' : 'Less') : (vi ? 'Xem thêm' : 'Read more')}
                       </Text>
                     </Tap>
-                  ) : (
-                    <Text style={styles.creatorText}>{vi ? 'Đã ghim' : 'Pinned'}</Text>
                   )}
                 </View>
-              ) : null}
-              <Text style={styles.heroSub}>{subtitle}</Text>
+              </View>
               {/* a playlist's tags: tap one to open it, + to add / remove */}
-              {removablePlaylistId ? (
-                <ScrollView
-                  horizontal
+              {removablePlaylistId && plTags.length>0 && !selecting ? (
+                <Shelf note={note.current} slot="tags"
                   showsHorizontalScrollIndicator={false}
                   style={{ marginTop: 10, marginHorizontal: -18, alignSelf: 'stretch' }}
                   contentContainerStyle={styles.tagRow}
@@ -842,7 +1166,11 @@ export const CollectionModal: React.FC = () => {
                       key={tg.id}
                       tag={tg}
                       size="sm"
-                      onPress={() => openCollection({ kind: 'tag', tagId: tg.id })}
+                      nativeID={'collection-tag-' + tg.id}
+                      onPress={() => {
+                        note.current.origin = 'collection-tag-' + tg.id;
+                        openCollection({ kind: 'tag', tagId: tg.id });
+                      }}
                       accessibilityLabel={vi ? `Thẻ ${tg.name}, mở` : `Tag ${tg.name}, open`}
                     />
                   ))}
@@ -862,185 +1190,96 @@ export const CollectionModal: React.FC = () => {
                       {plTags.length ? (vi ? 'Sửa thẻ' : 'Edit tags') : vi ? 'Gắn thẻ' : 'Add tag'}
                     </Text>
                   </Tap>
-                </ScrollView>
+                </Shelf>
               ) : null}
 
-              {tracks.length > 0 && (
+              {tracks.length > 0 && !selecting && (
                 <View style={styles.heroBtns}>
                   <Tap
                     onPress={() => {
-                      playTrack(tracks[0], tracks);
-                      openCollection(null);
+                      void playAndLeave(playable);
                     }}
-                    style={[styles.primaryBtn, { backgroundColor: headerPalette.accent }]}
+                    accessibilityRole="button"
+                    testID="play-collection"
+                    disabled={!playable.length} accessibilityState={{disabled:!playable.length}}
+                    accessibilityLabel={!playable.length?emptyLabel:filtered ? (vi ? 'Phát '+playable.length+' bài đã lọc' : 'Play '+playable.length+' matching') :
+                      partial ? (vi ? 'Phát '+playable.length+' bài' : 'Play '+playable.length) : t(prefs.language,'playAll')}
+                    style={[styles.primaryBtn, { backgroundColor: headerPalette.accent,opacity:playable.length?1:.5 }]}
                   >
-                    <Ionicons name="play" size={18} color={headerPalette.onAccent} />
-                    <Text style={{ color: headerPalette.onAccent, fontWeight: '800' }}>
-                      {t(prefs.language, 'playAll')}
+                    {!!playable.length&&<Ionicons name="play" size={18} color={buttonInk} />}
+                    <Text style={{ color: buttonInk, fontWeight: '800', flexShrink: 1 }}>
+                      {!playable.length?emptyLabel:filtered||partial
+                        ? (vi ? 'Phát '+playable.length+' bài' : 'Play '+playable.length)
+                        : narrow ? (vi ? 'Phát' : 'Play') : t(prefs.language, 'playAll')}
                     </Text>
                   </Tap>
-
                   <Tap
-                    onPress={() => {
-                      const shuffled = [...tracks].sort(() => Math.random() - 0.5);
-                      playTrack(shuffled[0], shuffled);
-                      openCollection(null);
-                    }}
-                    style={styles.secondaryBtn}
+                    onPress={() => {void playAndLeave(shuffledTracks(playable));}}
+                    accessibilityLabel={t(prefs.language, 'shuffle')}
+                    disabled={!playable.length} accessibilityState={{disabled:!playable.length}}
+                    accessibilityRole="button"
+                    style={[styles.secondaryBtn,!playable.length&&{opacity:.5}]}
                   >
-                    <Ionicons name="shuffle" size={18} color={UI.text} />
-                    <Text style={{ color: UI.text, fontWeight: '700' }}>
-                      {t(prefs.language, 'shuffle')}
-                    </Text>
+                    <Ionicons name="shuffle" size={21} color={UI.text} />
                   </Tap>
-                </View>
-              )}
-              {tracks.length > 0 && !nativePage && (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  style={{ marginTop: 10, marginHorizontal: -18, alignSelf: 'stretch' }}
-                  contentContainerStyle={styles.chipRow}
-                >
-                  <Tap
-                    onPress={() =>
-                      openBackdropEditor({
-                        scope: 'page',
-                        key: bgKey,
-                        title,
-                        cover: artworkUrl || undefined,
-                      })
-                    }
-                    style={styles.chipBtn}
-                    accessibilityLabel={vi ? 'Ảnh nền trang' : 'Page background'}
-                  >
-                    <Ionicons name="image-outline" size={15} color={UI.text} />
-                    <Text style={styles.chipText}>{vi ? 'Ảnh nền' : 'Background'}</Text>
-                  </Tap>
-                  {removablePlaylistId && (
-                    <Tap
-                      onPress={() => togglePinPlaylist(removablePlaylistId)}
-                      style={[styles.chipBtn, pinned && { borderColor: headerPalette.accent }]}
-                      accessibilityLabel={pinned ? (vi ? 'Bỏ ghim' : 'Unpin') : vi ? 'Ghim' : 'Pin'}
-                      accessibilityState={{ selected: pinned }}
-                    >
-                      <Ionicons
-                        name={pinned ? 'pin' : 'pin-outline'}
-                        size={15}
-                        color={pinned ? headerPalette.accent : UI.text}
-                      />
-                      <Text style={styles.chipText}>
-                        {pinned ? (vi ? 'Đã ghim' : 'Pinned') : vi ? 'Ghim' : 'Pin'}
-                      </Text>
-                    </Tap>
-                  )}
-                  {removablePlaylistId && (
-                    <Tap
-                      onPress={() => openPlaylistEditor(removablePlaylistId)}
-                      style={styles.chipBtn}
-                    >
-                      <Ionicons name="pencil" size={15} color={UI.text} />
-                      <Text style={styles.chipText}>{vi ? 'Sửa playlist' : 'Edit'}</Text>
-                    </Tap>
-                  )}
-                  {tag && (
-                    <Tap onPress={() => openTagSheet({ kind: 'manage' })} style={styles.chipBtn}>
-                      <Ionicons name="pencil" size={15} color={UI.text} />
-                      <Text style={styles.chipText}>{vi ? 'Sửa thẻ' : 'Edit tag'}</Text>
-                    </Tap>
-                  )}
-                  {canSaveAsPlaylist && (
-                    <Tap onPress={saveAsPlaylist} style={styles.chipBtn}>
-                      <Ionicons name="bookmark-outline" size={15} color={UI.text} />
-                      <Text style={styles.chipText}>
-                        {vi ? 'Lưu playlist' : 'Save as playlist'}
-                      </Text>
-                    </Tap>
-                  )}
                   {collectionTarget.kind !== 'offline' && (
-                    <Tap onPress={downloadAll} style={styles.chipBtn}>
-                      <Ionicons name="arrow-down-circle-outline" size={15} color={UI.text} />
-                      <Text style={styles.chipText}>
-                        {Object.keys(downloadingIds).length > 0
-                          ? `${Object.keys(downloadingIds).length}…`
-                          : vi
-                            ? 'Tải tất cả'
-                            : 'Download all'}
-                      </Text>
+                    <Tap onPress={downloadAll} disabled={!offer.remaining} accessibilityLabel={downloadLabel}
+                      accessibilityState={{disabled: !offer.remaining}} accessibilityRole="button" style={styles.secondaryBtn}>
+                      <Ionicons name={offer.stored === offer.unique ? 'checkmark-circle-outline' : 'arrow-down-circle-outline'}
+                        size={22} color={offer.remaining ? UI.text : UI.text3} />
                     </Tap>
                   )}
-                  <Tap
-                    onPress={async () => {
-                      const rel = await exportPlaylistM3U(title, allTracks);
-                      if (!rel) return;
-                      const fname = rel.split('/').pop();
-                      showToast(
-                        Platform.OS === 'web'
-                          ? vi
-                            ? `Đã tải ${fname} · bản sao trong Nhạc trên máy › Playlists`
-                            : `Downloaded ${fname} · a copy is in Local Files › Playlists`
-                          : vi
-                            ? `Đã lưu ${fname} vào Tệp › HolySic › Playlists`
-                            : `Saved ${fname} to Files › HolySic › Playlists`
-                      );
-                    }}
-                    style={styles.chipBtn}
-                    accessibilityLabel={vi ? 'Xuất M3U' : 'Export M3U'}
-                  >
-                    <Ionicons name="share-outline" size={15} color={UI.text} />
-                    <Text style={styles.chipText}>{vi ? 'Xuất M3U' : 'Export M3U'}</Text>
-                  </Tap>
-                  {tag && (
-                    <Tap
-                      onPress={deleteTag}
-                      style={styles.chipBtn}
-                      accessibilityLabel={vi ? 'Xoá thẻ' : 'Delete tag'}
-                    >
-                      <Ionicons name="trash-outline" size={15} color="#F87171" />
-                      <Text style={[styles.chipText, { color: '#F87171' }]}>
-                        {vi ? 'Xoá thẻ' : 'Delete tag'}
-                      </Text>
-                    </Tap>
-                  )}
-                </ScrollView>
+                </View>
               )}
             </View>
           </LinearGradient>
 
+          {scope&&!scope.albumId&&records.length>0&&!selecting&&!filtered&&<View style={{marginTop:4,marginBottom:8}}>
+            <Text style={[styles.discographyHeading,{fontFamily}]} accessibilityRole="header">
+              {vi?'Album trên máy':'Albums on device'}
+            </Text>
+            <Shelf note={note.current} slot="items" showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{paddingHorizontal:16,gap:14}}>
+              {records.map((a,i)=>{
+                const count=(a.trackCount&&a.trackCount!==a.tracks.length?a.tracks.length+'/'+a.trackCount:a.tracks.length)+(vi?' bài':' tracks');
+                return <Tap key={a.id} testID={'device-album-'+i} nativeID={'device-cover-'+a.id}
+                  accessibilityRole="button" accessibilityLabel={a.title+', '+count}
+                  style={{width:narrow?106:122}} onPress={()=>{
+                    note.current.origin='device-cover-'+a.id;
+                    openCollection({...scope,name:a.title,albumId:a.id});
+                  }}>
+                  <ArtworkImage source={{uri:a.artworkUrl}} fallbackSeed={a.title}
+                    style={{width:'100%',aspectRatio:1,borderRadius:9,marginBottom:7}}/>
+                  <Text numberOfLines={2} style={{fontSize:14,fontWeight:'600',color:UI.text}}>{a.title}</Text>
+                  <Text style={{fontSize:12,marginTop:3,color:UI.text2}}>{count}</Text>
+                </Tap>;
+              })}
+            </Shelf>
+          </View>}
           {/* tag page: playlists carrying the tag */}
           {tag && tagPlaylists.length > 0 && !selecting && (
             <View style={{ marginTop: 6, marginBottom: 6 }}>
               <Text style={[styles.discographyHeading, { fontFamily }]}>
                 {vi ? 'Playlist' : 'Playlists'}
               </Text>
-              <ScrollView
-                horizontal
+              <Shelf note={note.current} slot="items"
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}
               >
                 {tagPlaylists.map((p) => {
-                  const cover = playlistCoverOf(p);
                   return (
                     <Tap
                       key={p.id}
-                      onPress={() => openCollection({ kind: 'playlist', playlistId: p.id })}
+                      nativeID={'collection-playlist-' + p.id}
+                      onPress={() => {
+                        note.current.origin = 'collection-playlist-' + p.id;
+                        openCollection({ kind: 'playlist', playlistId: p.id });
+                      }}
                       style={{ width: 120 }}
                       accessibilityLabel={p.name}
                     >
-                      {cover ? (
-                        <ArtworkImage source={{ uri: cover }} style={styles.tagPlCover} />
-                      ) : (
-                        <View
-                          style={[
-                            styles.tagPlCover,
-                            styles.placeholderCover,
-                            { backgroundColor: p.coverTint || headerPalette.container },
-                          ]}
-                        >
-                          <Ionicons name="musical-notes" size={34} color={UI.text} />
-                        </View>
-                      )}
-                      <Text numberOfLines={1} style={styles.tagPlName}>
+                      <PlaylistJacket pl={p} downloads={downloads} style={styles.tagPlCover}/>
+                      <Text numberOfLines={2} style={styles.tagPlName}>
                         {p.name}
                       </Text>
                       <Text numberOfLines={1} style={styles.tagPlSub}>
@@ -1049,7 +1288,7 @@ export const CollectionModal: React.FC = () => {
                     </Tap>
                   );
                 })}
-              </ScrollView>
+              </Shelf>
             </View>
           )}
 
@@ -1061,7 +1300,12 @@ export const CollectionModal: React.FC = () => {
 
           {!loading &&
             allTracks.length === 0 &&
-            (collectionTarget.kind === 'album' || collectionTarget.kind === 'artist' ? (
+            (scope ? (
+              <EmptyState icon="albums-outline" accent={headerPalette.accent}
+                title={vi?'Không còn bản trên máy':'No copies left on this device'}
+                message={vi?'Bản đã lưu không còn trong danh sách phát được.':'These saved recordings are no longer available.'}
+                actionIcon="arrow-back" actionLabel={vi?'Trở về':'Go back'} onAction={goBack}/>
+            ) : collectionTarget.kind === 'album' || collectionTarget.kind === 'artist' ? (
               <EmptyState
                 icon={isOnline ? 'cloud-outline' : 'cloud-offline-outline'}
                 accent={headerPalette.accent}
@@ -1128,7 +1372,7 @@ export const CollectionModal: React.FC = () => {
                 actionLabel={vi ? 'Tìm nhạc' : 'Find music'}
                 actionIcon="search"
                 onAction={() => {
-                  goBack();
+                  openCollection(null);
                   setActiveTab('search');
                 }}
               />
@@ -1140,6 +1384,7 @@ export const CollectionModal: React.FC = () => {
               <View style={styles.filterBox}>
                 <Ionicons name="search" size={15} color={UI.text3} />
                 <TextInput
+                  accessibilityLabel={vi ? 'Lọc bài trong danh sách' : 'Filter tracks in this collection'}
                   value={filterQ}
                   onChangeText={setFilterQ}
                   placeholder={
@@ -1149,185 +1394,91 @@ export const CollectionModal: React.FC = () => {
                   style={styles.filterInput}
                 />
                 {filterQ.length > 0 && (
-                  <Tap hitSlop={8} onPress={() => setFilterQ('')}>
+                  <Tap
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={vi ? 'Xoá bộ lọc bài' : 'Clear track filter'}
+                    onPress={() => setFilterQ('')}
+                  >
                     <Ionicons name="close-circle" size={16} color={UI.text3} />
                   </Tap>
                 )}
               </View>
               <Tap
-                onPress={() =>
-                  setSortBy(SORT_ORDER[(SORT_ORDER.indexOf(sortBy) + 1) % SORT_ORDER.length])
-                }
+                onPress={() => setSorting(true)}
+                accessibilityRole="button"
+                accessibilityLabel={`${vi ? 'Sắp xếp' : 'Sort'}: ${SORT_LABEL[sortBy]}`}
+                accessibilityHint={vi?'Mở bộ lọc và thứ tự phát':'Filter and change play order'}
+                aria-expanded={sorting}
+                accessibilityState={{ expanded: sorting }}
                 style={[
                   styles.sortChip,
-                  sortBy !== 'default' && { borderColor: headerPalette.accent },
+                  (sortBy!=='default'||scoped)&&{borderColor:headerPalette.accent},
                 ]}
               >
-                <Ionicons
-                  name="swap-vertical"
-                  size={14}
-                  color={sortBy !== 'default' ? headerPalette.accent : UI.fg(1)}
-                />
-                <Text style={styles.sortText}>{SORT_LABEL[sortBy]}</Text>
+                <Ionicons name="options-outline" size={17} color={sortBy!=='default'||scoped?UI.gold:UI.text}/>
+                <Text numberOfLines={1} style={styles.sortText}>
+                  {sortBy==='default'?(screenW>=390&&fontScale<=1.25?(vi?'Lọc & xếp':'Filter & sort'):vi?'Lọc':'Filter'):SORT_LABEL[sortBy]}
+                </Text>
               </Tap>
             </View>
           )}
-          {canFilter && filterQ.trim() !== '' && tracks.length === 0 && (
+          {scoped&&<Tap testID="clear-listening-filters" accessibilityRole="button"
+            accessibilityLabel={(vi?'Bỏ lọc: ':'Remove filters: ')+filters.map(k=>listeningFilterLabel(k,vi)).join(', ')}
+            style={styles.filterSummary} onPress={()=>setFilters([])}>
+            <Text style={{color:UI.text,flexShrink:1,fontWeight:'600'}}>{filters.map(k=>listeningFilterLabel(k,vi)).join(' · ')}</Text>
+            <Ionicons name="close-circle-outline" size={20} color={UI.text2}/>
+          </Tap>}
+          {sorting && (
+            <SheetModal visible wrapTitle still={ambient.reduceMotion} title={vi?'Lọc & sắp xếp':'Filter & sort'} closeLabel={vi ? 'Đóng' : 'Close'} onClose={() => setSorting(false)}>
+              <ScrollView testID="listening-filters" contentContainerStyle={{paddingBottom:36}}>
+                <ListeningFilters queryRows={queryRows} active={filters} match={matches} change={setFilters}
+                  omit={collectionTarget.kind==='offline'?'local':collectionTarget.kind==='liked'?'liked':undefined}
+                  vi={vi} done={()=>setSorting(false)} count={tracks.length}/>
+                {SORT_ORDER.map(order => (
+                  <Tap key={order} accessibilityRole="radio" accessibilityLabel={SORT_LABEL[order]}
+                    aria-checked={order === sortBy} accessibilityState={{ checked: order === sortBy }}
+                    onPress={() => { setSortBy(order); setSorting(false); }}
+                    style={styles.orderOption}>
+                    <Text style={{flex: 1, color: UI.text, fontWeight: order === sortBy ? '700' : '500'}}>{SORT_LABEL[order]}</Text>
+                    {order === sortBy && <Ionicons name="checkmark" size={20} color={UI.gold} />}
+                  </Tap>
+                ))}
+              </ScrollView>
+            </SheetModal>
+          )}
+          {filtered && tracks.length === 0 && (
             <Text style={styles.filterEmpty}>
               {vi ? 'Không có bài nào khớp bộ lọc' : 'No songs match the filter'}
             </Text>
           )}
           {selecting && (
             <View style={styles.selectBar}>
-              <Tap
-                onPress={() => {
-                  const all = chosen.length === tracks.length;
-                  setSelected(all ? {} : Object.fromEntries(tracks.map((x) => [x.id, true])));
-                }}
-              >
-                <Text style={{ color: headerPalette.accent, fontWeight: '800' }}>
-                  {chosen.length === tracks.length
-                    ? vi
-                      ? 'Bỏ chọn'
-                      : 'None'
-                    : vi
-                      ? 'Chọn tất cả'
-                      : 'All'}
-                </Text>
-              </Tap>
-              <Text style={{ color: UI.text, fontWeight: '700' }}>
-                {chosen.length} {vi ? 'đã chọn' : 'selected'}
+              {tracks.length > 0 && (
+                <Tap accessibilityRole="button" style={{paddingVertical: 8}}
+                  onPress={() => setSelected(prev => {
+                    const next = { ...prev };
+                    tracks.forEach((song,i)=>{
+                      if (allVisible) delete next[keyAt(song,i)];
+                      else next[keyAt(song,i)] = true;
+                    });
+                    return next;
+                  })}
+                >
+                  <Text style={{ color: headerPalette.accent, fontWeight: '800' }}>
+                    {allVisible ? (vi ? 'Bỏ chọn' : 'Deselect') : (vi ? 'Chọn tất cả' : 'All')}
+                    {filtered ? (vi ? ' đã lọc' : ' matching') : ''}
+                  </Text>
+                </Tap>
+              )}
+              <Text accessibilityLiveRegion="polite" style={{ color: UI.text, fontWeight: '700' }}>
+                {scopeLabel}
               </Text>
             </View>
           )}
-          {selecting && chosen.length > 0 && (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.bulkRow}
-            >
-              <Tap
-                onPress={() => {
-                  playTrack(chosen[0], chosen);
-                  openCollection(null);
-                }}
-                style={[styles.chipBtn, { backgroundColor: headerPalette.accent }]}
-              >
-                <Ionicons name="play" size={15} color={headerPalette.onAccent} />
-                <Text style={[styles.chipText, { color: headerPalette.onAccent }]}>
-                  {vi ? 'Phát' : 'Play'}
-                </Text>
-              </Tap>
-              <Tap onPress={() => queueTracks(chosen, true)} style={styles.chipBtn}>
-                <Ionicons name="play-forward-outline" size={15} color={UI.text} />
-                <Text style={styles.chipText}>{vi ? 'Phát kế' : 'Play next'}</Text>
-              </Tap>
-              <Tap onPress={() => queueTracks(chosen)} style={styles.chipBtn}>
-                <Ionicons name="list" size={15} color={UI.text} />
-                <Text style={styles.chipText}>{vi ? 'Hàng chờ' : 'Queue'}</Text>
-              </Tap>
-              {collectionTarget.kind !== 'liked' && (
-                <Tap onPress={() => likeTracks(chosen)} style={styles.chipBtn}>
-                  <Ionicons name="heart-outline" size={15} color={UI.text} />
-                  <Text style={styles.chipText}>{vi ? 'Thích' : 'Like'}</Text>
-                </Tap>
-              )}
-              <Tap onPress={() => setPickPlaylist((v) => !v)} style={styles.chipBtn}>
-                <Ionicons name="add-circle-outline" size={15} color={UI.text} />
-                <Text style={styles.chipText}>{vi ? 'Vào playlist' : 'To playlist'}</Text>
-              </Tap>
-              <Tap
-                onPress={() => openTagSheet({ kind: 'tracks', tracks: chosen })}
-                style={styles.chipBtn}
-              >
-                <Ionicons name="pricetag-outline" size={15} color={UI.text} />
-                <Text style={styles.chipText}>{vi ? 'Gắn thẻ' : 'Tag'}</Text>
-              </Tap>
-              {tag && (
-                <Tap
-                  onPress={() => {
-                    untagWithUndo(chosen);
-                    setSelected({});
-                  }}
-                  style={styles.chipBtn}
-                >
-                  <Ionicons name="close-circle-outline" size={15} color="#F87171" />
-                  <Text style={[styles.chipText, { color: '#F87171' }]}>
-                    {vi ? 'Bỏ thẻ' : 'Untag'}
-                  </Text>
-                </Tap>
-              )}
-              <Tap onPress={() => requestDownload(chosen)} style={styles.chipBtn}>
-                <Ionicons name="arrow-down-circle-outline" size={15} color={UI.text} />
-                <Text style={styles.chipText}>{vi ? 'Tải' : 'Download'}</Text>
-              </Tap>
-              {collectionTarget.kind === 'offline' && (
-                <Tap
-                  onPress={() => {
-                    removeDownloads(chosen.map((x) => x.id));
-                    setSelected({});
-                  }}
-                  style={styles.chipBtn}
-                >
-                  <Ionicons name="trash-outline" size={15} color="#F87171" />
-                  <Text style={[styles.chipText, { color: '#F87171' }]}>
-                    {vi ? 'Xoá bản tải' : 'Delete'}
-                  </Text>
-                </Tap>
-              )}
-              {removablePlaylistId && (
-                <Tap
-                  onPress={() => {
-                    removeWithUndo(chosen.map((x) => x.id));
-                    setSelected({});
-                  }}
-                  style={styles.chipBtn}
-                >
-                  <Ionicons name="trash-outline" size={15} color="#F87171" />
-                  <Text style={[styles.chipText, { color: '#F87171' }]}>
-                    {vi ? 'Xoá' : 'Remove'}
-                  </Text>
-                </Tap>
-              )}
-            </ScrollView>
-          )}
           {selecting && pickPlaylist && chosen.length > 0 && (
-            <View style={styles.plPicker}>
-              <Tap
-                onPress={() => {
-                  const pl = createPlaylist(
-                    vi
-                      ? `Playlist mới ${new Date().toLocaleDateString()}`
-                      : `New playlist ${new Date().toLocaleDateString()}`
-                  );
-                  addTracksToPlaylist(pl.id, chosen);
-                  setPickPlaylist(false);
-                }}
-                style={styles.plRow}
-              >
-                <Ionicons name="add" size={18} color={headerPalette.accent} />
-                <Text style={{ color: UI.text, fontWeight: '700' }}>
-                  {vi ? 'Playlist mới' : 'New playlist'}
-                </Text>
-              </Tap>
-              {playlists
-                .filter((p) => p.id !== removablePlaylistId)
-                .map((p) => (
-                  <Tap
-                    key={p.id}
-                    onPress={() => {
-                      addTracksToPlaylist(p.id, chosen);
-                      setPickPlaylist(false);
-                    }}
-                    style={styles.plRow}
-                  >
-                    <Ionicons name="musical-notes" size={16} color={headerPalette.accent} />
-                    <Text style={{ color: UI.text }} numberOfLines={1}>
-                      {p.name} ({p.tracks.length})
-                    </Text>
-                  </Tap>
-                ))}
-            </View>
+            <TrackPlaylistModal tracks={chosen} onClose={() => setPickPlaylist(false)}
+              onAdded={() => setSelected({})} excludeId={removablePlaylistId ?? undefined} />
           )}
 
           <View style={{ paddingHorizontal: 6 }}>
@@ -1335,21 +1486,26 @@ export const CollectionModal: React.FC = () => {
               tracks.map((song, idx) => (
                 <Tap
                   key={`sel-${song.id}-${idx}`}
-                  onPress={() => setSelected((prev) => ({ ...prev, [song.id]: !prev[song.id] }))}
+                  onPress={() => setSelected((prev) => ({ ...prev, [keyAt(song,idx)]: prev[keyAt(song,idx)] !== true }))}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: selected[keyAt(song,idx)] === true }}
+                  aria-checked={selected[keyAt(song,idx)] === true}
+                  accessibilityLabel={`${song.title} · ${song.artist}`}
                   style={styles.selRow}
                 >
                   <Ionicons
-                    name={selected[song.id] ? 'checkmark-circle' : 'ellipse-outline'}
+                    name={selected[keyAt(song,idx)] === true ? 'checkmark-circle' : 'ellipse-outline'}
                     size={22}
-                    color={selected[song.id] ? headerPalette.accent : UI.text3}
+                    color={selected[keyAt(song,idx)] ? headerPalette.accent : UI.text3}
                   />
                   <ArtworkImage
+                    trackId={song.id}
                     source={{ uri: song.artworkUrl }}
                     fallbackSeed={song.title}
                     style={styles.selArt}
                   />
                   <View style={{ flex: 1 }}>
-                    <Text numberOfLines={1} style={{ color: UI.text, fontWeight: '700' }}>
+                    <Text numberOfLines={titleLines} style={{ color: UI.text, fontWeight: '700' }}>
                       {song.title}
                     </Text>
                     <Text numberOfLines={1} style={{ color: UI.text3, fontSize: 12 }}>
@@ -1365,15 +1521,21 @@ export const CollectionModal: React.FC = () => {
                     <Rise key={`${song.id}-${idx}`} index={idx}>
                       <TrackRow
                         track={song}
-                        queueContext={tracks}
-                        indexBadge={idx + 1}
+                        compact={screenW < 500 || narrow}
+                        titleLines={titleLines}
+                        queueContext={playable} onPlay={playIndex[idx]<0?unavailable:undefined} sourcePlaylist={removablePlaylistId||undefined}
+                        collectionRow={{ position: playIndex[idx], current: playIndex[idx]>=0 && playIndex[idx]===cursor }}
+                        indexBadge={narrow?undefined:record&&record.trackCount&&sortBy==='default'?song.albumPosition?.number:idx+1}
                         onRemove={
                           removablePlaylistId
-                            ? () => removeWithUndo([song.id])
+                            ? () => removeWithUndo([song.id],[sourceIndex(idx)])
                             : tag
                               ? () => untagWithUndo([song])
                               : undefined
                         }
+                        swipeList={removablePlaylistId?allTracks:undefined}
+                        liveSwipeList={removablePlaylistId?liveSwipeList:undefined}
+                        swipeRow={removablePlaylistId?removablePlaylistId+':'+sourceIndex(idx)+':'+sortBy+':'+filters.join()+':'+filterQ:undefined}
                         removeLabel={tag ? (vi ? 'Bỏ thẻ' : 'Untag') : undefined}
                       />
                     </Rise>
@@ -1411,15 +1573,18 @@ export const CollectionModal: React.FC = () => {
                 <Text style={[styles.discographyHeading, { fontFamily }]}>
                   {vi ? 'Album & Đĩa đơn' : 'Discography'}
                 </Text>
-                <ScrollView
-                  horizontal
+                <Shelf note={note.current} slot="items"
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}
                 >
                   {artistData.albums.map((alb) => (
                     <Tap
                       key={alb.id}
-                      onPress={() => openCollection({ kind: 'album', id: alb.id, summary: alb })}
+                      nativeID={'collection-album-' + alb.id}
+                      onPress={() => {
+                        note.current.origin = 'collection-album-' + alb.id;
+                        openCollection({ kind: 'album', id: alb.id, summary: alb });
+                      }}
                       style={{ width: 136 }}
                     >
                       <ArtworkImage
@@ -1437,79 +1602,109 @@ export const CollectionModal: React.FC = () => {
                       )}
                     </Tap>
                   ))}
-                </ScrollView>
+                </Shelf>
               </View>
             )}
         </Animated.ScrollView>
-
-        {/* pinned bar: back stays in reach; once the hero has scrolled away a frosted bar with the
-            title fades in behind it (UINavigationBar scroll-edge behaviour) */}
-        <View
-          pointerEvents="box-none"
-          style={[styles.pinnedBar, { paddingTop: Math.max(insets.top, 16) }]}
-        >
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              StyleSheet.absoluteFill,
-              {
-                opacity: scrollY.interpolate({
-                  inputRange: [120, 185],
-                  outputRange: [0, 1],
-                  extrapolate: 'clamp',
-                }),
-              },
-            ]}
-          >
-            <GlassSurface
-              intensity={70}
-              tintColor={UI.shade(12, 12, 18, 0.9)}
-              style={[StyleSheet.absoluteFill, styles.pinnedGlass]}
+        {selecting && chosen.length > 0 && (
+          <View style={{ backgroundColor: UI.surface('#101017'), paddingBottom: Math.max(insets.bottom, 4) }}>
+            <ScrollView horizontal testID="collection-actions"
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.bulkRow}
             >
-              <View />
-            </GlassSurface>
-          </Animated.View>
-          <Tap
-            onPress={goBack}
-            style={styles.backBtn}
-            accessibilityRole="button"
-            accessibilityLabel={vi ? 'Quay lại' : 'Back'}
-          >
-            <Ionicons name="chevron-back" size={22} color={UI.text} />
-          </Tap>
-          <Animated.Text
-            numberOfLines={1}
-            pointerEvents="none"
-            style={[
-              styles.pinnedTitle,
-              { fontFamily },
-              {
-                opacity: scrollY.interpolate({
-                  inputRange: [215, 255],
-                  outputRange: [0, 1],
-                  extrapolate: 'clamp',
-                }),
-                transform: [
-                  {
-                    translateY: scrollY.interpolate({
-                      inputRange: [215, 255],
-                      outputRange: [6, 0],
-                      extrapolate: 'clamp',
-                    }),
-                  },
-                ],
-              },
-            ]}
-          >
-            {title}
-          </Animated.Text>
-          <View style={{ width: 38 }} />
-        </View>
+              <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Phát' : 'Play'}
+                disabled={!playableChosen.length} accessibilityState={{disabled:!playableChosen.length}}
+                accessibilityValue={chosen.length!==playableChosen.length?{text:playableChosen.length+'/'+chosen.length}:undefined}
+                onPress={() => {
+                  void playAndLeave(playableChosen);
+                }}
+                style={[styles.chipBtn, { backgroundColor: headerPalette.accent }]}
+              >
+                <Ionicons name="play" size={15} color={buttonInk} />
+                <Text style={[styles.chipText, { color: buttonInk }]}>
+                  {vi ? 'Phát' : 'Play'}{chosenScope}
+                </Text>
+              </Tap>
+              <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Vào playlist' : 'To playlist'} onPress={() => setPickPlaylist((v) => !v)} style={styles.chipBtn}>
+                <Ionicons name="add-circle-outline" size={15} color={UI.text} />
+                <Text style={styles.chipText}>{vi ? 'Vào playlist' : 'To playlist'}</Text>
+              </Tap>
+              <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Phát kế' : 'Play next'} disabled={!playableChosen.length} accessibilityState={{disabled:!playableChosen.length}}
+                onPress={() => queueTracks(playableChosen, true, removablePlaylistId||undefined)} style={styles.chipBtn}>
+                <Ionicons name="play-forward-outline" size={15} color={UI.text} />
+                <Text style={styles.chipText}>{vi ? 'Phát kế' : 'Play next'}{chosenScope}</Text>
+              </Tap>
+              <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Hàng chờ' : 'Queue'} disabled={!playableChosen.length} accessibilityState={{disabled:!playableChosen.length}}
+                onPress={() => queueTracks(playableChosen, false, removablePlaylistId||undefined)} style={styles.chipBtn}>
+                <Ionicons name="list" size={15} color={UI.text} />
+                <Text style={styles.chipText}>{vi ? 'Hàng chờ' : 'Queue'}{chosenScope}</Text>
+              </Tap>
+              {collectionTarget.kind !== 'liked' && (
+                <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Thích' : 'Like'} onPress={() => likeTracks(chosen)} style={styles.chipBtn}>
+                  <Ionicons name="heart-outline" size={15} color={UI.text} />
+                  <Text style={styles.chipText}>{vi ? 'Thích' : 'Like'}</Text>
+                </Tap>
+              )}
+
+              <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Gắn thẻ' : 'Tag'}
+                onPress={() => openTagSheet({ kind: 'tracks', tracks: chosen })}
+                style={styles.chipBtn}
+              >
+                <Ionicons name="pricetag-outline" size={15} color={UI.text} />
+                <Text style={styles.chipText}>{vi ? 'Gắn thẻ' : 'Tag'}</Text>
+              </Tap>
+              {tag && (
+                <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Bỏ thẻ' : 'Untag'}
+                  onPress={() => removeSelected(() => {
+                    untagWithUndo(chosen);
+                    setSelected({});
+                  })}
+                  style={styles.chipBtn}
+                >
+                  <Ionicons name="close-circle-outline" size={15} color="#F87171" />
+                  <Text style={[styles.chipText, { color: '#F87171' }]}>
+                    {vi ? 'Bỏ thẻ' : 'Untag'}
+                  </Text>
+                </Tap>
+              )}
+              {!scope&&<Tap accessibilityRole="button" accessibilityLabel={vi ? 'Tải' : 'Download'} onPress={() => requestDownload(chosen)} style={styles.chipBtn}>
+                <Ionicons name="arrow-down-circle-outline" size={15} color={UI.text} />
+                <Text style={styles.chipText}>{vi ? 'Tải' : 'Download'}</Text>
+              </Tap>}
+              {collectionTarget.kind === 'offline' && !scope && (
+                <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Xoá bản tải' : 'Delete'}
+                  onPress={() => removeSelected(() => {
+                    removeDownloads(chosen.map((x) => x.id));
+                    setSelected({});
+                  })}
+                  style={styles.chipBtn}
+                >
+                  <Ionicons name="trash-outline" size={15} color="#F87171" />
+                  <Text style={[styles.chipText, { color: '#F87171' }]}>
+                    {vi ? 'Xoá bản tải' : 'Delete'}
+                  </Text>
+                </Tap>
+              )}
+              {removablePlaylistId && (
+                <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Xoá' : 'Remove'}
+                  onPress={() => removeSelected(async () => {
+                    if (await removeWithUndo(chosen.map((x) => x.id),chosenPositions)) setSelected({});
+                  })}
+                  style={styles.chipBtn}
+                >
+                  <Ionicons name="trash-outline" size={15} color="#F87171" />
+                  <Text style={[styles.chipText, { color: '#F87171' }]}>
+                    {vi ? 'Xoá' : 'Remove'}
+                  </Text>
+                </Tap>
+              )}
+            </ScrollView>
+          </View>
+        )}
       </Animated.View>
-      <SheetSlot layer="collection" />
-    </Modal>
+    </>
   );
-};
+}
 
 const styles = themedSheet(() => ({
   filterRow: {
@@ -1525,24 +1720,30 @@ const styles = themedSheet(() => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    height: 40,
+    minHeight: 44,
     paddingHorizontal: 12,
     borderRadius: 14,
     backgroundColor: UI.fg(0.06),
   },
-  filterInput: { flex: 1, color: UI.text, fontSize: 14 },
+  filterInput: { flex: 1, minWidth: 0, paddingVertical: 4, color: UI.text, fontSize: 14 },
+  orderOption: {
+    paddingVertical: 15, paddingHorizontal: 20, minHeight: 48, flexDirection: 'row', alignItems: 'center',
+  },
+  filterSummary:{marginHorizontal:18,minHeight:44,paddingVertical:6,flexDirection:'row',gap:9,
+    alignItems:'center',justifyContent:'space-between',borderBottomColor:UI.fg(.09),borderBottomWidth:1},
   sortChip: {
+    maxWidth: '42%', minWidth: 44, justifyContent: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    height: 40,
+    minHeight: 44,
     paddingHorizontal: 12,
     borderRadius: 14,
     borderWidth: 1,
     borderColor: UI.fg(0.1),
     backgroundColor: UI.fg(0.06),
   },
-  sortText: { color: UI.text, fontSize: 12.5, fontWeight: '700' },
+  sortText: { flexShrink: 1, color: UI.text, fontSize: 12.5, fontWeight: '700' },
   filterEmpty: { color: UI.text3, textAlign: 'center', marginVertical: 18 },
   root: {
     flex: 1,
@@ -1556,9 +1757,10 @@ const styles = themedSheet(() => ({
   },
   hero: {
     paddingHorizontal: 18,
-    paddingBottom: 22,
+    paddingBottom: 10,
   },
   pinnedBar: {
+    zIndex: 2,
     position: 'absolute',
     top: 0,
     left: 0,
@@ -1583,25 +1785,35 @@ const styles = themedSheet(() => ({
   },
   navBar: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 14,
+    gap: 6,
   },
   backBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: UI.shade(0, 0, 0, 0.35),
     alignItems: 'center',
     justifyContent: 'center',
   },
   heroContent: {
+    width: '100%',
+    maxWidth: 760,
+    alignSelf: 'center',
+  },
+  mast: {
+    flexDirection: 'row',
+    gap: 16,
     alignItems: 'center',
+    marginTop: 4,
+  },
+  identity: {
+    flex: 1,
+    minWidth: 0,
   },
   heroCover: {
-    width: 188,
-    height: 212,
-    borderRadius: 24,
-    marginBottom: 18,
+    width: 96,
+    height: 108,
+    borderRadius: 18,
   },
   coverArch: {
     borderTopLeftRadius: 94,
@@ -1610,8 +1822,8 @@ const styles = themedSheet(() => ({
     borderBottomRightRadius: 18,
   },
   coverCircle: {
-    width: 188,
-    height: 188,
+    width: 96,
+    height: 96,
     borderRadius: 94,
   },
   kindKicker: {
@@ -1627,8 +1839,8 @@ const styles = themedSheet(() => ({
   },
   coverEditBadge: {
     position: 'absolute',
-    right: 10,
-    bottom: 26,
+    right: 5,
+    bottom: 5,
     width: 28,
     height: 28,
     borderRadius: 14,
@@ -1640,23 +1852,20 @@ const styles = themedSheet(() => ({
   },
   heroTitle: {
     color: UI.text,
-    fontSize: 28,
-    lineHeight: 34,
+    fontSize: 24,
+    lineHeight: 29,
     fontWeight: '500',
     letterSpacing: -0.4,
     fontFamily: DISPLAY_SERIF,
-    textAlign: 'center',
   },
   heroSub: {
     color: UI.text2,
     fontSize: 13.5,
     marginTop: 4,
-    textAlign: 'center',
   },
   creatorLine: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
     gap: 6,
     marginTop: 6,
   },
@@ -1664,42 +1873,37 @@ const styles = themedSheet(() => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    maxWidth: 260,
+    flexShrink: 1,
   },
   creatorText: {
+    flexShrink: 1,
     color: UI.text2,
     fontSize: 13,
     fontWeight: '600',
   },
-  // secondary actions on one line (scrolls sideways on narrow screens instead of wrapping)
-  chipRow: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: 18,
-  },
   heroBtns: {
     flexDirection: 'row',
-    gap: 12,
-    flexWrap: 'wrap',
-    marginTop: 18,
+    gap: 10,
+    alignItems: 'center',
+    marginTop: 14,
   },
   primaryBtn: {
+    flex: 1,
+    justifyContent: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    paddingHorizontal: 22,
-    paddingVertical: 12,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: 99,
   },
   secondaryBtn: {
-    flexDirection: 'row',
+    width: 44,
+    height: 44,
+    justifyContent: 'center',
     alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderRadius: 99,
+    borderRadius: 22,
     backgroundColor: UI.fg(0.12),
   },
   chipBtn: {
@@ -1707,35 +1911,21 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 12,
-    paddingVertical: 9,
+    paddingVertical: 9, minHeight: 44,
     borderRadius: 99,
     backgroundColor: UI.fg(0.12),
   },
   chipText: { color: UI.text, fontWeight: '700', fontSize: 13 },
   selectBar: {
+    flexWrap: 'wrap',
+    columnGap: 10,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 18,
     paddingVertical: 10,
   },
-  bulkRow: { gap: 8, paddingHorizontal: 14, paddingBottom: 10 },
-  plPicker: {
-    marginHorizontal: 14,
-    marginBottom: 10,
-    borderRadius: 14,
-    backgroundColor: UI.fg(0.06),
-    overflow: 'hidden',
-  },
-  plRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: UI.fg(0.08),
-  },
+  bulkRow: { gap: 8, paddingHorizontal: 14, paddingVertical: 10 },
   selRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1758,7 +1948,7 @@ const styles = themedSheet(() => ({
   tagKickerText: { color: UI.text2, fontSize: 11, fontWeight: '800', letterSpacing: 1.2 },
   tagRow: {
     flexGrow: 1,
-    justifyContent: 'center',
+    alignItems: 'center',
     flexDirection: 'row',
     gap: 6,
     paddingHorizontal: 18,
@@ -1768,8 +1958,9 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     gap: 4,
     paddingHorizontal: 10,
-    height: 26,
-    borderRadius: 13,
+    minHeight: 32,
+    paddingVertical: 3,
+    borderRadius: 16,
     borderWidth: 1,
     borderStyle: 'dashed',
     borderColor: UI.fg(0.28),

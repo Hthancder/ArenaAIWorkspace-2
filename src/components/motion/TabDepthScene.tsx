@@ -421,6 +421,7 @@ export const TabDepthScene: React.FC<{ hidden?: boolean }> = ({ hidden }) => {
   const appActive = useAppActive();
   const amb = useAmbientColors();
   const wanted =
+    prefs.motionFx!=='off' &&
     prefs.motionTabs !== false &&
     prefs.motionTabScenes?.[activeTab] !== false &&
     !hidden &&
