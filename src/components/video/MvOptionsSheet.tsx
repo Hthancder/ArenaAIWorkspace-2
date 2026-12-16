@@ -21,6 +21,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { HolySicPreferences } from '../../constants/preferences';
 import { useHolySic } from '../../context/HolySicContext';
 import { MvCache, useMvCache } from '../../services/video/mvCache';
+import { mvSavedToast } from '../../services/video/mvSavedToast';
 import { isVideoSong, mvChoiceOf } from '../../services/video/videoService';
 import { useVideoState } from '../../services/video/videoStore';
 import { MvPicker } from './MvPicker';
@@ -95,6 +96,7 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
   useMvCache();
   const video = useVideoState();
   const quality = prefs.videoQuality || 720;
+  const saveQuality=prefs.mvSaveQuality||quality;
   const autoPlay = prefs.videoAutoPlay !== false;
   const saved =
     MvCache.byTrack(track.id) ||
@@ -168,9 +170,9 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
 
   const save = () => {
     haptic('light');
-    MvCache.save(track, quality).then((r) => {
+    MvCache.save(track, saveQuality).then((r) => {
       const name = `“${track.title}”`;
-      if (r === 'saved') ToastStore.show(vi ? `Đã lưu MV ${name}` : `Saved the video ${name}`);
+      if (r === 'saved') mvSavedToast(track.id,track.title,vi,prefs.mvOptimize);
       else if (r === 'none')
         ToastStore.show(vi ? `Không tìm thấy MV cho ${name}` : `No music video for ${name}`);
       else if (r === 'hls')
@@ -179,6 +181,8 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
             ? 'Nguồn video này chỉ phát trực tuyến, không lưu được'
             : 'This video can only stream, it can’t be saved'
         );
+      else if (r==='quality')
+        ToastStore.show(vi?'Không có tệp đúng mức lưu. Đổi độ nét trong Cài đặt MV.':'No file at the selected download resolution. Change it in video settings.');
       else if (r === 'failed')
         ToastStore.show(vi ? `Không lưu được MV ${name}` : `Couldn’t save the video ${name}`);
     });
@@ -367,8 +371,8 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
                               ? 'Đang lưu… (một video mỗi lần, nhạc vẫn phát bình thường)'
                               : 'Saving… (one video at a time, the music keeps playing)'
                             : vi
-                              ? `Tải MV ${quality}p về máy: xem khi mất mạng, mở tức thì`
-                              : `Keep the ${quality}p video on this device: plays offline, opens at once`}
+                              ? `Lưu tối đa ${saveQuality}p để xem khi mất mạng`
+                              : `Save up to ${saveQuality}p for offline playback`}
                         {Platform.OS === 'web' && !saved
                           ? vi
                             ? ' · trên web chỉ lưu được khi nguồn video cho phép'

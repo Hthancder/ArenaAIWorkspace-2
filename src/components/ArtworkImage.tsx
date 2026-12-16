@@ -5,9 +5,12 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useMemo, useState } from 'react';
 import { Image, ImageProps, ImageStyle, StyleProp, StyleSheet, View } from 'react-native';
 import { SvgXml } from 'react-native-svg';
+
+import {artworkLookup} from '../services/download/artworkLookup';
+import type { DownloadIndex } from '../services/download/downloadRecord';
 
 const FALLBACK_GRADIENTS: [string, string][] = [
   ['#4F46E5', '#0F172A'],
@@ -64,24 +67,41 @@ export function decodeSvgDataUri(uri: string): string | null {
   }
 }
 
+// Track-aware views can repair an expired blob URI by recording ID. Album
+// collages that have only an exact catalogue URL never guess by artist or title.
+const ArtworkLookup=createContext<(raw:string,id?:string)=>string>(raw=>raw);
+const MissingLocalImage=createContext<((uri:string)=>void)|undefined>(undefined);
+export function OfflineArtworkProvider({downloads,online,children,onMissing}:{
+  onMissing?:(uri:string)=>void;
+  downloads:DownloadIndex;online:boolean;children:React.ReactNode;
+}){
+  const lookup=useMemo(()=>artworkLookup(downloads,online,normalizeArtworkUrl),[downloads,online]);
+  return <MissingLocalImage.Provider value={onMissing}>
+    <ArtworkLookup.Provider value={lookup}>{children}</ArtworkLookup.Provider>
+  </MissingLocalImage.Provider>;
+}
+export function useArtworkUri(raw?:string|null,trackId?:string){
+  return useContext(ArtworkLookup)(normalizeArtworkUrl(raw),trackId);
+}
+
 export interface ArtworkImageProps extends Omit<ImageProps, 'source'> {
   source: { uri?: string | null } | undefined | null;
   /** Seed for the fallback gradient (defaults to the uri) */
   fallbackSeed?: string;
+  trackId?: string;
 }
 
 export const ArtworkImage: React.FC<ArtworkImageProps> = ({
   source,
   style,
   fallbackSeed,
+  trackId,
   ...rest
 }) => {
-  const uri = normalizeArtworkUrl(source?.uri);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [uri]);
+  const uri = useArtworkUri(source?.uri,trackId);
+  const reportMissing=useContext(MissingLocalImage);
+  const [failedUri,setFailedUri]=useState('');
+  const failed=!!uri&&failedUri===uri;
 
   const isSvgData = uri.startsWith('data:image/svg+xml');
   const svgXml = useMemo(() => (isSvgData ? decodeSvgDataUri(uri) : null), [isSvgData, uri]);
@@ -100,7 +120,7 @@ export const ArtworkImage: React.FC<ArtworkImageProps> = ({
           width="100%"
           height="100%"
           preserveAspectRatio="xMidYMid slice"
-          onError={() => setFailed(true)}
+          onError={() => setFailedUri(uri)}
         />
       </View>
     );
@@ -127,5 +147,9 @@ export const ArtworkImage: React.FC<ArtworkImageProps> = ({
     );
   }
 
-  return <Image {...rest} source={{ uri }} style={style} onError={() => setFailed(true)} />;
+  return <Image {...rest} source={{ uri }} style={style} onError={event=>{
+    setFailedUri(uri);
+    if(/^(?:blob|file):/i.test(uri))reportMissing?.(uri);
+    rest.onError?.(event);
+  }} />;
 };

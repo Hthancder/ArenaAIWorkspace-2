@@ -69,7 +69,7 @@ export function useQuickActions() {
       {
         type: 'mix',
         title: 'Mix It',
-        subtitle: vi ? 'DJ tự động nối bài' : 'Instant DJ mix',
+        subtitle: vi ? 'Nối bài liền mạch' : 'Seamless mix',
         icon: 'sparkles',
       },
       { type: 'search', title: vi ? 'Tìm kiếm' : 'Search', icon: 'magnifyingglass' },

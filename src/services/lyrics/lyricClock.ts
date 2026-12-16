@@ -94,14 +94,14 @@ export function runLyricClock(
     const dt = Math.min(1, (Date.now() - baseAt) / 1000) * PlaybackClock.rate();
     return basePos + dt - offsetSec;
   };
-  const step = () => {
+  const step = (allowJitter = false) => {
     if (timer) clearTimeout(timer);
     timer = null;
     const pos = now();
     let i = indexAt(pos);
     // a report that lands a moment behind the timer's switch is jitter, not a seek back:
     // don't flick back to the previous line for it
-    if (i === index - 1 && index >= 0 && starts[index] !== undefined) {
+    if (allowJitter && isPlaying() && i === index - 1 && index >= 0 && starts[index] !== undefined) {
       if (pos + LEAD_SEC + 0.5 >= starts[index]) i = index;
     }
     if (perfOn() && i !== index && i >= 0 && isPlaying()) {
@@ -112,14 +112,15 @@ export function runLyricClock(
     set(i);
     if (!isPlaying()) return;
     const next = starts[i + 1];
-    if (next === undefined) return;
-    const ms = (next - LEAD_SEC - pos) * 1000;
+    if (next === undefined || Date.now() - baseAt >= 1000) return;
+    const ms = (next - LEAD_SEC - pos) * 1000 / PlaybackClock.rate();
     // the next report comes within ~250 ms; only bridge the gap up to it (plus slack)
-    if (ms <= 600) timer = setTimeout(step, Math.max(0, ms) + 4);
+    if (ms <= 600) timer = setTimeout(() => step(true), Math.max(0, ms) + 4);
   };
   // bench only: what the old clock-only follow (+0.15 s lead, 4 reports/s) would have done
   let oldIdx = -1;
   const unsub = PlaybackClock.subscribe(() => {
+    const previous = basePos;
     basePos = PlaybackClock.get();
     baseAt = Date.now();
     if (perfOn()) {
@@ -133,7 +134,7 @@ export function runLyricClock(
       }
       oldIdx = o;
     }
-    step();
+    step(basePos >= previous);
   });
   step();
   return () => {

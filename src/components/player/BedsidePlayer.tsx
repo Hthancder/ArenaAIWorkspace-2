@@ -18,7 +18,8 @@ import { useOnScreen } from '../../services/appActivity';
  * the date drops its tag, the cover thumbnail steps out and the tint switch becomes a lone moon.
  * Clock, song, the running lyric line and the three buttons all stay.
  */
-export const BedsideClockView: React.FC<{ wide?: boolean; minimal?: boolean }> = ({
+export const BedsideClockView: React.FC<{ wide?: boolean; minimal?: boolean; finale?:React.ReactNode }> = ({
+  finale,
   wide = false,
   minimal = false,
 }) => {
@@ -40,13 +41,13 @@ export const BedsideClockView: React.FC<{ wide?: boolean; minimal?: boolean }> =
     prefs,
     updatePrefs,
     haptic,
-    seekBy,
+    seekBy, queuePlaybackToken, isPlayerOpen,
   } = useHolySic();
   const activeLyricIndex = useActiveLyricIndex();
   const vi = prefs.language === 'vi';
   const { width: winW } = useWindowDimensions();
-  const ff = useHoldSeek(seekBy, 1);
-  const rw = useHoldSeek(seekBy, -1);
+  const ff = useHoldSeek(seekBy, 1, queuePlaybackToken, isPlayerOpen && !!currentTrack);
+  const rw = useHoldSeek(seekBy, -1, queuePlaybackToken, isPlayerOpen && !!currentTrack);
 
   const [now, setNow] = useState(() => new Date());
 
@@ -154,11 +155,11 @@ export const BedsideClockView: React.FC<{ wide?: boolean; minimal?: boolean }> =
       >
         <View style={[styles.musicHeader, minimal && styles.musicHeaderBare]}>
           {!minimal && (
-            <ArtworkImage
-              source={{ uri: currentTrack.artworkUrl }}
-              fallbackSeed={currentTrack.title}
-              style={styles.miniArt}
-            />
+            <View style={[styles.miniArt,{overflow:'hidden'}]}>
+              <ArtworkImage source={{uri:currentTrack.artworkUrl}} fallbackSeed={currentTrack.title}
+                style={StyleSheet.absoluteFill}/>
+              {finale}
+            </View>
           )}
           <View style={[{ flex: 1 }, minimal && { paddingHorizontal: 36 }]}>
             <Text
@@ -198,7 +199,7 @@ export const BedsideClockView: React.FC<{ wide?: boolean; minimal?: boolean }> =
             accessibilityRole="button"
             accessibilityLabel={vi ? 'Bài trước' : 'Previous'}
             onPress={rw.guard(playPrevious)}
-            onLongPress={rw.onLongPress}
+            onPressIn={rw.onPressIn} onLongPress={rw.onLongPress}
             onPressOut={rw.onPressOut}
             delayLongPress={rw.delayLongPress}
             style={styles.nightBtn}
@@ -223,7 +224,7 @@ export const BedsideClockView: React.FC<{ wide?: boolean; minimal?: boolean }> =
             accessibilityRole="button"
             accessibilityLabel={vi ? 'Bài tiếp' : 'Next'}
             onPress={ff.guard(playNext)}
-            onLongPress={ff.onLongPress}
+            onPressIn={ff.onPressIn} onLongPress={ff.onLongPress}
             onPressOut={ff.onPressOut}
             delayLongPress={ff.delayLongPress}
             style={styles.nightBtn}

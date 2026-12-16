@@ -7,6 +7,7 @@
 // "holysic.library"), so pulling down on the Home Screen and typing a song or playlist name finds
 // it in HolySic. Tapping a result arrives as a "spotlight:<id>" shortcut through the same path.
 
+import CryptoKit
 import CoreSpotlight
 import ExpoModulesCore
 import UIKit
@@ -77,6 +78,32 @@ public class HolySicShortcutsModule: Module {
     Name("HolySicShortcuts")
 
     Events("onShortcut")
+
+    // Read-only. Don't put a marker in a user's music directory. A copy receives a
+    // different file number; moving a directory on the same volume preserves it.
+    AsyncFunction("folderKeys") { (paths: [String]) -> [String] in
+      let fm = FileManager.default
+      guard paths.count <= 128,
+            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return [] }
+      let root = docs.resolvingSymlinksInPath().standardizedFileURL
+      return paths.map { path -> String in
+        let pieces = path.components(separatedBy: "/")
+        guard pieces.count <= 12,
+              pieces.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") && !$0.utf8.contains(0) })
+        else { return "" }
+        let url = root.appendingPathComponent(path, isDirectory: true).standardizedFileURL
+        let target = url.resolvingSymlinksInPath().standardizedFileURL
+        guard target.path.hasPrefix(root.path + "/"), target.path == url.path,
+              let attrs = try? fm.attributesOfItem(atPath: target.path),
+              (attrs[.type] as? FileAttributeType) == .typeDirectory,
+              let number = attrs[.systemFileNumber] as? NSNumber,
+              let created = attrs[.creationDate] as? Date else { return "" }
+        let birth = created.timeIntervalSinceReferenceDate.bitPattern
+        let identity = "HolySic-folder-v1/\(number.uint64Value)/\(birth)"
+        return SHA256.hash(data: Data(identity.utf8)).prefix(16)
+          .map { String(format: "%02x", $0) }.joined()
+      }
+    }
 
     Function("consumeInitial") { () -> String? in
       let type = holySicInitialShortcut
