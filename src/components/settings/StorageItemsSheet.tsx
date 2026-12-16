@@ -40,6 +40,7 @@ export const StorageItemsSheet: React.FC<{
   manageLabel?: string;
   onManage?: () => void;
   fontFamily?: string;
+  listHeader?:React.ReactElement;
 }> = ({
   visible,
   onClose,
@@ -51,6 +52,7 @@ export const StorageItemsSheet: React.FC<{
   manageLabel,
   onManage,
   fontFamily,
+  listHeader,
 }) => {
   const { prefs, palette, haptic } = useHolySic();
   const vi = prefs.language === 'vi';
@@ -177,6 +179,7 @@ export const StorageItemsSheet: React.FC<{
         initialNumToRender={14}
         windowSize={9}
         contentContainerStyle={{ paddingBottom: chosen.length ? 110 : 40 }}
+        ListHeaderComponent={listHeader}
         ListEmptyComponent={<Text style={styles.empty}>{emptyText}</Text>}
         renderItem={({ item: it }) => {
           const on = sel.has(it.id);

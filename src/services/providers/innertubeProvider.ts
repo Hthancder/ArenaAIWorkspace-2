@@ -13,6 +13,7 @@ export async function fetchTimeout(
   init: RequestInit = {},
   timeoutMs = 4500
 ): Promise<Response> {
+  if (init.signal) return fetch(url, init); // The ordinary search broker already owns a hard deadline.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -452,7 +453,7 @@ export async function refreshRemoteStreamClients(): Promise<string[] | null> {
   return null;
 }
 
-export async function searchInnerTubeTracks(query: string, limit = 12): Promise<Track[]> {
+export async function searchInnerTubeTracks(query: string, limit = 12, signal?: AbortSignal): Promise<Track[]> {
   if (!query.trim()) return [];
 
   // Native iOS: Direct WEB_REMIX search to music.youtube.com
@@ -461,7 +462,7 @@ export async function searchInnerTubeTracks(query: string, limit = 12): Promise<
       const res = await fetchTimeout(
         'https://music.youtube.com/youtubei/v1/search?prettyPrint=false',
         {
-          method: 'POST',
+          method: 'POST', signal,
           headers: {
             'Content-Type': 'application/json',
             Origin: 'https://music.youtube.com',
@@ -487,7 +488,7 @@ export async function searchInnerTubeTracks(query: string, limit = 12): Promise<
       if (res.ok) {
         const root = await res.json();
         const tracks = parseMusicListItems(root, limit);
-        if (tracks.length > 0) return tracks;
+        if (tracks.length > 0 || (signal && root?.contents)) return tracks;
       }
     } catch {
       // fallback below
@@ -496,14 +497,16 @@ export async function searchInnerTubeTracks(query: string, limit = 12): Promise<
 
   // Web & Fallback: CORS-friendly Piped music search
   for (const base of PIPED_INSTANCES) {
+    if (signal?.aborted) throw new Error('Search cancelled');
     try {
       const res = await fetchTimeout(
         `${base}/search?q=${encodeURIComponent(query.trim())}&filter=music_songs`,
-        {},
+        { signal },
         3600
       );
       if (!res.ok) continue;
       const data = await res.json();
+      if (signal && !Array.isArray(data?.items)) continue;
       const items: any[] = data?.items || [];
       const tracks: Track[] = [];
       for (const item of items.slice(0, limit)) {
@@ -523,12 +526,13 @@ export async function searchInnerTubeTracks(query: string, limit = 12): Promise<
           qualityBadge: 'InnerTube M4A',
         });
       }
-      if (tracks.length > 0) return tracks;
+      if (tracks.length > 0 || signal) return tracks;
     } catch {
       // try next instance
     }
   }
 
+  if (signal) throw new Error('Catalogue unavailable');
   return [];
 }
 
@@ -616,13 +620,13 @@ export async function resolveInnerTubeStream(
 }
 
 /** Search-as-you-type suggestions from YouTube Music (Musike); native only — no CORS on web */
-export async function fetchInnerTubeSuggestions(input: string): Promise<string[]> {
+export async function fetchInnerTubeSuggestions(input: string, signal?: AbortSignal): Promise<string[]> {
   if (Platform.OS === 'web' || input.trim().length < 2) return [];
   try {
     const res = await fetchTimeout(
       'https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false',
       {
-        method: 'POST',
+        method: 'POST', signal,
         headers: {
           'Content-Type': 'application/json',
           Origin: 'https://music.youtube.com',
@@ -712,7 +716,7 @@ const parseClock = (t: string) => {
 };
 
 /** YouTube video search (music videos first). Native: InnerTube WEB; then Piped, then Invidious. */
-export async function searchYouTubeVideos(query: string, limit = 12): Promise<YouTubeVideoHit[]> {
+export async function searchYouTubeVideos(query: string, limit = 12, signal?: AbortSignal): Promise<YouTubeVideoHit[]> {
   const q = query.trim();
   if (!q) return [];
   if (Platform.OS !== 'web') {
@@ -720,7 +724,7 @@ export async function searchYouTubeVideos(query: string, limit = 12): Promise<Yo
       const res = await fetchTimeout(
         'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
         {
-          method: 'POST',
+          method: 'POST', signal,
           headers: {
             'Content-Type': 'application/json',
             'User-Agent':
@@ -763,7 +767,7 @@ export async function searchYouTubeVideos(query: string, limit = 12): Promise<Yo
         walk(root);
         // live streams have no length
         const vids = out.filter((x) => x.durationSec > 0);
-        if (vids.length) return vids;
+        if (vids.length || (signal && root?.contents)) return vids;
       }
     } catch {
       // Piped below
@@ -771,14 +775,16 @@ export async function searchYouTubeVideos(query: string, limit = 12): Promise<Yo
   }
   for (const filter of ['music_videos', 'videos']) {
     for (const base of PIPED_INSTANCES) {
+      if (signal?.aborted) throw new Error('Search cancelled');
       try {
         const res = await fetchTimeout(
           `${base}/search?q=${encodeURIComponent(q)}&filter=${filter}`,
-          {},
+          { signal },
           3600
         );
         if (!res.ok) continue;
         const data = await res.json();
+        if (signal && !Array.isArray(data?.items)) continue;
         const out: YouTubeVideoHit[] = [];
         for (const it of (data?.items || []) as any[]) {
           const vid = String(it?.url || '').match(/v=([a-zA-Z0-9_-]{11})/)?.[1];
@@ -793,13 +799,15 @@ export async function searchYouTubeVideos(query: string, limit = 12): Promise<Yo
           });
           if (out.length >= limit) break;
         }
-        if (out.length) return out;
+        if (out.length || signal) return out;
       } catch {
         // next instance
       }
     }
   }
   // last road: an Invidious instance
+  // Ordinary video search stays within the selected YouTube module.
+  if (signal) throw new Error('Catalogue unavailable');
   const inv = await searchInvidiousVideos(q, limit).catch(() => []);
   return inv
     .filter((v) => v.lengthSeconds > 0)

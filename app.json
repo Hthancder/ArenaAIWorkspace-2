@@ -71,7 +71,7 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "HolySic uses your photos only when you pick a cover image for a music folder.",
+          "photosPermission": "Choose a photo for a music folder cover, your profile or a private listening journal entry.",
           "cameraPermission": false,
           "microphonePermission": "Allow HolySic to analyze audio for optional visualizers."
         }
@@ -91,6 +91,7 @@
         }
       ],
       "@bacons/apple-targets",
+      "./plugins/withDjIncomingShare",
       "./plugins/withAppIconSkins",
       "./plugins/withMutedVideoSession",
       [

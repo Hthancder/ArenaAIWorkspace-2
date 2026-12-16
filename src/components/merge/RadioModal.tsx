@@ -1,3 +1,4 @@
+import {SpectrumBars} from '../player/SpectrumBars';
 // Live radio — 50,000+ internet stations from the community-run Radio Browser directory.
 // Search by name, browse by country or mood, save favourites. Stations play as live tracks.
 
@@ -38,7 +39,7 @@ const SCOPES = [
 export const RadioModal: React.FC = () => {
   const insets = useSafeAreaInsets();
   const {
-    radioOpen,
+    radioOpen,ambient,
     closeRadio,
     prefs,
     palette,
@@ -64,13 +65,19 @@ export const RadioModal: React.FC = () => {
   useEffect(() => {
     if (!radioOpen) return;
     const q = query.trim();
-    if (scope === 'saved' && !q && !tag) {
-      setList(saved);
+    const id = ++reqRef.current;
+    if (scope === 'saved') {
+      const fold=(v:string)=>v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/đ/g,'d');
+      setList(saved.filter(st=>{
+        const text=fold([st.title,st.artist,st.genre].filter(Boolean).join(' '));
+        return text.includes(fold(q)) && (!tag || text.includes(fold(tag)));
+      }));
       setLoading(false);
       setFailed(false);
       return;
     }
-    const id = ++reqRef.current;
+    const controller=new AbortController();
+    setList([]);
     setLoading(true);
     setFailed(false);
     const timer = setTimeout(
@@ -80,7 +87,7 @@ export const RadioModal: React.FC = () => {
           countrycode: scope !== 'world' && scope !== 'saved' ? scope : undefined,
           tag: tag || undefined,
           limit: 50,
-        })
+        },controller.signal)
           .then((res) => {
             if (id !== reqRef.current) return;
             setList(res);
@@ -91,9 +98,9 @@ export const RadioModal: React.FC = () => {
       },
       q ? 420 : 0
     );
-    return () => clearTimeout(timer);
+    return () => {reqRef.current++;clearTimeout(timer);controller.abort()};
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [radioOpen, scope, tag, query, scope === 'saved' ? saved.length : 0]);
+  }, [radioOpen, scope, tag, query, scope === 'saved' ? prefs.favoriteStations : null]);
 
   const play = (st: Track) => {
     if (currentTrack?.id === st.id) togglePlay();
@@ -110,7 +117,7 @@ export const RadioModal: React.FC = () => {
       <View style={[styles.root, { paddingTop: insets.top > 30 ? 12 : 16 }]}>
         <HaloGlow color={palette.accent} height={260} />
         <View style={styles.header}>
-          <Tap onPress={closeRadio} style={styles.iconBtn} accessibilityLabel="Close">
+          <Tap onPress={closeRadio} style={styles.iconBtn} accessibilityRole="button" accessibilityLabel={vi?'Đóng radio':'Close radio'}>
             <Ionicons name="chevron-down" size={22} color={UI.text} />
           </Tap>
           <View style={{ flex: 1 }}>
@@ -118,21 +125,34 @@ export const RadioModal: React.FC = () => {
               {vi ? 'Radio trực tuyến' : 'Live radio'}
             </Text>
             <Text style={styles.sub}>
-              {vi ? '50.000+ đài · Radio Browser' : '50,000+ stations · Radio Browser'}
+              {currentTrack?.isLive?(isPlaying?(vi?'Đang phát':'Playing'):(vi?'Tạm dừng':'Paused')):'Radio Browser'}
             </Text>
           </View>
-          <View style={styles.livePill}>
-            <View style={styles.liveDot} />
-            <Text style={styles.liveText}>LIVE</Text>
-          </View>
+          {currentTrack?.isLive&&<Tap onPress={togglePlay} style={[styles.iconBtn,{backgroundColor:palette.accent}]}
+            accessibilityRole="button" accessibilityLabel={isPlaying?(vi?'Tạm dừng đài':'Pause station'):(vi?'Phát đài':'Play station')}>
+            <Ionicons name={isPlaying?'pause':'play'} size={19} color={palette.onAccent}/>
+          </Tap>}
         </View>
+        {currentTrack?.isLive&&<View style={{marginHorizontal:16,marginTop:12,padding:13,borderRadius:18,
+          backgroundColor:UI.sheet,flexDirection:'row',alignItems:'center',gap:14}}>
+          <View style={{flex:1,gap:3}}>
+            <Text numberOfLines={1} style={{fontSize:16,fontWeight:'600',color:UI.text}}>{currentTrack.title}</Text>
+            <Text numberOfLines={1} style={{fontSize:13,color:UI.text2}}>{currentTrack.artist}</Text>
+          </View>
+          <View style={{width:82}} testID="radio-browser-meter">
+            {radioOpen&&isPlaying&&!ambient.reduceMotion&&!ambient.lowPower&&!prefs.bitPerfect
+              ?<SpectrumBars key={currentTrack.id} radio isPlaying bars={10} height={24} color={palette.accent} colorHigh={UI.text}/>
+              :<Ionicons name="radio-outline" style={{alignSelf:'flex-end'}} size={22} color={palette.accent}/>}
+          </View>
+        </View>}
 
         <View style={styles.searchBox}>
           <Ionicons name="search" size={17} color={UI.text3} />
           <TextInput
+            accessibilityLabel={vi?'Tìm đài':'Find a station'}
             value={query}
             onChangeText={setQuery}
-            placeholder={vi ? 'Tìm đài: VOV, Lofi, BBC…' : 'Find a station: BBC, lofi, jazz…'}
+            placeholder={scope==='saved'?(vi?'Tìm trong đài đã lưu':'Search saved stations'):(vi?'Tìm đài, ví dụ VOV, Lofi…':'Find a station, e.g. BBC, jazz…')}
             placeholderTextColor={UI.text3}
             style={[styles.searchInput, { fontFamily }]}
             returnKeyType="search"
@@ -202,7 +222,8 @@ export const RadioModal: React.FC = () => {
             contentContainerStyle={{ paddingBottom: 40 + insets.bottom }}
             ListEmptyComponent={
               <Text style={styles.empty}>
-                {scope === 'saved' && !query && !tag
+                {scope==='saved'&&(query.trim()||tag)?(vi?'Không có đài đã lưu phù hợp.':'No saved stations match.')
+                  :scope === 'saved'
                   ? vi
                     ? 'Chưa lưu đài nào. Chạm ♡ ở một đài để lưu lại.'
                     : 'No saved stations yet. Tap ♡ on a station to keep it here.'
@@ -256,7 +277,8 @@ export const RadioModal: React.FC = () => {
                     hitSlop={8}
                     onPress={() => toggleFavoriteStation(item)}
                     style={styles.favBtn}
-                    accessibilityLabel={vi ? 'Lưu đài' : 'Save station'}
+                    accessibilityRole="button" accessibilityState={{selected:fav}}
+                    accessibilityLabel={(fav?(vi?'Bỏ lưu đài':'Unsave station'):(vi?'Lưu đài':'Save station'))+' '+item.title}
                   >
                     <Ionicons
                       name={fav ? 'heart' : 'heart-outline'}
@@ -288,19 +310,6 @@ const styles = themedSheet(() => ({
   },
   title: { color: UI.text, fontSize: 22, fontWeight: '800' },
   sub: { color: UI.text3, fontSize: 12.5, marginTop: 2 },
-  livePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 99,
-    backgroundColor: 'rgba(239,68,68,0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(239,68,68,0.4)',
-  },
-  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#EF4444' },
-  liveText: { color: '#FCA5A5', fontSize: 11, fontWeight: '900', letterSpacing: 1 },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',

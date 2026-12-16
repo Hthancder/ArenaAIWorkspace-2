@@ -17,7 +17,7 @@ export type AiDjReasonKind =
   | 'artist_you_asked_for'
   | 'closest_match'
   | 'first_result'
-  | 'new_to_you';
+  | 'catalogue_pick';
 
 export interface AiDjReason {
   readonly kind: AiDjReasonKind;
@@ -72,7 +72,7 @@ export function aiDjReasonFor(input: AiDjReasonInput): AiDjReason {
   );
   if (bestRank === 1) return { kind: 'first_result' };
   if (bestRank <= 5) return { kind: 'closest_match' };
-  return { kind: 'new_to_you' };
+  return { kind: 'catalogue_pick' };
 }
 
 /**

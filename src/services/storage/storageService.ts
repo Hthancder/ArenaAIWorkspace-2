@@ -1,3 +1,11 @@
+import {flushListening, historyEpoch, HISTORY, listeningLock, recoverySlot, refreshHistory, type ListeningSnapshot} from './listeningAccess';
+import { readMusicSettings } from '../../theme/musicColors';
+import {packRow,unpackRow,snapshotLook,type Look} from '../playback/playerLook';
+import {anchorTransfer,forgetReceipt,persistTransfer} from '../playback/webSessionReceipt';
+import { projectQueue } from '../playback/projectQueue';
+import {provesReviewedAppend} from '../playback/queueAppendReceipt';
+import {playlistOwner} from './playlistOwner';
+import {mergePlaylistIntent} from './playlistMutations';
 // Persistent Storage & Offline File Download Manager for HolySic iOS
 // Uses AsyncStorage + Expo FileSystem (iOS native Document directory) + Web Cache API
 
@@ -38,18 +46,16 @@ import {
   sanitizePrefs,
   sanitizeStrings,
 } from './sanitize';
-import {
-  restoreWebOfflineAudio,
-  webOfflineAudioKey,
-  WEB_OFFLINE_AUDIO_CACHE,
-} from './webOfflineAudio';
-import { restoreWebOfflineArtwork, webOfflineArtworkKey, WEB_OFFLINE_ART_CACHE } from './webOfflineArtwork';
+import {WEB_OFFLINE_AUDIO_CACHE, webOfflineAudioKey} from './webOfflineAudio';
+import {newCopy} from '../download/downloadRecord';
+import {sniffBytes,SNIFF_BYTES} from '../audio/formatSniff';
+import {restoreDownloads, downloadingFile} from '../download/downloadFiles';
 
 const KEYS = {
   PREFS: '@holysic/preferences_v1',
   LIKED: '@holysic/liked_tracks_v1',
   PLAYLISTS: '@holysic/playlists_v1',
-  HISTORY: '@holysic/history_v1',
+  HISTORY,
   DOWNLOADS: '@holysic/downloads_v1',
   AUDIOLAB: '@holysic/audiolab_v1',
   MONOCHROME_SERVERS: '@holysic/monochrome_servers_v1',
@@ -111,7 +117,24 @@ function writeJson<T>(key: string, value: T): Promise<void> {
   return durable.write(key, value);
 }
 
+function resumeWindow(rows:readonly Track[],cursor:number){
+  return projectQueue(rows,cursor,t=>t.source!=='synth',300);
+}
+function packSession(s:PlaybackSession){
+  const {queue,index,same}=resumeWindow(s.queue,s.index);
+  const rows=queue.map(packRow);
+  return {...s,queue:rows,index,positionSec:same?s.positionSec:0,
+    savedSessionId:same&&queue.length===s.queue.length?s.savedSessionId:undefined,
+    cursor:rows[index]?._playerRow?.key};
+}
+
 export interface PlaybackSession {
+  rotationTicket?:string;
+  savedSessionId?:string;
+  phase?: 'prepared'|'committed'|'restored';
+  look?:Look;
+  cursor?:string;
+  stopAfterQueue?: boolean;
   queue: Track[];
   index: number;
   positionSec: number;
@@ -160,6 +183,7 @@ function upgradePrefs(saved: HolySicPreferences, raw?: unknown): HolySicPreferen
   }
   return {
     ...saved,
+    ...readMusicSettings(raw),
     moduleOrder: order,
     // a lyrics effect that was retired → its closest successor
     lyricsEffect: (liveLyricsEffect(saved.lyricsEffect) ||
@@ -195,7 +219,8 @@ const MIGRATIONS: Migration[] = [
         fb: unknown,
         clean: (raw: unknown) => { value: unknown; fixed: string[] }
       ) => {
-        const r = await durable.read<unknown>(key, { fallback: null, validate: SHAPES[key] });
+        const r = await durable.read<unknown>(key, { fallback: null, validate: SHAPES[key],
+          backupKey:key===HISTORY?recoverySlot(await historyEpoch()):undefined });
         if (r.source !== 'stored' && r.source !== 'backup') return;
         const c = clean(r.value ?? fb);
         if (c.fixed.length) {
@@ -204,7 +229,8 @@ const MIGRATIONS: Migration[] = [
         }
       };
       await fix(KEYS.LIKED, [], sanitizeLiked);
-      await fix(KEYS.PLAYLISTS, [], (raw) => sanitizePlaylists(raw));
+      if(Platform.OS!=='web'||(typeof navigator!=='undefined'&&typeof navigator.locks?.request==='function'))
+        await playlistOwner.lock(()=>fix(KEYS.PLAYLISTS, [], (raw) => sanitizePlaylists(raw)));
       await fix(KEYS.HISTORY, [], sanitizeHistory);
       await fix(KEYS.DOWNLOADS, {}, sanitizeDownloads);
       await fix(KEYS.PREFS, {}, (raw) => {
@@ -246,7 +272,7 @@ async function downloadWithProgress(
     );
     const res = await task.downloadAsync();
     started = true;
-    if (!res || (res.status && (res.status < 200 || res.status >= 300)))
+    if (!res || (res.status && (res.status < 200 || res.status >= 300 || res.status===206)))
       throw new Error(`HTTP ${res?.status ?? '?'}`);
     const got = new File(part.uri);
     if (!got.exists || !got.size) throw new Error('empty download');
@@ -278,7 +304,9 @@ export const StorageService = {
    */
   boot: (): Promise<BootReport | null> => {
     if (!bootPromise)
-      bootPromise = runBoot(durable, {
+      bootPromise = listeningLock(async()=>{
+        const slot=recoverySlot(await historyEpoch());
+        return runBoot(durable, {
         schema: DATA_SCHEMA,
         build: `${BUILD_INFO.build}+${BUILD_INFO.commit}`,
         version: BUILD_INFO.version,
@@ -287,7 +315,7 @@ export const StorageService = {
           const ks = await AsyncStorage.getAllKeys();
           return ks.some((k) => k.startsWith('@holysic/') && !k.includes('::'));
         },
-        critical: [...BACKED_UP].map((key) => ({ key, validate: SHAPES[key] })),
+        critical: [...BACKED_UP].map((key) => ({ key, validate: SHAPES[key], backupKey:key===HISTORY?slot:undefined })),
         afterUpdate: [
           {
             // iOS gives the app a new container path on every update: re-point saved files once
@@ -314,6 +342,7 @@ export const StorageService = {
             },
           },
         ],
+      });
       }).catch(() => null);
     return bootPromise;
   },
@@ -331,7 +360,7 @@ export const StorageService = {
   openLibraryWrites: () => durable.open(LIBRARY_KEYS),
 
   /** wait for every queued save */
-  flush: () => durable.flush(),
+  flush: async () => {await playlistOwner.flush();await flushListening();await durable.flush();},
 
   loadPreferences: async (): Promise<HolySicPreferences> => {
     await StorageService.boot();
@@ -341,6 +370,19 @@ export const StorageService = {
     return upgradePrefs(r.value, saved);
   },
 
+  // A preview may be open during unrelated writes. Read the current, primary
+  // version only; a failed read must never replace it with fallback settings.
+  readSetupPrefs: async () => {
+    const raw = await AsyncStorage.getItem(KEYS.PREFS);
+    if (raw === null) return null;
+    const data = JSON.parse(raw);
+    if (!isPlainObject(data)) throw Error('Invalid preferences');
+    return upgradePrefs(sanitizePrefs(data, DEFAULT_PREFERENCES, prefEnums()).value, data);
+  },
+  ownsPreferences: async (value: HolySicPreferences) =>
+    (await AsyncStorage.getItem(KEYS.PREFS)) === JSON.stringify(value),
+
+  savePreferencesChecked: (prefs: HolySicPreferences) => durable.writeChecked(KEYS.PREFS,prefs),
   savePreferences: (prefs: HolySicPreferences) => writeJson(KEYS.PREFS, prefs),
 
   /** Settings from a backup laid over the current ones, then checked and upgraded exactly like a
@@ -361,17 +403,40 @@ export const StorageService = {
   },
   saveLikedTracks: (tracks: Track[]) => writeJson(KEYS.LIKED, tracks),
 
-  loadPlaylists: async () => {
+  loadPlaylists: async (strict=false) => {
     await StorageService.boot();
-    return sanitizePlaylists(await readJson<unknown>(KEYS.PLAYLISTS, [])).value;
+    // Boot repair/backup recovery can write, so it participates in the owner lock, too.
+    if(Platform.OS==='web'&&(typeof navigator==='undefined'||!navigator.locks?.request)){
+      const raw=await AsyncStorage.getItem(KEYS.PLAYLISTS);
+      return sanitizePlaylists(raw?JSON.parse(raw):[]).value; // read-only compatibility
+    }
+    return playlistOwner.lock(async()=>{
+      if(strict){
+        const primary=await AsyncStorage.getItem(KEYS.PLAYLISTS);
+        const value:unknown=primary===null?[]:JSON.parse(primary);
+        if(!Array.isArray(value))throw Error('playlist_storage_unavailable');
+        return sanitizePlaylists(value).value;
+      }
+      return sanitizePlaylists(await readJson<unknown>(KEYS.PLAYLISTS, [])).value;
+    });
   },
-  savePlaylists: (playlists: Playlist[]) => writeJson(KEYS.PLAYLISTS, playlists),
+  savePlaylistsChecked: (before:Playlist[],after:Playlist[]) =>
+    playlistOwner.mutate(current=>mergePlaylistIntent(before,after,current)),
+  savePlaylists: (before:Playlist[],after:Playlist[]) =>
+    playlistOwner.mutate(current=>mergePlaylistIntent(before,after,current)),
 
-  loadHistory: async () => {
+  loadHistory: async ():Promise<ListeningSnapshot> => {
     await StorageService.boot();
-    return sanitizeHistory(await readJson<unknown>(KEYS.HISTORY, [])).value;
+    return listeningLock(async()=>{
+      const epoch=await historyEpoch();
+      const raw=await durable.read(HISTORY,{fallback:[],validate:isArr,backup:true,backupKey:recoverySlot(epoch)});
+      return {epoch,events:sanitizeHistory(raw.value).value};
+    }).catch(()=>({epoch:'!unavailable',events:[]}));
   },
-  saveHistory: (events: ListeningEvent[]) => writeJson(KEYS.HISTORY, events.slice(0, HISTORY_CAP)),
+  saveHistory: (events:ListeningEvent[],epoch:string) => listeningLock(async()=>{
+    if(await historyEpoch()!==epoch){refreshHistory();return;}
+    await writeJson(HISTORY,events.slice(0,HISTORY_CAP));
+  }).catch(()=>undefined),
 
   loadAudioLab: async (): Promise<AudioLabSettings> => {
     await StorageService.boot();
@@ -412,204 +477,133 @@ export const StorageService = {
   loadSession: async () => {
     const s = await readJson<PlaybackSession | null>(KEYS.SESSION, null);
     if (!s || !Array.isArray(s.queue)) return null;
-    const queue = s.queue.filter((t: any) => isPlainObject(t) && typeof t.id === 'string');
+    if(s.cursor!==undefined){
+      const row=s.queue[s.index] as ReturnType<typeof packRow>|undefined;
+      if(!Number.isInteger(s.index)||typeof s.cursor!=='string'||!s.cursor||
+          row?._playerRow?.key!==s.cursor||s.queue.filter(t=>
+            (t as ReturnType<typeof packRow>)?._playerRow?.key===s.cursor).length!==1)return null;
+    }
+    const {queue,index,same} = projectQueue(s.queue,s.index,(t) => isPlainObject(t) && typeof t.id === 'string');
     if (!queue.length) return null;
     return {
       ...s,
-      queue,
-      index: Number.isFinite(s.index) ? s.index : 0,
-      positionSec: Number.isFinite(s.positionSec) ? s.positionSec : 0,
+      savedSessionId:same&&queue.length===s.queue.length&&typeof s.savedSessionId==='string'&&
+        /^[a-z0-9]+-[a-z0-9]{1,10}$/.test(s.savedSessionId)?s.savedSessionId:undefined,
+      look:s.look?snapshotLook(s.look):undefined,
+      queue:queue.map(unpackRow),
+      index,
+      positionSec: same && Number.isFinite(s.positionSec) ? s.positionSec : 0,
       shuffle: !!s.shuffle,
       repeat: (['OFF', 'ALL', 'ONE'] as const).includes(s.repeat) ? s.repeat : 'OFF',
     };
   },
-  saveSession: (s: PlaybackSession) =>
-    writeJson(KEYS.SESSION, {
-      ...s,
-      queue: s.queue.filter((t) => t.source !== 'synth').slice(0, 300),
-    }),
+  // The resume record is a window, not an unlimited copy of a live queue.
+  // Check the actual projection before allowing a durable reviewed append.
+  fitsResumeAppend:(queue:readonly Track[],index:number,add:readonly Track[])=>{
+    const window=resumeWindow([...queue,...add],index).queue;
+    return add.every((t,i)=>window[window.length-add.length+i]===t);
+  },
+  // A stale web tab may not have received a storage event. Compare actual
+  // persisted occurrence keys (not just titles, lengths or the track ID).
+  sameResumeOwner:(queue:readonly Track[],index:number)=>{
+    if(Platform.OS!=='web')return true;
+    try{
+      const raw=window.localStorage.getItem(KEYS.SESSION);
+      const disk=raw&&JSON.parse(raw);
+      const view=resumeWindow(queue,index);
+      if(!disk)return !view.queue.length;
+      return disk.phase!=='prepared'&&Array.isArray(disk.queue)&&disk.queue.length===view.queue.length&&
+        disk.cursor===disk.queue[view.index]?._playerRow?.key&&
+        disk.index===view.index&&view.queue.every((track,i)=>{
+          const row=disk.queue[i],packed=packRow(track),key=packed._playerRow?.key;
+          // An app can preserve the occurrence while correcting an edition.
+          // A passive pagehide checkpoint must not revert that correction.
+          return !!key&&row?._playerRow?.key===key&&JSON.stringify(row)===JSON.stringify(packed);
+        });
+    }catch{return false}
+  },
+  // No recovery, backup write or quarantine while inspecting a receipt.
+  checkReviewedAppend:async(id:string,count:number)=>{
+    try{return provesReviewedAppend(await AsyncStorage.getItem(KEYS.SESSION),id,count)}
+    catch{return false}
+  },
+  saveSession: (s: PlaybackSession) => writeJson(KEYS.SESSION,packSession(s)),
+  forgetSession: async () => {
+    const cleared=await durable.writeChecked(KEYS.SESSION,null);
+    try{await forgetReceipt()}catch{return false}
+    return cleared;
+  },
+
+  // Both phases use the same legacy key and projection. A newer coalesced
+  // write is not proof of ownership, so check the bytes before publishing.
+  checkpointSession: async (s:PlaybackSession) => {
+    const snapshot=packSession(s);
+    const bytes=JSON.stringify(snapshot);
+    if(s.phase==='prepared')await anchorTransfer(bytes);
+    if(!await durable.writeChecked(KEYS.SESSION,snapshot))return false;
+    if(s.phase==='committed'){
+      if(await AsyncStorage.getItem(KEYS.SESSION)!==bytes)return false;
+      await persistTransfer(snapshot);
+    }else if(s.phase==='restored')await forgetReceipt();
+    return await AsyncStorage.getItem(KEYS.SESSION)===bytes;
+  },
 
   loadDownloads: async () => {
     await StorageService.boot();
-    const saved = sanitizeDownloads(await readJson<unknown>(KEYS.DOWNLOADS, {})).value;
-    if (Platform.OS !== 'web') return saved;
-    if (typeof window === 'undefined' || !('caches' in window)) return {};
-
-    // `blob:` URLs only live for one page session. Recreate them from Cache Storage before the
-    // library exposes these entries as playable downloads; stale records without cached bytes are
-    // dropped rather than falsely presented as offline-ready.
-    const restored: Record<string, DownloadedTrackMeta> = {};
-    await Promise.all(
-      Object.entries(saved).map(async ([id, meta]) => {
-        const [cached, artworkLocalUri] = await Promise.all([
-          restoreWebOfflineAudio(id, window.caches, (blob) => URL.createObjectURL(blob)),
-          restoreWebOfflineArtwork(id, window.caches, (blob) => URL.createObjectURL(blob)),
-        ]);
-        if (cached)
-          restored[id] = { ...meta, localUri: cached.localUri, sizeBytes: cached.sizeBytes, artworkLocalUri };
-      })
-    );
-    // Do not rewrite the index just because cache access failed during this read. A later launch
-    // can retry restoration without destroying the saved metadata.
-    return restored;
-  },
-  saveDownloads: (map: Record<string, DownloadedTrackMeta>) => writeJson(KEYS.DOWNLOADS, map),
-
-  /** Best-effort cover copy: the audio download must still succeed if artwork is unavailable. */
-  removeTrackArtwork: async (trackId: string, artworkLocalUri?: string): Promise<void> => {
-    if (Platform.OS === 'web') {
-      try {
-        if (typeof window !== 'undefined' && 'caches' in window) {
-          const cache = await window.caches.open(WEB_OFFLINE_ART_CACHE);
-          await cache.delete(webOfflineArtworkKey(trackId));
-        }
-        if (artworkLocalUri?.startsWith('blob:')) URL.revokeObjectURL(artworkLocalUri);
-      } catch {
-        // optional cover cleanup must not block library changes
-      }
-      return;
-    }
-    if (artworkLocalUri?.startsWith('file:')) {
-      try {
-        const file = new File(artworkLocalUri);
-        if (file.exists) file.delete();
-      } catch {
-        // ignore stale container paths
-      }
-    }
+    const read=await durable.read<unknown>(KEYS.DOWNLOADS,{fallback:{},validate:isObj,backup:true});
+    // A failed, temporarily unavailable or corrupt index is not proof that
+    // every audio file is an orphan. Keep cleanup closed until a valid load.
+    if(read.source==='unreadable'||read.source==='fallback')return {};
+    return restoreDownloads(sanitizeDownloads(read.value).value);
   },
 
-  downloadTrackArtwork: async (track: Track): Promise<string | undefined> => {
-    const url = track.artworkUrl?.trim();
-    if (!url) return undefined;
-    if (/^file:/i.test(url)) return url;
-    if (!/^https?:\/\//i.test(url)) return undefined;
-    const maxBytes = 8 * 1024 * 1024;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 9000);
-    let partialFile: File | null = null;
-    try {
-      const response = await fetch(url, { signal: controller.signal });
-      if (!response.ok) return undefined;
-      const contentType = response.headers.get('content-type') || '';
-      const declaredSize = Number(response.headers.get('content-length') || 0);
-      if ((contentType && !/^image\//i.test(contentType)) || declaredSize > maxBytes) return undefined;
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (!bytes.length || bytes.byteLength > maxBytes) return undefined;
-      const id = track.id.replace(/[^a-zA-Z0-9_-]/g, '_');
-      if (Platform.OS === 'web') {
-        if (typeof window === 'undefined' || !('caches' in window)) return undefined;
-        const cache = await window.caches.open(WEB_OFFLINE_ART_CACHE);
-        const blob = new Blob([bytes], { type: contentType || 'image/jpeg' });
-        await cache.put(webOfflineArtworkKey(track.id), new Response(blob, { headers: { 'Content-Type': blob.type } }));
-        return URL.createObjectURL(blob);
-      }
-      const dir = new Directory(Paths.document, 'holysic-offline');
-      if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
-      const mime = contentType.toLowerCase().split(';', 1)[0];
-      const ext = mime.endsWith('png') ? 'png' : mime.endsWith('webp') ? 'webp' : mime.endsWith('gif') ? 'gif' : 'jpg';
-      const target = new File(dir, `${id}.artwork.${ext}`);
-      const part = new File(dir, `${id}.artwork.${ext}.part`);
-      partialFile = part;
-      if (part.exists) part.delete();
-      part.write(bytes);
-      if (target.exists) target.delete();
-      part.move(target);
-      partialFile = null;
-      return target.uri;
-    } catch {
-      try {
-        if (partialFile?.exists) partialFile.delete();
-      } catch {
-        // A cover is optional; never fail the audio download for a stale partial image.
-      }
-      return undefined;
-    } finally {
-      clearTimeout(timeout);
-    }
-  },
-
-  /**
-   * Downloads a resolved stream to persistent device storage:
-   * - iOS Native: Paths.document/holysic-offline/{id}.m4a via File.downloadFileAsync
-   * - Web: Browser Cache API ('holysic-offline-audio-v1') + ObjectURL / cached reference
-   */
+  /** Write a fresh, private copy. Publish the index only after durable bytes exist. */
   downloadTrackFile: async (
     track: Track,
     streamUrl: string,
     qualityLabel: string,
     headers?: Record<string, string>,
     onProgress?: (received: number, total: number) => void
-  ): Promise<DownloadedTrackMeta> => {
-    const safeId = track.id.replace(/[^a-zA-Z0-9_-]/g, '_');
-
+  ): Promise<{row:DownloadedTrackMeta; release:()=>void}> => {
+    const audioCopy=newCopy();
     if (Platform.OS !== 'web') {
       const offlineDir = new Directory(Paths.document, 'holysic-offline');
-      if (!offlineDir.exists) {
-        offlineDir.create({ intermediates: true, idempotent: true });
+      if (!offlineDir.exists) offlineDir.create({ intermediates: true, idempotent: true });
+      const ext = /flac/i.test(qualityLabel)?'flac':/mp3/i.test(qualityLabel)?'mp3':'m4a';
+      const target = new File(offlineDir, audioCopy+'.'+ext);
+      if(target.exists)throw Error('download collision');
+      const release=downloadingFile(target.uri);
+      try {
+        const file=await downloadWithProgress(streamUrl,target,headers,onProgress);
+        if(!file.exists||!file.size)throw Error('empty download');
+        const reader=file.open();
+        try{
+          const hint=sniffBytes(reader.readBytes(Math.min(file.size,SNIFF_BYTES)));
+          if(hint&&hint.kind!=='audio'&&hint.kind!=='video')throw Error('not audio');
+        }finally{reader.close()}
+        return {row:{track,audioCopy,localUri:file.uri,sizeBytes:file.size,
+          downloadedAt:Date.now(),qualityLabel},release};
+      }catch(error){
+        release();
+        try{if(target.exists)target.delete()}catch{/* retained until cache cleanup */}
+        throw error;
       }
-      const ext = qualityLabel.toLowerCase().includes('flac') ? 'flac' : 'm4a';
-      const targetFile = new File(offlineDir, `${safeId}.${ext}`);
-      const downloaded = await downloadWithProgress(streamUrl, targetFile, headers, onProgress);
-      return {
-        track,
-        localUri: downloaded.uri,
-        sizeBytes: downloaded.size || 3_400_000,
-        downloadedAt: Date.now(),
-        qualityLabel,
-      };
     }
-
-    // Web offline means bytes in Cache Storage, not a bookmark to a remote URL. Fail clearly if
-    // the browser or source cannot provide a durable same-origin cache entry.
-    if (typeof window === 'undefined' || !('caches' in window))
+    if(typeof window==='undefined'||!('caches' in window))
       throw new Error('Offline downloads are not supported by this browser');
-    const res = await fetch(streamUrl, headers ? { headers } : undefined);
-    if (!res.ok) throw new Error(`Download failed with HTTP ${res.status}`);
-    const blob = await res.clone().blob();
-    if (!blob.size) throw new Error('The downloaded audio was empty');
-    const cache = await window.caches.open(WEB_OFFLINE_AUDIO_CACHE);
-    await cache.put(webOfflineAudioKey(track.id), res);
-
-    return {
-      track,
-      localUri: URL.createObjectURL(blob),
-      sizeBytes: blob.size,
-      downloadedAt: Date.now(),
-      qualityLabel,
-    };
-  },
-
-  removeDownloadedFile: async (meta: DownloadedTrackMeta): Promise<void> => {
-    if (Platform.OS !== 'web') {
-      for (const uri of [meta.localUri, meta.artworkLocalUri]) {
-        if (!uri || !uri.startsWith('file:')) continue;
-        try {
-          const f = new File(uri);
-          if (f.exists) f.delete();
-        } catch {
-          // ignore
-        }
-      }
-    } else {
-      if (typeof window !== 'undefined' && 'caches' in window) {
-        try {
-          const [audioCache, artworkCache] = await Promise.all([
-            window.caches.open(WEB_OFFLINE_AUDIO_CACHE),
-            window.caches.open(WEB_OFFLINE_ART_CACHE),
-          ]);
-          await Promise.all([
-            audioCache.delete(webOfflineAudioKey(meta.track.id)),
-            artworkCache.delete(webOfflineArtworkKey(meta.track.id)),
-          ]);
-        } catch {
-          // ignore
-        }
-      }
-      if (typeof URL.revokeObjectURL === 'function') {
-        if (meta.localUri.startsWith('blob:')) URL.revokeObjectURL(meta.localUri);
-        if (meta.artworkLocalUri?.startsWith('blob:')) URL.revokeObjectURL(meta.artworkLocalUri);
-      }
-    }
+    const res=await fetch(streamUrl,headers?{headers}:undefined);
+    if(!res.ok||res.status===206||/^(?:text\/|image\/|application\/(?:json|xml|(?:x-)?(?:mpegurl|m3u8)|vnd\.apple\.mpegurl))/i.test(res.headers.get('content-type')||''))
+      throw new Error('Not a complete audio response');
+    const blob=await res.blob();
+    if(!blob.size)throw new Error('The downloaded audio was empty');
+    const hint=sniffBytes(new Uint8Array(await blob.slice(0,SNIFF_BYTES).arrayBuffer()));
+    if(hint&&hint.kind!=='audio'&&hint.kind!=='video')throw Error('not audio');
+    const cache=await window.caches.open(WEB_OFFLINE_AUDIO_CACHE);
+    const uri=URL.createObjectURL(blob);
+    try{
+      await cache.put(webOfflineAudioKey(track.id,audioCopy),new Response(blob));
+      return {row:{track,audioCopy,localUri:uri,sizeBytes:blob.size,
+        downloadedAt:Date.now(),qualityLabel},release:()=>{}};
+    }catch(e){URL.revokeObjectURL(uri);throw e}
   },
 };
