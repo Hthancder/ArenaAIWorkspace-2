@@ -3,7 +3,7 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Platform, Pressable, StyleSheet, Text, View, type PressableProps } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useHolySic } from '../context/HolySicContext';
 import { TabBus } from '../services/ui/tabBus';
@@ -29,11 +29,13 @@ interface Props<Id extends string> {
   active: Id;
   onSelect: (id: Id) => void;
   fontFamily?: string;
+  mutedMotion?:boolean;
 }
 
-export function TabBar<Id extends string>({ tabs, active, onSelect, fontFamily }: Props<Id>) {
+export function TabBar<Id extends string>({ tabs, active, onSelect, fontFamily, mutedMotion }: Props<Id>) {
   perfCount('render:TabBar');
-  const { palette, haptic, prefs } = useHolySic();
+  const { palette, haptic, prefs, ambient } = useHolySic();
+  const still = ambient.reduceMotion || ambient.lowPower || prefs.motionFx==='off' || !!mutedMotion;
   const labels = prefs.tabLabels !== false;
   const [width, setWidth] = useState(0);
   const index = Math.max(
@@ -41,13 +43,28 @@ export function TabBar<Id extends string>({ tabs, active, onSelect, fontFamily }
     tabs.findIndex((t) => t.id === active)
   );
   const slot = width / Math.max(1, tabs.length);
+  const tabRefs=useRef(new Map<Id,View>());
+  const [keyFocus,setKeyFocus]=useState<Id>();
+  const webArrow=(event:React.KeyboardEvent,i:number)=>{
+    if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||!tabs.length)return;
+    let next=-1;
+    if(event.key==='ArrowRight')next=(i+1)%tabs.length;
+    else if(event.key==='ArrowLeft')next=(i-1+tabs.length)%tabs.length;
+    else if(event.key==='Home')next=0;
+    else if(event.key==='End')next=tabs.length-1;
+    if(next<0)return;
+    event.preventDefault();
+    const id=tabs[next].id;
+    if(id!==active){haptic('selection');pop(next);onSelect(id);}
+    tabRefs.current.get(id)?.focus();
+  };
 
   // the pill: springs between tabs (starts in place, no fly-in on first layout)
   const x = useRef(new Animated.Value(0)).current;
   const placed = useRef(false);
   useEffect(() => {
     if (!slot) return;
-    if (!placed.current) {
+    if (!placed.current || still) {
       x.setValue(index * slot);
       placed.current = true;
       return;
@@ -58,13 +75,13 @@ export function TabBar<Id extends string>({ tabs, active, onSelect, fontFamily }
       speed: 18,
       bounciness: 7,
     }).start();
-  }, [index, slot, x]);
+  }, [index, slot, x, still]);
 
   // icon pop on selection
   const pops = useRef(tabs.map(() => new Animated.Value(1))).current;
   const pop = (i: number) => {
     const v = pops[i];
-    if (!v) return;
+    if (!v || still) return;
     v.setValue(0.78);
     Animated.spring(v, { toValue: 1, useNativeDriver: true, speed: 16, bounciness: 14 }).start();
   };
@@ -72,7 +89,7 @@ export function TabBar<Id extends string>({ tabs, active, onSelect, fontFamily }
   return (
     <GlassSurface intensity={65} tintColor={UI.shade(14, 14, 20, 0.84)} style={styles.tabBar}>
       {prefs.dockVisualizer && prefs.dockVisualizer !== 'off' && (
-        <DockVisualizer kind={prefs.dockVisualizer} />
+        <DockVisualizer kind={prefs.dockVisualizer} still={still}/>
       )}
       <View
         style={styles.row}
@@ -110,12 +127,26 @@ export function TabBar<Id extends string>({ tabs, active, onSelect, fontFamily }
                 pop(i);
                 onSelect(tab.id);
               }}
-              style={[styles.tabItem, !labels && styles.tabItemCompact]}
+              style={[styles.tabItem, !labels && styles.tabItemCompact,
+                keyFocus===tab.id ? ({
+                  borderRadius:13,outline:'2px solid '+palette.accent,outlineOffset:-3,
+                } as object):null]}
               accessibilityRole="tab"
               accessibilityState={{ selected }}
               accessibilityLabel={tab.label}
+              {...(Platform.OS==='web'?{
+                tabIndex:selected?0:-1,
+                'aria-selected':selected,
+                ref:(node:View|null)=>{if(node)tabRefs.current.set(tab.id,node);else tabRefs.current.delete(tab.id);},
+                onKeyDown:(event:React.KeyboardEvent)=>webArrow(event,i),
+                onFocus:(event:Parameters<NonNullable<PressableProps['onFocus']>>[0])=>{
+                  const element=event.currentTarget as unknown as HTMLElement;
+                  if(element?.matches?.(':focus-visible'))setKeyFocus(tab.id);
+                },
+                onBlur:()=>setKeyFocus(old=>old===tab.id?undefined:old),
+              }:{})}
             >
-              <Animated.View style={{ transform: [{ scale: pops[i] ?? 1 }] }}>
+              <Animated.View style={{ transform: [{ scale: still ? 1 : pops[i] ?? 1 }] }}>
                 {tab.isBrandMark ? (
                   <HolySicMarkIcon size={23} color={tint} filled={selected} />
                 ) : (
@@ -124,9 +155,12 @@ export function TabBar<Id extends string>({ tabs, active, onSelect, fontFamily }
               </Animated.View>
               {labels && (
                 <Text
-                  numberOfLines={1}
+                  numberOfLines={2}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
                   style={[
                     styles.tabLabel,
+                    slot > 0 && slot < 82 && { fontSize: 10, letterSpacing: -0.2 },
                     { color: tint },
                     fontFamily ? { fontFamily } : null,
                     selected && { fontWeight: '800' },
@@ -145,16 +179,16 @@ export function TabBar<Id extends string>({ tabs, active, onSelect, fontFamily }
 
 /** Settings › Dock visualizer: a quiet spectrum (or a light that breathes with the bass) inside
  *  the tab bar. Still while the full player is open or the app is in the background. */
-const DockVisualizer: React.FC<{ kind: 'bars' | 'glow' }> = ({ kind }) => {
-  const { palette, isPlaying, isPlayerOpen, ambient } = useHolySic();
+const DockVisualizer: React.FC<{ kind: 'bars' | 'glow'; still:boolean }> = ({ kind, still }) => {
+  const { palette, isPlaying, isPlayerOpen } = useHolySic();
   const appActive = useAppActive();
-  const live = appActive && !isPlayerOpen && !ambient.lowPower;
+  const live = appActive && !isPlayerOpen && !still;
   const bars = useSpectrumBars(kind === 'bars' ? 22 : 0, live && kind === 'bars', isPlaying, 30);
   const energy = useAmbientEnergy(live && kind === 'glow', true, isPlaying);
-  const glow = energy.interpolate({ inputRange: [0, 1], outputRange: [0.15, 0.9] });
+  const glow = live ? energy.interpolate({ inputRange: [0, 1], outputRange: [0.15, 0.9] }) : .35;
   const scheme = UI.scheme === 'light';
   return (
-    <View pointerEvents="none" style={styles.vizClip}>
+    <View pointerEvents="none" testID="dock-light" style={styles.vizClip}>
       {kind === 'bars' ? (
         <SpectrumBars
           values={bars}
@@ -228,6 +262,8 @@ const styles = themedSheet(() => ({
     paddingVertical: 4,
   },
   tabLabel: {
+    textAlign: 'center',
+    maxWidth: '100%',
     fontSize: 10.5,
     fontWeight: '600',
   },

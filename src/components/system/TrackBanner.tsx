@@ -1,3 +1,6 @@
+import {audioEngine} from '../../services/audio/audioEngine';
+import {cueChange} from '../../services/audio/cueModel';
+import {playCue,stopCue} from '../../services/audio/trackCue';
 // Settings › Controls & Extras › Song banner: a new song while another app is in front → a small
 // notification with the cover. Headless. Waits a moment after a change, so skipping through
 // three songs shows one banner (the song you landed on), and takes the banner away again when
@@ -59,6 +62,30 @@ export const TrackBanner: React.FC = () => {
   const on = !!prefs.trackBanner;
   const ref = useRef(x);
   ref.current = x;
+
+  // Independent of notification permission. The engine emits only after audio starts,
+  // not on restoring a queue, resolving a URL or seeking within a song.
+  useEffect(()=>{
+    let last:string|null=null;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const off=audioEngine.onAudibleChange(id=>{
+      const changed=cueChange(last,id);
+      last=id;
+      clearTimeout(timer);
+      const p=ref.current.prefs;
+      if(!p.songCueVibrate&&(!p.songCue||p.songCue==='off'))return;
+      stopCue();
+      if(!changed)return;
+      timer=setTimeout(()=>{
+        const s=ref.current;
+        if(s.currentTrack?.id===id&&s.isPlaying)void playCue(s.prefs,false,audioEngine.sampleVolume()).catch(()=>{});
+      },450);
+    });
+    return ()=>{off();clearTimeout(timer);stopCue()};
+  },[]);
+  useEffect(()=>{
+    if(!x.isPlaying || (!(prefs.songCueVibrate)&&(!prefs.songCue||prefs.songCue==='off')))stopCue();
+  },[x.isPlaying,prefs.songCue,prefs.songCueVibrate]);
 
   // the song after this one: the next in the queue (from the top again on "repeat all")
   const nextOf = (s: typeof x): Track | null => {

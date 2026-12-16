@@ -16,7 +16,9 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
-import { MvCache } from '../../services/video/mvCache';
+import {MvCache} from '../../services/video/mvCache';
+import {privateDeviceTrack} from '../../services/audio/devicePlayback';
+import {suitable} from '../../services/video/mvDiscovery';
 import {
   MvCandidate,
   MvPick,
@@ -26,7 +28,7 @@ import {
   searchMvCandidates,
   setMvChoice,
 } from '../../services/video/videoService';
-import { VideoStore, useVideoState } from '../../services/video/videoStore';
+import { VideoHidden, VideoStore, useVideoState } from '../../services/video/videoStore';
 import { ToastStore } from '../../services/ui/toastStore';
 import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { Track } from '../../types/music';
@@ -64,7 +66,7 @@ export const MvPicker: React.FC<{
 }> = ({ track, onBack, onClose }) => {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
-  const { prefs, palette, haptic } = useHolySic();
+  const { prefs, palette, haptic, isOnline } = useHolySic();
   const vi = prefs.language === 'vi';
   // small phones: a smaller picture leaves the title room for two readable lines
   const narrow = useWindowDimensions().width < 360;
@@ -72,20 +74,25 @@ export const MvPicker: React.FC<{
   const video = useVideoState();
   const isThis = video.trackId === track.id;
   // the video on screen now (or the one the song would get)
-  const nowId = (isThis ? video.videoId : null) ?? peekMusicVideo(track) ?? null;
   const pick = mvChoiceOf(track);
+  const nowId = pick ? pick.id : (isThis ? video.videoId : null) ?? peekMusicVideo(track)
+    ?? MvCache.byTrack(track.id)?.videoId ?? null;
+  const privateFile = privateDeviceTrack(track);
+  const input=useRef<TextInput>(null);
 
   const [query, setQuery] = useState('');
   const [asked, setAsked] = useState(''); // the search the list shows ('' = automatic)
   const [list, setList] = useState<MvCandidate[] | null>(null);
   const [busy, setBusy] = useState(false);
   const token = useRef(0);
+  const applying = useRef(false);
   const run = useCallback(
-    (q: string) => {
+    (q: string,fresh=false) => {
       const my = ++token.current;
       setAsked(q);
+      if(!isOnline){setList([]);setBusy(false);return;}
       setBusy(true);
-      searchMvCandidates(track, q || undefined)
+      searchMvCandidates(track, q || undefined,fresh)
         .catch(() => [] as MvCandidate[])
         .then((r) => {
           if (my !== token.current) return;
@@ -93,10 +100,11 @@ export const MvPicker: React.FC<{
           setBusy(false);
         });
     },
-    [track]
+    [track,isOnline]
   );
   useEffect(() => {
     run('');
+    return ()=>{token.current++};
   }, [run]);
 
   const linkId = parseYouTubeId(query);
@@ -106,37 +114,40 @@ export const MvPicker: React.FC<{
     next: { id: string; title?: string; channel?: string } | null | 'auto',
     said: string
   ) => {
+    if(applying.current)return;
+    applying.current=true;
     haptic(next === null ? 'medium' : 'light');
-    const prev: MvPick | undefined = pick;
-    await setMvChoice(track, next);
-    // a copy saved for this song of the old (wrong) video would otherwise keep playing
-    const saved = MvCache.byTrack(track.id);
-    let note = '';
-    if (saved && next !== 'auto' && saved.videoId !== (next ? next.id : '')) {
-      MvCache.remove([saved.videoId]);
-      note = vi ? ' · đã xoá bản lưu của MV cũ' : ' · removed the old video’s saved copy';
-    }
-    VideoStore.retry(track.id);
+    const prev: MvPick | undefined = mvChoiceOf(track);
+    const reload = (reveal:boolean) => {
+      const current=VideoStore.get();
+      // The song can advance while the picker or a disk write is pending.
+      // Do not restart the next recording or change its cover preference.
+      if (current.trackId!==track.id || current.status==='off') return;
+      if (reveal) VideoHidden.set(false);
+      VideoStore.retry(track.id);
+    };
+    const failed=()=>ToastStore.show(vi?'Chưa lưu được lựa chọn MV. Hãy thử lại.':'Could not save your choice. Try again.');
+    try { await setMvChoice(track,next); }
+    catch { failed();return; }
+    finally { applying.current=false; }
+    const applied=mvChoiceOf(track);
+    reload(!!next && next!=='auto');
     onClose();
-    ToastStore.show(said + note, undefined, {
+    ToastStore.show(said, undefined, {
       label: vi ? 'Hoàn tác' : 'Undo',
       onPress: () => {
-        setMvChoice(
-          track,
-          prev
-            ? prev.id
-              ? { id: prev.id, title: prev.title, channel: prev.channel }
-              : null
-            : 'auto'
-        ).then(() => VideoStore.retry(track.id));
+        if(mvChoiceOf(track)!==applied)return;
+        setMvChoice(track,
+          prev ? prev.id ? {id:prev.id,title:prev.title,channel:prev.channel} : null : 'auto'
+        ).then(()=>reload(false),failed);
       },
     });
   };
 
   const row = (cand: MvCandidate, i: number) => {
     const v = cand.hit;
-    const playing = v.videoId === nowId;
-    const best = !asked && i === 0 && cand.score >= 0.6;
+    const selected = v.videoId === nowId;
+    const best = !asked && i === 0 && suitable(cand);
     const diff = track.durationSec ? v.durationSec - track.durationSec : 0;
     const meta = [
       v.channel,
@@ -152,20 +163,21 @@ export const MvPicker: React.FC<{
     return (
       <Tap
         key={v.videoId}
+        testID={'mv-result-'+v.videoId}
         feedback="opacity"
         onPress={() =>
-          playing && pick?.id === v.videoId
+          selected && pick?.id === v.videoId && isThis && video.status==='ready'
             ? onClose()
             : choose(
                 { id: v.videoId, title: v.title, channel: v.channel },
                 vi ? `Đã đổi MV: ${v.title}` : `Video changed: ${v.title}`
               )
         }
-        style={[s.item, playing && { backgroundColor: palette.accent + '1F' }]}
+        style={[s.item, selected && { backgroundColor: palette.accent + '1F' }]}
         accessibilityRole="button"
         accessibilityLabel={
           `${v.title}, ${v.channel}, ${clock(v.durationSec)}` +
-          (playing ? (vi ? ', đang phát' : ', playing') : '')
+          (selected ? (vi ? ', đã chọn' : ', selected') : '')
         }
         accessibilityHint={vi ? 'Dùng video này làm MV của bài' : 'Use this as the song’s video'}
       >
@@ -182,17 +194,17 @@ export const MvPicker: React.FC<{
           <Text style={s.itemMeta} numberOfLines={1}>
             {meta}
           </Text>
-          {(playing || best) && (
+          {(selected || best) && (
             <View style={s.tags}>
-              {playing && (
+              {selected && (
                 <View style={[s.tag, { backgroundColor: palette.accent }]}>
-                  <Ionicons name="play" size={9} color={palette.onAccent} />
+                  <Ionicons name="checkmark" size={10} color={palette.onAccent} />
                   <Text style={[s.tagText, { color: palette.onAccent }]}>
-                    {vi ? 'Đang dùng' : 'In use'}
+                    {vi ? 'Đã chọn' : 'Selected'}
                   </Text>
                 </View>
               )}
-              {best && (
+              {best && !selected && (
                 <View style={[s.tag, { backgroundColor: c.field }]}>
                   <Text style={[s.tagText, { color: c.text2 }]}>
                     {vi ? 'Khớp nhất' : 'Best match'}
@@ -240,6 +252,7 @@ export const MvPicker: React.FC<{
       <View style={s.searchBox}>
         <Ionicons name={linkId ? 'link' : 'search'} size={16} color={c.text3} />
         <TextInput
+          ref={input} testID="mv-picker-query"
           value={query}
           onChangeText={(t) => {
             setQuery(t);
@@ -306,7 +319,7 @@ export const MvPicker: React.FC<{
             accessibilityRole="button"
           >
             <View style={[s.thumbBox, thumbSize]}>
-              <Image source={{ uri: thumbOf(linkId) }} style={s.thumb} resizeMode="cover" />
+              {isOnline&&<Image source={{ uri: thumbOf(linkId) }} style={s.thumb} resizeMode="cover" />}
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={s.itemTitle}>{vi ? 'Dùng video từ link' : 'Use the linked video'}</Text>
@@ -320,7 +333,9 @@ export const MvPicker: React.FC<{
         {!linkId && (
           <>
             <Text style={s.section}>
-              {asked
+              {!isOnline ? (vi?'Chọn video':'Choose video')
+                : !asked && privateFile ? (vi?'Tìm bằng tên hoặc liên kết':'Search by name or link')
+                : asked
                 ? vi
                   ? `Kết quả cho “${asked}”`
                   : `Results for “${asked}”`
@@ -331,11 +346,11 @@ export const MvPicker: React.FC<{
             {nowMissing && (
               <View style={[s.item, { backgroundColor: palette.accent + '1F' }]}>
                 <View style={[s.thumbBox, thumbSize]}>
-                  <Image source={{ uri: thumbOf(nowId!) }} style={s.thumb} resizeMode="cover" />
+                  {isOnline&&<Image source={{ uri: thumbOf(nowId!) }} style={s.thumb} resizeMode="cover" />}
                 </View>
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={s.itemTitle} numberOfLines={2}>
-                    {pick?.title || (vi ? 'Video đang dùng' : 'The video in use')}
+                    {pick?.title || (vi ? 'Video đã chọn' : 'Selected video')}
                   </Text>
                   <Text style={s.itemMeta} numberOfLines={1}>
                     {pick?.channel ||
@@ -349,9 +364,9 @@ export const MvPicker: React.FC<{
                   </Text>
                   <View style={s.tags}>
                     <View style={[s.tag, { backgroundColor: palette.accent }]}>
-                      <Ionicons name="play" size={9} color={palette.onAccent} />
+                      <Ionicons name="checkmark" size={10} color={palette.onAccent} />
                       <Text style={[s.tagText, { color: palette.onAccent }]}>
-                        {vi ? 'Đang dùng' : 'In use'}
+                        {vi ? 'Đã chọn' : 'Selected'}
                       </Text>
                     </View>
                   </View>
@@ -367,9 +382,11 @@ export const MvPicker: React.FC<{
               <View style={s.empty}>
                 <Ionicons name="videocam-off-outline" size={22} color={c.text3} />
                 <Text style={s.emptyText}>
-                  {vi
-                    ? 'Không tìm được video nào. Thử gõ tên khác, dán link, hoặc kiểm tra mạng.'
-                    : 'No videos found. Try other words, paste a link, or check the connection.'}
+                  {!isOnline ? (vi?'Kết nối mạng để tìm MV.':'Connect to search for videos.')
+                    : !asked && privateDeviceTrack(track)
+                      ? (vi?'Gõ tên bài hoặc dán liên kết. Tên tệp không tự gửi đi.':'Type a song or paste a link. File names stay private.')
+                      : vi ? 'Thử gõ tên khác, dán liên kết hoặc kiểm tra mạng.'
+                        : 'Try another name, paste a link or check the connection.'}
                 </Text>
               </View>
             ) : (
@@ -382,9 +399,10 @@ export const MvPicker: React.FC<{
       <View style={s.actions}>
         <Tap
           feedback="opacity"
-          onPress={() =>
-            choose(null, vi ? 'Đã tắt MV cho bài này' : 'No video for this song from now on')
-          }
+          accessibilityLabel={vi?'Tắt MV cho bài này':'Turn off this video'}
+          accessibilityState={{selected:!!pick&&!pick.id}}
+          disabled={!!pick&&!pick.id}
+          onPress={() => choose(null, vi ? 'Đã tắt MV cho bài này' : 'Video off for this song')}
           style={[s.action, pick && !pick.id && { borderColor: palette.accent }]}
           accessibilityRole="button"
           accessibilityHint={
@@ -393,29 +411,32 @@ export const MvPicker: React.FC<{
         >
           <Ionicons name="videocam-off-outline" size={16} color={c.text} />
           <Text style={s.actionText} numberOfLines={1}>
-            {vi ? 'Không có MV' : 'No video'}
+            {vi ? 'Tắt MV' : 'Turn off MV'}
           </Text>
         </Tap>
         <Tap
           feedback="opacity"
-          onPress={() =>
-            choose(
-              'auto',
-              pick
-                ? vi
-                  ? 'Đã bỏ lựa chọn, app tự tìm MV lại'
-                  : 'Choice cleared, searching by itself again'
-                : vi
-                  ? 'Đang tìm MV lại từ đầu'
-                  : 'Searching for the video again'
-            )
-          }
-          style={s.action}
+          testID="mv-picker-alternative"
+          disabled={!pick&&(!isOnline||busy)}
+          onPress={() => {
+            if(pick) {
+              void choose('auto',vi?'Đã bỏ lựa chọn riêng':'Custom choice cleared');
+              return;
+            }
+            if(linkId || (privateFile&&!query.trim())) {
+              input.current?.focus();
+              return;
+            }
+            run(query.trim(),true);
+          }}
+          style={[s.action,!pick&&(!isOnline||busy)&&{opacity:.5}]}
           accessibilityRole="button"
         >
-          <Ionicons name="refresh" size={16} color={c.text} />
+          <Ionicons name={pick?'arrow-undo-outline':'search'} size={16} color={c.text} />
           <Text style={s.actionText} numberOfLines={1}>
-            {pick ? (vi ? 'Để app tự tìm' : 'Let the app pick') : vi ? 'Tìm lại' : 'Search again'}
+            {pick ? (privateFile?(vi?'Bỏ chọn':'Reset'):(vi?'Tự tìm MV':'Auto-select')) :
+              linkId || (privateFile&&!query.trim()) ? (vi?'Nhập tên':'Edit search') :
+              query.trim()!==asked ? (vi?'Tìm MV':'Search') : (vi?'Tìm lại':'Search again')}
           </Text>
         </Tap>
       </View>
@@ -426,8 +447,8 @@ export const MvPicker: React.FC<{
               ? 'Bài này đang dùng MV bạn chọn — app nhớ lựa chọn này.'
               : 'This song uses the video you chose — it’s remembered.'
             : vi
-              ? 'Bạn đã đặt bài này không có MV.'
-              : 'You set this song to have no video.'
+              ? 'Chọn một video để bật lại MV cho bài này.'
+              : 'Choose a video to turn it back on.'
           : vi
             ? 'Lựa chọn của bạn được nhớ cho bài này.'
             : 'Your choice is remembered for this song.'}

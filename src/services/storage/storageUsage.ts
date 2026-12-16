@@ -11,6 +11,7 @@
 // Native: expo-file-system folder sizes + the disk's total / free space. Web: the browser's
 // storage estimate, Cache Storage downloads and what this session holds in memory.
 
+import {protectedDownload} from '../download/downloadFiles';
 import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 import { MidiRender } from '../audio/midiRender';
@@ -89,7 +90,7 @@ function orphanFiles(downloadUris: string[]): File[] {
     return d
       .list()
       .filter(
-        (it): it is File => it instanceof File && !downloadUris.some((u) => sameFile(u, it.uri))
+        (it): it is File => it instanceof File && !protectedDownload(it.uri) && !downloadUris.some((u) => sameFile(u, it.uri))
       );
   } catch {
     return [];
@@ -200,12 +201,12 @@ export const StorageUsage = {
    * Measure everything. `downloads`: the download records (to tell finished files from orphans
    * and, on the web, to size the Cache Storage copies).
    */
-  async measure(downloads: { localUri: string; sizeBytes: number }[]): Promise<StorageReport> {
+  async measure(downloads: { localUri: string; sizeBytes: number; artworkLocalUri?:string; artworkBytes?:number }[]): Promise<StorageReport> {
     // let the page paint first: folder walks are synchronous on the JS thread
     await new Promise((r) => setTimeout(r, 30));
     last = isWeb
-      ? await measureWeb(downloads.reduce((n, d) => n + (d.sizeBytes || 0), 0))
-      : measureNative(downloads.map((d) => d.localUri));
+      ? await measureWeb(downloads.reduce((n, d) => n + (d.sizeBytes || 0) + (d.artworkBytes || 0), 0))
+      : measureNative(downloads.flatMap(d=>d.artworkLocalUri?[d.localUri,d.artworkLocalUri]:[d.localUri]));
     subs.forEach((f) => f());
     return last;
   },

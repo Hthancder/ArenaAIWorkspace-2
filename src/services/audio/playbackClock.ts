@@ -23,15 +23,16 @@ export const PlaybackClock = {
   },
   /** how fast the position moves (1 = normal) */
   rate: (): number => rate,
-  setRate(r: number): void {
+  setRate(r: number, position?: number | null): void {
     const next = Number.isFinite(r) && r > 0 ? r : 1;
     if (next === rate) return;
-    // re-anchor so the extrapolation doesn't jump
-    if (at) {
-      pos = pos + Math.min(1, (Date.now() - at) / 1000) * rate;
-      at = Date.now();
-    }
+    // Rate changes can happen while paused. Extrapolating a stale report could
+    // advance the stopped playhead up to a second on each press of the speed button.
+    if (typeof position === 'number' && Number.isFinite(position)) pos = Math.max(0, position);
+    at = Date.now();
     rate = next;
+    // A timer for a lyric boundary may already be scheduled at the previous speed.
+    subs.forEach((f) => f());
   },
   set(v: number): void {
     const next = Number.isFinite(v) ? Math.max(0, v) : 0;
