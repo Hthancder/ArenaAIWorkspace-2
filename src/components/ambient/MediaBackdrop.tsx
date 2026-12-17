@@ -23,6 +23,10 @@ import {
 } from '../../services/backdrop/backdropMedia';
 import { withAlpha } from '../../theme/colorMath';
 import type { UiScheme } from '../../theme/ui';
+import { useHolySic } from '../../context/HolySicContext';
+import { useAppActive } from '../../services/appActivity';
+import { useBackdropEditorTarget } from '../../services/backdrop/editorTarget';
+import { useMvPlayer, VideoView as MovieSurface } from '../video/MvPicture';
 import { Tilt } from '../../services/motion/tilt';
 
 interface Props {
@@ -45,7 +49,18 @@ interface Props {
   parallax?: number;
 }
 
-export const MediaBackdrop: React.FC<Props> = React.memo((props) => {
+export const MediaBackdrop: React.FC<Props> = (props) => {
+  const { ambient, prefs } = useHolySic();
+  const editing = !!useBackdropEditorTarget();
+  // The preview takes the place of the app/page wallpaper until dismissed.
+  const active = useAppActive() && props.active && !ambient.lowPower &&
+    (props.previewScale != null ? editing : !editing);
+  const quiet = props.reduceMotion || ambient.reduceMotion || prefs.motionFx === 'off';
+  return <Wallpaper {...props} active={active} reduceMotion={quiet}/>;
+};
+
+// Reader/context updates must not rebuild the picture or its video surfaces.
+const Wallpaper: React.FC<Props> = React.memo((props) => {
   const { media, scheme, bg } = props;
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
   const uri = useMemo(() => resolveBgUri(media.ref), [media.ref]);
@@ -109,23 +124,33 @@ const Stage: React.FC<Props & { uri: string; box: { w: number; h: number } }> = 
   const dreamy = style === 'dreamy';
   const frost = style === 'frosted';
 
-  // fade the picture in once it has loaded (no pop)
-  const shown = useRef(new Animated.Value(0)).current;
-  const onReady = () =>
-    Animated.timing(shown, {
-      toValue: 1,
-      duration: 420,
-      easing: Easing.out(Easing.quad),
-      useNativeDriver: true,
-    }).start();
-  useEffect(() => {
-    shown.setValue(0);
-    const t = setTimeout(onReady, 1500); // safety net for sources that never report "loaded"
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uri]);
-
   const moving = active && !reduceMotion;
+  // Reveal once. Hidden/quiet surfaces adopt the frame without a fade,
+  // including the safety timeout for sources that never report a load.
+  const shown = useRef(new Animated.Value(0)).current;
+  const revealed = useRef(false);
+  const onReady = () => {
+    if (revealed.current) return;
+    revealed.current = true;
+    Animated.timing(shown, {
+      toValue: 1, duration: 420, easing: Easing.out(Easing.quad),
+      isInteraction: false, useNativeDriver: true,
+    }).start();
+  };
+  useEffect(() => {
+    revealed.current = false;
+    shown.setValue(0);
+    const t = setTimeout(onReady, 1500);
+    return () => { clearTimeout(t); shown.stopAnimation(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uri, shown]);
+  useEffect(() => {
+    if (!moving) {
+      revealed.current = true;
+      shown.setValue(1);
+    }
+  }, [uri, moving, shown]);
+
   const motionStyle = useMotion(media.motion, moving, energy, isPlaying);
   // dreamy: a touch larger so the soft edges never show
   const extra = dreamy ? [{ scale: 1.08 }] : [];
@@ -135,7 +160,7 @@ const Stage: React.FC<Props & { uri: string; box: { w: number; h: number } }> = 
   const minSide = Math.max(1, Math.min(box.w, box.h));
   const parallaxStyle = useMemo(
     () =>
-      parallax > 0
+      moving && parallax > 0
         ? {
             transform: [
               { translateX: Animated.multiply(Tilt.x, parallax) },
@@ -144,10 +169,10 @@ const Stage: React.FC<Props & { uri: string; box: { w: number; h: number } }> = 
             ],
           }
         : null,
-    [parallax, minSide]
+    [moving, parallax, minSide]
   );
 
-  const playVideo = active && (!media.pauseWithMusic || !!isPlaying);
+  const playVideo = moving && (!media.pauseWithMusic || !!isPlaying);
   const blurOverlay = !still && blurPx > 0.5;
 
   const picture = (r: Rect, key: string, blurRadius: number, contentOnly = false) =>
@@ -174,6 +199,15 @@ const Stage: React.FC<Props & { uri: string; box: { w: number; h: number } }> = 
       />
     );
 
+  // Fit frames the whole picture over a blurred full-bleed copy.
+  const back = fit === 'fit' ?
+    frameFor({ ...media, fit: 'fill', zoom: 1, fx: 0.5, fy: 0.5 }, box.w, box.h) : undefined;
+  const shade = back && <>
+    {!still && <BlurView intensity={70} tint={scheme === 'light' ? 'light' : 'dark'} style={StyleSheet.absoluteFill}/>}
+    <View style={[StyleSheet.absoluteFill, { backgroundColor:
+      scheme === 'light' ? 'rgba(255,255,255,0.25)' : 'rgba(0,0,0,0.3)' }]}/>
+  </>;
+
   return (
     <Animated.View style={[StyleSheet.absoluteFill, { opacity: shown }]}>
       <Animated.View style={[StyleSheet.absoluteFill, parallaxStyle]}>
@@ -184,34 +218,16 @@ const Stage: React.FC<Props & { uri: string; box: { w: number; h: number } }> = 
             { transform: [...(motionStyle.transform || []), ...extra] },
           ]}
         >
-          {/* "Fit": the whole picture over a blurred, darker copy of itself (like iOS wallpapers) */}
-          {fit === 'fit' && (
+          {Platform.OS === 'web' && media.kind === 'video' ?
+            <BrowserWallpaper key={uri} uri={uri} rect={rect} back={back} playing={playVideo}
+              onReady={onReady} onSize={media.w && media.h ? undefined : onMeasured}>
+              {shade}
+            </BrowserWallpaper> :
             <>
-              {picture(
-                frameFor({ ...media, fit: 'fill', zoom: 1, fx: 0.5, fy: 0.5 }, box.w, box.h),
-                'back',
-                Math.max(blurPx, 30 * previewScale),
-                true
-              )}
-              {!still && (
-                <BlurView
-                  intensity={70}
-                  tint={scheme === 'light' ? 'light' : 'dark'}
-                  style={StyleSheet.absoluteFill}
-                />
-              )}
-              <View
-                style={[
-                  StyleSheet.absoluteFill,
-                  {
-                    backgroundColor:
-                      scheme === 'light' ? 'rgba(255,255,255,0.25)' : 'rgba(0,0,0,0.3)',
-                  },
-                ]}
-              />
-            </>
-          )}
-          {picture(rect, 'main', blurPx)}
+              {back && picture(back, 'back', Math.max(blurPx, 30 * previewScale), true)}
+              {shade}
+              {picture(rect, 'main', blurPx)}
+            </>}
           {blurOverlay && (
             <BlurView
               intensity={Math.min(100, media.blur * 100)}
@@ -356,6 +372,43 @@ function useMotion(
       };
     return {};
   }, [motion, drift, energy, isPlaying, on]);
+}
+
+/** Expo Web opens a separate media element per VideoView. Use the same
+ * bounded colour mirror as the MV renderer for Fit, but an independent,
+ * muted player with its own lifetime, never the music video session. */
+function BrowserWallpaper({ uri, rect, back, playing, onReady, onSize, children }: {
+  uri: string; rect: Rect; back?: Rect; playing: boolean; onReady: () => void;
+  onSize?: (w: number, h: number) => void; children: React.ReactNode;
+}) {
+  const player = useMvPlayer(() => {});
+  const latest = useRef({ playing, onReady, onSize });
+  latest.current = { playing, onReady, onSize };
+  useEffect(() => {
+    let ready = false;
+    const metadata = player.addListener('videoTrackChange', ({ videoTrack }) => {
+      const size = videoTrack?.size;
+      if (size?.width && size.height) latest.current.onSize?.(size.width, size.height);
+    });
+    const status = player.addListener('statusChange', ({ status }) => {
+      if (status !== 'readyToPlay' || ready) return;
+      ready = true;
+      latest.current.onReady();
+      if (latest.current.playing) player.play();
+    });
+    player.loop = true;
+    void player.replaceAsync({ uri });
+    return () => { metadata.remove(); status.remove(); };
+  }, [player, uri]);
+  useEffect(() => {
+    if (playing) player.play();
+    else player.pause();
+  }, [player, playing]);
+  return <>
+    {back && <MovieSurface player={player} layer="ambient" contentFit="fill" style={[styles.abs, back]}/>}
+    {children}
+    <MovieSurface player={player} layer="stage" contentFit="fill" style={[styles.abs, rect]}/>
+  </>;
 }
 
 /** A muted, looping background video that leaves the music's audio session alone. */

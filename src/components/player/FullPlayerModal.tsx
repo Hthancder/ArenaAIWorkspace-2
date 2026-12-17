@@ -1,8 +1,28 @@
+import {useMiuSet} from '../../hooks/useMiuSet';
+import {MiuSetPanel,MiuSetRow} from './MiuSetPanel';
+import {canUseCover,deckOrder,lowerBy,type Tool} from '../../services/ui/handedness';
+import {useHandedness} from '../../services/ui/handednessStore';
+import {CoverPad} from './CoverPad';
+import {useCheckedKeys} from '../ui/useCheckedKeys';
+import {useSpaceHold} from '../../services/spaces/runtime';
+import {touchStart,touchEnd} from '../../services/spaces/gate';
+import {RadioCover} from './RadioCover';
+import { Lens, LiquidGlass, LiquidScene, useLiquidGlass } from './LiquidMaterial';
+import {StyleStudio,Sleeve,serif,useSessionLook} from './StyleStudio';
+import {origin,resolveLook,type SeekPreview} from '../../services/playback/playerLook';
+import {lyricAt} from '../../services/lyrics/passage';
+import type {LyricsData} from '../../types/music';
+import {LyricsFinder} from './LyricsFinder';
+import { lyricType } from '../../services/lyrics/lyricStyle';
+import {isLocalTrack} from '../../services/local/localLibrary';
+import {useQueueDj} from '../../hooks/useQueueDj';
+import {useListeningDj} from '../../hooks/useListeningDj';
+import {ListeningMark,ListeningReview,ListeningRow,type ListeningDraft} from './ListeningDjPanel';
 // Full-Screen HolySic Player Modal — Flagship, Turntable, iPod, Poster & Bedside Presets + Queue, Lyrics, Sleep Timer & Diagnostics
 
 import { SignalPathList } from '../audio/SignalPathList';
 import { useSignalPath } from '../audio/useSignalPath';
-import { PlayerPaneBus } from '../../services/ui/playerPaneBus';
+import { PlayerPaneBus, type QueueFocus } from '../../services/ui/playerPaneBus';
 import { usePositionSecWhile } from '../../services/audio/playbackClock';
 import { useOnScreen } from '../../services/appActivity';
 import { formatSleepLeft, SleepClock, useSleepRemaining } from '../../services/audio/sleepClock';
@@ -11,6 +31,7 @@ import { audioEngine } from '../../services/audio/audioEngine';
 import * as Clipboard from 'expo-clipboard';
 import { FitStage } from './FitStage';
 import { ScrubBar } from './ScrubBar';
+import { railTime } from './precisionRail';
 import { AudioOutput, useAudioOutput } from '../../services/audio/audioOutput';
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -26,9 +47,10 @@ import {
   StyleSheet,
   Text,
   useWindowDimensions,
-  View,
+  View, type ViewStyle,
 } from 'react-native';
 import { ArtworkImage } from '../ArtworkImage';
+import { PlayerSleeve } from './PlayerSleeve';
 import {
   AmbientBackdrop,
   CoverGlow,
@@ -47,18 +69,26 @@ import {
 import { useIdleDim } from '../../hooks/useIdleDim';
 import { Pip, usePipState } from '../../services/pip/pip';
 import { HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
+import { CoverEnding, useClosing, useEndingBlock, useLyricCurtainDuration } from './Ending';
+import {useCurtainReading} from './LyricCurtain';
+import { isLyricsEditorActive } from '../../services/lyrics/editingSession';
+import { canShowEnding, closingEffect, lyricTailTiming } from '../../services/playback/ending';
 import { useHolySic } from '../../context/HolySicContext';
 import { formatTimeSec } from '../HolySicIcons';
 import { useHoldSeek } from '../../hooks/useHoldSeek';
-import { QueuePane } from './QueuePane';
+import {JukeboxPane} from './JukeboxPane';
+import { QueuePane, type QueueDraft } from './QueuePane';
 import { SpectrumBars } from './SpectrumBars';
 import { BedsideClockView } from './BedsidePlayer';
 import { IpodClassicView } from './IpodPlayer';
-import { LyricsStrip, LyricsView, lyricsStripHeight } from './LyricsView';
+import { LyricsStrip, LyricsView, lyricsStripHeight, type ReaderTransport } from './LyricsView';
+import type { LyricReadingPlace } from '../../services/lyrics/readingPlace';
+import { useOffsetPanel } from './LyricsOffsetPanel';
 import { TurntableVinylStage } from './TurntablePlayer';
 import { SheetSlot, useModalLayer, usePresentGate } from '../overlay/ModalLayers';
 import { LikeHeart } from '../ui/LikeHeart';
 import { Tap } from '../ui/Tap';
+import { Reveal } from '../ui/Reveal';
 import { NativeMenu, nativeMenuAvailable, MenuItem } from '../ui/NativeMenu';
 import { useTrackMenu } from '../menu/useTrackMenu';
 import { MorphIcon, NudgeIcon } from '../ui/MorphIcon';
@@ -82,7 +112,7 @@ import { PipButton } from './PipButton';
 import { GlassFill } from '../ui/GlassFill';
 
 // 'tools': the minimal player's ⋯ where there is no native menu (web) — the hidden buttons
-type SubPane = 'artwork' | 'lyrics' | 'queue' | 'sleep' | 'diagnostics' | 'styles' | 'tools';
+type SubPane = 'artwork' | 'lyrics' | 'queue' | 'pair' | 'sleep' | 'diagnostics' | 'styles' | 'tools';
 
 /** gap between the two landscape columns */
 const LAND_GAP = 20;
@@ -116,7 +146,7 @@ export const FullPlayerModal: React.FC = () => {
     cycleRepeat,
     isLiked,
     toggleLike,
-    setActionTrack,
+    setActionTrack,actionTrack,isAudioLabOpen,collectionTarget,
     setIsAudioLabOpen,
     audioLab,
     sleepActive,
@@ -124,65 +154,253 @@ export const FullPlayerModal: React.FC = () => {
     sleepEndOfTrack,
     setSleepTimer,
     darkPalette: palette,
-    prefs,
+    prefs:basePrefs, queue,queueIndex,playlists,lyrics,lyricsOffsetSec,isLoadingLyrics,queuePlaybackToken,
     updatePrefs,
     seekBy,
     loudnessLabel,
     ambient,
+    perfSaver,
     haptic,
   } = useHolySic();
+  const {value:controls}=useHandedness();
+  const sessionLook=useSessionLook();
+  const playingRow=queue[queueIndex];
+  const sourceList=playingRow?.id===currentTrack?.id?origin(playingRow)?.playlist:undefined;
+  const look=resolveLook(basePrefs,currentTrack,sourceList&&playlists.some(pl=>pl.id===sourceList)?sourceList:undefined,sessionLook);
+  const prefs=look.style===basePrefs.playerStyle?basePrefs:{...basePrefs,playerStyle:look.style};
+  const queueDj=useQueueDj();
+  const miu=useMiuSet(queueDj.end>0);
+  const liveDj=useListeningDj(queueDj.end>0||!!miu.j||miu.visible);
   const bitPath = useSignalPath();
-  const playerVisible = usePresentGate(isPlayerOpen, 'player');
+  const playerVisible = usePresentGate(isPlayerOpen && !!currentTrack, 'player');
   useModalLayer('player', playerVisible);
   const ambientColors = useAmbientColors();
   // Hooks must run before the early return below
   const ambientOn = ambient.level > 0 && prefs.playerStyle !== 'BEDSIDE' && !prefs.pureBlack;
-  const energy = useAmbientEnergy(isPlayerOpen && ambientOn, ambient.breathing, isPlaying);
-  const ff = useHoldSeek(seekBy, 1);
-  const rw = useHoldSeek(seekBy, -1);
   const trackMenu = useTrackMenu();
   const [nudge, setNudge] = useState({ back: 0, fwd: 0 });
 
   const [pane, setPane] = useState<SubPane>('artwork');
+  // A single reading surface, never a second player. A late tap from the mini
+  // ticker or a new occurrence of the same song cannot keep its controls hidden.
+  // Keep this sheet above the player rail so another pane cannot discard
+  // a reading position or a running passage loop.
+  const [passage,setPassage]=useState<PlayerPassage>();
+  const livePassage=useRef<PlayerPassage | undefined>(undefined);
+  const [readingToken, setReadingToken] = useState<number>();
+  const readingPlace = useRef<LyricReadingPlace | undefined>(undefined);
+  const resetLyricRead = useRef<(() => void) | undefined>(undefined);
+  const seekWhileReading = useCallback((seconds:number)=>{
+    if(!Number.isFinite(seconds) || seconds<0)return;
+    readingPlace.current=undefined;
+    seekTo(seconds);
+    resetLyricRead.current?.();
+  },[seekTo]);
+  const playbackOccurrence = queuePlaybackToken();
+  useEffect(() => {
+    if (readingPlace.current && (readingPlace.current.lyrics !== lyrics || readingPlace.current.token !== playbackOccurrence))
+      readingPlace.current = undefined;
+  }, [lyrics, playbackOccurrence]);
+  const lyricSurface = (pane === 'lyrics' || (pane === 'artwork' && look.style === 'TYPOGRAPHY')) &&
+    !isLoadingLyrics && !!currentTrack && lyrics?.trackId === currentTrack.id && !!lyrics.lines.length;
+  const { width: winW, height: winH, fontScale } = useWindowDimensions();
+  const readerRequested = readingToken !== undefined && readingToken === queuePlaybackToken() && lyricSurface;
+  const offsetPanel = useOffsetPanel(isPlayerOpen && lyricSurface && lyrics?.synced ? lyrics : null,
+    queuePlaybackToken());
+  useEffect(() => {
+    if (!readerRequested || !isPlayerOpen) setReadingToken(undefined);
+  }, [readerRequested, isPlayerOpen]);
+  const [mvOnCard, setMvOnCard] = useState(false);
+  const liquid = look.style === 'LIQUID';
+  const glass = useLiquidGlass(liquid);
+  // The Liquid scene is stationary. Don't sample spectrum or move an invisible backdrop.
+  const ambientVisible = !liquid || (glass && (pane!=='artwork' || mvOnCard));
+  const [lyricsTools,openLyricsTools]=useState(0);
+  const studioReturn=useRef<SubPane>('artwork');
+  const studioBack=useRef<(() => boolean)|null>(null);
+  const openStudio=()=>{studioReturn.current=pane==='tools'||pane==='styles'?'artwork':pane;setPane('styles')};
+  const closeStudio=()=>setPane(studioReturn.current);
+  const toggleLyrics=()=>{
+    if(look.style==='TYPOGRAPHY'&&pane==='artwork')openLyricsTools(n=>n+1);
+    else setPane(p=>p==='lyrics'?'artwork':'lyrics');
+  };
+  const [queueFocus, setQueueFocus] = useState<QueueFocus>();
+  const queueDraft = useRef<QueueDraft | null>(null);
+  const queueOrigin=useRef<SubPane>('artwork');
+  const queueTrigger=useRef<View>(null);
+  const queueBack=useRef<(() => boolean)|null>(null);
+  const openQueue=()=>{
+    if(pane!=='queue'&&pane!=='pair')queueOrigin.current=pane==='tools'?'artwork':pane;
+    setPane('queue');
+  };
+  const closeQueue=()=>{
+    setQueueFocus(undefined);
+    setPane(queueOrigin.current);
+    if(Platform.OS==='web')requestAnimationFrame(()=>queueTrigger.current?.focus());
+  };
+  const toggleQueue=()=>pane==='queue'?closeQueue():openQueue();
+  const seenSuggestion=useRef('');
+  const listeningDraft=useRef<ListeningDraft|null>(null);
+  const suggestionButton=useRef<View>(null);
+  const queueDone=useRef<View>(null);
+  const [openedSuggestion,openSuggestion]=useState('');
+  const canReview=queueDj.enabled && !queueDj.end && liveDj.phase==='ready' && !!liveDj.id && liveDj.tracks.length>0;
+  const reviewingSuggestion=canReview && pane==='queue' && liveDj.id===openedSuggestion;
+  const backToQueue=()=>openSuggestion('');
+  // A queue change can retire the offer while a keyboard user is on a
+  // checkbox. Restore focus inside the queue, never to the underlying app.
+  const wasReviewing=useRef(false);
+  useEffect(()=>{
+    const restore=wasReviewing.current&&!reviewingSuggestion&&isPlayerOpen&&pane==='queue';
+    wasReviewing.current=reviewingSuggestion;
+    if(restore&&Platform.OS==='web'&&document.activeElement===document.body){
+      (suggestionButton.current??queueDone.current)?.focus();
+    }
+  },[reviewingSuggestion,isPlayerOpen,pane]);
+  useEffect(()=>{
+    if(canReview&&isPlayerOpen&&pane==='queue')seenSuggestion.current=liveDj.id;
+    if(!canReview||liveDj.id!==listeningDraft.current?.id)listeningDraft.current=null;
+    if(!isPlayerOpen||!reviewingSuggestion)openSuggestion('');
+  },[canReview,liveDj.id,isPlayerOpen,pane,reviewingSuggestion]);
+  useEffect(() => {
+    if (!isPlayerOpen || (pane !== 'queue' && pane !== 'pair')) queueDraft.current = null;
+  }, [isPlayerOpen, pane]);
+
   // sleep pane: the custom hours/minutes picker replaces the presets while open
   const [sleepCustom, setSleepCustom] = useState(false);
   useEffect(() => {
     if (pane !== 'sleep') setSleepCustom(false);
   }, [pane]);
-  const { width: winW, height: winH } = useWindowDimensions();
   // phone turned sideways (or a wide window / iPad in landscape): two columns
-  const landscape = winW > winH * 1.15;
+  // A shallow phone can give a little width to the transport: its
+  // FitStage already scales the sleeve, so keeping a 240pt art column
+  // would push Lyrics and Queue outside a 568×320 viewport.
+  const pocketSplit = look.style==='FLAGSHIP' && pane==='artwork' && winH<440;
+  const minStage = pocketSplit ? 180 : liquid || lyricSurface ? 208 : winH < 390 && look.style !== 'IPOD' ? 220 : 240;
+  const minTransport = liquid ? 286 : 280;
+  const landscape = winW > winH * 1.15 &&
+    winW - Math.max(20,insets.left) - Math.max(20,insets.right) - LAND_GAP >= minStage + minTransport;
   // short landscape (phones): tighter controls so the right column fits without scrolling
   const landTight = landscape && winH < 520;
   // the nightstand clock goes wide instead (like StandBy): one column, its own buttons
   const twoCol = landscape && !(prefs.playerStyle === 'BEDSIDE' && pane === 'artwork');
-  // narrow phones (SE / mini / 375pt): stack the deck icon over its label so nothing wraps;
-  // landscape's right column is always narrow
-  const compactDeck = winW < 400 || twoCol;
+  const shallowSplit = twoCol && winH < 350;
+  // While aligning on a short phone, borrow the small reader transport
+  // upright, or keep transport alongside in landscape. Closing restores
+  // the person's view; rotation never consumes the chosen line.
+  const fitOffset = !!offsetPanel.active && winH < 640;
+  const reading = fitOffset ? !twoCol : readerRequested;
+  // Phones and the narrow landscape column stack the icon above its
+  // label. Scaled Flagship labels can wrap once instead of disappearing.
+  const flagship = look.style === 'FLAGSHIP';
+  const compactDeck = winW < (flagship ? 480 : 400) || twoCol;
   const tinyDeck = winW < 350; // iPhone SE 1st gen / 320pt
   // 4" screens: while lyrics/queue/sleep are open, drop the volume row to give the pane room
   // (landscape: panes open on the left, so the right column only drops it when really short)
-  const roomyPane = landscape ? winH < 350 : winH < 640 && pane !== 'artwork';
+  const compactQueue = pane === 'queue' && !landscape && winH - insets.top - insets.bottom < 750;
+  // Keep transport within reach, but lend the seek rail's space to the
+  // timer so the custom Start action fits above the title on a short phone.
+  const hasSheet = pane==='sleep' || pane==='tools' || pane==='diagnostics';
+  // Text enlargement and a wrapped title can leave too little space even
+  // on a tall screen. Latch once until exit/rotation to avoid a layout loop.
+  const [shortStage, setShortStage] = useState(false);
+  useEffect(() => { setShortStage(false); }, [hasSheet, winW, winH, fontScale]);
+  const compactSheet = hasSheet && !landscape &&
+    (winH-insets.top-insets.bottom<700 || fontScale>1.3 || shortStage);
+  const tightTimer = shallowSplit && pane==='sleep' && !sleepCustom && (sleepActive || sleepEndOfTrack);
+  const roomyPane = compactQueue || compactSheet || (landscape ? winH < 350 : winH < 640 && pane !== 'artwork');
   // the music video, full screen (a layer over the player)
   const [mvFull, setMvFull] = useState(false);
+  const dismissFullTray = useRef<(() => void) | null>(null);
+  useSpaceHold(mvFull);
+  const switchKeys = useCheckedKeys('switches');
   // a full-screen editor or the video full screen covers the player: its parts rest
   const onScreen = useOnScreen();
+  const calmScene=ambient.reduceMotion||ambient.lowPower||!look.motion||prefs.motionFx==='off';
+  const transportSeen=isPlayerOpen&&playerVisible&&onScreen&&!mvFull&&!actionTrack&&!isAudioLabOpen&&!collectionTarget;
+  const ff=useHoldSeek(seekBy,1,queuePlaybackToken,transportSeen);
+  const rw=useHoldSeek(seekBy,-1,queuePlaybackToken,transportSeen);
+  const animateRoom=isPlayerOpen&&playerVisible&&onScreen&&!mvFull&&pane==='artwork'&&!lyricSurface&&
+    !mvOnCard&&ambientVisible&&ambientOn&&!calmScene;
+  const energy=useAmbientEnergy(animateRoom, ambient.breathing, isPlaying);
+  const intro=useRef(new Animated.Value(1)).current;
+  const rowId=origin(playingRow)?.key||currentTrack?.id;
+  const lastIntro=useRef<string|undefined>(undefined);
+  useEffect(()=>{
+    if(!isPlayerOpen||pane!=='artwork'||look.style!=='CINEMATIC'||calmScene||prefs.motionCover===false||lastIntro.current===rowId){intro.setValue(1);return;}
+    lastIntro.current=rowId;
+    intro.setValue(0);
+    const anim=Animated.timing(intro,{toValue:1,duration:730,isInteraction:false,useNativeDriver:Platform.OS!=='web'});
+    anim.start();return ()=>anim.stop();
+  },[intro,rowId,look.style,calmScene,prefs.motionCover,isPlayerOpen,pane]);
   useEffect(() => {
-    if (!isPlayerOpen) setMvFull(false);
+    if (!isPlayerOpen) { setPane(p=>p==='styles'?'artwork':p==='pair'?'queue':p); setQueueFocus(undefined); setMvFull(false); }
   }, [isPlayerOpen]);
   // the player may turn with the phone while it is open; the rest of the app stays portrait
   const rotate = isPlayerOpen && prefs.playerRotate !== false;
   useEffect(() => {
     Orientation.setBase(rotate ? 'auto' : 'portrait');
   }, [rotate]);
-  // widget "lyrics" deep link → open on the lyrics pane
+  const pipDismiss = useRef<View>(null);
+  const playerOptions = useRef<View>(null);
+  const sleepTrigger = useRef<View>(null);
+  const qualityTrigger = useRef<View>(null);
+  const customTrigger = useRef<View>(null);
+  const sheetDone = useRef<View>(null);
+  const lastSheet = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (Platform.OS!=='web') return;
+    const from = lastSheet.current;
+    const sheet = pane==='sleep'&&sleepCustom ? 'custom' : pane;
+    lastSheet.current = sheet;
+    if (!isPlayerOpen || mvFull || sheet===from) return;
+    // Preserve normal Tab flow behind the card. Escape from custom hours
+    // returns to the exact row, not the album or the beginning of the app.
+    if (sheet==='sleep' && from==='custom') customTrigger.current?.focus();
+    else if (sheetDone.current) sheetDone.current.focus();
+    else if (pane==='artwork' && document.activeElement===document.body) {
+      if (from==='tools') playerOptions.current?.focus();
+      if (from==='diagnostics') qualityTrigger.current?.focus();
+      if (from==='sleep' || from==='custom') (sleepTrigger.current ?? playerOptions.current)?.focus();
+    }
+  }, [pane, sleepCustom, isPlayerOpen, mvFull]);
+  const wasFull = useRef(false);
+  useEffect(() => {
+    const returning = wasFull.current && !mvFull;
+    wasFull.current = mvFull;
+    if (!returning || Platform.OS !== 'web' || !isPlayerOpen) return;
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === document.body)
+        (playerOptions.current ?? pipDismiss.current)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isPlayerOpen, mvFull]);
+  const wantsPipFocus = useRef(false);
+  const focusPipReturn = useCallback(() => {
+    if (Platform.OS !== 'web' || !wantsPipFocus.current || !pipDismiss.current) return;
+    wantsPipFocus.current = false;
+    pipDismiss.current.focus();
+  }, []);
+  // Widget deep links and the web floating window open a specific listening pane.
   useEffect(
     () =>
       PlayerPaneBus.subscribe((p) => {
-        setPane(p);
+        setQueueFocus(typeof p !== 'string' && p.kind === 'queue' ? p.focus : undefined);
+        openSuggestion('');miu.close();
+        setReadingToken(typeof p !== 'string' && p.kind === 'lyrics' ? p.readingToken : undefined);
+        const pip = typeof p !== 'string' && p.kind === 'pip';
+        const target=typeof p==='string'?p:p.kind==='pip'?p.pane:p.kind;
+        wantsPipFocus.current = pip;
+        if (pip) {
+          setMvFull(false);
+          // When the Player was already open, Modal.onShow will not run again.
+          requestAnimationFrame(focusPipReturn);
+        }
+        if(target==='queue')queueOrigin.current='artwork';
+        setPane(target);
         PlayerPaneBus.consume();
       }),
-    []
+    [focusPipReturn]
   );
   const output = useAudioOutput();
   // IPA builds: the volume slider drives the real iPhone volume (synced with the side buttons)
@@ -194,30 +412,42 @@ export const FullPlayerModal: React.FC = () => {
   const { height: screenH } = useWindowDimensions();
   // shared with App.tsx: the app behind recedes / returns as the sheet is dragged (card stack)
   const dragY = PlayerStack.drag;
+  const closePlayer = () => {
+    PlayerCover.set(false);
+    setIsPlayerOpen(false);
+  };
   // the sheet only becomes a moving (transformed, rounded) layer while it's being dragged
   const [dragging, setDragging] = useState(false);
   const swipeRef = useRef({
-    close: () => setIsPlayerOpen(false),
+    close: closePlayer,
     h: screenH,
     next: playNext,
     prev: playPrevious,
     haptic,
     pane,
-    skip: prefs.swipeToSkip !== false,
+    skip: prefs.swipeToSkip !== false && transportSeen && pane==='artwork',
+    token:queuePlaybackToken,
+    still:calmScene,
   });
   swipeRef.current = {
-    close: () => setIsPlayerOpen(false),
+    close: closePlayer,
     h: screenH,
     next: playNext,
     prev: playPrevious,
     haptic,
     pane,
-    skip: prefs.swipeToSkip !== false,
+    skip: prefs.swipeToSkip !== false && transportSeen && pane==='artwork',
+    token:queuePlaybackToken,
+    still:calmScene,
   };
   useEffect(() => {
-    if (isPlayerOpen) dragY.setValue(0);
-    PlayerStack.setOpen(isPlayerOpen);
-  }, [isPlayerOpen, dragY]);
+    PlayerStack.setOpen(playerVisible);
+    if (playerVisible) {
+      dragY.stopAnimation();
+      dragY.setValue(0);
+      setDragging(false);
+    }
+  }, [playerVisible, dragY]);
   // presented, slid in and resting: nothing of the app behind can be seen
   const restingOpen = playerVisible && isPlayerOpen && !dragging;
   useEffect(() => {
@@ -233,22 +463,24 @@ export const FullPlayerModal: React.FC = () => {
   }, [restingOpen]);
   // only the full-size bars (Poster style, cover pane) get every frame; the ambient glow, tab bar
   // and backdrop look the same at half the rate — half the events crossing to JS
-  const bigBars = isPlayerOpen && prefs.playerStyle === 'POSTER' && pane === 'artwork';
+  const bigBars = isPlayerOpen && !currentTrack?.isLive && prefs.playerStyle === 'POSTER' && pane === 'artwork';
   useEffect(() => {
     audioEngine.setSpectrumFps(bigBars ? prefs.visualizerFps || 60 : 30);
   }, [bigBars, prefs.visualizerFps]);
   // motion effects: the sensor runs only while the cover / backdrop that uses it is on screen
+  const allowTilt=onScreen&&isPlayerOpen&&!mvFull&&!calmScene;
   const coverTilt = useTilt(
-    isPlayerOpen &&
+    allowTilt &&
       pane === 'artwork' &&
       (prefs.playerStyle === 'TURNTABLE'
         ? prefs.motionVinyl !== false
         : prefs.motionCover !== false &&
           (prefs.playerStyle === 'FLAGSHIP' || prefs.playerStyle === 'POSTER'))
   );
-  // dust floats over every backdrop except the self-contained iPod / bedside looks
+  // With Liquid the light belongs to the cover, not a floating dust layer.
+  const glassTilt = useTilt(allowTilt && glass && pane==='artwork' && !mvOnCard && prefs.motionCover!==false);
   const dustTilt = useTilt(
-    isPlayerOpen &&
+    allowTilt && !liquid && pane==='artwork' && !['GALLERY','CINEMATIC','TYPOGRAPHY'].includes(look.style) &&
       prefs.motionDust !== false &&
       prefs.playerStyle !== 'IPOD' &&
       prefs.playerStyle !== 'BEDSIDE'
@@ -258,14 +490,14 @@ export const FullPlayerModal: React.FC = () => {
   const reach = useMotionReach();
   const coverTurn = 1 + (reach - 1) * 0.75;
   const backTilt = useTilt(
-    isPlayerOpen &&
+    allowTilt && ambientVisible && pane==='artwork' && !['GALLERY','CINEMATIC','TYPOGRAPHY'].includes(look.style) &&
       prefs.motionBackdrop !== false &&
       ambientOn &&
       prefs.playerBackground === 'AMBIENT' &&
       prefs.playerStyle !== 'IPOD'
   );
   // Settings › keep the screen on while reading lyrics
-  const keepAwake = isPlayerOpen && pane === 'lyrics' && !!prefs.keepAwakeLyrics;
+  const keepAwake = isPlayerOpen && (pane === 'lyrics' || (look.style==='TYPOGRAPHY'&&pane==='artwork')) && !!prefs.keepAwakeLyrics;
   useEffect(() => {
     if (!keepAwake) return;
     activateKeepAwakeAsync('holysic-lyrics').catch(() => {});
@@ -288,9 +520,9 @@ export const FullPlayerModal: React.FC = () => {
             toValue: swipeRef.current.h,
             duration: 220,
             useNativeDriver: true,
-          }).start(() => {
-            swipeRef.current.close();
-            setDragging(false);
+          }).start(({finished}) => {
+            if (finished) swipeRef.current.close();
+            else setDragging(false);
           });
         } else {
           Animated.spring(dragY, { toValue: 0, useNativeDriver: true, bounciness: 4 }).start(() =>
@@ -319,34 +551,63 @@ export const FullPlayerModal: React.FC = () => {
     },
     { scale: coverScale },
   ]).current;
-  const coverPan = useRef(
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (_e, g) =>
-        swipeRef.current.skip && Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
-      onPanResponderMove: (_e, g) => coverX.setValue(g.dx),
-      onPanResponderRelease: (_e, g) => {
-        const go = Math.abs(g.dx) > 90 || (Math.abs(g.dx) > 30 && Math.abs(g.vx) > 0.7);
-        if (go) {
-          const dir = g.dx < 0 ? -1 : 1;
-          swipeRef.current.haptic('medium');
-          Animated.timing(coverX, {
-            toValue: dir * 420,
-            duration: 160,
-            useNativeDriver: true,
-          }).start(() => {
-            if (dir < 0) swipeRef.current.next();
-            else swipeRef.current.prev();
-            coverX.setValue(-dir * 260);
-            Animated.spring(coverX, { toValue: 0, useNativeDriver: true, bounciness: 5 }).start();
-          });
-        } else {
-          Animated.spring(coverX, { toValue: 0, useNativeDriver: true, bounciness: 6 }).start();
+  const coverIntent=useRef<{token:number}|undefined>(undefined);
+  const swipeEnabled=prefs.swipeToSkip!==false&&transportSeen&&pane==='artwork';
+  const swipeTurn=queuePlaybackToken();
+  const settleCover=()=>{
+    if(swipeRef.current.still){coverX.setValue(0);return;}
+    Animated.spring(coverX,{toValue:0,useNativeDriver:true,isInteraction:false,bounciness:5}).start();
+  };
+  const ownsCover=(intent:{token:number}|undefined)=>!!intent&&coverIntent.current===intent&&
+    swipeRef.current.skip&&intent.token===swipeRef.current.token();
+  const [coverPan]=useState(()=>PanResponder.create({
+    onMoveShouldSetPanResponder:(_e,g)=>swipeRef.current.skip&&Math.abs(g.dx)>12&&Math.abs(g.dx)>Math.abs(g.dy)*1.5,
+    onPanResponderGrant:()=>{
+      coverX.stopAnimation();
+      coverIntent.current={token:swipeRef.current.token()};
+    },
+    onPanResponderMove:(_e,g)=>{
+      if(!swipeRef.current.still&&ownsCover(coverIntent.current))coverX.setValue(g.dx);
+    },
+    onPanResponderRelease:(_e,g)=>{
+      const intent=coverIntent.current;
+      const enough=Math.abs(g.dx)>90||(Math.abs(g.dx)>30&&Math.abs(g.vx)>.7);
+      if(!enough||!ownsCover(intent)){
+        coverIntent.current=undefined;
+        settleCover();
+        return;
+      }
+      const dir=g.dx<0?-1:1;
+      const commit=()=>{
+        // Music can move to the next occurrence without any gesture. This
+        // release is addressed to the one whose artwork was actually held.
+        if(!ownsCover(intent)){
+          if(coverIntent.current===intent){coverIntent.current=undefined;settleCover();}
+          return;
         }
-      },
-      onPanResponderTerminate: () =>
-        Animated.spring(coverX, { toValue: 0, useNativeDriver: true }).start(),
-    })
-  ).current;
+        coverIntent.current=undefined;
+        swipeRef.current.haptic('medium');
+        if(dir<0)swipeRef.current.next();else swipeRef.current.prev();
+        coverX.setValue(swipeRef.current.still?0:-dir*240);
+        settleCover();
+      };
+      if(swipeRef.current.still){commit();return;}
+      Animated.timing(coverX,{
+        toValue:dir*420,duration:160,useNativeDriver:true,isInteraction:false,
+      }).start(({finished})=>{if(finished)commit();});
+    },
+    onPanResponderTerminate:()=>{
+      coverIntent.current=undefined;
+      settleCover();
+    },
+  }));
+  useEffect(()=>{
+    const intent=coverIntent.current;
+    if(swipeEnabled&&(!intent||intent.token===swipeTurn))return;
+    coverIntent.current=undefined;
+    coverX.stopAnimation();
+    coverX.setValue(0);
+  },[swipeEnabled,swipeTurn,coverX]);
 
   // ── music video (Settings › Music video) ──
   const video = useVideoState();
@@ -366,7 +627,6 @@ export const FullPlayerModal: React.FC = () => {
     },
     []
   );
-  const [mvOnCard, setMvOnCard] = useState(false);
   // a music video never settles back on pause: a scaled video (and the buttons on it) is
   // resampled, which reads as soft — it stays at 1:1 on the pixel grid
   useEffect(() => {
@@ -431,6 +691,44 @@ export const FullPlayerModal: React.FC = () => {
     const t = setTimeout(() => setBodyOn(false), 700);
     return () => clearTimeout(t);
   }, [playerVisible]);
+  const endingBlock=useEndingBlock();
+  const motionEndAllowed=!!currentTrack && isPlayerOpen && !isLyricsEditorActive(currentTrack.id) &&
+    look.motion && look.ending && !ambient.reduceMotion && !ambient.lowPower &&
+    prefs.motionFx!=='off';
+  const endAllowed=motionEndAllowed&&canShowEnding(endingBlock,look.coverEnd);
+  const endings=endAllowed && onScreen && !mvFull && !mvOnCard;
+  const curtainDuration=useLyricCurtainDuration(endingBlock);
+  const curtainCue=React.useMemo(()=>motionEndAllowed&&look.vocalTail==='curtain'&&
+    prefs.motionLyrics!==false&&!isLoadingLyrics
+      ? lyricTailTiming(lyrics,currentTrack,lyricsOffsetSec,curtainDuration)
+      : null,
+    [motionEndAllowed,look.vocalTail,prefs.motionLyrics,isLoadingLyrics,lyrics,currentTrack,lyricsOffsetSec,curtainDuration]);
+  const curtainAt=curtainCue?.at??null;
+  const curtainReading=useCurtainReading(queuePlaybackToken(),lyrics??null,curtainCue);
+  const fullscreenEnding=endAllowed && prefs.motionCover!==false
+    ? closingEffect(look.coverEnd,look.style) : 'off';
+  const coverEnd=endings && pane==='artwork' && prefs.motionCover!==false && look.style!=='TYPOGRAPHY' &&
+    !(look.style==='TURNTABLE' && prefs.motionVinyl===false) && !(look.style==='BEDSIDE' && minimal)
+    ? closingEffect(look.coverEnd,look.style) : 'off';
+  const closeArt=coverEnd!=='off';
+  const closing=useClosing(closeArt,isPlaying&&!isBuffering,durationSec,rowId);
+  const finale=closeArt ? <CoverEnding value={closing} effect={coverEnd}/> : null;
+  const settle=React.useMemo(()=>({
+    opacity:closing.interpolate({inputRange:[0,1],outputRange:[1,.52]}),
+    transform:[...coverFollow.slice(0,2),{scale:Animated.multiply(coverScale,closing.interpolate({inputRange:[0,1],outputRange:[1,.935]}))}],
+  }),[closing,coverScale,coverFollow]);
+  const timedLyrics=!isLoadingLyrics&&currentTrack&&lyrics?.trackId===currentTrack.id&&lyrics.synced?lyrics:undefined;
+  const passageOpen=passage && isPlayerOpen && !mvFull && currentTrack && !currentTrack.isLive &&
+    Number.isFinite(durationSec) && durationSec>0 && passage.token===queuePlaybackToken() &&
+    passage.lyrics===timedLyrics && passage.offset===lyricsOffsetSec;
+  livePassage.current=passageOpen ? passage : undefined;
+  useEffect(()=>{if(passage&&!passageOpen)setPassage(undefined)},[passage,passageOpen]);
+  const closePassage=()=>{livePassage.current=undefined;setPassage(undefined)};
+  const validPassage=()=>!!passage&&livePassage.current===passage&&queuePlaybackToken()===passage.token;
+  const pickPassage=(seconds:number)=>{
+    if(!passage||!validPassage()||!Number.isFinite(seconds)||seconds<0||seconds>=durationSec)return;
+    closePassage();haptic('selection');passage.seek(seconds);
+  };
   if (!currentTrack || (!playerVisible && !bodyOn)) return null;
   const vi = prefs.language === 'vi';
   /** shown in the current look: everything in the full player; the user's picks in minimal */
@@ -466,7 +764,7 @@ export const FullPlayerModal: React.FC = () => {
   const videoReady = videoMode && video.status === 'ready' && video.trackId === currentTrack?.id;
   // "Tự phát MV" off and not asked for yet
   const videoIdle = videoMode && video.status === 'idle' && video.trackId === currentTrack?.id;
-  const mvLook = prefs.playerStyle === 'FLAGSHIP' || prefs.playerStyle === 'POSTER';
+  const mvLook = ['CINEMATIC','LIQUID'].includes(look.style) || prefs.playerStyle === 'FLAGSHIP' || prefs.playerStyle === 'POSTER';
   // while the video is on, its card keeps the video's shape: between songs, while this song's
   // video is still being found, and when there is none (a notice in the card) — the card never
   // jumps back to the big square cover and then shrinks again
@@ -485,20 +783,34 @@ export const FullPlayerModal: React.FC = () => {
   const videoAspect = Math.max(1, Math.min(2.4, video.aspect || 16 / 9));
   // lyrics under the video (Settings › Music video › Lyrics under the video)
   const mvLyricsOn = showVideo && prefs.mvLyrics !== false;
-  const stripH = mvLyricsOn ? lyricsStripHeight(prefs.lyricsSize) + 10 : 0;
+  const stripH = mvLyricsOn ? lyricsStripHeight(lyricType(prefs, currentTrack?.id).size) + 10 : 0;
   // landscape geometry: safe-area sides (the notch), right column, what the left column holds
-  const padL = landscape ? Math.max(insets.left, 20) : 20;
-  const padR = landscape ? Math.max(insets.right, 20) : 20;
+  // Keep the record and its transport in the same reach even in a wide
+  // portrait window. Tools, lyrics, video and queue still take the full rail.
+  const albumView = flagship && pane==='artwork' && !minimal && !showVideo && !currentTrack.isLive;
+  const gutter = Math.max(winW<360?16:20,albumView && !twoCol ? (winW-546)/2 : 0);
+  const padL = Math.max(insets.left,gutter);
+  const padR = Math.max(insets.right,gutter);
   const padT = landscape ? Math.max(insets.top, 10) : Math.max(insets.top, 14);
   const padB = landscape ? Math.max(insets.bottom, 10) : Math.max(insets.bottom, 16);
+  const reachOffset=lowerBy(controls.toolbar,!reading&&!landscape&&pane==='artwork'&&!mvFull,winH,fontScale,padB,insets.bottom);
   const contentW = winW - padL - padR;
   // a playing video gets the bigger share: the panel shrinks to what the controls need
   const rightW = Math.round(
-    Math.min(400, Math.max(280, contentW * (showVideo && pane === 'artwork' ? 0.36 : 0.44)))
+    Math.min(twoCol?contentW-LAND_GAP-minStage:400,400, Math.max(minTransport, contentW * (showVideo && pane === 'artwork' ? 0.36 : 0.44)))
   );
   const leftW = contentW - rightW - LAND_GAP;
   const leftH = winH - padT - padB - 12;
   let videoW = Math.min(winW - 36, 400);
+  const controlsW=twoCol?rightW:contentW;
+  const showSides=keep('shuffleRepeat')&&controlsW-(look.style==='LIQUID'?(controlsW<320?14:30):0)>=272;
+  // A long recording uses a second 44pt clock row. At phone landscape
+  // heights keep every target, not an extra row of wrapping deck labels.
+  const shortSplit = albumView && twoCol && winH-padT-padB < 400;
+  const tightSong = shallowSplit || (shortSplit && (durationSec>=3600 || winH-padT-padB<356));
+  const tightRail = shortSplit && durationSec>=3600;
+  const iconsOnly=shortSplit||controlsW<310||fontScale>1.15;
+  const deckLines=flagship && compactDeck && !iconsOnly ? 2 : 1;
   if (!landscape && showVideo && mvFit.room > 0) {
     // portrait: as wide as the stage has height for (FitStage would scale it down otherwise)
     videoW = Math.round(Math.max(200, Math.min(videoW, mvFit.room * videoAspect)));
@@ -509,9 +821,22 @@ export const FullPlayerModal: React.FC = () => {
     videoW = Math.round(Math.max(200, Math.min(leftW - 8, roomH * videoAspect, 1000)));
   }
   const videoH = Math.round(videoW / videoAspect);
-  // minimal: the cover takes the room the hidden rows leave (~12 % bigger; FitStage still shrinks
-  // it on short screens)
-  const coverSize =
+  // Flagship centers the sleeve and its controls in one portrait column,
+  // or lets the record use the available left rail after rotation.
+  const compactSleeve = albumView && !landscape && winW<=winH && winH-padT-padB<684;
+  const sleeveByCaption = albumView && !landscape && !compactSleeve;
+  // A 320pt phone has only 232pt left beside the favourite target.
+  // Give those two lines a little more measure without shrinking the heart.
+  const pocketCaption = compactSleeve && tinyDeck;
+  // Put both clocks beside the rail in a short view. They get independent
+  // 44pt targets without taking a second row from the album. Long-form
+  // recordings retain the full seek width and times on their own line.
+  const oneRowSeek = albumView && (compactSleeve || landTight) && durationSec < 3600;
+  const splitSleeve = albumView && twoCol;
+  const sleeveRadius = prefs.playerStyle === 'POSTER' ? 30 : flagship ? 20 : 26;
+  const coverSize = splitSleeve ? Math.min(490,leftW) :
+    sleeveByCaption ? Math.min(contentW,Math.round((winH-padT-padB)*.58)) :
+    compactSleeve ? Math.min(contentW-10,Math.max(172,Math.round(winH-padT-padB-308))) :
     prefs.playerStyle === 'POSTER'
       ? minimal && !landscape
         ? Math.min(302, winW - 56)
@@ -519,6 +844,9 @@ export const FullPlayerModal: React.FC = () => {
       : minimal && !landscape
         ? Math.min(336, winW - 40)
         : 300;
+  // The Cinematic sleeve is absolutely positioned within its own square.
+  // Give the touch target that same explicit geometry in a split layout.
+  const cinemaSquare = Math.max(1,Math.min(coverSize,leftW,leftH));
   mvFitRef.current.videoH = showVideo ? videoH : 0;
   const hideMvLyrics = () => {
     haptic('selection');
@@ -534,12 +862,14 @@ export const FullPlayerModal: React.FC = () => {
     updatePrefs({ mvLyrics: prefs.mvLyrics === false });
   };
   const openMvFull = () => {
+    if (pane === 'tools') setPane('artwork');
     haptic('light');
     setMvFull(true);
   };
   const onMvButton = () => {
     if (pane !== 'artwork') setPane('artwork');
     // auto-play off: the first tap loads this song's video (and shows it)
+    if (!mvLook) { if(videoIdle) VideoStore.request(currentTrack.id); openMvFull(); return; }
     if (videoIdle) {
       haptic('light');
       VideoStore.request(currentTrack.id);
@@ -682,6 +1012,7 @@ export const FullPlayerModal: React.FC = () => {
             : []),
         ];
   const playerMenuItems = (): MenuItem[] => [
+    ...(miu.enabled?[{id:'p:set',title:miu.recap?(vi?'Nhìn lại set nhạc':'Set recap'):(vi?'Set nhạc cùng Miu':'A set with Miu'),icon:'record.circle',section:1}]:[]),
     ...minimalMenuItems(),
     ...trackMenu.itemsFor(currentTrack).filter((it) => it.id !== 'more'),
     {
@@ -754,7 +1085,8 @@ export const FullPlayerModal: React.FC = () => {
       setTimeout(() => openLyricsEditor(currentTrack), 380); // after the menu's close animation
       return;
     }
-    if (id === 'p:look') return setPane('styles');
+    if (id === 'p:set') return miu.open();
+    if (id === 'p:look') return openStudio();
     if (id === 'p:minimal') return toggleMinimal();
     if (id === 'p:sleep') return setPane('sleep');
     if (id === 'p:info') return setPane('diagnostics');
@@ -791,17 +1123,21 @@ export const FullPlayerModal: React.FC = () => {
   // is re-blurred whenever it changes, so the cover light beneath it rests (no breathing) and
   // the blur only redraws when a new video frame arrives — never between them, nor when paused
   const videoAmbientOn =
-    videoMode &&
+    !['TYPOGRAPHY','GALLERY'].includes(look.style) && videoMode &&
     prefs.videoAmbient &&
-    isPlayerOpen &&
+    isPlayerOpen && onScreen && !calmScene && !perfSaver.active &&
     !prefs.pureBlack &&
-    video.status === 'ready' &&
+    video.status === 'ready' && video.trackId === currentTrack.id &&
     // the camera button hid the picture: its light stays only if the user wants it to
     (!videoHidden || prefs.videoAmbientWhenHidden !== false);
   const ambientBackdrop =
-    ambientOn && prefs.playerBackground === 'AMBIENT' && prefs.playerStyle !== 'IPOD';
-  const gradientColors: readonly [string, string, ...string[]] = ambientBackdrop
+    look.tone==='album' && ambientOn && look.style!=='CINEMATIC' && look.style!=='GALLERY' && prefs.playerBackground === 'AMBIENT' && prefs.playerStyle !== 'IPOD';
+  const gradientColors: readonly [string, string, ...string[]] = !prefs.pureBlack&&look.tone==='warm'?['#653831','#28181c','#100b0e']
+    : !prefs.pureBlack&&look.tone==='cool'?['#234a67','#192639','#080e19']
+    : ambientBackdrop
     ? ['#050507', '#050507']
+    : look.style==='CINEMATIC' ? ['#09090d','#000']
+    : look.style==='GALLERY' && look.paper!=='album' ? ['#302b2b','#121114','#08080a']
     : prefs.playerStyle === 'BEDSIDE' || prefs.playerBackground === 'SOLID' || prefs.pureBlack
       ? ['#050508', '#020204', '#000000']
       : prefs.playerBackground === 'APPLE_MUSIC'
@@ -811,7 +1147,12 @@ export const FullPlayerModal: React.FC = () => {
           : palette.gradient;
 
   // minimal: one quiet line for what is on whose button is hidden — nothing is ever on unseen
-  const qualityText = resolvedStream?.qualityLabel || currentTrack.qualityBadge || '';
+  // A device copy describes the source of the music, not the network.
+  const deviceSource = isLocalTrack(currentTrack) ? (vi?'Tệp trên máy':'Local file') : (vi?'Bản tải về':'Downloaded');
+  const qualityText = resolvedStream?.source==='offline'&&resolvedStream.qualityLabel==='Offline · Cached'
+    ? deviceSource : resolvedStream?.qualityLabel || currentTrack.qualityBadge || '';
+  const headerSource = flagship && (isLocalTrack(currentTrack) || resolvedStream?.isOffline)
+    ? deviceSource : qualityText || 'HolySic Stream';
   const hiRes = /hi-?res|24.?bit/i.test(qualityText);
   const lossless = hiRes || /lossless|flac|alac/i.test(qualityText);
   const statusChips: {
@@ -834,14 +1175,14 @@ export const FullPlayerModal: React.FC = () => {
           id: 'shuffle',
           icon: 'shuffle',
           text: vi ? 'Trộn' : 'Shuffle',
-          go: () => setPane('queue'),
+          go:openQueue,
         });
       if (repeatMode !== 'OFF')
         statusChips.push({
           id: 'repeat',
           icon: 'repeat',
           text: repeatMode === 'ONE' ? (vi ? 'Lặp 1 bài' : 'Repeat one') : vi ? 'Lặp' : 'Repeat',
-          go: () => setPane('queue'),
+          go:openQueue,
         });
     }
     if (audioLab.enabled && !keep('audioLab'))
@@ -862,7 +1203,7 @@ export const FullPlayerModal: React.FC = () => {
       statusChips.push({
         id: 'offline',
         icon: 'arrow-down-circle',
-        text: vi ? 'Đã tải' : 'Offline',
+        text: deviceSource,
       });
     if (showVideo && video.synced && !cleanHides(prefs.cleanHide, 'chipMvAudio'))
       statusChips.push({
@@ -884,10 +1225,24 @@ export const FullPlayerModal: React.FC = () => {
     systemVol != null ? AudioOutput.setSystemVolume(v) : setVolume(v);
 
   // ── the four parts of the player; portrait stacks them, landscape puts them in two columns ──
+  const radioMeter=!!currentTrack.isLive&&onScreen&&isPlaying&&isPlayerOpen&&!mvFull&&pane!=='styles'&&
+    !ambient.reduceMotion&&!ambient.lowPower&&!prefs.bitPerfect;
+  const dial=!!currentTrack.isLive && pane==='artwork' && (look.style==='FLAGSHIP'||look.style==='POSTER');
+  const cinemaTitle=look.style==='CINEMATIC' && pane==='artwork' && !showVideo && !twoCol;
+  const gallery=look.style==='GALLERY';
+  const editorial=gallery||look.style==='TYPOGRAPHY'||look.style==='CINEMATIC';
+  const paperWhite=gallery?'#f5e9d6':'#faf8f6';
+  const transportColor=editorial||look.style==='LIQUID'?paperWhite:palette.accent;
+  const glyph=glass ? paperWhite : editorial||liquid ? '#16141a' : palette.onAccent;
+  const quietIcon = liquid ? '#ffffffbd' : flagship ? '#ffffffa8' : 'rgba(255,255,255,0.48)';
+  // Flagship leaves the playing artwork, not each small control, in the light.
+  const buttonFill = (radius:number) => flagship && !minimal ? null : liquid
+    ? <LiquidGlass radius={radius} glass={glass}/>
+    : <GlassFill radius={radius}/>;
   const topBarEl = (
     <>
       {/* Top Bar — also the grab area for swipe-down-to-close */}
-      <Animated.View style={[styles.topBar, { opacity: dim.opacity }]} {...dismissPan.panHandlers}>
+      <Animated.View style={[styles.topBar, tightRail && {marginBottom:0}, { opacity: dim.opacity }]} {...dismissPan.panHandlers}>
         {/* minimal: the sheet's grabber (the whole bar drags the player down) */}
         {minimal && !keep('quality') && (
           <View pointerEvents="none" style={styles.grabberWrap}>
@@ -895,24 +1250,39 @@ export const FullPlayerModal: React.FC = () => {
           </View>
         )}
         <Tap
-          hitSlop={10}
-          onPress={() => setIsPlayerOpen(false)}
-          style={[styles.topIconBtn, minimal && styles.quietBtn]}
+          hitSlop={landTight || flagship ? 0 : 10}
+          onPress={closePlayer}
+          ref={pipDismiss}
+          style={[styles.topIconBtn, (landTight || flagship) && styles.railBtn, minimal && styles.quietBtn]}
+          accessibilityRole="button"
           accessibilityLabel={vi ? 'Thu nhỏ trình phát' : 'Close the player'}
         >
-          {!minimal && <GlassFill radius={19} />}
+          {!minimal && !editorial && buttonFill(19)}
           <Ionicons name="chevron-down" size={24} color="#FFFFFF" />
         </Tap>
 
         {/* Interactive Stream Quality Pill -> Opens HolySic Diagnostics */}
-        {!keep('quality') ? (
+        {miu.enabled&&miu.j&&pane==='artwork'&&keep('quality')?(
+          <Tap testID="miu-set-resume" accessibilityRole="button" style={[styles.qualityBadgeBtn,flagship && styles.flagshipQuality,
+              flagship && controlsW>=340 && !videoMode && styles.centerSource]}
+            onPress={miu.open} onLongPress={()=>setPane('diagnostics')}
+            accessibilityHint={vi?'Giữ để xem chất lượng phát':'Hold to inspect quality'}>
+            {!editorial&&buttonFill(99)}
+            <Ionicons name="disc-outline" size={14} color={transportColor}/>
+            <Text style={styles.qualityBadgeLabel} numberOfLines={1}>{'Miu  ·  '+(miu.j.played?miu.j.played+'/'+miu.j.total:vi?'Sắp tới':'Up next')}</Text>
+          </Tap>
+        ):!keep('quality') ? (
           <View style={{ flex: 1 }} />
         ) : (
           <Tap
+            ref={qualityTrigger}
             onPress={() => setPane((p) => (p === 'diagnostics' ? 'artwork' : 'diagnostics'))}
-            style={styles.qualityBadgeBtn}
+            accessibilityRole="button"
+            accessibilityLabel={flagship ? (vi?'Đường phát':'Audio path')+' · '+(qualityText||headerSource) : undefined}
+            style={[styles.qualityBadgeBtn,flagship && styles.flagshipQuality,
+              flagship && controlsW>=340 && !videoMode && styles.centerSource]}
           >
-            <GlassFill radius={99} />
+            {!editorial && buttonFill(99)}
             <Ionicons
               name={
                 prefs.bitPerfect
@@ -923,21 +1293,22 @@ export const FullPlayerModal: React.FC = () => {
                     ? 'arrow-down-circle'
                     : 'sparkles'
               }
-              size={12}
-              color={palette.accent}
+              size={flagship?15:12}
+              color={transportColor}
             />
-            <Text numberOfLines={1} style={styles.qualityBadgeLabel}>
+            <Text numberOfLines={1} style={[styles.qualityBadgeLabel,flagship&&styles.flagshipQualityText,editorial&&{letterSpacing:1.6,textTransform:'uppercase',fontSize:10}]}>
               {prefs.bitPerfect ? 'Bit-perfect · ' : ''}
-              {resolvedStream?.qualityLabel || currentTrack.qualityBadge || 'HolySic Stream'}
+              {headerSource}
               {loudnessLabel ? ` · RG ${loudnessLabel}` : ''}
             </Text>
           </Tap>
         )}
 
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: flagship?0:6, flexShrink: 0 }}>
           {videoMode && keep('mv') && (
             <Tap
-              hitSlop={8}
+              hitSlop={flagship?0:8}
+              accessibilityRole="button"
               onPress={onMvButton}
               onLongPress={() => {
                 haptic('medium');
@@ -960,11 +1331,12 @@ export const FullPlayerModal: React.FC = () => {
               accessibilityHint={vi ? 'Giữ để mở tuỳ chọn MV' : 'Hold for music video options'}
               style={[
                 styles.styleChipBtn,
+                flagship && styles.railBtn,
                 minimal && styles.quietBtn,
                 showVideo && pane === 'artwork' && { backgroundColor: palette.accent },
               ]}
             >
-              {!minimal && !(showVideo && pane === 'artwork') && <GlassFill radius={18} />}
+              {!minimal && !editorial && !(showVideo && pane === 'artwork') && buttonFill(18)}
               {video.status === 'searching' || video.status === 'loading' ? (
                 <ActivityIndicator
                   size="small"
@@ -990,24 +1362,26 @@ export const FullPlayerModal: React.FC = () => {
           )}
           {/* ◐ minimal ⇄ full in one tap; hold: player styles (also in ⋯ and Settings) */}
           <Tap
-            hitSlop={8}
+            hitSlop={flagship?0:8}
             onPress={toggleMinimal}
             onLongPress={() => {
               haptic('medium');
-              setPane((p) => (p === 'styles' ? 'artwork' : 'styles'));
+              openStudio();
             }}
             delayLongPress={350}
             accessibilityRole="switch"
+            aria-checked={minimal}
             accessibilityState={{ checked: minimal }}
             accessibilityLabel={vi ? 'Giao diện tối giản' : 'Minimal player'}
             accessibilityHint={vi ? 'Giữ để đổi kiểu trình phát' : 'Hold for player styles'}
             style={[
               styles.styleChipBtn,
+              flagship && styles.railBtn,
               minimal && styles.quietBtn,
               pane === 'styles' && { backgroundColor: palette.accent },
             ]}
           >
-            {!minimal && pane !== 'styles' && <GlassFill radius={18} />}
+            {!minimal && !editorial && pane !== 'styles' && buttonFill(18)}
             <Animated.View
               style={{
                 transform: [
@@ -1022,7 +1396,7 @@ export const FullPlayerModal: React.FC = () => {
             >
               <Ionicons
                 name="contrast"
-                size={17}
+                size={flagship?20:17}
                 color={pane === 'styles' ? palette.onAccent : '#FFFFFF'}
               />
             </Animated.View>
@@ -1036,27 +1410,28 @@ export const FullPlayerModal: React.FC = () => {
               onSelect={onPlayerMenu}
               title={`${currentTrack.title} · ${currentTrack.artist}`}
               label={vi ? 'Tuỳ chọn bài hát' : 'Song options'}
-              style={[styles.topIconBtn, minimal && styles.quietBtn]}
+              style={[styles.topIconBtn,flagship && styles.railBtn,minimal && styles.quietBtn]}
             >
-              {!minimal && <GlassFill radius={19} />}
+              {!minimal && !editorial && buttonFill(19)}
               <Ionicons name="ellipsis-horizontal" size={21} color="#FFFFFF" />
             </NativeMenu>
           ) : (
             <Tap
-              hitSlop={8}
+              ref={playerOptions}
+              hitSlop={flagship?0:8}
+              accessibilityRole="button"
               onPress={() =>
-                minimal
-                  ? setPane((p) => (p === 'tools' ? 'artwork' : 'tools'))
-                  : setActionTrack(currentTrack)
+                setPane((p) => (p === 'tools' ? 'artwork' : 'tools'))
               }
               style={[
                 styles.topIconBtn,
+                flagship && styles.railBtn,
                 minimal && styles.quietBtn,
                 pane === 'tools' && { backgroundColor: palette.accent + '55' },
               ]}
               accessibilityLabel={vi ? 'Tuỳ chọn bài hát' : 'Song options'}
             >
-              {!minimal && pane !== 'tools' && <GlassFill radius={19} />}
+              {!minimal && !editorial && pane !== 'tools' && buttonFill(19)}
               <Ionicons name="ellipsis-horizontal" size={21} color="#FFFFFF" />
             </Tap>
           )}
@@ -1064,36 +1439,160 @@ export const FullPlayerModal: React.FC = () => {
       </Animated.View>
     </>
   );
+  // Idle artwork only. No overlay on video, interactive sleeves, lyrics or dedicated controls.
+  const coverPad=canUseCover(look.style)&&!showVideo&&!dial&&pane==='artwork'&&
+    (controls.double!=='none'||controls.hold!=='none')&&isPlayerOpen&&onScreen&&!mvFull&&!dragging&&
+    !actionTrack&&!isAudioLabOpen&&!collectionTarget ? (
+      <CoverPad key={JSON.stringify([rowId,currentTrack.id,queueIndex,controls.revision,winW,winH])}
+        run={kind=>{
+          switch(controls[kind]){
+            case 'like':toggleLike(currentTrack);break;
+            case 'lyrics':toggleLyrics();break;
+            case 'queue':openQueue();break;
+            case 'menu':setActionTrack(currentTrack);break;
+          }
+        }}/>
+    ):null;
+  const listeningMotion=allowTilt&&playerVisible&&!ambient.lowPower&&prefs.motionFx!=='off'&&
+    !dragging&&!actionTrack&&!isAudioLabOpen&&!collectionTarget;
+  const revealCover=listeningMotion&&prefs.motionCover!==false&&!perfSaver.active;
+  const sleeve= (side:number,style?:ViewStyle)=><PlayerSleeve uri={currentTrack.artworkUrl}
+    trackId={currentTrack.id} title={currentTrack.title} side={side} vi={vi}
+    motion={revealCover} level={prefs.motionFx} style={style}/>;
+  // Reading retains the real seek rail, passage finder, time preference
+  // and stale-gesture fence. Only the surrounding controls change.
+  const seekProps = {
+    liquid, title: currentTrack.title, fontFamily, active: isPlayerOpen && !mvFull,
+    lyrics: timedLyrics, jump: !!passageOpen, openPassage:setPassage,
+    preview: look.seekPreview, token: queuePlaybackToken(), currentToken: queuePlaybackToken,
+    offset: lyricsOffsetSec, minimal, live: !!currentTrack.isLive,
+    meter: radioMeter && !dial, dial, high: palette.accent, genre: currentTrack.genre,
+    durationSec, color: transportColor, vi, showRemaining: !!prefs.showRemainingTime,
+    onToggleRemaining: () => updatePrefs({ showRemainingTime: !prefs.showRemainingTime }),
+    seekTo:seekWhileReading, onHaptic: () => haptic('selection'), floatingTitle: cinemaTitle,
+    albumView, oneRowSeek,
+  };
+  const readingDock = ({ seek, follow }: ReaderTransport) => (
+    <Reveal style={styles.readerWrap}>
+      <SeekSection key={rowId} {...seekProps} minimal seekTo={seek}>
+        <View testID="lyrics-reader-dock" style={styles.readerDock} {...dismissPan.panHandlers}>
+          <Tap
+            style={styles.readerMeta}
+            testID={follow ? 'lyrics-follow' : 'lyrics-reader-return'}
+            onPress={follow?.go ?? (() => { setReadingToken(undefined); setPane('artwork'); dim.wake(); })}
+            onLongPress={() => setActionTrack(currentTrack)}
+            accessibilityRole="button"
+            accessibilityLabel={follow ? (follow.line ? (vi?'Về dòng đang hát':'Back to the current line')
+              : (vi?'Tiếp tục theo lời':'Resume following lyrics'))
+              : (vi ? 'Về trình phát: ' : 'Back to player: ') + currentTrack.title + ' · ' + currentTrack.artist}
+            accessibilityHint={vi ? 'Giữ để mở tuỳ chọn bài hát' : 'Hold for song options'}
+          >
+            <View>
+              <ArtworkImage source={{uri: currentTrack.artworkUrl}} trackId={currentTrack.id}
+                fallbackSeed={currentTrack.title} style={styles.readerCover}/>
+              {follow && <View style={styles.readerLocator}>
+                <Ionicons name="locate" size={22} color="#fff"/>
+              </View>}
+            </View>
+            <View style={{flex: 1}}>
+              <Text numberOfLines={1} style={[styles.readerTitle, {fontFamily}, follow && {color: transportColor}]}>
+                {follow ? (follow.line ? (vi?'Dòng đang hát':'Current line') : (vi?'Theo lời hát':'Follow lyrics')) : currentTrack.title}
+              </Text>
+              <Text numberOfLines={1} style={[styles.readerArtist, {fontFamily}]}>
+                {follow ? follow.line || currentTrack.title : currentTrack.artist}
+              </Text>
+            </View>
+          </Tap>
+          {contentW >= 340 && fontScale <= 1.3 &&
+            <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Bài trước' : 'Previous'}
+              style={styles.sideCtrl} onPress={() => playPrevious()}>
+              <Ionicons name="play-skip-back" size={20} color="#fff" />
+            </Tap>}
+          <Tap accessibilityRole="button" accessibilityLabel={isPlaying ? (vi ? 'Tạm dừng' : 'Pause') : (vi ? 'Phát' : 'Play')}
+            style={styles.sideCtrl} onPress={togglePlay}>
+            {isBuffering ? <ActivityIndicator size="small" color={transportColor}/> :
+              (ambient.reduceMotion || ambient.lowPower || !look.motion) ?
+              <Ionicons name={isPlaying ? 'pause' : 'play'} size={29} color={transportColor}/> :
+              <MorphIcon on={isPlaying} onIcon="pause" offIcon="play" size={29} color={transportColor} offShiftX={2}/>}
+          </Tap>
+          <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Bài tiếp' : 'Next'}
+            style={styles.sideCtrl} onPress={() => playNext()}>
+            <Ionicons name="play-skip-forward" size={20} color="#fff" />
+          </Tap>
+        </View>
+      </SeekSection>
+    </Reveal>
+  );
+  const lyricsEnd = {
+    offsetPanel, motion:look.motion,
+    ending: endings || (curtainAt!==null&&onScreen&&!mvFull&&!mvOnCard),
+    vocalTail: endingBlock&&look.vocalTail!=='curtain' ? 'off' as const : look.vocalTail, coverEnd: endings ? look.coverEnd : 'off' as const, curtainAt,curtainReading,
+    reader: {
+      active: reading,
+      place: readingPlace,
+      resetOnSeek: resetLyricRead,
+      dock: readingDock,
+      minimize: closePlayer,
+      toggle: () => {
+        haptic('selection');
+        if (fitOffset) offsetPanel.close();
+        setReadingToken(reading ? undefined : queuePlaybackToken());
+        dim.wake();
+      },
+    },
+  };
+  // All three listening panes share the same fixed dismissal target. The
+  // contents, not the track controls or heading, scroll on a short phone.
+  const sheet = (title: string, children: React.ReactNode) => (
+    <View style={styles.centerStage} onLayout={twoCol || compactSheet ? undefined : e => {
+      const height = e.nativeEvent.layout.height;
+      if (height>0 && height<348) setShortStage(true);
+    }}>
+      <View testID="listening-sheet" style={styles.sheetCard}>
+        <GlassFill radius={24} strong />
+        <View style={[styles.sheetHeader, tightTimer && {paddingVertical:2}]}>
+          <Text accessibilityRole="header" style={[styles.sheetTitle, {fontFamily}]}>{title}</Text>
+          <Tap ref={sheetDone} feedback="opacity" accessibilityRole="button" style={styles.sheetDone}
+            accessibilityLabel={pane==='tools' ? (vi?'Xong':'Done') : (vi?'Đóng':'Close')}
+            onPress={()=>setPane('artwork')}>
+            {pane==='tools' ?
+              <Text style={{color:palette.accent,fontWeight:'700'}}>{vi?'Xong':'Done'}</Text> :
+              <Ionicons name="close" size={22} color="#fff" />}
+          </Tap>
+        </View>
+        <ScrollView key={pane==='sleep'&&sleepCustom?'custom':pane} style={styles.sheetBody}
+          contentContainerStyle={[styles.sheetInset, tightTimer && {paddingTop:1, paddingBottom:5}]}
+          alwaysBounceVertical={false}>
+          {children}
+        </ScrollView>
+      </View>
+    </View>
+  );
   const stageEl = (
     <>
       {/* Center Stage */}
-      <View style={styles.stageArea} {...(pane === 'artwork' ? dismissPan.panHandlers : null)}>
+      <View style={styles.stageArea} {...(pane === 'artwork' && look.style!=='TYPOGRAPHY' ? dismissPan.panHandlers : null)}>
         {pane === 'lyrics' ? (
-          <LyricsView />
+          <LyricsView {...lyricsEnd} mode={look.style==='TYPOGRAPHY'?look.text:undefined}/>
+        ) : reviewingSuggestion ? (
+          <ListeningReview key={liveDj.id} dj={liveDj} vi={vi} palette={palette} draft={listeningDraft}
+            motion={listeningMotion} compact={compactQueue||landTight} back={backToQueue}/>
         ) : pane === 'queue' ? (
-          <QueuePane onDone={() => setPane('artwork')} />
+          <QueuePane openPair={()=>setPane('pair')} session={miu.enabled?<MiuSetRow set={miu} motion={listeningMotion}/>:null}
+            liveSet={!!miu.j} doneButton={queueDone} arrival={liveDj.phase==='added'?liveDj.arrival:undefined}
+            arrivalMotion={listeningMotion} suggestion={queueDj.enabled&&!queueDj.end&&liveDj.phase!=='off'&&liveDj.phase!=='idle'?
+            <ListeningRow button={suggestionButton} dj={liveDj} vi={vi} palette={palette} motion={listeningMotion}
+              open={()=>{if(canReview)openSuggestion(liveDj.id);}}/>:null} focus={queueFocus} dj={queueDj} onDone={closeQueue}
+            paneDraft={queueDraft} back={queueBack} showOrderControls={!showSides} />
         ) : pane === 'tools' ? (
-          // minimal ⋯ without a native menu (web): the hidden buttons as one card of tiles
-          <View style={styles.centerStage}>
-            <View style={styles.sleepCard}>
-              <GlassFill radius={28} strong />
-              <View style={styles.paneHeaderRow}>
-                <Text style={[styles.paneTitle, { fontFamily }]}>
-                  {vi ? 'Trình phát' : 'Player'}
-                </Text>
-                <Tap feedback="opacity" hitSlop={8} onPress={() => setPane('artwork')}>
-                  <Text style={{ color: palette.accent, fontWeight: '800' }}>
-                    {vi ? 'Xong' : 'Done'}
-                  </Text>
-                </Tap>
-              </View>
-              <View style={styles.sleepGrid}>
+          sheet(vi ? 'Trình phát' : 'Player',
+            <View style={styles.toolGrid}>
                 {(
                   [
                     {
                       id: 'full',
                       icon: 'contrast',
-                      label: vi ? 'Đầy đủ' : 'Full player',
+                      label: minimal ? (vi ? 'Đầy đủ' : 'Full player') : (vi?'Tối giản':'Minimal'),
                       on: false,
                       go: toggleMinimal,
                     },
@@ -1137,7 +1636,7 @@ export const FullPlayerModal: React.FC = () => {
                       icon: 'color-wand-outline',
                       label: vi ? 'Kiểu' : 'Style',
                       on: false,
-                      go: () => setPane('styles'),
+                      go: openStudio,
                     },
                     {
                       id: 'fullscreen',
@@ -1154,176 +1653,123 @@ export const FullPlayerModal: React.FC = () => {
                       go: () => setActionTrack(currentTrack),
                     },
                   ] as const
-                ).map((it) => (
+                ).filter(it=>minimal||['song','look','fullscreen','full'].includes(it.id)).map((it) => (
                   <Tap
                     key={it.id}
                     onPress={() => {
                       haptic('selection');
                       it.go();
                     }}
-                    style={[
-                      styles.sleepOption,
-                      {
-                        borderColor: it.on ? palette.accent : 'rgba(255,255,255,0.08)',
-                        gap: 6,
-                      },
-                    ]}
+                    style={[styles.toolOption, it.on && { backgroundColor: palette.accent+'26' }]}
                     accessibilityRole="button"
                     accessibilityState={{ selected: it.on }}
                   >
-                    <Ionicons name={it.icon} size={19} color={it.on ? palette.accent : '#FFF'} />
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.sleepOptionText,
-                        { fontSize: 12.5 },
-                        it.on && { color: palette.accent },
-                      ]}
-                    >
-                      {it.label}
-                    </Text>
+                    <Ionicons name={it.icon} size={21} color={it.on ? palette.accent : '#FFF'} />
+                    <Text style={[styles.sleepOptionText, it.on && { color: palette.accent }]}>{it.label}</Text>
                   </Tap>
                 ))}
-              </View>
             </View>
-          </View>
+          )
         ) : pane === 'sleep' ? (
-          // sized to its content and centred on the stage (a floating card, not a blank page)
-          <View style={styles.centerStage}>
-            <View style={styles.sleepCard}>
-              <GlassFill radius={28} strong />
-              <View>
-                <View style={styles.paneHeaderRow}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
-                    <Ionicons name="moon" size={18} color={palette.accent} />
-                    <Text style={[styles.paneTitle, { fontFamily }]}>
-                      {vi ? 'Hẹn giờ tắt nhạc' : 'Sleep Timer'}
-                    </Text>
-                  </View>
-                  <Tap
-                    feedback="opacity"
-                    hitSlop={10}
-                    onPress={() => setPane('artwork')}
-                    accessibilityLabel={vi ? 'Đóng' : 'Close'}
-                  >
-                    <Ionicons name="close" size={22} color="#FFF" />
-                  </Tap>
-                </View>
-                <Text style={styles.subHelper}>
-                  {sleepEndOfTrack
-                    ? vi
-                      ? 'Đang bật: Tự dừng khi hết bài hiện tại'
-                      : 'Active: Stops after current song'
-                    : sleepActive
-                      ? vi
-                        ? 'Đang đếm ngược'
-                        : 'Counting down'
-                      : vi
-                        ? 'Chọn thời gian để HolySic tự động dừng phát nhạc'
-                        : 'Choose when HolySic gently pauses playback'}
-                </Text>
-                {sleepActive && (
-                  <View style={styles.sleepLive}>
-                    <SleepCountdown big />
-                    <Tap
-                      onPress={() => setSleepTimer(Math.ceil((SleepClock.get() || 0) / 60) + 10)}
-                      style={[styles.sleepExtend, { borderColor: palette.accent + '66' }]}
-                      accessibilityLabel={vi ? 'Thêm 10 phút' : 'Add 10 minutes'}
-                    >
-                      <Ionicons name="add" size={15} color="#FFF" />
-                      <Text style={styles.sleepOptionText}>{vi ? '10 phút' : '10 min'}</Text>
-                    </Tap>
-                  </View>
-                )}
-                {sleepCustom ? (
-                  <SleepCustomPicker
-                    vi={vi}
-                    accent={palette.accent}
-                    onAccent={palette.onAccent}
-                    initialMin={prefs.sleepCustomMin || 90}
-                    onBack={() => setSleepCustom(false)}
-                    onStart={(mins) => {
-                      updatePrefs({ sleepCustomMin: mins });
-                      setSleepTimer(mins);
-                      setSleepCustom(false);
-                      setPane('artwork');
-                    }}
-                  />
-                ) : (
-                  <View style={styles.sleepGrid}>
-                    {[5, 15, 30, 45, 60, 90].map((mins) => (
-                      <Tap
-                        key={mins}
-                        onPress={() => {
-                          setSleepTimer(mins);
-                          setPane('artwork');
-                        }}
-                        style={[styles.sleepOption, { borderColor: palette.accent + '44' }]}
-                      >
-                        <Text style={styles.sleepOptionText}>{formatSleepLength(mins, vi)}</Text>
-                      </Tap>
-                    ))}
-                    <Tap
-                      onPress={() => {
-                        setSleepTimer('end_of_track');
-                        setPane('artwork');
-                      }}
-                      style={[
-                        styles.sleepOption,
-                        styles.sleepOptionWide,
-                        { borderColor: palette.accent + '44' },
-                      ]}
-                    >
-                      <Ionicons name="musical-note" size={14} color="#FFF" />
+          sheet(vi ? 'Hẹn giờ tắt nhạc' : 'Sleep timer',
+            sleepCustom ? (
+              <SleepCustomPicker
+                vi={vi}
+                accent={palette.accent}
+                onAccent={palette.onAccent}
+                initialMin={prefs.sleepCustomMin || 90}
+                onNudge={() => haptic('selection')}
+                onBack={() => setSleepCustom(false)}
+                onStart={(mins) => {
+                  updatePrefs({ sleepCustomMin: mins });
+                  setSleepTimer(mins);
+                  setSleepCustom(false);
+                  setPane('artwork');
+                }}
+              />
+            ) : (
+              <>
+                {(sleepActive || sleepEndOfTrack) && (
+                  <View style={[styles.sleepStatus, tightTimer && {marginBottom:4}]}>
+                    {sleepActive ?
+                      <>
+                        <SleepCountdown big />
+                        <Tap
+                          accessibilityRole="button"
+                          onPress={() => setSleepTimer('extend10')}
+                          style={styles.sleepExtend}
+                          accessibilityLabel={vi ? 'Thêm 10 phút' : 'Add 10 minutes'}
+                        >
+                          <Ionicons name="add" size={17} color={palette.accent} />
+                          <Text style={styles.sleepOptionText}>{vi ? '10 phút' : '10 min'}</Text>
+                        </Tap>
+                      </> :
                       <Text style={styles.sleepOptionText}>
-                        {vi ? 'Hết bài này' : 'End of Song'}
+                        {vi ? 'Sẽ dừng khi hết bài này' : 'Stopping after this song'}
+                      </Text>}
+                    <Tap accessibilityRole="button" accessibilityLabel={vi?'Tắt hẹn giờ':'Turn off timer'}
+                      onPress={() => setSleepTimer(null)} style={styles.turnOffSleepBtn}>
+                      <Text style={[styles.sleepOptionText, {color:'#ffb2b2'}]}>
+                        {vi ? 'Tắt' : 'Off'}
                       </Text>
                     </Tap>
-                    <Tap
-                      onPress={() => {
-                        haptic('selection');
-                        setSleepCustom(true);
-                      }}
-                      style={[
-                        styles.sleepOption,
-                        styles.sleepOptionWide,
-                        { borderColor: palette.accent + '44' },
-                      ]}
-                      accessibilityLabel={vi ? 'Tuỳ chỉnh giờ và phút' : 'Custom hours and minutes'}
-                    >
-                      <Ionicons name="time-outline" size={14} color="#FFF" />
-                      <Text style={styles.sleepOptionText}>{vi ? 'Tuỳ chỉnh…' : 'Custom…'}</Text>
-                    </Tap>
                   </View>
                 )}
-                {(sleepActive || sleepEndOfTrack) && (
-                  <Tap onPress={() => setSleepTimer(null)} style={styles.turnOffSleepBtn}>
-                    <Text style={{ color: '#F87171', fontWeight: '700' }}>
-                      {vi ? 'Tắt hẹn giờ' : 'Turn Off Timer'}
-                    </Text>
-                  </Tap>
-                )}
-              </View>
-            </View>
-          </View>
+                <View style={[styles.sleepGrid, tightTimer && {gap:4, marginBottom:2}]}>
+                  {[5, 15, 30, 45, 60, 90].map((mins) => (
+                    <Tap
+                      key={mins}
+                      accessibilityRole="button"
+                      accessibilityLabel={formatSleepLength(mins, vi)}
+                      onPress={() => {
+                        setSleepTimer(mins);
+                        setPane('artwork');
+                      }}
+                      style={styles.sleepOption}
+                    >
+                      <Text style={styles.sleepOptionText}>{mins + (vi ? ' phút' : ' min')}</Text>
+                    </Tap>
+                  ))}
+                </View>
+                <Tap
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: sleepEndOfTrack }}
+                  onPress={() => {
+                    setSleepTimer('end_of_track');
+                    setPane('artwork');
+                  }}
+                  style={styles.sleepRow}
+                >
+                  <Ionicons name="musical-note" size={18} color={palette.accent} />
+                  <Text style={styles.sleepRowText}>{vi ? 'Hết bài này' : 'End of song'}</Text>
+                  {sleepEndOfTrack && <Ionicons name="checkmark" size={18} color={palette.accent}/>}
+                </Tap>
+                <Tap
+                  accessibilityRole="button"
+                  ref={customTrigger}
+                  onPress={() => {
+                    haptic('selection');
+                    setSleepCustom(true);
+                  }}
+                  style={[styles.sleepRow, styles.sleepRowLine]}
+                  accessibilityLabel={vi ? 'Tuỳ chỉnh giờ và phút' : 'Custom hours and minutes'}
+                >
+                  <Ionicons name="time-outline" size={18} color={palette.accent} />
+                  <Text style={styles.sleepRowText}>{vi ? 'Tuỳ chỉnh…' : 'Custom…'}</Text>
+                  <Ionicons name="chevron-forward" size={16} color="#ffffff96" />
+                </Tap>
+              </>
+            )
+          )
         ) : pane === 'diagnostics' ? (
-          <View style={styles.overlayCard}>
-            <GlassFill radius={28} strong />
-            <View style={styles.paneHeaderRow}>
-              <Text style={[styles.paneTitle, { fontFamily }]}>
-                {vi ? 'Chẩn đoán luồng phát' : 'Stream Source Diagnostics'}
-              </Text>
-              <Tap onPress={() => setPane('artwork')}>
-                <Ionicons name="close" size={22} color="#FFF" />
-              </Tap>
-            </View>
+          sheet(vi ? 'Chẩn đoán luồng phát' : 'Stream diagnostics', <>
             <Text style={[styles.subHelper, resolvedStream?.failed && { color: '#FCA5A5' }]}>
               {resolvedStream?.failed
                 ? vi
                   ? 'Không phát được — lý do ở các bước đỏ bên dưới'
                   : "Couldn't play — the red steps below say why"
                 : resolvedStream
-                  ? `${resolvedStream.sourceLabel} · ${resolvedStream.qualityLabel} (${resolvedStream.codec})`
+                  ? `${resolvedStream.sourceLabel} · ${qualityText} (${resolvedStream.codec})`
                   : isBuffering
                     ? vi
                       ? 'Đang tìm nguồn phát…'
@@ -1340,6 +1786,7 @@ export const FullPlayerModal: React.FC = () => {
                       haptic('light');
                       togglePlay();
                     }}
+                    accessibilityRole="button"
                     style={[styles.diagBtn, { backgroundColor: palette.accent }]}
                   >
                     <Ionicons name="refresh" size={14} color={palette.onAccent} />
@@ -1348,17 +1795,18 @@ export const FullPlayerModal: React.FC = () => {
                     </Text>
                   </Tap>
                 )}
-                <Tap
-                  onPress={() => {
+                <Tap accessibilityRole="button"
+                  onPress={async () => {
                     const lines = resolvedStream.diagnostics.map(
                       (d) =>
                         `${d.ok === true ? '✓' : d.ok === false ? '✗' : '•'} ${d.module} · ${d.step}${d.latencyMs !== undefined ? ` (${d.latencyMs}ms)` : ''} — ${d.detail}`
                     );
-                    Clipboard.setStringAsync(
+                    const copied = await Clipboard.setStringAsync(
                       `HolySic · ${currentTrack.title} — ${currentTrack.artist}\n${lines.join('\n')}`
-                    ).catch(() => undefined);
-                    haptic('selection');
-                    showToast(vi ? 'Đã chép chẩn đoán' : 'Diagnostics copied');
+                    ).catch(() => false);
+                    if (copied) haptic('selection');
+                    showToast(copied ? (vi ? 'Đã chép chẩn đoán' : 'Diagnostics copied') :
+                      (vi ? 'Không thể sao chép. Kiểm tra quyền bộ nhớ tạm.' : 'Could not copy. Check clipboard access.'));
                   }}
                   style={styles.diagBtn}
                 >
@@ -1367,7 +1815,7 @@ export const FullPlayerModal: React.FC = () => {
                 </Tap>
               </View>
             )}
-            <ScrollView style={{ marginTop: 12 }}>
+            <View style={{ marginTop: 8 }}>
               {prefs.bitPerfect && (
                 <View style={styles.bpBox}>
                   <Text style={styles.bpBoxTitle}>
@@ -1409,67 +1857,53 @@ export const FullPlayerModal: React.FC = () => {
                   </View>
                 </View>
               ))}
-            </ScrollView>
-          </View>
-        ) : pane === 'styles' ? (
-          <View style={styles.overlayCard}>
-            <GlassFill radius={28} strong />
-            <View style={styles.paneHeaderRow}>
-              <Text style={[styles.paneTitle, { fontFamily }]}>
-                {vi ? 'Giao diện trình phát' : 'Player style'}
-              </Text>
-              <Tap onPress={() => setPane('artwork')}>
-                <Ionicons name="close" size={22} color="#FFF" />
-              </Tap>
             </View>
-            <ScrollView showsVerticalScrollIndicator={false}>
-              {PLAYER_STYLE_META.map((meta) => {
-                const selected = prefs.playerStyle === meta.id;
-                return (
-                  <Tap
-                    key={meta.id}
-                    onPress={() => {
-                      updatePrefs({ playerStyle: meta.id as PlayerStyle });
-                      setPane('artwork');
-                    }}
-                    style={[
-                      styles.styleSelectCard,
-                      selected && {
-                        borderColor: palette.accent,
-                        backgroundColor: palette.container + '66',
-                      },
-                    ]}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.styleCardTitle}>{vi ? meta.titleVi : meta.titleEn}</Text>
-                      <Text style={styles.styleCardDesc}>{vi ? meta.descVi : meta.descEn}</Text>
-                    </View>
-                    <View
-                      style={[
-                        styles.styleCardBadge,
-                        {
-                          backgroundColor: selected ? palette.accent : 'rgba(255,255,255,0.1)',
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={{
-                          fontSize: 11,
-                          fontWeight: '800',
-                          color: selected ? palette.onAccent : '#FFF',
-                        }}
-                      >
-                        {meta.badge}
-                      </Text>
-                    </View>
-                  </Tap>
-                );
-              })}
-            </ScrollView>
+          </>)
+        ) : look.style==='GALLERY' ? (
+          <FitStage padding={10}>
+            <Animated.View {...coverPan.panHandlers} style={{transform:coverFollow}}>
+              <Sleeve finale={finale} closing={coverEnd==='sleeve'?closing:undefined} motion={revealCover} tracks={queue} key={origin(playingRow)?.key||currentTrack.id} track={currentTrack} paper={look.paper} accent={palette.accent} vi={vi}/>
+            </Animated.View>
+          </FitStage>
+        ) : look.style==='TYPOGRAPHY' ? (
+          <LyricsView {...lyricsEnd} toolsRequest={lyricsTools} mode={look.text}/>
+        ) : look.style==='LIQUID' && !showVideo ? (
+          <FitStage padding={12}>
+            <Animated.View {...coverPan.panHandlers} style={look.coverEnd==='auto'&&closeArt?settle:{transform:coverFollow}}>
+              <Lens size={coverSize+14} track={currentTrack} glass={glass} tilt={glassTilt.on?glassTilt.x:undefined}
+                vi={vi} level={revealCover?prefs.motionFx:'off'} motion={revealCover&&!isBuffering}
+                breathe={glassTilt.on && ambient.breathing && isPlaying}>
+                {finale}
+              </Lens>
+              {coverPad}
+            </Animated.View>
+          </FitStage>
+        ) : look.style==='CINEMATIC' && !showVideo ? (
+          <View style={{flex:1,justifyContent:'flex-end'}} {...coverPan.panHandlers}>
+            {twoCol ? (
+              <View style={styles.cinemaLandscape}>
+                <Tap onPress={openMvFull} accessibilityRole="button" accessibilityLabel={vi?'Toàn màn hình':'Full screen'}
+                  style={[styles.cinemaSleeve,{width:cinemaSquare,height:cinemaSquare}]}>
+                  {sleeve(cinemaSquare,{borderRadius:12})}
+                  {finale}
+                </Tap>
+              </View>
+            ) : (
+              <Tap onPress={openMvFull} accessibilityRole="button" accessibilityLabel={vi?'Toàn màn hình':'Full screen'}
+                style={StyleSheet.absoluteFill}/>
+            )}
+            {!twoCol&&<Animated.View style={{marginBottom:14,marginRight:57,transform:[
+              {translateY:intro.interpolate({inputRange:[0,1],outputRange:[13,0]})}]}}>
+              <Tap onPress={()=>setActionTrack(currentTrack)} accessibilityRole="button" accessibilityLabel={currentTrack.title+' · '+currentTrack.artist}>
+                <Text maxFontSizeMultiplier={1.25} numberOfLines={1} style={{color:'#fff9eb',letterSpacing:3,fontSize:11,fontWeight:'600',marginBottom:5}}>{currentTrack.artist.toUpperCase()}</Text>
+                <Text adjustsFontSizeToFit minimumFontScale={.64} numberOfLines={winH<660||fontScale>1.3?1:2}
+                  style={{fontFamily:serif,fontSize:Math.min(56,winW*.128,winH*.061),letterSpacing:-1.25,color:paperWhite}}>{currentTrack.title}</Text>
+              </Tap>
+            </Animated.View>}
           </View>
         ) : prefs.playerStyle === 'IPOD' ? (
           <FitStage>
-            <IpodClassicView />
+            <IpodClassicView finale={finale}/>
           </FitStage>
         ) : prefs.playerStyle === 'BEDSIDE' ? (
           // swipe the clock ← next · → previous (it slides and fades, no tilt)
@@ -1485,7 +1919,7 @@ export const FullPlayerModal: React.FC = () => {
               transform: [{ translateX: Animated.multiply(coverX, 0.5) }],
             }}
           >
-            <BedsideClockView wide={landscape} minimal={minimal} />
+            <BedsideClockView wide={landscape} minimal={minimal} finale={finale}/>
           </Animated.View>
         ) : prefs.playerStyle === 'TURNTABLE' ? (
           <FitStage>
@@ -1493,7 +1927,7 @@ export const FullPlayerModal: React.FC = () => {
               colors={ambientColors}
               level={ambientOn ? ambient.level * 0.8 : 0}
               energy={energy}
-              still={ambient.reduceMotion}
+              still={calmScene}
               size={300}
               drift={coverTilt.on ? Math.round(10 * reach) : 0}
             >
@@ -1504,6 +1938,8 @@ export const FullPlayerModal: React.FC = () => {
                   style={{ transform: [{ translateX: coverX }] }}
                 >
                   <TurntableVinylStage motion={coverTilt.on} />
+                  {coverPad}
+                  {finale&&<View pointerEvents="none" style={[StyleSheet.absoluteFill,{borderRadius:18,overflow:'hidden'}]}>{finale}</View>}
                 </Animated.View>
               </TiltCard>
             </CoverGlow>
@@ -1512,13 +1948,15 @@ export const FullPlayerModal: React.FC = () => {
           /* Flagship & Poster Cover Stage — wrapped in the ambient glow */
           // 12 pt of air at the stage's edges: the cover / the Poster bars never sit flush
           // against the song title on a short screen (FitStage scales them to leave it)
-          <FitStage onMeasure={onStageMeasure} padding={12}>
+          <FitStage onMeasure={onStageMeasure} nearCaption={sleeveByCaption}
+            minimumScale={compactSleeve && !oneRowSeek ? Math.min(1,56/coverSize) : undefined}
+            padding={compactSleeve||splitSleeve?5:sleeveByCaption?2:12}>
             <View style={styles.flagshipCoverCenter}>
               <CoverGlow
                 colors={ambientColors}
                 level={ambientOn ? ambient.level : 0}
                 energy={energy}
-                still={ambient.reduceMotion}
+                still={calmScene}
                 size={coverSize}
                 drift={coverTilt.on ? Math.round(12 * reach) : 0}
               >
@@ -1532,8 +1970,8 @@ export const FullPlayerModal: React.FC = () => {
                   key={showVideo ? 'mv' : 'cover'}
                   on={coverTilt.on && !showVideo}
                   maxDeg={(prefs.playerStyle === 'POSTER' ? 8 : 9) * coverTurn}
-                  depth={prefs.motionCoverEdge !== false ? 7 : 0}
-                  radius={prefs.playerStyle === 'POSTER' ? 30 : 26}
+                  depth={prefs.motionCoverEdge !== false ? (flagship ? 3 : 7) : 0}
+                  radius={sleeveRadius}
                   crisp
                   glass={ambientColors.corners}
                   follow={coverFollow}
@@ -1547,7 +1985,7 @@ export const FullPlayerModal: React.FC = () => {
                     style={[
                       styles.coverShadowWrap,
                       prefs.playerStyle === 'POSTER' && styles.posterCoverWrap,
-                      { width: coverSize, height: coverSize },
+                      { width: coverSize, height: coverSize,borderRadius:sleeveRadius },
                       showVideo && {
                         width: videoW,
                         height: videoH,
@@ -1556,10 +1994,12 @@ export const FullPlayerModal: React.FC = () => {
                         // antialiased rim peeks out around the clipped video as a ragged fringe
                         borderWidth: 0,
                       },
-                      { transform: coverFollow },
+                      coverEnd==='settle' ? settle : {transform:coverFollow},
                     ]}
                   >
-                    {showVideo ? (
+                    {/* Unmount the covered decoder surface. The swipe gesture uncovers it
+                        before revealing the player underneath. */}
+                    {showVideo && mvFull && !onScreen ? null : showVideo ? (
                       <MusicVideoStage
                         trackId={currentTrack.id}
                         artworkUrl={currentTrack.artworkUrl}
@@ -1574,13 +2014,14 @@ export const FullPlayerModal: React.FC = () => {
                         lyricsOn={mvLyricsOn}
                         onToggleLyrics={toggleMvLyrics}
                       />
+                    ) : dial ? (
+                      <RadioCover key={currentTrack.id} station={currentTrack.title} art={currentTrack.artworkUrl}
+                        color={palette.accent} active={radioMeter} size={coverSize}/>
                     ) : (
-                      <ArtworkImage
-                        source={{ uri: currentTrack.artworkUrl }}
-                        fallbackSeed={currentTrack.title}
-                        style={styles.coverImage}
-                      />
+                      sleeve(coverSize)
                     )}
+                    {!showVideo&&!dial&&finale}
+                    {coverPad}
                     {showVideo && <View pointerEvents="none" style={styles.videoEdge} />}
                   </Animated.View>
                 </TiltCard>
@@ -1592,13 +2033,14 @@ export const FullPlayerModal: React.FC = () => {
                   <LyricsStrip
                     width={videoW}
                     hold={mvFull || !onScreen}
+                    motion={look.motion}
                     onPress={() => setPane('lyrics')}
                     onLongPress={hideMvLyrics}
                   />
                 </View>
               )}
               {/* Poster: a real 32-band spectrum of what's playing (FFT of the actual PCM) */}
-              {prefs.playerStyle === 'POSTER' && (
+              {prefs.playerStyle === 'POSTER' && !currentTrack.isLive && (
                 // as wide as the cover above it; slimmer in the minimal look
                 <View
                   style={[
@@ -1633,129 +2075,156 @@ export const FullPlayerModal: React.FC = () => {
       {((prefs.playerStyle !== 'IPOD' && prefs.playerStyle !== 'BEDSIDE') ||
         pane !== 'artwork' ||
         twoCol) && (
-        <View style={styles.controlsBlock}>
-          {/* Song Info + LikeBurst Heart */}
-          <View
-            style={[styles.songInfoRow, landTight && styles.songInfoTight]}
-            {...dismissPan.panHandlers}
-          >
-            <View style={{ flex: 1, marginRight: 12 }}>
-              <Text
-                numberOfLines={1}
-                // long titles step down a little before they ellipsize (as the system does)
-                adjustsFontSizeToFit
-                minimumFontScale={0.78}
-                style={[
-                  styles.trackTitle,
-                  minimal && styles.trackTitleMin,
-                  landTight && styles.trackTitleTight,
-                  { fontFamily },
-                ]}
-              >
-                {currentTrack.title}
-              </Text>
-              <Text
-                numberOfLines={1}
-                style={[styles.trackArtist, minimal && styles.trackArtistMin, { fontFamily }]}
-              >
-                {currentTrack.artist}
-                {currentTrack.album ? ` · ${currentTrack.album}` : ''}
-              </Text>
-            </View>
-
-            <Tap
-              hitSlop={10}
-              onPress={() => toggleLike(currentTrack)}
-              style={[
-                styles.likeCircle,
-                minimal && styles.quietBtn,
-                liked && { backgroundColor: 'rgba(255, 77, 121, 0.18)' },
-              ]}
-              accessibilityRole="button"
-              accessibilityState={{ selected: liked }}
-              accessibilityLabel={vi ? 'Thích' : 'Love'}
+        <View style={[styles.controlsBlock,compactSleeve && styles.shortControls,tightRail && {marginTop:0},liquid && {
+          borderRadius:30, overflow:'hidden', paddingHorizontal:controlsW<320?7:15,
+          paddingTop:landTight?6:15, paddingBottom:1, marginBottom:6,
+        }]}>
+          {liquid && <LiquidGlass radius={30} glass={glass} panel/>}
+          {/* On short screens the queue already identifies the playing track. */}
+          {compactSheet && <Text numberOfLines={2} style={styles.sheetSong}>
+            {currentTrack.title+(shortStage||fontScale>1.3?'\n':' · ')+currentTrack.artist}
+          </Text>}
+          {!compactQueue && !compactSheet && <>
+          <SeekSection key={rowId} {...seekProps}>
+            {/* Song Info + LikeBurst Heart */}
+            <View
+              style={[styles.songInfoRow, landTight && styles.songInfoTight,albumView && styles.albumCaption,tightRail && {marginBottom:0},cinemaTitle&&{position:'absolute',bottom:'100%',right:12,marginBottom:18}]}
+              {...dismissPan.panHandlers}
             >
-              {!minimal && !liked && <GlassFill radius={22} />}
-              <LikeHeart
-                key={currentTrack.id}
-                liked={liked}
-                size={24}
-                likedColor={HOLYSIC_COLORS.roseLike}
-                color="#FFFFFF"
-              />
-            </Tap>
-          </View>
-
-          {statusChips.length > 0 && (
-            <View style={styles.statusRow}>
-              {statusChips.map((c) => (
-                <Tap
-                  key={c.id}
-                  disabled={!c.go}
-                  onPress={() => {
-                    haptic('selection');
-                    c.go?.();
-                  }}
-                  style={styles.statusChip}
-                  accessibilityRole={c.go ? 'button' : 'text'}
+              {!cinemaTitle&&<Tap accessibilityLabel={currentTrack.title+' · '+currentTrack.artist}
+                accessibilityHint={(currentTrack.album ? 'Album: '+currentTrack.album+'. ' : '')+
+                  (vi?'Mở thông tin và tuỳ chọn bài hát':'Open song information and options')}
+                accessibilityRole="button" onPress={()=>setActionTrack(currentTrack)}
+                style={{ flex: 1, minHeight:44, marginRight:pocketCaption?0:12,alignItems:'center',flexDirection:'row' }}>
+                {look.style==='TYPOGRAPHY'&&pane==='artwork'&&winH>=640&&<ArtworkImage source={{uri:currentTrack.artworkUrl}} fallbackSeed={currentTrack.title} style={{width:40,height:40,borderRadius:7,marginRight:10}}/>}
+                <View style={{flexShrink:1}}>
+                <Text
+                  testID={tightSong?'player-shallow-title':'player-track-title'}
+                  numberOfLines={landTight||(winH<650&&!compactSleeve)?1:2}
+                  // long titles step down a little before they ellipsize (as the system does)
+                  adjustsFontSizeToFit={!tightSong}
+                  minimumFontScale={0.78}
+                  style={[
+                    styles.trackTitle,
+                    flagship && styles.flagshipTitle,
+                    sleeveByCaption && styles.albumTitle,
+                    pocketCaption && styles.pocketTitle,
+                    minimal && styles.trackTitleMin,
+                    splitSleeve && !tightSong && styles.wideTitle,
+                    landTight && styles.trackTitleTight,
+                    { fontFamily:gallery?serif:fontFamily },
+                    gallery&&{color:paperWhite,fontSize:landTight?23:30,fontWeight:'500',letterSpacing:-.7},
+                  ]}
                 >
-                  <Ionicons name={c.icon} size={11} color={palette.accent} />
-                  <Text numberOfLines={1} style={styles.statusText}>
-                    {c.text}
-                  </Text>
-                </Tap>
-              ))}
+                  {currentTrack.title}
+                  {tightSong&&!!currentTrack.artist&&<Text style={styles.shallowArtist}>{' · '+currentTrack.artist}</Text>}
+                </Text>
+                {!tightSong && <Text
+                  numberOfLines={sleeveByCaption?2:1}
+                  style={[
+                    styles.trackArtist, flagship && styles.flagshipArtist,
+                    sleeveByCaption && styles.albumArtist, pocketCaption && styles.pocketArtist,
+                    sleeveByCaption && Platform.OS==='web' && ({textWrap:'balance'} as object),
+                    minimal && styles.trackArtistMin, { fontFamily }, liquid&&styles.liquidText,
+                    gallery&&{fontSize:14,letterSpacing:.6,color:"#d0c5b5"},
+                  ]}
+                >
+                  {currentTrack.artist}
+                  {currentTrack.album ? ` · ${currentTrack.album}` : ''}
+                </Text>}
+              </View></Tap>}
+
+              <Tap
+                hitSlop={flagship?0:10}
+                onPress={() => toggleLike(currentTrack)}
+                style={[
+                  styles.likeCircle,
+                  flagship && styles.flagshipLike,
+                  minimal && styles.quietBtn,
+                  liked && { backgroundColor: 'rgba(255, 77, 121, 0.18)' },
+                ]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: liked }}
+                accessibilityLabel={vi ? 'Thích' : 'Love'}
+              >
+                {!minimal && !liked && buttonFill(22)}
+                <LikeHeart
+                  key={currentTrack.id}
+                  liked={liked}
+                  size={flagship?26:24}
+                  likedColor={HOLYSIC_COLORS.roseLike}
+                  color="#FFFFFF"
+                />
+              </Tap>
             </View>
-          )}
 
-          <SeekSection
-            minimal={minimal}
-            live={!!currentTrack.isLive}
-            genre={currentTrack.genre}
-            durationSec={durationSec}
-            color={palette.accent}
-            vi={vi}
-            showRemaining={!!prefs.showRemainingTime}
-            onToggleRemaining={() => updatePrefs({ showRemainingTime: !prefs.showRemainingTime })}
-            seekTo={seekTo}
-            onHaptic={() => haptic('selection')}
-          />
+            {statusChips.length > 0 && (
+              <View style={styles.statusRow}>
+                {statusChips.map((c) => (
+                  <Tap
+                    key={c.id}
+                    disabled={!c.go}
+                    onPress={() => {
+                      haptic('selection');
+                      c.go?.();
+                    }}
+                    style={styles.statusChip}
+                    accessibilityRole={c.go ? 'button' : 'text'}
+                  >
+                    <Ionicons name={c.icon} size={11} color={palette.accent} />
+                    <Text numberOfLines={1} style={styles.statusText}>
+                      {c.text}
+                    </Text>
+                  </Tap>
+                ))}
+              </View>
+            )}
+          </SeekSection>
 
+          </>}
           {/* Primary Transport Row */}
           <View
             style={[
               styles.transportRow,
-              !keep('shuffleRepeat') && styles.transportMin,
-              landTight && styles.transportTight,
+              !showSides && styles.transportMin,
+              controlsW<320&&{paddingHorizontal:0},
+              (landTight || compactQueue || compactSheet) && styles.transportTight,
+              compactSleeve && styles.shortTransport,
             ]}
           >
-            {keep('shuffleRepeat') && (
+            {showSides && (
               <Tap
-                hitSlop={10}
+                hitSlop={{top: albumView?0:8, bottom: albumView?0:8, left: 0, right: 0}}
                 onPress={toggleShuffle}
                 style={styles.sideCtrl}
                 accessibilityLabel={vi ? 'Trộn bài' : 'Shuffle'}
-                accessibilityState={{ selected: shuffle }}
+                accessibilityRole="switch"
+                aria-checked={shuffle}
+                accessibilityState={{ checked: shuffle }}
               >
                 <Ionicons
                   name="shuffle"
                   size={22}
-                  color={shuffle ? palette.accent : 'rgba(255,255,255,0.48)'}
+                  color={shuffle ? palette.accent : quietIcon}
                 />
+                {albumView && shuffle && <View style={[styles.activeDot,{backgroundColor:palette.accent}]}/>}
+
               </Tap>
             )}
 
             <Tap
-              hitSlop={10}
+              hitSlop={{top: albumView?0:8, bottom: albumView?0:8, left: 0, right: 0}}
               onPress={rw.guard(() => {
                 setNudge((n) => ({ ...n, back: n.back + 1 }));
                 playPrevious();
               })}
-              onLongPress={rw.onLongPress}
+              onPressIn={rw.onPressIn} onLongPress={rw.onLongPress}
               onPressOut={rw.onPressOut}
               delayLongPress={rw.delayLongPress}
               style={styles.skipBtn}
+              accessibilityRole="button"
               accessibilityLabel={vi ? 'Bài trước' : 'Previous'}
+              accessibilityHint={vi?'Giữ để tua lùi':'Hold to rewind'}
             >
               <NudgeIcon
                 name="play-skip-back"
@@ -1768,22 +2237,25 @@ export const FullPlayerModal: React.FC = () => {
 
             <Tap
               onPress={togglePlay}
+              accessibilityRole="button"
               accessibilityLabel={isPlaying ? (vi ? 'Tạm dừng' : 'Pause') : vi ? 'Phát' : 'Play'}
               style={[
                 styles.bigPlayBtn,
+                flagship && styles.flagshipPlay,
                 minimal && styles.bigPlayMin,
-                landTight && styles.bigPlayTight,
-                { backgroundColor: palette.accent, shadowColor: palette.accent },
+                (landTight || compactQueue || compactSheet) && styles.bigPlayTight,
+                glass ? { shadowColor:'#070512',shadowOpacity:.22, shadowRadius:10 } :
+                  { backgroundColor: transportColor, shadowColor: editorial?'#000':palette.accent },
               ]}
             >
               {/* a jewel, not a flat disc: light on its upper half */}
-              <View pointerEvents="none" style={styles.playSheenClip}>
+              {glass ? <LiquidGlass radius={99} glass play/> : !flagship && <View pointerEvents="none" style={styles.playSheenClip}>
                 <LinearGradient
                   colors={['rgba(255,255,255,0.30)', 'rgba(255,255,255,0.06)', 'rgba(0,0,0,0.10)']}
                   locations={[0, 0.5, 1]}
                   style={StyleSheet.absoluteFill}
                 />
-              </View>
+              </View>}
               {/* loading: the glyph stays (it is still the play button), a spinner over it */}
               <View style={isBuffering && { opacity: 0.3 }}>
                 <MorphIcon
@@ -1791,30 +2263,32 @@ export const FullPlayerModal: React.FC = () => {
                   onIcon="pause"
                   offIcon="play"
                   size={minimal ? 34 : 32}
-                  color={palette.onAccent}
+                  color={glyph}
                   offShiftX={3}
                 />
               </View>
               {isBuffering && (
                 <ActivityIndicator
                   size="small"
-                  color={palette.onAccent}
+                  color={glyph}
                   style={StyleSheet.absoluteFill}
                 />
               )}
             </Tap>
 
             <Tap
-              hitSlop={10}
+              hitSlop={{top: albumView?0:8, bottom: albumView?0:8, left: 0, right: 0}}
               onPress={ff.guard(() => {
                 setNudge((n) => ({ ...n, fwd: n.fwd + 1 }));
                 playNext();
               })}
-              onLongPress={ff.onLongPress}
+              onPressIn={ff.onPressIn} onLongPress={ff.onLongPress}
               onPressOut={ff.onPressOut}
               delayLongPress={ff.delayLongPress}
               style={styles.skipBtn}
+              accessibilityRole="button"
               accessibilityLabel={vi ? 'Bài tiếp' : 'Next'}
+              accessibilityHint={vi?'Giữ để tua tới':'Hold to fast-forward'}
             >
               <NudgeIcon
                 name="play-skip-forward"
@@ -1825,18 +2299,20 @@ export const FullPlayerModal: React.FC = () => {
               />
             </Tap>
 
-            {keep('shuffleRepeat') && (
+            {showSides && (
               <Tap
-                hitSlop={10}
+                hitSlop={{top: albumView?0:8, bottom: albumView?0:8, left: 0, right: 0}}
                 onPress={cycleRepeat}
+                accessibilityRole="button"
                 style={styles.sideCtrl}
                 accessibilityLabel={`${vi ? 'Lặp lại' : 'Repeat'}: ${repeatText}`}
               >
                 <Ionicons
                   name="repeat"
                   size={22}
-                  color={repeatMode !== 'OFF' ? palette.accent : 'rgba(255,255,255,0.48)'}
+                  color={repeatMode !== 'OFF' ? palette.accent : quietIcon}
                 />
+                {albumView && repeatMode==='ALL' && <View style={[styles.activeDot,{backgroundColor:palette.accent}]}/>}
                 {repeatMode === 'ONE' && (
                   <Text style={[styles.repeatOneDot, { color: palette.accent }]}>1</Text>
                 )}
@@ -1866,23 +2342,14 @@ export const FullPlayerModal: React.FC = () => {
             </Tap>
           ) : (
             <View>
-              <View style={styles.volumeRow}>
-                <Ionicons name="volume-low" size={16} color="rgba(255,255,255,0.5)" />
-                <ScrubBar
-                  value={volValue}
-                  onChange={changeVolume}
-                  color="rgba(255,255,255,0.86)"
-                  trackColor="rgba(255,255,255,0.18)"
-                  thickness={4}
-                  haptic={() => haptic('selection')}
-                  accessibilityLabel={vi ? 'Âm lượng' : 'Volume'}
-                  style={{ flex: 1, marginVertical: -12 }}
-                />
-                <Ionicons name="volume-high" size={16} color="rgba(255,255,255,0.5)" />
-                <PipButton style={styles.airplayBtn} />
+              <View style={[styles.volumeRow,flagship&&styles.railVolume,albumView&&(compactSleeve||landTight)&&styles.shortVolume]}>
+                <VolumeRail value={volValue} adjust={changeVolume} label={vi?'Âm lượng':'Volume'}
+                  detail={flagship} ink={liquid?quietIcon:flagship?'#ffffff9c':'#ffffff80'}
+                  tick={() => haptic('selection')}/>
+                <PipButton hitSlop={flagship?0:12} size={flagship?21:19} style={flagship?styles.railBtn:styles.airplayBtn} />
                 {output.supported && (
                   <Tap
-                    hitSlop={12}
+                    hitSlop={flagship?0:12}
                     onPress={() => {
                       haptic('light');
                       AudioOutput.showRoutePicker();
@@ -1893,7 +2360,7 @@ export const FullPlayerModal: React.FC = () => {
                         ? 'Chọn thiết bị phát (AirPlay, Bluetooth)'
                         : 'Output device (AirPlay, Bluetooth)'
                     }
-                    style={styles.airplayBtn}
+                    style={flagship?styles.railBtn:styles.airplayBtn}
                   >
                     <MaterialIcons
                       name="airplay"
@@ -1935,20 +2402,23 @@ export const FullPlayerModal: React.FC = () => {
       : /Bluetooth/i.test(outName?.type || '')
         ? 'bluetooth-audio'
         : 'headset';
-  const deckCount =
-    (['lyrics', 'queue', 'sleep', 'audioLab'] as const).filter(keep).length +
-    (keep('pip') && pipState.supported ? 1 : 0) +
-    (keep('output') && output.supported ? 1 : 0);
-  const minimalDeck = (
-    <Animated.View style={[styles.deckMin, { opacity: dim.opacity }]}>
-      {/* one floating glass capsule, as wide as its icons (like an iOS toolbar) */}
-      {deckCount > 0 && (
-        <View style={styles.deckCapsule}>
-          <GlassFill radius={30} />
-          {keep('lyrics') && (
-            <Tap
+  const order=deckOrder(controls.toolbar,minimal,keep);
+  const deckCount=order.length+(keep('pip')&&pipState.supported?1:0)+(keep('output')&&output.supported?1:0);
+  // Map logical children, not visual transforms: focus order follows the actual controls.
+  const queueHint=canReview?(vi?'Có gợi ý nối tiếp từ nhạc trên máy':'Suggestions from this device are ready'):
+    miu.enabled?(vi?'Giữ để mở set nhạc cùng Miu':'Hold for your Miu set'):undefined;
+  const queueGlyph=(size:number)=>{
+    const color=pane==='queue'?palette.accent:'#FFFFFF';
+    return canReview?<ListeningMark key={liveDj.id} id={liveDj.id} seen={seenSuggestion} size={size} color={color}
+      motion={listeningMotion&&pane==='artwork'&&!minimal&&!iconsOnly&&!showVideo&&look.style!=='BEDSIDE'}/>
+      :<Ionicons name="list" size={size} color={color}/>;
+  };
+  const deckButton=(tool:Tool)=>{
+    if(minimal)switch(tool){
+      case 'lyrics': return (
+            <Tap key={tool} testID={'hs-personal-deck-'+tool}
               hitSlop={6}
-              onPress={() => setPane((p) => (p === 'lyrics' ? 'artwork' : 'lyrics'))}
+              onPress={toggleLyrics}
               style={[styles.deckIcon, pane === 'lyrics' && styles.deckIconOn]}
               accessibilityRole="button"
               accessibilityState={{ selected: pane === 'lyrics' }}
@@ -1960,25 +2430,21 @@ export const FullPlayerModal: React.FC = () => {
                 color={pane === 'lyrics' ? palette.accent : '#FFFFFF'}
               />
             </Tap>
-          )}
-          {keep('queue') && (
-            <Tap
+      );
+      case 'queue': return (
+            <Tap ref={queueTrigger} key={tool} testID={'hs-personal-deck-'+tool}
               hitSlop={6}
-              onPress={() => setPane((p) => (p === 'queue' ? 'artwork' : 'queue'))}
+              onPress={toggleQueue}
               style={[styles.deckIcon, pane === 'queue' && styles.deckIconOn]}
               accessibilityRole="button"
               accessibilityState={{ selected: pane === 'queue' }}
-              accessibilityLabel={vi ? 'Hàng chờ' : 'Queue'}
+              accessibilityLabel={vi ? 'Hàng chờ' : 'Queue'} accessibilityHint={queueHint} onLongPress={miu.enabled?miu.open:undefined}
             >
-              <Ionicons
-                name="list"
-                size={22}
-                color={pane === 'queue' ? palette.accent : '#FFFFFF'}
-              />
+              {queueGlyph(22)}
             </Tap>
-          )}
-          {keep('sleep') && (
-            <Tap
+      );
+      case 'sleep': return (
+            <SleepTap ref={sleepTrigger} key={tool} testID={'hs-personal-deck-'+tool} accessibilityState={{selected:sleepActive||sleepEndOfTrack||pane==='sleep'}}
               hitSlop={6}
               onPress={() => setPane((p) => (p === 'sleep' ? 'artwork' : 'sleep'))}
               style={[styles.deckIcon, pane === 'sleep' && styles.deckIconOn]}
@@ -1997,10 +2463,10 @@ export const FullPlayerModal: React.FC = () => {
                   <SleepCountdown />
                 </Text>
               )}
-            </Tap>
-          )}
-          {keep('audioLab') && (
-            <Tap
+            </SleepTap>
+      );
+      case 'audioLab': return (
+            <Tap key={tool} testID={'hs-personal-deck-'+tool} accessibilityState={{selected:audioLab.enabled}}
               hitSlop={6}
               onPress={() => setIsAudioLabOpen(true)}
               style={styles.deckIcon}
@@ -2013,7 +2479,125 @@ export const FullPlayerModal: React.FC = () => {
                 color={audioLab.enabled ? palette.accent : '#FFFFFF'}
               />
             </Tap>
-          )}
+      );
+    }
+    switch(tool){
+      case 'lyrics': return (
+        <Tap key={tool} testID={'hs-personal-deck-'+tool} accessibilityState={{selected:pane==='lyrics'}} accessibilityRole="button" accessibilityLabel={vi?'Lời nhạc':'Lyrics'}
+          onPress={toggleLyrics}
+          style={[
+            styles.deckPill,
+            compactDeck && styles.deckPillCompact,
+            shortSplit && styles.deckPillShort,
+            pane === 'lyrics' && { backgroundColor: palette.container },
+          ]}
+        >
+          <Ionicons name={flagship?'text-outline':'chatbubble-ellipses-outline'}
+            size={flagship?21:18} color={pane === 'lyrics' ? palette.accent : '#FFFFFF'}/>
+          {!iconsOnly&&<Text
+            numberOfLines={deckLines}
+            adjustsFontSizeToFit
+            minimumFontScale={0.8}
+            style={[
+              styles.deckLabel,
+              tinyDeck && styles.deckLabelTiny,
+              pane === 'lyrics' && { color: palette.accent },
+            ]}
+          >
+            {vi ? 'Lời nhạc' : 'Lyrics'}
+          </Text>}
+        </Tap>
+      );
+      case 'queue': return (
+        <Tap ref={queueTrigger} key={tool} testID={'hs-personal-deck-'+tool} accessibilityState={{selected:pane==='queue'}} accessibilityRole="button" accessibilityLabel={vi?'Hàng chờ':'Queue'} accessibilityHint={queueHint} onLongPress={miu.enabled?miu.open:undefined}
+          onPress={toggleQueue}
+          style={[
+            styles.deckPill,
+            compactDeck && styles.deckPillCompact,
+            shortSplit && styles.deckPillShort,
+            pane === 'queue' && { backgroundColor: palette.container },
+          ]}
+        >
+          {queueGlyph(flagship?21:18)}
+          {!iconsOnly&&<Text
+            numberOfLines={deckLines}
+            adjustsFontSizeToFit
+            minimumFontScale={0.8}
+            style={[
+              styles.deckLabel,
+              tinyDeck && styles.deckLabelTiny,
+              pane === 'queue' && { color: palette.accent },
+            ]}
+          >
+            {vi ? 'Hàng chờ' : 'Queue'}
+          </Text>}
+        </Tap>
+      );
+      case 'audioLab': return (
+        <Tap key={tool} testID={'hs-personal-deck-'+tool} accessibilityState={{selected:audioLab.enabled}} accessibilityRole="button" accessibilityLabel={'Audio Lab'}
+          onPress={() => setIsAudioLabOpen(true)}
+          style={[
+            styles.deckPill,
+            compactDeck && styles.deckPillCompact,
+            shortSplit && styles.deckPillShort,
+            audioLab.enabled && { backgroundColor: palette.container },
+          ]}
+        >
+          <Ionicons
+            name="options-outline"
+            size={flagship?20:18}
+            color={audioLab.enabled ? palette.accent : '#FFFFFF'}
+          />
+          {!iconsOnly&&<Text
+            numberOfLines={deckLines}
+            adjustsFontSizeToFit
+            minimumFontScale={0.8}
+            style={[
+              styles.deckLabel,
+              tinyDeck && styles.deckLabelTiny,
+              audioLab.enabled && { color: palette.accent },
+            ]}
+          >
+            Audio Lab
+          </Text>}
+        </Tap>
+      );
+      case 'sleep': return (
+        <SleepTap ref={sleepTrigger} key={tool} testID={'hs-personal-deck-'+tool} accessibilityState={{selected:sleepActive||sleepEndOfTrack||pane==='sleep'}} accessibilityRole="button" accessibilityLabel={vi?'Hẹn giờ':'Sleep'}
+          onPress={() => setPane((p) => (p === 'sleep' ? 'artwork' : 'sleep'))}
+          style={[
+            styles.deckPill,
+            compactDeck && styles.deckPillCompact,
+            shortSplit && styles.deckPillShort,
+            (sleepActive || sleepEndOfTrack || pane === 'sleep') && {
+              backgroundColor: palette.container,
+            },
+          ]}
+        >
+          <Ionicons
+            name="moon-outline"
+            size={flagship?19:17}
+            color={sleepActive || sleepEndOfTrack ? palette.accent : '#FFFFFF'}
+          />
+          {(!iconsOnly||(sleepActive&&!shortSplit))&&<Text
+            numberOfLines={deckLines}
+            adjustsFontSizeToFit
+            minimumFontScale={0.8}
+            style={[styles.deckLabel, tinyDeck && styles.deckLabelTiny]}
+          >
+            {sleepActive ? <SleepCountdown /> : sleepEndOfTrack ? '1x' : vi ? 'Hẹn giờ' : 'Sleep'}
+          </Text>}
+        </SleepTap>
+      );
+    }
+  };
+  const minimalDeck = (
+    <Animated.View testID="hs-personal-deck" style={[styles.deckMin, { opacity: dim.opacity,marginTop:4+reachOffset }]}>
+      {/* one floating glass capsule, as wide as its icons (like an iOS toolbar) */}
+      {deckCount > 0 && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={Platform.OS!=='web'&&deckCount>4} style={{maxWidth:'100%',flexGrow:0,borderRadius:30}} contentContainerStyle={styles.deckCapsule}>
+          {buttonFill(30)}
+          {order.map(deckButton)}
           {keep('pip') && <PipButton size={21} color="#FFFFFF" style={styles.deckIcon} />}
           {keep('output') && output.supported && (
             <Tap
@@ -2036,7 +2620,7 @@ export const FullPlayerModal: React.FC = () => {
               />
             </Tap>
           )}
-        </View>
+        </ScrollView>
       )}
     </Animated.View>
   );
@@ -2045,122 +2629,52 @@ export const FullPlayerModal: React.FC = () => {
   ) : (
     <>
       {/* Bottom HolySic Action Deck (Lyrics · Queue · Audio Lab · Sleep Timer) */}
-      <View style={styles.bottomDeck}>
-        <GlassFill radius={compactDeck ? 22 : 20} />
-        <Tap
-          onPress={() => setPane((p) => (p === 'lyrics' ? 'artwork' : 'lyrics'))}
-          style={[
-            styles.deckPill,
-            compactDeck && styles.deckPillCompact,
-            pane === 'lyrics' && { backgroundColor: palette.container },
-          ]}
-        >
-          <Ionicons
-            name="chatbubble-ellipses-outline"
-            size={18}
-            color={pane === 'lyrics' ? palette.accent : '#FFFFFF'}
-          />
-          <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.8}
-            style={[
-              styles.deckLabel,
-              tinyDeck && styles.deckLabelTiny,
-              pane === 'lyrics' && { color: palette.accent },
-            ]}
-          >
-            {vi ? 'Lời nhạc' : 'Lyrics'}
-          </Text>
-        </Tap>
-
-        <Tap
-          onPress={() => setPane((p) => (p === 'queue' ? 'artwork' : 'queue'))}
-          style={[
-            styles.deckPill,
-            compactDeck && styles.deckPillCompact,
-            pane === 'queue' && { backgroundColor: palette.container },
-          ]}
-        >
-          <Ionicons name="list" size={18} color={pane === 'queue' ? palette.accent : '#FFFFFF'} />
-          <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.8}
-            style={[
-              styles.deckLabel,
-              tinyDeck && styles.deckLabelTiny,
-              pane === 'queue' && { color: palette.accent },
-            ]}
-          >
-            {vi ? 'Hàng chờ' : 'Queue'}
-          </Text>
-        </Tap>
-
-        <Tap
-          onPress={() => setIsAudioLabOpen(true)}
-          style={[
-            styles.deckPill,
-            compactDeck && styles.deckPillCompact,
-            audioLab.enabled && { backgroundColor: palette.container },
-          ]}
-        >
-          <Ionicons
-            name="options-outline"
-            size={18}
-            color={audioLab.enabled ? palette.accent : '#FFFFFF'}
-          />
-          <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.8}
-            style={[
-              styles.deckLabel,
-              tinyDeck && styles.deckLabelTiny,
-              audioLab.enabled && { color: palette.accent },
-            ]}
-          >
-            Audio Lab
-          </Text>
-        </Tap>
-
-        <Tap
-          onPress={() => setPane((p) => (p === 'sleep' ? 'artwork' : 'sleep'))}
-          style={[
-            styles.deckPill,
-            compactDeck && styles.deckPillCompact,
-            (sleepActive || sleepEndOfTrack || pane === 'sleep') && {
-              backgroundColor: palette.container,
-            },
-          ]}
-        >
-          <Ionicons
-            name="moon-outline"
-            size={17}
-            color={sleepActive || sleepEndOfTrack ? palette.accent : '#FFFFFF'}
-          />
-          <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.8}
-            style={[styles.deckLabel, tinyDeck && styles.deckLabelTiny]}
-          >
-            {sleepActive ? <SleepCountdown /> : sleepEndOfTrack ? '1x' : vi ? 'Hẹn giờ' : 'Sleep'}
-          </Text>
-        </Tap>
-      </View>
+      {(!flagship||order.length>0) && <View testID="hs-personal-deck" style={[
+        styles.bottomDeck,flagship&&styles.flagshipDeck,{marginTop:4+reachOffset},
+        shortSplit && styles.shortDeck,
+      ]}>
+        {!flagship && (editorial||look.style==='LIQUID'
+          ? <View pointerEvents="none" style={{position:'absolute',top:0,left:3,right:3,height:StyleSheet.hairlineWidth,backgroundColor:'#ffffff33'}}/>
+          : <GlassFill radius={compactDeck ? 22 : 20} />)}
+        {order.map(deckButton)}
+      </View>}
     </>
   );
+
+  const back=()=>{
+    // A quick Back can arrive before the incoming page sheet has claimed
+    // Escape on web. Do not also dismiss the listening screen underneath it.
+    if(passageOpen){closePassage();return;}
+    if(miu.visible){miu.close();return;}
+    if(mvFull){
+      if(dismissFullTray.current) dismissFullTray.current();
+      else setMvFull(false);
+      return;
+    }
+    if(offsetPanel.active){offsetPanel.close();return;}
+    if(pane==='sleep'&&sleepCustom){setSleepCustom(false);return;}
+    if(pane==='pair'){setPane('queue');return;}
+    if(pane==='styles'){if(!studioBack.current?.())closeStudio();return;}
+    if(reviewingSuggestion){backToQueue();return;}
+    if(pane==='queue'){
+      if(!queueBack.current?.())closeQueue();
+      return;
+    }
+    if(reading){setReadingToken(undefined);return;}
+    if(pane!=='artwork'){setPane('artwork');return;}
+    closePlayer();
+  };
 
   return (
     <Modal
       visible={playerVisible}
+      onShow={focusPipReturn}
       animationType="slide"
       transparent
       statusBarTranslucent
       // iOS: a modal only turns to orientations listed here (Orientation decides when it may)
       supportedOrientations={PLAYER_ORIENTATIONS}
-      onRequestClose={() => (mvFull ? setMvFull(false) : setIsPlayerOpen(false))}
+      onRequestClose={back}
     >
       {/* while swiping down, the app shows through (dimmed) behind the player */}
       <Animated.View
@@ -2178,6 +2692,8 @@ export const FullPlayerModal: React.FC = () => {
         ]}
       />
       <Animated.View
+        {...switchKeys}
+        onTouchStart={touchStart} onTouchEnd={touchEnd} onTouchCancel={touchEnd}
         // minimal: any touch brings the faded buttons back (it only listens — the touch still
         // reaches what it touched)
         onStartShouldSetResponderCapture={() => {
@@ -2194,88 +2710,162 @@ export const FullPlayerModal: React.FC = () => {
                 transform: [{ translateY: dragY }],
               }
             : null),
-          // web preview: drags must not turn into text selection
-          ...(Platform.OS === 'web' ? ({ userSelect: 'none' } as object) : null),
+          // Oversized backdrop art must not turn the player into a scrollable
+          // viewport when the browser focuses the style switch or lyrics.
+          ...(Platform.OS === 'web' ? ({
+            overflow: 'clip',
+            userSelect: 'none',
+          } as object) : null),
         }}
       >
         <LinearGradient
-          colors={gradientColors}
+          colors={pane==='styles'?['#111015','#111015']:gradientColors}
           start={{ x: 0.1, y: 0 }}
           end={{ x: 0.9, y: 1 }}
           style={[
             styles.root,
             {
               paddingTop: padT,
-              paddingBottom: padB,
+              paddingBottom: padB-reachOffset,
               paddingLeft: padL,
               paddingRight: padR,
             },
           ]}
         >
-          {ambientBackdrop && (
+          {cinemaTitle && <View pointerEvents="none" style={[StyleSheet.absoluteFill,{overflow:'hidden',backgroundColor:'#09080c'}]}>
+            <Animated.View style={{height:'78%',transform:[{scale:intro.interpolate({inputRange:[0,1],outputRange:[1.065,1]})}]}}>
+              {sleeve(Math.min(winW,winH*.7))}
+            </Animated.View>
+            {closeArt&&<CoverEnding value={closing} effect={coverEnd} full={false}/>}
+            <LinearGradient style={StyleSheet.absoluteFill} locations={[0,.19,.38,.64,.775,1]}
+              colors={['#060509bf','#06050910','#06050905','#070609ea','#070609','#070609']}/>
+          </View>}
+          {glass && ambientBackdrop && pane==='artwork' && !videoAmbientOn && !showVideo ? (
+            <LiquidScene track={currentTrack} level={ambient.level} wide={twoCol}/>
+          ) : pane!=='styles' && ambientBackdrop && (!liquid || glass) && (
             <AmbientBackdrop
-              artworkUrl={currentTrack.artworkUrl}
               colors={ambientColors}
               level={ambient.level}
               energy={energy}
-              still={ambient.reduceMotion}
-              rest={videoAmbientOn}
-              drift={backTilt.on ? Math.round(18 * reach) : 0}
+              focus={lyricSurface||pane==='lyrics'?'words':pane==='artwork'?'sleeve':'utility'}
+              wide={twoCol&&!reading}
+              still={calmScene}
+              rest={videoAmbientOn||mvFull}
+              drift={backTilt.on ? Math.round(9 * reach) : 0}
             />
           )}
+          {look.style==='TYPOGRAPHY' && pane!=='styles' && <LinearGradient pointerEvents="none" style={StyleSheet.absoluteFill}
+            colors={['#09070cb3','#100b16a1','#080710ed']}/>}
           {/* the music video's scenes light the player (moves with the picture — also with Reduce
               Motion and while the camera button hides the picture: the video is content, not a
               decorative animation) */}
-          {videoAmbientOn && !mvFull && <VideoAmbient live level={prefs.videoAmbientLevel} />}
+          {pane!=='styles' && videoAmbientOn && !mvFull && <VideoAmbient live level={prefs.videoAmbientLevel} />}
           {/* minimal: half the specks (quieter, still alive) */}
           <DustField
-            on={dustTilt.on && !mvFull}
+            on={dustTilt.on && !mvFull && pane!=='styles' && look.style!=='GALLERY' && look.style!=='CINEMATIC'}
             colors={ambientColors.corners}
             energy={energy}
-            sparse={minimal}
+            sparse={minimal||flagship}
           />
-          {twoCol ? (
-            // landscape: the picture (or the open pane) on the left, everything you press on the
-            // right — top bar at the top, deck at the bottom, the controls centred between
-            <View style={styles.landRow}>
-              <View style={styles.landLeft}>{stageEl}</View>
-              <View style={[styles.landRight, { width: rightW }]}>
-                {topBarEl}
-                <View style={styles.landControls}>{controlsEl}</View>
-                {deckEl}
+          {pane==='pair'&&<LinearGradient pointerEvents="none" style={StyleSheet.absoluteFill}
+            colors={['#09090e61','#09090e8b','#09090ed1']}/>}
+          {reading && <LinearGradient pointerEvents="none" style={StyleSheet.absoluteFill}
+            colors={['#0a091137', '#0a091127', '#09080dc0']} locations={[0, .55, 1]}/>}
+          {miu.visible?null:pane==='pair'? (
+            <JukeboxPane video={videoReady||videoPending} close={()=>setPane('queue')}/>
+          ) : pane==='styles'? <StyleStudio close={closeStudio} back={studioBack}/> : (
+            // One mounted surface in both geometries. An absolutely positioned
+            // stage reserves the left column while the normal vertical rail
+            // hugs the right. Rotation therefore doesn't recreate an editor,
+            // abandon the current find, or reload the video decoder.
+            <View accessibilityElementsHidden={mvFull} importantForAccessibility={mvFull?'no-hide-descendants':'auto'}
+              {...(Platform.OS==='web'&&mvFull?{inert:true,'aria-hidden':true}:{})}
+              style={[styles.playerRail, twoCol&&!reading&&{paddingLeft:leftW+LAND_GAP}]}>
+              {!reading && topBarEl}
+              <View style={twoCol&&!reading?[styles.stageAside,{width:leftW}]:styles.stageRail}>
+                {stageEl}
               </View>
+              {!reading && <View style={twoCol?styles.landControls:undefined}>{controlsEl}</View>}
+              {!reading && deckEl}
             </View>
-          ) : (
-            <>
-              {topBarEl}
-              {stageEl}
-              {controlsEl}
-              {deckEl}
-            </>
           )}
         </LinearGradient>
-        <MvFullscreen visible={mvFull} onClose={() => setMvFull(false)} />
+        <MvFullscreen dismissTray={dismissFullTray} visible={mvFull} motion={!calmScene} coverEnding={fullscreenEnding} vocalTailAt={curtainAt} curtainReading={curtainReading} row={rowId} onClose={() => setMvFull(false)} />
       </Animated.View>
+      {passage && passageOpen && <LyricsFinder title={currentTrack.title} lyrics={timedLyrics} fontFamily={fontFamily}
+        jump={{anchor:passage.anchor,onSeek:pickPassage,valid:validPassage}} onClose={closePassage}/>}
+      {miu.visible&&<MiuSetPanel set={miu} motion={listeningMotion}/>}
       <SheetSlot layer="player" />
     </Modal>
   );
 };
 
+// The speaker and its numeric readout share a fixed slot. Scrubbing never
+// moves the slider, nor does a key repeat need to re-render the cover.
+function VolumeRail({value,adjust,label,detail,ink,tick}:{
+  value:number;adjust:(v:number)=>void;label:string;detail:boolean;ink:string;tick:()=>void;
+}) {
+  const [reading,setReading]=useState<number>();
+  const held=useRef(false);
+  const hide=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  const release=()=>{
+    held.current=false;
+    clearTimeout(hide.current);
+    hide.current=setTimeout(()=>setReading(undefined),850);
+  };
+  useEffect(()=>()=>clearTimeout(hide.current),[]);
+  const low=<Ionicons name={value<=0?'volume-mute':'volume-low'} size={detail?18:16} color={ink}/>;
+  return <>
+    {detail?<View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      style={styles.volumeReading}>
+      {reading===undefined?low:<Text testID="volume-reading" numberOfLines={1} maxFontSizeMultiplier={1.2}
+        style={styles.volumePercent}>{reading}%</Text>}
+    </View>:low}
+    <ScrubBar value={value} onChange={n=>{
+        if (detail) {
+          setReading(Math.round(n*100));
+          if (!held.current) release();
+        }
+        adjust(n);
+      }}
+      onScrubStart={detail?()=>{clearTimeout(hide.current);held.current=true;}:undefined}
+      onScrubEnd={detail?release:undefined}
+      color={detail?'#ffffffac':'#ffffffdb'} trackColor={detail?'#ffffff32':'#ffffff2e'}
+      thickness={detail?3:4} haptic={tick} accessibilityLabel={label}
+      style={{flex:1,marginVertical:detail?0:-12}}/>
+    <Ionicons name="volume-high" size={detail?18:16} color={ink}/>
+  </>;
+}
+
+const SleepTap = React.forwardRef<View, React.ComponentProps<typeof Tap>>((props,ref)=>{
+  const remaining=useSleepRemaining();
+  return <Tap {...props} ref={ref} accessibilityValue={remaining===null?undefined:{text:formatSleepLeft(remaining)}}/>;
+});
+SleepTap.displayName='SleepTap';
+
 /** Live sleep countdown — the only thing that re-renders every second while a timer runs */
 const SleepCountdown: React.FC<{ big?: boolean }> = ({ big }) => {
   const left = useSleepRemaining();
   if (left === null) return null;
-  return <Text style={big ? styles.sleepBig : undefined}>{formatSleepLeft(left)}</Text>;
+  return <Text testID={big?'sleep-left':undefined} style={big ? styles.sleepBig : undefined}>{formatSleepLeft(left)}</Text>;
 };
 
 /**
  * Seek bar + timestamps. The only part of the player that follows the playback clock, so the
  * position ticking 4×/s re-renders this strip instead of the whole player (cover, glow, SVG).
  */
+type PlayerPassage={anchor:number;token:number;lyrics?:LyricsData;offset:number;seek:(sec:number)=>void};
 const SeekSection: React.FC<{
+  jump:boolean; openPassage:(value:PlayerPassage)=>void;
+  liquid: boolean;
+  children:React.ReactNode; floatingTitle:boolean;
+  title:string; fontFamily?:string; active:boolean;
+  lyrics?:LyricsData; preview:SeekPreview; offset:number;
+  token:number; currentToken:()=>number;
   /** minimal look: a hairline bar (it still thickens under the finger), no thumb */
   minimal?: boolean;
-  live: boolean;
+  albumView?:boolean; oneRowSeek?:boolean;
+  live: boolean; dial:boolean; meter:boolean; high:string;
   genre?: string;
   durationSec: number;
   color: string;
@@ -2286,8 +2876,9 @@ const SeekSection: React.FC<{
   onHaptic: () => void;
 }> = React.memo(
   ({
-    minimal,
-    live,
+    children,floatingTitle,lyrics,offset,liquid,fontFamily,active,preview,token,currentToken,jump,openPassage,
+    minimal,albumView,oneRowSeek,
+    live,dial,meter,high,
     genre,
     durationSec,
     color,
@@ -2297,9 +2888,17 @@ const SeekSection: React.FC<{
     seekTo,
     onHaptic,
   }) => {
-    const positionSec = usePositionSecWhile(useOnScreen());
+    const timeStyle = [styles.timestampText, liquid && styles.liquidText, albumView && styles.albumTime];
+    const at = albumView ? (sec:number)=>railTime(sec,false,oneRowSeek&&durationSec>=600) : formatTimeSec;
+    const visible=useOnScreen();
+    // Keep the passage picker on the instant the listener opened it. Audio
+    // can continue playing; the list need not rerender on every clock tick.
+    const positionSec=usePositionSecWhile(visible&&!jump);
     // while dragging, the timestamps preview the target and the seek happens on release
     const [seekPreview, setSeekPreview] = useState<number | null>(null);
+    const [fine, setFine] = useState<boolean>();
+    const settle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    useEffect(() => () => clearTimeout(settle.current), []);
     const progress =
       seekPreview != null && durationSec > 0
         ? Math.min(1, Math.max(0, seekPreview / durationSec))
@@ -2307,54 +2906,139 @@ const SeekSection: React.FC<{
           ? Math.min(1, Math.max(0, positionSec / durationSec))
           : 0;
     const shownPos = seekPreview ?? positionSec;
-    return live ? (
+    const heldToken=useRef<number | undefined>(undefined);
+    const seekable=active&&!live&&Number.isFinite(durationSec)&&durationSec>0;
+    const precision = albumView && preview!=='off' && seekable && visible && !jump
+      ? {duration:durationSec,setFine,hint:vi?'Kéo lên hoặc xuống để tua mịn':'Drag up or down for fine seeking'}
+      : undefined;
+    const clockButton=useRef<View>(null);
+    const hadJump=useRef(jump);
+    useEffect(()=>{
+      const restore=hadJump.current&&!jump&&seekable;
+      hadJump.current=jump;
+      if(restore&&Platform.OS==='web'&&document.activeElement===document.body){
+        const frame=requestAnimationFrame(()=>{
+          if(document.activeElement===document.body)clockButton.current?.focus();
+        });
+        return ()=>cancelAnimationFrame(frame);
+      }
+    },[jump,seekable]);
+    useEffect(()=>{
+      clearTimeout(settle.current);
+      setSeekPreview(null);
+      setFine(undefined);
+    },[token]);
+    const caption=preview==='lyrics'&&lyrics&&seekPreview!=null?lyricAt(lyrics.lines,shownPos,offset)?.text:undefined;
+    const lens=seekable&&preview!=='off'&&seekPreview!=null;
+    const clockStyle=albumView ? [styles.albumClock,!oneRowSeek&&styles.raisedClock] : styles.clockTarget;
+    const elapsed=!live && (
+      <Tap ref={clockButton} testID="passage-open" accessibilityRole="button" disabled={!seekable} style={clockStyle}
+        accessibilityLabel={(vi?'Tìm đoạn nhạc, đã phát ':'Find a passage, elapsed ')+at(shownPos)}
+        onPress={()=>{
+          if(!seekable||token!==currentToken())return;
+          onHaptic();
+          openPassage({anchor:shownPos,token,lyrics,offset,seek:seekTo});
+        }}>
+        <Text style={[timeStyle, seekPreview != null && { color: '#FFFFFF' }]}>
+          {at(shownPos)}
+        </Text>
+        {seekable&&<Ionicons name="search-outline" size={albumView?15:12} color="#ffffffbf"
+          style={albumView&&!oneRowSeek?{marginLeft:8}:undefined}/>}
+
+        {albumView&&!oneRowSeek&&durationSec<3600&&seekable&&
+          <Text numberOfLines={1} style={styles.passageHint}>{vi?'Tìm đoạn':'Find'}</Text>}
+      </Tap>
+    );
+    const total=!live && (
+      <Tap onPress={onToggleRemaining} accessibilityRole="button" style={[clockStyle,{justifyContent:'flex-end'}]}
+        accessibilityValue={{text:at(showRemaining?Math.max(0,durationSec-shownPos):durationSec)}}
+        accessibilityLabel={showRemaining?(vi?'Hiện tổng thời lượng':'Show total duration'):(vi?'Hiện thời gian còn lại':'Show time remaining')}>
+        <Text style={timeStyle}>
+          {showRemaining
+            ? `\u2212${at(Math.max(0, durationSec - shownPos))}`
+            : at(durationSec)}
+        </Text>
+      </Tap>
+    );
+    // Occupy the title's existing footprint only until release. Its invisible
+    // original keeps the rail stationary even if a lyric wraps. Cinema prints
+    // its title into the artwork instead, so use the space between clocks.
+    return <>
+      {floatingTitle?children:<View>
+        <View style={lens&&styles.hiddenTitle} pointerEvents={lens?'none':'auto'}
+          accessibilityElementsHidden={lens} importantForAccessibility={lens?'no-hide-descendants':'auto'}>{children}</View>
+        {lens&&<View testID="seek-lens" pointerEvents="none" style={[styles.seekLens,albumView&&styles.albumLens]}>
+          {precision && fine!=null ?
+            <View style={styles.railReadout}>
+              <Text testID="seek-digits" numberOfLines={1} style={styles.fineDigits}
+                maxFontSizeMultiplier={1.2}>{railTime(shownPos,fine)}</Text>
+              <Text testID="seek-precision" numberOfLines={1} maxFontSizeMultiplier={1.18}
+                style={[styles.fineHint,fine&&styles.fineOn]}>
+                {fine ? (vi?'Tua mịn':'Fine seek') : (vi?'↓ Tua mịn':'↓ Fine seek')}
+              </Text>
+            </View>
+            : <Text style={styles.lensTime} maxFontSizeMultiplier={1.4}>{at(shownPos)}</Text>}
+          {caption?<><View style={styles.lensRule}/>
+            <Text style={[styles.lensWords,{fontFamily}]} numberOfLines={2} maxFontSizeMultiplier={1.35}>{caption}</Text>
+          </>:<Text style={styles.lensTotal} maxFontSizeMultiplier={1.4}>/ {at(durationSec)}</Text>}
+        </View>}
+      </View>}
+      {live ? (
       <View style={styles.seekSection}>
-        <View style={[styles.seekTrack, { backgroundColor: 'rgba(239,68,68,0.25)' }]}>
-          <View style={[styles.seekFill, { width: '100%', backgroundColor: '#EF4444' }]} />
-        </View>
-        <View style={styles.timestampRow}>
-          <Text style={[styles.timestampText, { color: '#FCA5A5', fontWeight: '900' }]}>
-            ● LIVE · {formatTimeSec(positionSec)}
-          </Text>
-          <Text style={styles.timestampText}>{genre || 'Radio'}</Text>
+        {!dial&&<View testID="radio-meter" accessibilityElementsHidden style={{height:24,justifyContent:'center'}}>
+          {meter?<SpectrumBars bars={30} isPlaying height={18} color={high} colorHigh="#fff0d0" radio/>:
+            <View style={{height:2,borderRadius:1,backgroundColor:'#ffffff35'}}/>}
+        </View>}
+        <View style={[styles.timestampRow,{alignItems:'center',gap:10,marginTop:5}]}>
+          <View style={{flexDirection:'row',alignItems:'center',gap:6}}>
+            <View style={{backgroundColor:'#ff767e',width:7,height:7,borderRadius:4}}/>
+            <Text style={[styles.timestampText,{color:'#ffbdbc',fontWeight:'700',letterSpacing:.7}]}>
+              {vi?'TRỰC TIẾP':'LIVE'}
+            </Text>
+            <Text style={timeStyle}>{formatTimeSec(positionSec)}</Text>
+          </View>
+          <Text numberOfLines={1} style={[timeStyle,{flexShrink:1}]}>{genre || 'Radio'}</Text>
         </View>
       </View>
     ) : (
-      <View style={styles.seekSection}>
+      <View style={[albumView ? styles.albumSeek : styles.seekSection, oneRowSeek && styles.inlineSeek]}>
+        {oneRowSeek && elapsed}
         <ScrubBar
           value={progress}
           thumb={!minimal}
           thickness={minimal ? 4 : 5}
           color={color}
-          trackColor="rgba(255,255,255,0.22)"
-          disabled={durationSec <= 0}
-          onChange={(r) => setSeekPreview(r * durationSec)}
+          trackColor={albumView?'#ffffff4a':'rgba(255,255,255,0.22)'}
+          disabled={!seekable||!visible||jump}
+          precision={precision}
+          onScrubStart={()=>{heldToken.current=token;if(precision)setFine(false);}}
+          onScrubEnd={()=>{heldToken.current=undefined;setFine(undefined);}}
+          onScrubCancel={()=>setSeekPreview(null)}
+          onChange={(r) => {
+            clearTimeout(settle.current);
+            setSeekPreview(r * durationSec);
+          }}
           onCommit={(r) => {
-            if (durationSec > 0) seekTo(r * durationSec);
+            if(!seekable||currentToken()!==(heldToken.current??token)){setSeekPreview(null);return;}
+            seekTo(r * durationSec);
             // keep the preview a beat so the bar doesn't flash back before the seek lands
-            setTimeout(() => setSeekPreview(null), 250);
+            settle.current = setTimeout(() => setSeekPreview(null), 250);
           }}
           haptic={onHaptic}
           step={durationSec > 0 ? Math.min(1, 10 / durationSec) : 0.05}
           accessibilityLabel={vi ? 'Tiến độ bài hát' : 'Song position'}
-          accessibilityValueText={`${formatTimeSec(shownPos)} / ${formatTimeSec(durationSec)}`}
-          style={{ marginVertical: -10 }}
+          accessibilityValueText={`${at(shownPos)} / ${at(durationSec)}`}
+          style={oneRowSeek ? {flex:1,minWidth:44} : albumView ? undefined : {marginTop:-10,marginBottom:-4}}
         />
 
-        <View style={styles.timestampRow}>
-          <Text style={[styles.timestampText, seekPreview != null && { color: '#FFFFFF' }]}>
-            {formatTimeSec(shownPos)}
-          </Text>
-          <Tap onPress={onToggleRemaining}>
-            <Text style={styles.timestampText}>
-              {showRemaining
-                ? `\u2212${formatTimeSec(Math.max(0, durationSec - shownPos))}`
-                : formatTimeSec(durationSec)}
-            </Text>
-          </Tap>
-        </View>
+        {oneRowSeek ? total : <View style={[styles.timestampRow,albumView?styles.albumClocks:styles.clockTargets]}>
+          {elapsed}
+          {lens&&floatingTitle&&<Text testID="seek-lens" numberOfLines={1}
+            style={styles.cinemaLens}>{caption||at(shownPos)}</Text>}
+          {total}
+        </View>}
       </View>
-    );
+    )}</>;
   }
 );
 
@@ -2377,6 +3061,23 @@ const styles = StyleSheet.create({
     borderRadius: 19,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  railBtn: { width: 44, height: 44, borderRadius: 22, alignItems:'center', justifyContent:'center' },
+  centerSource: { marginLeft:46 },
+  flagshipQuality: { minHeight:44, minWidth:44, paddingVertical:3,paddingHorizontal:4,
+    marginHorizontal:2,backgroundColor:'transparent' },
+  flagshipQualityText: { fontSize:13, fontWeight:'600',color:'#ffffffd4' },
+  flagshipTitle: { fontSize:26,fontWeight:'700',letterSpacing:-.65 },
+  flagshipArtist: { fontSize:14,letterSpacing:.1,color:'#ffffffbd' },
+  albumTitle: { fontSize:28, letterSpacing:-.72 },
+  albumArtist: { fontSize:16 },
+  pocketTitle: { fontSize:24, letterSpacing:-.60 },
+  pocketArtist: { fontSize:12.5, letterSpacing:-.25, color:'#ffffffcc' },
+  flagshipLike: { backgroundColor:'transparent' },
+  flagshipPlay: { shadowOpacity:.16,shadowRadius:11,borderWidth:StyleSheet.hairlineWidth,borderColor:'#ffffff38' },
+  flagshipDeck: {
+    borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:'#ffffff27',borderRadius:0,
+    paddingTop:4,paddingBottom:4,
   },
   styleChipBtn: {
     width: 36,
@@ -2403,14 +3104,24 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
+  readerWrap: { width: '100%', alignSelf: 'center', maxWidth: 720, paddingTop: 8 },
+  readerLocator: { ...StyleSheet.absoluteFillObject, backgroundColor:'#0709119c', alignItems:'center',
+    justifyContent:'center', borderRadius:9 },
+  readerDock: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+  readerMeta: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 11, minHeight: 44, marginRight: 6 },
+  readerCover: { width: 42, height: 42, borderRadius: 9 },
+  readerTitle: { fontSize: 16, fontWeight: '700', color: '#fff' },
+  readerArtist: { fontSize: 13, color: '#ffffffc9', marginTop: 3 },
   stageArea: {
     flex: 1,
     justifyContent: 'center',
     marginVertical: 6,
   },
-  landRow: { flex: 1, flexDirection: 'row', gap: LAND_GAP },
-  landLeft: { flex: 1 },
-  landRight: { justifyContent: 'space-between' },
+  playerRail: { flex: 1, minHeight: 0, justifyContent: 'space-between' },
+  stageRail: { flex: 1, minHeight: 0, minWidth: 0 },
+  stageAside: { position: 'absolute', left: 0, top: 0, bottom: 0 },
+  cinemaLandscape: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  cinemaSleeve: { alignSelf: 'center', overflow: 'hidden', borderRadius: 12 },
   landControls: { flex: 1, justifyContent: 'center' },
   mvLyrics: { marginTop: 10 },
   flagshipCoverCenter: {
@@ -2470,102 +3181,66 @@ const styles = StyleSheet.create({
     width: 6,
     borderRadius: 3,
   },
-  centerStage: { flex: 1, justifyContent: 'center' },
-  // its own style, not overlayCard + overrides: on iOS (Yoga) `flex: 1` with flexBasis 'auto' still
-  // means a 0 basis, so with flexGrow 0 the card collapsed to nothing — the empty sleep pane
-  sleepCard: {
-    borderRadius: 28,
-    padding: 18,
+  centerStage: { flex: 1, minHeight: 0, justifyContent: 'center' },
+  // Keep the intrinsic height on Yoga. Using flex:1 with flexGrow:0
+  // collapses a timer that otherwise fits; only the body should shrink.
+  sheetCard: {
+    width: '100%', alignSelf: 'center', maxWidth: 440, maxHeight: '100%',
+    flexShrink: 1, minHeight: 0, borderRadius: 24, overflow: 'hidden',
   },
-  sleepLive: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 12,
+  sheetHeader: {
+    flexDirection: 'row', alignItems: 'center', paddingLeft: 17, paddingRight: 6,
+    paddingVertical: 5, gap: 8,
+  },
+  sheetDone: { minWidth: 44, minHeight: 44, paddingHorizontal: 6, justifyContent: 'center', alignItems: 'center' },
+  sheetTitle: { flex: 1, color: '#fff', fontSize: 17, fontWeight: '700' },
+  sheetSong: { fontSize: 16, fontWeight: '600', color: '#fff', textAlign: 'center', marginVertical: 6 },
+  sheetBody: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
+  sheetInset: { paddingHorizontal: 12, paddingTop: 3, paddingBottom: 12 },
+  subHelper: { color: HOLYSIC_COLORS.textSecondary, fontSize: 14, lineHeight: 20 },
+  toolGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  toolOption: {
+    flexBasis: '44%', flexGrow: 1, minHeight: 76, gap: 6,
+    paddingVertical: 10, paddingHorizontal: 5, borderRadius: 14,
+    alignItems: 'center', justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.07)',
+  },
+  sleepStatus: {
+    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center',
+    justifyContent: 'space-between', gap: 4, marginBottom: 10,
   },
   sleepBig: {
-    color: '#FFFFFF',
-    fontSize: 34,
-    fontWeight: '800',
-    fontVariant: ['tabular-nums'],
-    letterSpacing: -0.5,
+    color: '#FFFFFF', fontSize: 28, fontWeight: '700',
+    fontVariant: ['tabular-nums'], letterSpacing: -0.5,
   },
   sleepExtend: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 99,
-    borderWidth: 1,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent:'center',
+    gap: 2, paddingHorizontal: 7, borderRadius: 22,
+    backgroundColor: 'rgba(255,255,255,0.08)',
   },
-  overlayCard: {
-    flex: 1,
-    borderRadius: 28,
-    padding: 18,
-  },
-  paneHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 10,
-  },
-  paneTitle: {
-    color: '#FFFFFF',
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  subHelper: {
-    color: HOLYSIC_COLORS.textSecondary,
-    fontSize: 13,
-    lineHeight: 19,
-  },
-  sleepGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 14,
-  },
+  sleepGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 },
   sleepOption: {
-    flexGrow: 1,
-    minWidth: '28%',
-    alignItems: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 4,
-    borderRadius: 14,
-    borderWidth: 1,
-    backgroundColor: 'rgba(255,255,255,0.06)',
+    flexBasis: '29%', flexGrow: 1, minHeight: 44, alignItems: 'center',
+    justifyContent: 'center', paddingVertical: 6, paddingHorizontal: 3,
+    borderRadius: 13, backgroundColor: 'rgba(255,255,255,0.08)',
   },
-  sleepOptionWide: {
-    minWidth: '40%',
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 6,
+  sleepOptionText: { color: '#FFFFFF', fontWeight: '600', fontSize: 14, textAlign: 'center', flexShrink: 1 },
+  sleepRow: {
+    flexDirection: 'row', minHeight: 44, alignItems: 'center', gap: 9,
+    paddingVertical: 5, paddingHorizontal: 6,
   },
-  sleepOptionText: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-    fontSize: 14,
-  },
+  sleepRowText: { flex: 1, color: '#fff', fontWeight: '600', fontSize: 15 },
+  sleepRowLine: { borderTopColor:'#ffffff26', borderTopWidth:StyleSheet.hairlineWidth },
   turnOffSleepBtn: {
-    marginTop: 18,
-    paddingVertical: 12,
-    borderRadius: 14,
-    backgroundColor: 'rgba(248, 113, 113, 0.14)',
-    alignItems: 'center',
+    minHeight: 44, minWidth: 44, paddingHorizontal: 9, paddingVertical: 6, borderRadius: 22,
+    backgroundColor: 'rgba(248,113,113,0.13)', alignItems: 'center', justifyContent: 'center',
   },
-  diagActions: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  diagActions: { flexDirection: 'row', flexWrap:'wrap', gap: 8, marginTop: 10 },
   diagBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 99,
-    backgroundColor: 'rgba(255,255,255,0.12)',
+    minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 14,
+    paddingVertical: 6, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.10)',
   },
-  diagBtnText: { color: '#FFF', fontWeight: '700', fontSize: 12.5 },
+  diagBtnText: { color: '#FFF', fontWeight: '600', fontSize: 14 },
   diagRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -2614,6 +3289,10 @@ const styles = StyleSheet.create({
   controlsBlock: {
     marginTop: 4,
   },
+  shortControls:{marginTop:1},
+  albumCaption:{marginBottom:4},
+  shortTransport:{marginTop:4,marginBottom:2},
+  shortVolume:{marginTop:0,marginBottom:0},
   songInfoRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2686,6 +3365,8 @@ const styles = StyleSheet.create({
   },
   songInfoTight: { marginBottom: 8 },
   trackTitleTight: { fontSize: 19 },
+  wideTitle: { fontSize: 22 },
+  shallowArtist: { color: '#ffffffb0', fontWeight: '500' },
   transportTight: { marginVertical: 2 },
   bigPlayTight: { width: 60, height: 60, borderRadius: 30 },
   trackArtist: {
@@ -2705,6 +3386,29 @@ const styles = StyleSheet.create({
   seekSection: {
     marginBottom: 12,
   },
+  hiddenTitle:{opacity:0},
+  seekLens: {
+    ...StyleSheet.absoluteFillObject,flexDirection:'row',alignItems:'center',gap:13,paddingBottom:11,
+  },
+  albumLens:{paddingBottom:4},
+  railReadout:{flexShrink:0,justifyContent:'center'},
+  fineDigits:{fontSize:21,fontWeight:'700',letterSpacing:-.5,color:'#fff',fontVariant:['tabular-nums']},
+  fineHint:{fontSize:11.5,color:'#ffffffbe',fontWeight:'500'},
+  fineOn:{color:'#fff',fontWeight:'700'},
+  lensTime:{fontSize:23,color:'#fff',fontWeight:'700',fontVariant:['tabular-nums'],letterSpacing:-.6},
+  lensTotal:{fontSize:18,color:'#ffffffbb',fontWeight:'500',fontVariant:['tabular-nums']},
+  lensRule:{height:29,width:1,backgroundColor:'#ffffff55'},
+  lensWords:{fontSize:18,lineHeight:22,color:'#fff',fontWeight:'600',letterSpacing:-.2,flex:1},
+  cinemaLens:{flex:1,fontSize:13,color:'#fff',fontWeight:'600',textAlign:'center',paddingBottom:10},
+  albumSeek:{marginBottom:0},
+  inlineSeek:{flexDirection:'row',alignItems:'center',gap:10},
+  albumClock:{flexDirection:'row',alignItems:'center',minHeight:44,minWidth:44,gap:4},
+  albumClocks:{marginTop:0},
+  raisedClock:{paddingBottom:14},
+  albumTime:{fontSize:13,color:'#ffffffd4'},
+  passageHint:{fontSize:13,color:'#ffffffc4',fontWeight:'500',flexShrink:1},
+  clockTargets:{marginTop:0,marginBottom:-21,alignItems:'stretch'},
+  clockTarget:{flexDirection:'row',alignItems:'center',minWidth:54,minHeight:32,paddingBottom:10,gap:4},
   seekTrack: {
     height: 5,
     borderRadius: 3,
@@ -2720,9 +3424,10 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginTop: 2,
   },
+  liquidText: {color:'#fffffff0'},
   timestampText: {
-    color: 'rgba(255,255,255,0.52)',
-    fontSize: 11.5,
+    color: 'rgba(255,255,255,0.76)',
+    fontSize: 12,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
@@ -2734,9 +3439,10 @@ const styles = StyleSheet.create({
     marginVertical: 8,
   },
   sideCtrl: {
-    padding: 8,
+    width: 44, height: 44, alignItems: 'center', justifyContent: 'center',
     position: 'relative',
   },
+  activeDot: { position:'absolute', bottom:3, width:4, height:4, borderRadius:2 },
   repeatOneDot: {
     position: 'absolute',
     top: 3,
@@ -2766,6 +3472,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   grabber: { width: 38, height: 5, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.32)' },
+  volumeReading:{width:39,height:44,alignItems:'center',justifyContent:'center'},
+  volumePercent:{color:'#fff',fontSize:12,fontWeight:'600',fontVariant:['tabular-nums']},
+  railVolume:{minHeight:44,paddingHorizontal:0,gap:7,marginTop:0,marginBottom:4},
   volumeRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2818,6 +3527,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
   },
   deckPill: {
+    minHeight:44,
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
@@ -2826,15 +3536,18 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 16,
   },
+  shortDeck: { paddingTop: 1, paddingBottom: 1, marginTop: 0 },
+  deckPillShort: { minHeight:44, paddingVertical: 2 },
   deckPillCompact: {
     flexDirection: 'column',
     paddingHorizontal: 4,
     gap: 3,
-    paddingVertical: 8,
-    minHeight: 50,
+    paddingVertical: 6,
+    minHeight: 48,
   },
   deckLabel: {
     color: '#FFFFFF',
+    textAlign:'center',
     fontSize: 11.5,
     fontWeight: '700',
   },

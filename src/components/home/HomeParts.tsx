@@ -1,3 +1,5 @@
+import { exactHeight, type useHomeMotionLock } from './useHomeMotionLock';
+import { HomeEditorStore } from './homeEditorStore';
 // The pieces of the Home (preview 52 — "Apple Music × Halo Noir"): every block has its own form so
 // the page reads like a composed magazine rather than a stack of identical shelves — tall Top Picks
 // cards, a two-row library grid, typographic mix covers, a memory banner, the chart with its big
@@ -28,6 +30,9 @@ import { usePlayerCovering } from '../../services/ui/playerStack';
 import { mix, withAlpha } from '../../theme/colorMath';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { AlbumSummary, Track } from '../../types/music';
+import {PlaylistJacket} from '../library/PlaylistJacket';
+import type {DownloadIndex} from '../../services/download/downloadRecord';
+import type {Playlist} from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
 import { HALO_GOLD } from '../brand/HaloGlow';
 import { TrackRow } from '../TrackRow';
@@ -51,13 +56,15 @@ export const SectionHead: React.FC<{
   onToggle?: () => void;
   more?: { label: string; onPress: () => void };
   right?: React.ReactNode;
+  wrapTitle?: boolean;
   accent: string;
   vi: boolean;
-}> = ({ title, sub, folded, onToggle, more, right, accent, vi }) => {
+}> = ({ title, sub, folded, onToggle, more, right, wrapTitle, accent, vi }) => {
   // 4" phones: one size down so "Thư viện của bạn" fits beside its link
-  const narrow = useWindowDimensions().width < 360;
+  const {width,height} = useWindowDimensions();
+  const narrow = width < 360;
   return (
-    <View style={styles.head}>
+    <View style={[styles.head,height<650&&{marginTop:24,marginBottom:10}]}>
       <Tap
         feedback="opacity"
         onPress={() => {
@@ -73,7 +80,7 @@ export const SectionHead: React.FC<{
       >
         <View style={styles.headTitleRow}>
           <Text
-            numberOfLines={1}
+            numberOfLines={wrapTitle ? undefined : 1}
             style={[styles.headTitle, narrow && { fontSize: 24 }, { flexShrink: 1 }]}
           >
             {title[0]} <Text style={[styles.headItalic, { color: accent }]}>{title[1]}</Text>
@@ -146,12 +153,14 @@ export const TextTabs: React.FC<{
 /** Artwork with an arched top — the Halo Noir silhouette (resume, the chart's number one) */
 export const Arch: React.FC<{
   uri?: string;
+  trackId?: string;
   seed?: string;
   w: number;
   h?: number;
   style?: StyleProp<ViewStyle>;
-}> = ({ uri, seed, w, h = w * 1.18, style }) => (
+}> = ({ uri, trackId, seed, w, h = w * 1.18, style }) => (
   <ArtworkImage
+    trackId={trackId}
     source={{ uri }}
     fallbackSeed={seed}
     style={[
@@ -171,12 +180,13 @@ export const Arch: React.FC<{
 
 /** A square cover with the radius scaled to its size */
 export const Cover: React.FC<{
-  track: Pick<Track, 'artworkUrl' | 'title' | 'artist'>;
+  track: Pick<Track, 'artworkUrl' | 'title' | 'artist'> & Partial<Pick<Track, 'id'>>;
   w: number;
   round?: boolean;
   style?: StyleProp<ViewStyle>;
 }> = ({ track, w, round, style }) => (
   <ArtworkImage
+    trackId={track.id}
     source={{ uri: track.artworkUrl }}
     fallbackSeed={track.title + track.artist}
     style={[
@@ -200,6 +210,7 @@ const Mosaic: React.FC<{ tracks: Track[]; size: number }> = ({ tracks, size }) =
       {four.map((t, i) => (
         <ArtworkImage
           key={i}
+          trackId={t.id}
           source={{ uri: t.artworkUrl }}
           fallbackSeed={t.title + t.artist}
           style={{ width: half, height: half }}
@@ -240,7 +251,7 @@ export const ResumeCard: React.FC<{
   vi: boolean;
 }> = ({ track, label, live, playing, dur, frac, onPlay, onOpen, vi }) => {
   const narrow = useWindowDimensions().width < 360;
-  const panel = useCoverPanel(track.artworkUrl, '#2A2230');
+  const panel = useCoverPanel(track.artworkUrl, '#2A2230', track.id);
   return (
     <Tap
       onPress={onOpen}
@@ -248,6 +259,7 @@ export const ResumeCard: React.FC<{
       accessibilityLabel={`${label}: ${track.title}, ${track.artist}`}
     >
       <ArtworkImage
+        trackId={track.id}
         source={{ uri: track.artworkUrl }}
         fallbackSeed={track.title + track.artist}
         blurRadius={Platform.OS === 'web' ? 34 : 40}
@@ -255,6 +267,7 @@ export const ResumeCard: React.FC<{
       />
       <View style={styles.resumeVeil} />
       <Arch
+        trackId={track.id}
         uri={track.artworkUrl}
         seed={track.title + track.artist}
         w={narrow ? 84 : 100}
@@ -304,36 +317,54 @@ export const ResumeCard: React.FC<{
 /** a shortcut's colour, deepened on light backgrounds (the pale gold / pink vanish on ivory) */
 export const doorTint = (tint: string) => (UI.dark ? tint : mix(tint, '#000000', 0.32));
 
-/** The (up to) four shortcuts pinned from the ⋯ sheet — round glass doors under the greeting */
+/** The (up to) four shortcuts pinned from the ⋯ sheet — a single row, without stacking badges over the art */
 export const Pins: React.FC<{
   doors: DoorId[];
+  playlists:Playlist[];downloads:DownloadIndex;
+  labels:Record<string,{name:string;art?:string}>;
   badges: Partial<Record<DoorId, string>>;
   onDoor: (id: DoorId) => void;
   vi: boolean;
-}> = ({ doors, badges, onDoor, vi }) => {
-  const front = doors.map((id) => DOORS.find((d) => d.id === id)!).filter(Boolean);
+}> = ({ doors, badges, onDoor, vi, labels, playlists, downloads }) => {
+  const {width,height,fontScale}=useWindowDimensions();
+  const low=height<=440 && width>height;
+  const front=doors.map(id=>{
+    const title=labels[id]?.name || (vi?'Mất kết nối':'Unavailable');
+    return DOORS.find(d=>d.id===id) ?? {id,vi:title,en:title,icon:id.startsWith('playlist:')?'list':id.startsWith('folder:')?'folder':id.startsWith('artist:')?'person':'musical-notes',tint:'#DCAB72'};
+  });
+  const jackets=new Map(front.map(({id})=>[id,id.startsWith('playlist:')?playlists.find(p=>p.id===id.slice(9)):undefined] as const));
+  const [largeLabels,setLargeLabels]=useState(false);
+  const cols=Math.max(1,front.length);
+  const wide=!low && (largeLabels||front.some(d=>(vi?d.vi:d.en).length*6.7*fontScale>(width-36)/cols));
+  const count=wide?Math.min(2,cols):cols;
+  const sleeve=low?36:52;
+  const hasArt=front.some(({id})=>!!jackets.get(id)||!!labels[id]?.art);
   if (!front.length) return null;
   return (
-    <View style={styles.pins}>
-      {front.map((d) => (
+    <View style={[styles.pins,low&&{marginTop:0,rowGap:0}]} testID="home-pins">
+      {front.map((d,i) => (
         <Tap
           key={d.id}
           onPress={() => onDoor(d.id)}
-          style={styles.pin}
+          delayLongPress={450} onLongPress={HomeEditorStore.open}
+          style={[styles.pin,low&&{minHeight:44,paddingVertical:2},{width:(100/count+'%') as `${number}%`}]}
           accessibilityRole="button"
-          accessibilityLabel={`${vi ? d.vi : d.en}${badges[d.id] ? `, ${badges[d.id]}` : ''}`}
+          accessibilityLabel={`${d.id.startsWith('folder:')?(vi?'Thư mục ':'Folder '):d.id.startsWith('playlist:')?'Playlist, ':''}${vi ? d.vi : d.en}${badges[d.id] ? `, ${badges[d.id]}` : ''}`}
         >
-          <View style={styles.pinCircle}>
-            <Ionicons name={d.icon as any} size={21} color={doorTint(d.tint)} />
-            {badges[d.id] ? (
-              <View style={styles.badge}>
-                <Text numberOfLines={1} style={styles.badgeText}>
-                  {badges[d.id]}
-                </Text>
-              </View>
-            ) : null}
+          {i%count!==0&&!hasArt&&<View pointerEvents="none" style={styles.divider}/>}
+          <View style={[styles.pinIcon,hasArt&&{minHeight:sleeve}]}>
+            {jackets.get(d.id)?<PlaylistJacket pl={jackets.get(d.id)!} downloads={downloads} style={{width:sleeve,height:sleeve,borderRadius:9}}/>:
+            labels[d.id]?.art ? <ArtworkImage source={{uri:labels[d.id].art!}} fallbackSeed={d.vi}
+              style={{width:sleeve,height:sleeve,borderRadius:9}}/> :
+              <Ionicons name={d.icon as any} size={21} color={doorTint(d.tint)} />}
+            {/* Reserve the scaled line height even at zero. The first like
+                should never push the song under the listener's finger down. */}
+            {d.id in badges && <Text numberOfLines={1} style={[styles.badgeText,!!badges[d.id]&&{marginLeft:5}]}>
+              {badges[d.id] || '\u200b'}
+            </Text>}
           </View>
-          <Text numberOfLines={1} style={styles.pinLabel}>
+          <Text numberOfLines={wide || low?2:1} style={styles.pinLabel}
+            onLayout={Platform.OS==='web'&&!wide&&!low?e=>{if(e.nativeEvent.layout.height>20)setLargeLabels(true)}:undefined}>
             {vi ? d.vi : d.en}
           </Text>
         </Tap>
@@ -562,7 +593,30 @@ export const LibraryGrid: React.FC<{
 
 // ─────────────────────────── quick picks (pages of 4) ───────────────────────────
 
-export const QuickPages: React.FC<{ tracks: Track[]; pageW: number }> = ({ tracks, pageW }) => {
+// Home's network-only shelves (including the mood strip above Quick Picks)
+// disappear offline. Keep only their geometry during a gesture, not a stale
+// copy of any actions, songs or network content.
+export function HomeFootprint({hold,children,region}:{hold:boolean | undefined; children:React.ReactNode; region?:string}){
+  const height=useRef<number | undefined>(undefined), node=useRef<View>(null);
+  if(hold===undefined)return <>{children}</>;
+  return <View ref={node} testID={region?'home-region-'+region:undefined}
+    onLayout={e=>{if(!hold)height.current=exactHeight(node.current,e.nativeEvent.layout.height)}}
+    style={hold && height.current!==undefined ? {height:height.current,overflow:'hidden'}:undefined}>
+    {children}
+  </View>;
+}
+// Retire a revoked row, including its menu and keyboard targets, immediately.
+// Keep only its previous footprint until the user finishes their gesture.
+function QuickSlot({hidden,children}:{hidden:boolean;children:React.ReactNode}){
+  const height=useRef<number | undefined>(undefined), slot=useRef<View>(null);
+  return hidden ? <View pointerEvents="none" style={{height:height.current ?? 64}} /> :
+    <View ref={slot} onLayout={e=>{if(e.nativeEvent.layout.height)height.current=exactHeight(slot.current,e.nativeEvent.layout.height)}}>{children}</View>;
+}
+export const QuickPages: React.FC<{ tracks: Track[]; pageW: number;
+  onPlay?: (t:Track)=>void;
+  motion?: ReturnType<typeof useHomeMotionLock>;
+  allowed?:(t:Track)=>boolean;
+}> = ({ tracks, pageW, onPlay, motion, allowed }) => {
   const pages: Track[][] = [];
   for (let i = 0; i < Math.min(tracks.length, 16); i += 4) pages.push(tracks.slice(i, i + 4));
   return (
@@ -573,12 +627,18 @@ export const QuickPages: React.FC<{ tracks: Track[]; pageW: number }> = ({ track
       snapToInterval={pageW + 10}
       snapToAlignment="start"
       decelerationRate="fast"
+      onMomentumScrollBegin={motion?.mark}
+      onMomentumScrollEnd={motion?.settle}
+      onScrollBeginDrag={motion?.mark}
+      onScrollEndDrag={motion?.settle}
     >
       {pages.map((p, i) => (
         <View key={i} style={{ width: pageW }}>
-          {p.map((t) => (
-            <TrackRow key={t.id} track={t} queueContext={tracks} compact swipeable={false} />
-          ))}
+          {p.map(t => {
+            const key=t.source+':'+t.id;
+            const row=<TrackRow key={key} track={t} onPlay={onPlay} queueContext={tracks} compact roomyActions titleLines={pageW<300?3:2} swipeable={false} />;
+            return allowed?<QuickSlot key={key} hidden={!allowed(t)}>{row}</QuickSlot>:row;
+          })}
         </View>
       ))}
     </ScrollView>
@@ -681,7 +741,7 @@ export const MemoryBanner: React.FC<{
   onDismiss: () => void;
   vi: boolean;
 }> = ({ kicker, quote, detail, tracks, onPlay, onShuffle, onDismiss, vi }) => {
-  const tint = useCoverColors(tracks[0]?.artworkUrl);
+  const tint = useCoverColors(tracks[0]?.artworkUrl, tracks[0]?.id);
   const narrow = useWindowDimensions().width < 360;
   const glow = tint ? tint.primary : '#7D61AB';
   return (
@@ -831,6 +891,7 @@ export const ChartBlock: React.FC<{
               <OutlinedNumeral n="1" size={narrow ? 140 : 170} color={numColor} />
             </View>
             <Arch
+              trackId={lead.id}
               uri={lead.artworkUrl}
               seed={lead.title}
               w={narrow ? 88 : 104}
@@ -1102,7 +1163,7 @@ const styles = themedSheet(() => ({
     marginTop: 42,
     marginBottom: 14,
   },
-  headL: { flex: 1, minWidth: 0 },
+  headL: { flex: 1, minWidth: 0, minHeight:44,justifyContent:'center' },
   headTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   headTitle: {
     color: UI.text,
@@ -1194,34 +1255,12 @@ const styles = themedSheet(() => ({
   },
   progFill: { height: 2, backgroundColor: '#F5EFE6' },
   // pins
-  pins: { flexDirection: 'row', paddingHorizontal: 12, marginTop: 24 },
-  pin: { width: '25%', alignItems: 'center', gap: 8, paddingVertical: 2 },
-  pinCircle: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: UI.fg(0.1),
-    backgroundColor: UI.fg(0.045),
-  },
-  pinLabel: { color: UI.text2, fontSize: 12, fontWeight: '500', maxWidth: '96%' },
-  badge: {
-    position: 'absolute',
-    top: -3,
-    right: -6,
-    minWidth: 22,
-    height: 18,
-    paddingHorizontal: 6,
-    borderRadius: 9,
-    backgroundColor: UI.surface('#1A1714'),
-    borderWidth: 1,
-    borderColor: UI.fg(0.12),
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  badgeText: { color: UI.text2, fontSize: 10, fontWeight: '700' },
+  pins: { flexDirection:'row', paddingHorizontal:10, marginTop:16, flexWrap:'wrap',rowGap:12 },
+  pin: { alignItems:'center',justifyContent:'center',minHeight:52,gap:4,paddingVertical:4 },
+  pinIcon: {flexDirection:'row',alignItems:'center',justifyContent:'center',maxWidth:'98%'},
+  pinLabel: { color:UI.text, fontSize:12.5, fontWeight:'500', maxWidth:'98%',textAlign:'center' },
+  divider: {position:'absolute',left:0,height:24,width:1,backgroundColor:UI.fg(.11)},
+  badgeText: { color:UI.text2, fontSize:13,fontWeight:'600',fontVariant:['tabular-nums'],flexShrink:1 },
   // picks
   pickLabel: { color: UI.text3, fontSize: 12.5, fontWeight: '500', marginBottom: 8 },
   pickCard: {

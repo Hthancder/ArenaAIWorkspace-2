@@ -401,6 +401,7 @@ const Scene = React.memo<{
     // otherwise widened the page and it could be dragged sideways)
     <Animated.View
       pointerEvents="none"
+      testID={'tab-depth-'+tab}
       style={[StyleSheet.absoluteFill, { opacity: fade, overflow: 'hidden' }]}
     >
       {planes.map((items, i) => (
@@ -421,6 +422,7 @@ export const TabDepthScene: React.FC<{ hidden?: boolean }> = ({ hidden }) => {
   const appActive = useAppActive();
   const amb = useAmbientColors();
   const wanted =
+    prefs.motionFx!=='off' &&
     prefs.motionTabs !== false &&
     prefs.motionTabScenes?.[activeTab] !== false &&
     !hidden &&

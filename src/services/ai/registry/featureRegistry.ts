@@ -8,12 +8,12 @@ import { isPlainRecord, validateJsonValue } from '../contracts/validation';
 const FEATURE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const DATA_CATEGORIES = new Set<AiDataCategory>([
   'prompt',
-  'local_preference',
+  'local_preference', 'listener_profile', 'requested_memory', 'playback_status',
   'memory',
-  'catalogue_query',
-  'catalogue_result',
+  'catalogue_query', 'web_query', 'web_page', 'web_result',
+  'playback_context', 'catalogue_result',
   'library',
-  'listening_history',
+  'listening_history', 'music_details',
   'diagnostics',
 ]);
 
@@ -124,7 +124,7 @@ function validateDefinition<I, O>(definition: AiFeatureDefinition<I, O>): void {
       throw new TypeError(`${definition.id} has duplicate destination ID: ${destination.id}`);
     }
     destinationIds.add(destination.id);
-    if (!['inference_provider', 'catalogue', 'holysic_service'].includes(destination.kind)) {
+    if (!['inference_provider', 'catalogue', 'web_research', 'holysic_service'].includes(destination.kind)) {
       throw new TypeError(`${definition.id} has an invalid destination kind`);
     }
     if (typeof destination.label !== 'string' || destination.label.length < 1 || destination.label.length > 120) {

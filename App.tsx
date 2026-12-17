@@ -1,3 +1,12 @@
+import { aiAvailableNow, onAiOffline } from './src/services/net/aiAvailability';
+import {readVisual} from './src/services/ui/signature';
+import {recoverRender} from './src/services/spaces/runtime';
+import {touchStart,touchEnd} from './src/services/spaces/gate';
+import { useMusicScheduleRunner } from './src/services/ai-dj/useMusicScheduleRunner';
+import { subscribeDjReadyTap } from './src/services/notify/djScheduleReminders';
+import { readDjReadyTap } from './src/services/ai-dj/scheduleHistoryRead';
+import { useAiDjEntries, withAiDjEntry } from './src/services/ai-dj/entryVisibility';
+import { onAskAiDjItem, type AiDjPickedItem } from './src/services/ai-dj/itemPicker';
 /**
  * HolySic — iOS music player (Expo / React Native + TypeScript)
  * Started life as an iOS port of Mochy Music by realidkroo (https://github.com/realidkroo/Mochy-Music)
@@ -9,8 +18,6 @@ import React, { Suspense, use, useEffect, useRef, useState, useSyncExternalStore
 import {
   Animated,
   Appearance,
-  Easing,
-  Image,
   Platform,
   StyleSheet,
   useColorScheme,
@@ -22,6 +29,10 @@ import { OfflineBanner } from './src/components/OfflineBanner';
 import { AppBackdrop } from './src/components/ambient/AppBackdrop';
 import { TabDepthScene } from './src/components/motion/TabDepthScene';
 import { MiniPlayer } from './src/components/MiniPlayer';
+import {SceneArrival} from './src/components/motion/SceneArrival';
+import {LinearGradient} from 'expo-linear-gradient';
+import {withAlpha} from './src/theme/colorMath';
+import type {MotionLevel} from './src/services/ui/sceneMotion';
 import { TabBar, TabDef } from './src/components/TabBar';
 import { FullPlayerModal } from './src/components/player/FullPlayerModal';
 import { MusicVideoHost } from './src/components/video/MusicVideoHost';
@@ -68,7 +79,7 @@ const PipBridge: React.FC = () => {
   return null;
 };
 import { useQuickActions } from './src/services/shortcuts/useQuickActions';
-import { PlayerStack, usePlayerHidesApp } from './src/services/ui/playerStack';
+import { PlayerStack } from './src/services/ui/playerStack';
 import { TabSeenContext } from './src/services/ui/tabSeen';
 import {
   applyUiSchemeSilently,
@@ -83,37 +94,69 @@ import { swipeTouchOutside } from './src/components/ui/SwipeRow';
 const HolySicShell: React.FC = () => {
   const insets = useSafeAreaInsets();
   const {
+    openCollection, collectionTarget, setIsPlayerOpen, isBlocked, likedTracks, playlists,
     activeTab,
     setActiveTab,
-    prefs,
-    isOnline,
+    prefs, rawPrefs,
+    isOnline,networkReady,
     importSheet,
     closeImport,
     chartsSheet,
     closeCharts,
     isPlayerOpen,
+    currentTrack,
     prefsReady,
     isRecapOpen,
     radioOpen,
     palette,
     ambient,
   } = useHolySic();
+  useMusicScheduleRunner(isBlocked, likedTracks, playlists);
+  const [alertDraft,setAlertDraft] = useState<{id:string;anchor:number;at:number}>();
+  useEffect(() => {
+    // Wait for first system state before consuming an iOS launch notification.
+    // Cold offline taps are discarded; a positive initial link may open only a fresh draft.
+    if(!networkReady)return;
+    let ticket = 0;
+    const offline=onAiOffline(()=>{++ticket;setAlertDraft(undefined);});
+    const unsubscribe = subscribeDjReadyTap(id=>{
+      if(!aiAvailableNow())return;
+      const current = ++ticket;
+      void readDjReadyTap(id,isBlocked).then(draft=>{
+        if (draft && current===ticket) void withAiDjEntry(()=>{
+          if (current!==ticket) return;
+          openCollection(null);
+          setIsPlayerOpen(false);
+          LocalLibrary.close();
+          setActiveTab('home');
+          setAlertDraft(draft);
+        });
+      }).catch(()=>undefined);
+    });
+    return () => { ticket++; offline(); unsubscribe(); };
+  },[networkReady,isBlocked,openCollection,setIsPlayerOpen,setActiveTab]);
+  const [djItem,setDjItem]=useState<AiDjPickedItem>();
+  const [homeDjRunning,setHomeDjRunning]=useState(false);
+  const [searchKeyboard, setSearchKeyboard] = useState(false);
+  const [libraryKeyboard, setLibraryKeyboard] = useState(false);
+  const [searchReading, setSearchReading] = useState(false);
+  const [libraryReading,setLibraryReading]=useState(false);
+  const djEntries = useAiDjEntries();
+  useEffect(()=>{ if(!djEntries)setDjItem(undefined); },[djEntries]);
+  useEffect(()=>onAiOffline(()=>setDjItem(undefined)),[]);
+  useEffect(()=>onAskAiDjItem(item=>{
+    void withAiDjEntry(()=>{openCollection(null);setIsPlayerOpen(false);LocalLibrary.close();setActiveTab('home');setDjItem(item);});
+  }),[openCollection,setIsPlayerOpen,setActiveTab]);
   // launch intro: the app's content settles in under it (styles only while it plays)
   const reveal = useRef(new Animated.Value(0)).current;
   const [introOn, setIntroOn] = useState(true);
-  const revealStyle = introOn
-    ? {
-        opacity: reveal,
-        transform: [{ scale: reveal.interpolate({ inputRange: [0, 1], outputRange: [1.05, 1] }) }],
-      }
+  const entering = introOn && !ambient.reduceMotion && prefs.launchAnimation !== 'off';
+  // Only the veil changes opacity. Cross-fading the underlying UI as well dims the midpoint.
+  const revealStyle = entering
+    ? { transform: [{ scale: reveal.interpolate({ inputRange: [0, 1], outputRange: [0.984, 1] }) }] }
     : null;
-  const dockRevealStyle = introOn
-    ? {
-        opacity: reveal,
-        transform: [
-          { translateY: reveal.interpolate({ inputRange: [0, 1], outputRange: [36, 0] }) },
-        ],
-      }
+  const dockRevealStyle = entering
+    ? { transform: [{ translateY: reveal.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) }] }
     : null;
   const fontFamily = resolveFontFamily(prefs.fontStyle);
   useQuickActions();
@@ -126,11 +169,15 @@ const HolySicShell: React.FC = () => {
   }, [mode]);
   const system = useColorScheme();
   const scheme = resolveScheme(mode, system);
-  applyUiSchemeSilently(scheme);
-  useEffect(() => notifyUiScheme(), [scheme]);
-  // Settings › Look › Titles: the serif or the text font for big titles (same re-mount as above)
-  const styleVariant = setDisplayFont(prefs.headingFont, fontFamily);
+  const signature=React.useMemo(()=>readVisual(prefs.signatureVisual||rawPrefs.signatureVisual),[prefs.signatureVisual,rawPrefs.signatureVisual]);
+  const surface=signature && prefs.signatureVisual && prefs.musicColorMode==='theme' && !prefs.pureBlack ? palette.surface : undefined;
+  applyUiSchemeSilently(scheme,signature,surface);
+  // A Space can change the heading font at a clock boundary. Invalidate theme tokens
+  // instead of replacing the entire navigation tree, player, modal and text drafts.
+  const title=signature?.title;
+  const styleVariant=setDisplayFont(prefs.headingFont,title && title!=='serif'?resolveFontFamily(title):fontFamily);
   applyStyleVariant(styleVariant);
+  useEffect(() => notifyUiScheme(), [scheme,signature,surface,styleVariant]);
 
   // Local Files page (Spotify-style): slides over the tabs, mini player + tab bar stay visible
   const localOpen = useSyncExternalStore(
@@ -145,18 +192,19 @@ const HolySicShell: React.FC = () => {
   // card stack: while the full player is up the app recedes behind it (scaled back, rounded),
   // following the player's drag. The transform only exists while the player is open / closing.
   const { height: winH } = useWindowDimensions();
+  const compactBrowse = !localOpen && (activeTab==='search'&&searchKeyboard || activeTab==='library'&&libraryKeyboard);
+  const inlineNetworkStatus = activeTab === 'search' && !localOpen;
   const [stacked, setStacked] = useState(false);
+  const hasFullPlayer = isPlayerOpen && !!currentTrack;
+  const backdropCovered=hasFullPlayer||localOpen||!!collectionTarget||!!chartsSheet||!!importSheet||isRecapOpen||radioOpen;
   useEffect(() => {
-    if (isPlayerOpen) {
+    if (hasFullPlayer) {
       setStacked(true);
       return;
     }
     const t = setTimeout(() => setStacked(false), 380);
     return () => clearTimeout(t);
-  }, [isPlayerOpen]);
-  // the open player hides the app completely: its tabs and dock aren't drawn (isPlayerOpen is read
-  // too, so they are back in the very render that starts the player's closing slide)
-  const hideUnder = usePlayerHidesApp() && isPlayerOpen;
+  }, [hasFullPlayer]);
   const stackProgress = useRef(
     Animated.multiply(
       PlayerStack.open,
@@ -208,17 +256,14 @@ const HolySicShell: React.FC = () => {
     allTabs[allTabs.length - 1],
   ];
 
-  // until the saved settings are read, show the launch screen (same as the native splash) instead
-  // of a UI with default theme / language / accent that would re-mount a moment later
-  if (!prefsReady) return <LaunchScreen />;
-
+  // The launch surface survives preference hydration.
   return (
-    // keyed by scheme: the UI re-mounts with the new colours (playback & app state live above it)
+    <>
+    {prefsReady && (
     <View
-      key={scheme + styleVariant}
       style={[styles.outerFrame, { backgroundColor: stacked ? '#000000' : bg }]}
       // like UITableView: touching anything but the open swipe row closes it
-      onTouchStart={swipeTouchOutside}
+      onTouchStart={()=>{touchStart();swipeTouchOutside()}} onTouchEnd={touchEnd} onTouchCancel={touchEnd}
     >
       <StatusBar style={scheme === 'light' ? 'dark' : 'light'} />
       {/* Centered responsive container on wide iPad/desktop web while full-bleed on iPhone */}
@@ -245,31 +290,35 @@ const HolySicShell: React.FC = () => {
       >
         {/* Settings › Background & effects: one layer under every tab */}
         <Perf id="backdrop">
-          <AppBackdrop />
+          <AppBackdrop covered={backdropCovered}/>
         </Perf>
         {prefs.musicVideo && prefs.videoAmbientApp && (
           <AppVideoAmbient
-            hidden={isPlayerOpen}
+            hidden={backdropCovered}
             level={prefs.videoAmbientLevel * (scheme === 'light' ? 0.45 : 0.6)}
             light={scheme === 'light'}
             whenHidden={prefs.videoAmbientWhenHidden !== false}
           />
         )}
         {/* Settings › Motion effects › Tab scenes: the depth scene of the tab on screen only */}
-        <TabDepthScene hidden={localOpen} />
+        <TabDepthScene hidden={backdropCovered||(activeTab==='search'&&searchReading)||(activeTab==='library'&&libraryReading)}/>
         <Perf id="tabs">
-          <Animated.View style={[{ flex: 1 }, hideUnder && styles.unseen, revealStyle]}>
+          {/* Keep the content drawable while the native modal hands the screen back. */}
+          <Animated.View testID="app-tab-content" style={[{ flex: 1 }, revealStyle]}>
             {/* tabs stay alive once visited (scroll position, search text, open filters survive a
               tab switch, like a native UITabBarController); the shown one fades in */}
             {TAB_IDS.map((id) =>
-              visited.includes(id) ? (
-                <TabPane key={id} active={activeTab === id}>
+              activeTab === id || visited.includes(id) ? (
+                <TabPane id={id} initial={visited.length===1 && visited[0]===id}
+                  level={ambient.reduceMotion || ambient.lowPower ? 'off' : prefs.motionFx}
+                  key={id} active={activeTab === id} keepLive={id==='home' && homeDjRunning}>
                   {id === 'home' ? (
-                    <HomeScreen />
+                    <HomeScreen onDjRunning={setHomeDjRunning} pickedItem={djItem} clearPickedItem={()=>setDjItem(undefined)}
+                      alertDraft={alertDraft} clearAlertDraft={()=>setAlertDraft(undefined)} />
                   ) : id === 'search' ? (
-                    <SearchScreen />
+                    <SearchScreen onCompactKeyboard={setSearchKeyboard} onReadingChange={setSearchReading} />
                   ) : id === 'library' ? (
-                    <LibraryScreen />
+                    <LibraryScreen onCompactKeyboard={setLibraryKeyboard} onReadingChange={setLibraryReading} />
                   ) : (
                     <SettingsScreen />
                   )}
@@ -282,15 +331,25 @@ const HolySicShell: React.FC = () => {
 
         {/* Floating Dock: MiniPlayer + iOS Translucent Bottom Tab Bar */}
         <Animated.View
+          testID="app-bottom-dock"
           style={[
             styles.bottomDock,
             { paddingBottom: Math.max(insets.bottom, 10) },
-            hideUnder && styles.unseen,
             dockRevealStyle,
           ]}
         >
+          {/* Soften text sliding under the floating controls, including
+              the small gaps between surfaces. No extra blur or scroll work. */}
+          <LinearGradient pointerEvents="none" accessible={false}
+            colors={[withAlpha(bg, 0), withAlpha(bg, UI.glassMode === 'clear' ? .31 : .69),
+              withAlpha(bg, UI.glassMode === 'clear' ? .52 : .94)]}
+            locations={[0,.28,1]}
+            style={[StyleSheet.absoluteFill,{top:-12}]}/>
           <Perf id="mini">
-            <MiniPlayer />
+            {/* Keep playback mounted; yield the dock space to a cramped browsing keyboard. */}
+            <View style={compactBrowse && {display:'none'}}>
+              <MiniPlayer />
+            </View>
           </Perf>
 
           <Perf id="tabbar">
@@ -298,6 +357,7 @@ const HolySicShell: React.FC = () => {
               tabs={tabs}
               active={activeTab}
               fontFamily={fontFamily}
+              mutedMotion={backdropCovered}
               onSelect={(id) => {
                 if (localOpen) LocalLibrary.close();
                 setActiveTab(id);
@@ -307,11 +367,14 @@ const HolySicShell: React.FC = () => {
         </Animated.View>
 
         {/* Connection pill (10 s when the network drops, 5 s on launch while offline) */}
-        <OfflineBanner
-          isOnline={isOnline}
-          vi={prefs.language === 'vi'}
-          enabled={prefs.offlinePill !== false}
-        />
+        {/* Search has its own live indicator. Keep the empty web host out of Home visibility calculations. */}
+        <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, {zIndex: 50}, Platform.OS==='web' && {bottom:'auto'}, inlineNetworkStatus && {display:'none'}]}>
+          <OfflineBanner
+            isOnline={isOnline}
+            vi={prefs.language === 'vi'}
+            enabled={prefs.offlinePill !== false}
+          />
+        </View>
         {/* Non-intrusive Toast Pill */}
         {/* Local Files sheets / prompts (above the dock) */}
         <LocalOverlayHost />
@@ -354,17 +417,20 @@ const HolySicShell: React.FC = () => {
             setActiveTab('library');
           }}
         />
-        <LaunchIntro
+      </Animated.View>
+    </View>
+    )}
+    <LaunchIntro
+          ready={prefsReady}
+          lowPower={ambient.lowPower}
           style={prefs.launchAnimation || 'full'}
           reduceMotion={ambient.reduceMotion}
-          accent={palette.accent}
           vi={prefs.language === 'vi'}
           name={prefs.profileName}
           reveal={reveal}
           onRunning={setIntroOn}
-        />
-      </Animated.View>
-    </View>
+    />
+    </>
   );
 };
 
@@ -397,23 +463,23 @@ const Perf: React.FC<{ id: string; children: React.ReactNode }> = ({ id, childre
     <>{children}</>
   );
 
-/** Same picture as the native splash, so launch is one seamless screen */
-const LaunchScreen: React.FC = () => (
-  <View style={styles.launch}>
-    <Image
-      source={require('./assets/splash-icon.png')}
-      style={styles.launchIcon}
-      resizeMode="contain"
-    />
-  </View>
-);
+// Only a captured render error counts, never a force quit or a suspended launch.
+class SpaceRecovery extends React.Component<React.PropsWithChildren, {retry:boolean}> {
+  state={retry:false};
+  static getDerivedStateFromError(){return {retry:true}}
+  componentDidCatch(error:Error){
+    if(!recoverRender())throw error;
+    this.setState({retry:false});
+  }
+  render(){return this.state.retry?null:this.props.children}
+}
 
 export default function App() {
   return (
     <SafeAreaProvider>
       <HolySicProvider>
         <Perf id="all">
-          <HolySicShell />
+          <SpaceRecovery><HolySicShell /></SpaceRecovery>
         </Perf>
         <WidgetBridge />
         <PipBridge />
@@ -428,8 +494,6 @@ export default function App() {
 }
 
 const styles = themedSheet(() => ({
-  launch: { flex: 1, backgroundColor: '#0A0708', alignItems: 'center', justifyContent: 'center' },
-  launchIcon: { width: 200, height: 200 },
   outerFrame: {
     flex: 1,
     alignItems: 'center',
@@ -440,7 +504,6 @@ const styles = themedSheet(() => ({
     maxWidth: Platform.OS === 'web' ? 520 : undefined,
     position: 'relative',
   },
-  unseen: { opacity: 0 },
   bottomDock: {
     position: 'absolute',
     left: 0,
@@ -454,13 +517,9 @@ const TAB_IDS: MainTab[] = ['home', 'search', 'library', 'settings'];
 /** One tab's screen: kept mounted, hidden when inactive, fades + rises in when shown. The
  *  animated layer is dropped once settled, so the idle screen is a plain view (no lingering
  *  compositing layer over the blurred glass). */
-const TabPane: React.FC<{ active: boolean; children: React.ReactNode }> = ({
-  active,
-  children,
+const TabPane: React.FC<{ id:MainTab;initial:boolean;level:MotionLevel;active:boolean;keepLive?:boolean;children:React.ReactNode }> = ({
+  id,initial,active,level,keepLive=false,children,
 }) => {
-  const v = useRef(new Animated.Value(1)).current;
-  const [moving, setMoving] = useState(false);
-  const first = useRef(true);
   // frozen a moment after it hides (its live bits get "not seen" first and settle), thawed in the
   // very render that shows it again
   const [frozen, setFrozen] = useState(false);
@@ -472,37 +531,13 @@ const TabPane: React.FC<{ active: boolean; children: React.ReactNode }> = ({
     const t = setTimeout(() => setFrozen(true), 400);
     return () => clearTimeout(t);
   }, [active]);
-  useEffect(() => {
-    if (first.current) {
-      // the first tab simply appears
-      first.current = false;
-      return;
-    }
-    if (!active) return;
-    v.setValue(0);
-    setMoving(true);
-    Animated.timing(v, {
-      toValue: 1,
-      duration: 210,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start(() => setMoving(false));
-  }, [active, v]);
   return (
-    <Animated.View
-      style={[
-        StyleSheet.absoluteFill,
-        { display: active ? 'flex' : 'none' },
-        moving && {
-          opacity: v,
-          transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [8, 0] }) }],
-        },
-      ]}
-    >
+    <SceneArrival id={'scene-'+id} level={level} active={active} initial={initial}>
       <TabSeenContext.Provider value={active}>
-        <Freeze frozen={frozen && !active}>{children}</Freeze>
+        {/* Hidden DJ tools must see live blocklist/player/library refs during an authorized run. */}
+        <Freeze frozen={frozen && !active && !keepLive}>{children}</Freeze>
       </TabSeenContext.Provider>
-    </Animated.View>
+    </SceneArrival>
   );
 };
 

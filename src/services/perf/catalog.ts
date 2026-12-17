@@ -61,21 +61,22 @@ const posterBars = (p: HolySicPreferences) => p.playerStyle === 'POSTER';
 
 /** how heavy each lyrics effect is (per sung line / word, while the lyrics are on screen) */
 export const LYRICS_EFFECT_COST: Record<LyricsEffect, number> = {
+  silk: 2,
+  echo: 2,
+  tonal: 2,
+  glass: 3,
+  ink: 3,
   minimal: 0,
   typewriter: 1,
   marker: 1,
   bubble: 1,
-  glow: 1,
-  depth: 2,
   wave: 2,
-  focus: 2,
   bloom: 2,
   lift: 2,
   ball: 2,
   pen: 2,
   glitch: 3,
   spectrum: 3,
-  rain: 3,
   scramble: 3,
 };
 
@@ -518,7 +519,7 @@ export const FEATURES: PerfFeature[] = [
     res: ['cpu', 'gpu'],
     when: 'lyrics',
     kind: 'chips',
-    fallback: 'glow',
+    fallback: 'lift',
     // filled from LYRICS_EFFECTS in the page (names live there)
     options: [],
   },

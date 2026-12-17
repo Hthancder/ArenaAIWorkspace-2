@@ -11,14 +11,15 @@
 // native driver; nothing re-renders per audio frame. While the full player is open, the app is
 // in the background, Low Power Mode is on or "react to music" is off, everything is still.
 
-import React, { useMemo } from 'react';
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { Animated, Image, Platform, StyleSheet, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { BACKDROP_COLORS } from '../../constants/preferences';
 import { useHolySic } from '../../context/HolySicContext';
 import { backgroundTone, mix, isHex, withAlpha } from '../../theme/colorMath';
 import { useUi, UiScheme } from '../../theme/ui';
-import { normalizeArtworkUrl } from '../ArtworkImage';
+import { useBackdropEditorTarget } from '../../services/backdrop/editorTarget';
+import { useArtworkUri } from '../ArtworkImage';
 import {
   AmbientColors,
   Lobes,
@@ -46,7 +47,7 @@ export function resolveBackdropColor(value: string, scheme: UiScheme): string | 
 /** App in the foreground (no animation work in the background) — shared store */
 export { useAppActive };
 
-export const AppBackdrop: React.FC = () => {
+export const AppBackdrop: React.FC<{covered?:boolean}> = ({covered}) => {
   perfCount('render:Backdrop');
   const { prefs, currentTrack, isPlaying, isPlayerOpen, ambient, collectionTarget, palette } =
     useHolySic();
@@ -56,34 +57,39 @@ export const AppBackdrop: React.FC = () => {
 
   const mode = prefs.pureBlack ? 'plain' : prefs.appBackdrop || 'plain';
   const s = STRENGTH[prefs.appBgStrength] ?? 0.8;
-  const live =
-    mode !== 'plain' &&
-    mode !== 'color' &&
-    prefs.appBgReactive &&
-    !ambient.lowPower &&
-    appActive &&
-    !isPlayerOpen;
-
+  const editor = useBackdropEditorTarget();
+  const visible=appActive&&!covered&&!isPlayerOpen&&!collectionTarget&&!editor;
+  const quiet=ambient.reduceMotion||ambient.lowPower||prefs.motionFx==='off';
+  const live=visible&&!quiet&&prefs.appBgReactive;
+  const artUri=useArtworkUri(mode==='ambient'?currentTrack?.artworkUrl:undefined,mode==='ambient'?currentTrack?.id:undefined);
+  const lastSeen=useRef<{artUri:string;colors:AmbientColors}|null>(null);
+  useLayoutEffect(()=>{
+    if(visible)lastSeen.current={artUri,colors};
+  },[visible,artUri,colors]);
+  // Leave the last drawn picture in place as the modal moves. Behind an
+  // opaque screen, don't decode the next cover or run its blend. Revealing
+  // the app then transitions from this same picture, without a black flash.
+  const painted=visible?{artUri,colors}:lastSeen.current;
   const media = mode === 'media' ? prefs.appBgMedia : null;
-  // a page (album / playlist) slides over the tabs: the background behind it holds still
-  const mediaSeen = !!media && appActive && !isPlayerOpen && !collectionTarget;
+  // Large decor has no work while the player, collection or local library covers it.
+  const mediaSeen=!!media&&visible;
   // the bass "energy" only matters for the glowing modes (and the photo's "beat pulse")
   const energy = useAmbientEnergy(
     (live && (mode === 'artwork' || mode === 'ambient')) ||
-      (mediaSeen && media?.motion === 'pulse' && !ambient.lowPower && !ambient.reduceMotion),
+      (mediaSeen && media?.motion === 'pulse' && !quiet),
     true,
     isPlaying
   );
   const bars = useSpectrumBars(
     28,
-    live && mode === 'visualizer' && !ambient.reduceMotion,
+    live && mode === 'visualizer',
     isPlaying,
     30
   );
 
   // motion effects: your picture drifts behind the tabs like an iOS "Perspective" wallpaper
   const tilt = useTilt(
-    mediaSeen && !ambient.reduceMotion && prefs.motionBackdrop !== false && mode === 'media'
+    mediaSeen && !quiet && prefs.motionBackdrop !== false && mode === 'media'
   );
   // a wide tilt range: the picture travels further (MediaBackdrop sizes itself for it)
   const travel = useMotionReach();
@@ -101,7 +107,7 @@ export const AppBackdrop: React.FC = () => {
         accent={palette.accent}
         energy={energy}
         isPlaying={isPlaying}
-        reduceMotion={ambient.reduceMotion}
+        reduceMotion={quiet}
         parallax={tilt.on ? Math.round(14 * travel) : 0}
       />
     );
@@ -125,28 +131,30 @@ export const AppBackdrop: React.FC = () => {
   }
 
   return (
-    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+    <View pointerEvents="none" testID="app-album-backdrop" style={[StyleSheet.absoluteFill,{overflow:'hidden'}]}>
       <SongWash
-        colors={colors}
+        colors={painted?.colors??colors}
         scheme={ui.scheme}
         bg={ui.bg}
         strength={mode === 'visualizer' ? s * 0.7 : mode === 'ambient' ? s * 0.45 : s}
+        still={quiet||!visible}
       />
-      {mode === 'ambient' && (
+      {painted && mode === 'ambient' && (
         <CoverFlood
-          uri={currentTrack ? normalizeArtworkUrl(currentTrack.artworkUrl) : ''}
-          colors={colors}
+          uri={painted.artUri}
+          colors={painted.colors}
           scheme={ui.scheme}
           bg={ui.bg}
           strength={s}
           energy={energy}
-          still={ambient.reduceMotion || !live}
+          still={quiet||!visible}
+          live={!!live}
         />
       )}
-      {mode === 'artwork' && (
-        <TopGlow colors={colors} scheme={ui.scheme} strength={s} energy={energy} />
+      {painted && mode === 'artwork' && (
+        <TopGlow colors={painted.colors} scheme={ui.scheme} strength={s} energy={energy} still={quiet||!visible} live={!!live} />
       )}
-      {mode === 'visualizer' && (
+      {visible && mode === 'visualizer' && (
         <VisualizerBand
           values={bars}
           colors={colors}
@@ -165,9 +173,10 @@ const SongWash: React.FC<{
   scheme: UiScheme;
   bg: string;
   strength: number;
-}> = React.memo(({ colors, scheme, bg, strength }) => {
+  still: boolean;
+}> = React.memo(({ colors, scheme, bg, strength, still }) => {
   const key = `${colors.primary}|${colors.secondary}|${scheme}|${strength}`;
-  const layers = useCrossfade(key, { colors, scheme, bg, strength }, 1100);
+  const layers = useCrossfade(key, { colors, scheme, bg, strength }, still?0:460);
   return (
     <>
       {layers.map((l) => {
@@ -199,9 +208,11 @@ const TopGlow: React.FC<{
   scheme: UiScheme;
   strength: number;
   energy: Animated.Value;
-}> = ({ colors, scheme, strength, energy }) => {
-  const layers = useCrossfade(`${colors.primary}|${colors.corners.join()}`, colors, 1000);
-  const opacity = energy.interpolate({ inputRange: [0, 1], outputRange: [0.45, 1] });
+  still:boolean;
+  live:boolean;
+}> = ({ colors, scheme, strength, energy, still, live }) => {
+  const layers = useCrossfade(`${colors.primary}|${colors.corners.join()}`, colors, still?0:460);
+  const opacity = live ? energy.interpolate({ inputRange: [0, 1], outputRange: [0.45, 1] }) : .72;
   const k = (scheme === 'light' ? 0.32 : 0.5) * strength;
   return (
     <View style={styles.topGlow}>
@@ -224,10 +235,11 @@ const CoverFlood: React.FC<{
   strength: number;
   energy: Animated.Value;
   still: boolean;
-}> = ({ uri, colors, scheme, bg, strength, energy, still }) => {
-  const layers = useCrossfade(`${uri}|${colors.primary}`, { uri, colors }, 1000);
-  const breathe = energy.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] });
-  const scale = still ? 1 : energy.interpolate({ inputRange: [0, 1], outputRange: [1, 1.05] });
+  live:boolean;
+}> = ({ uri, colors, scheme, bg, strength, energy, still, live }) => {
+  const layers = useCrossfade(`${uri}|${colors.primary}`, { uri, colors }, still?0:460);
+  const breathe = live ? energy.interpolate({ inputRange: [0, 1], outputRange: [0.66, 1] }) : .8;
+  const scale = live ? energy.interpolate({ inputRange: [0, 1], outputRange: [1, 1.035] }) : 1;
   const light = scheme === 'light';
   return (
     <>
@@ -236,9 +248,11 @@ const CoverFlood: React.FC<{
           {canShowImage(l.value.uri) && (
             <Image
               source={{ uri: l.value.uri }}
-              blurRadius={Platform.OS === 'web' ? 90 : 80}
+              testID="app-ambient-cover"
+              blurRadius={Platform.OS === 'web' ? 44 : 38}
               resizeMode="cover"
-              style={[styles.flood, { opacity: (light ? 0.38 : 0.55) * strength }]}
+              fadeDuration={0}
+              style={[styles.flood, { opacity: (light ? 0.32 : 0.46) * strength }]}
             />
           )}
           <Animated.View style={[styles.topGlow, { transform: [{ scale }] }]}>
@@ -258,7 +272,7 @@ const CoverFlood: React.FC<{
           withAlpha(bg, light ? 0.7 : 0.55),
           withAlpha(bg, 0.94),
         ]}
-        locations={[0, 0.42, 0.8]}
+        locations={[0, 0.35, 0.67]}
         style={StyleSheet.absoluteFill}
       />
     </>
@@ -296,9 +310,9 @@ const styles = StyleSheet.create({
   flood: {
     position: 'absolute',
     top: '-20%',
-    left: '-40%',
-    width: '180%',
-    height: '90%',
+    left: '-16%',
+    width: '132%',
+    height: '78%',
   },
   topGlow: { position: 'absolute', top: '-30%', left: '-25%', width: '150%', height: '85%' },
   // above the floating dock (mini player + tab bar), so the band is actually seen
