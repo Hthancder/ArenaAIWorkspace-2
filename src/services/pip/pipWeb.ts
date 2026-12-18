@@ -1,12 +1,13 @@
 // Picture in Picture on the web: the same live card as iOS, drawn on a canvas.
 //
 // Chrome / Edge 116+ (Document Picture-in-Picture): the canvas moves into a real floating window
-// with HTML controls under it — a draggable seek bar, previous / play / next. Elsewhere (Safari,
-// Firefox) the canvas is streamed into a hidden <video> and floated with video PiP; its
+// with HTML controls under it. When only legacy video PiP is available,
+// that same card canvas is streamed into a hidden muted <video>; its
 // play/pause comes back as commands, prev/next/seek go through the Media Session handlers the
 // app already sets, and the seek bar is drawn into the picture.
 
 import type { PipCommandEvent, PipMeta } from '../../../modules/holysic-pip';
+import { PipMovie, type WindowOptions } from './pipMovie';
 import { PlaybackClock } from '../audio/playbackClock';
 import {
   ANIMATED_FX,
@@ -34,6 +35,13 @@ let H = 540;
 const LEAD = 0.15;
 
 type Listener<T> = (e: T) => void;
+type DocumentPip = {
+  requestWindow(options: { width: number; height: number }): Promise<Window>;
+};
+const outsideWindow = {
+  position: 'fixed', left: '0', top: '0', width: '2px', height: '2px',
+  opacity: '0', pointerEvents: 'none', zIndex: '-1',
+};
 
 interface Lyr {
   starts: number[];
@@ -120,68 +128,91 @@ class WebPip {
   private playing = false;
   private art: HTMLImageElement | null = null;
   private artUri = '';
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private cancelTimer?: () => void;
+  private opening?: Promise<boolean>;
+  private movie?: PipMovie;
+  private options: WindowOptions = {
+    vi: false, layout: 'off', playbackToken: () => 0, onCaptions() {}, onReturn() {},
+  };
   private lastKey = '';
   private ours = false;
   active = false;
   stateSubs = new Set<Listener<{ active: boolean; possible: boolean; error?: string }>>();
   cmdSubs = new Set<Listener<PipCommandEvent>>();
 
-  supported(): boolean {
-    if (typeof document === 'undefined') return false;
-    const d = document as Document & { pictureInPictureEnabled?: boolean };
-    if (!d.pictureInPictureEnabled) return false;
-    try {
-      return typeof HTMLCanvasElement.prototype.captureStream === 'function';
-    } catch {
-      return false;
-    }
+  private documentApi(): DocumentPip | undefined {
+    if (typeof window === 'undefined' || window.top !== window) return undefined;
+    const api = (window as Window & { documentPictureInPicture?: DocumentPip }).documentPictureInPicture;
+    return typeof api?.requestWindow === 'function' ? api : undefined;
   }
 
-  private ensure(): boolean {
-    if (this.video && this.canvas && this.ctx) return true;
+  private supportsCardFallback(): boolean {
+    return typeof document !== 'undefined' && !!document.pictureInPictureEnabled &&
+      typeof HTMLCanvasElement !== 'undefined' && typeof HTMLCanvasElement.prototype.captureStream === 'function';
+  }
+
+  supported(): boolean {
+    return this.supportsVideo() || this.supportsCardFallback();
+  }
+
+  supportsVideo(): boolean {
+    return !!this.documentApi();
+  }
+
+  private ensureCanvas(): boolean {
+    if (this.canvas && this.ctx) return true;
     if (!this.supported()) return false;
     const c = document.createElement('canvas');
     if (this.meta) [W, H] = pipCanvasSize(this.meta.style);
     c.width = W;
     c.height = H;
+    const ctx = c.getContext('2d');
+    if (!ctx) return false;
+    Object.assign(c.style, outsideWindow);
+    document.body.appendChild(c);
+    this.canvas = c;
+    this.ctx = ctx;
+    this.render(true);
+    return true;
+  }
+
+  private ensureFallback(): HTMLVideoElement | null {
+    if (this.video) return this.video;
+    if (!this.supportsCardFallback() || !this.ensureCanvas() || !this.canvas) return null;
     const v = document.createElement('video');
     v.muted = true;
     v.playsInline = true;
     v.autoplay = true;
-    // on the page (some browsers only stream / float attached elements) but invisible
-    for (const el of [c, v]) {
-      Object.assign(el.style, {
-        position: 'fixed',
-        left: '0',
-        top: '0',
-        width: '2px',
-        height: '2px',
-        opacity: '0',
-        pointerEvents: 'none',
-        zIndex: '-1',
-      });
-      document.body.appendChild(el);
-    }
-    const ctx = c.getContext('2d');
-    if (!ctx) return false;
-    v.srcObject = c.captureStream(30);
-    v.addEventListener('enterpictureinpicture', () => this.setActive(true));
-    v.addEventListener('leavepictureinpicture', () => this.setActive(false));
-    // the PiP window's own play/pause button
+    v.srcObject = this.canvas.captureStream(30);
+    Object.assign(v.style, outsideWindow);
+    // Some video-only browsers only float a video still attached to the document.
+    document.body.appendChild(v);
+    this.video = v;
+    v.addEventListener('enterpictureinpicture', () => {
+      if (this.video === v) this.setActive(true);
+    });
+    v.addEventListener('leavepictureinpicture', () => {
+      if (this.video === v) this.setActive(false);
+    });
     v.addEventListener('pause', () => {
-      if (this.ours || !this.active) return;
+      if (this.video !== v || this.docWin || this.ours || !this.active) return;
       this.cmdSubs.forEach((f) => f({ type: 'pause' }));
     });
     v.addEventListener('play', () => {
-      if (this.ours || !this.active) return;
+      if (this.video !== v || this.docWin || this.ours || !this.active) return;
       this.cmdSubs.forEach((f) => f({ type: 'play' }));
     });
-    this.canvas = c;
-    this.video = v;
-    this.ctx = ctx;
-    this.render(true);
-    return true;
+    return v;
+  }
+
+  private releaseFallback() {
+    const v = this.video;
+    if (!v) return;
+    this.video = null;
+    v.pause();
+    if (v.srcObject instanceof MediaStream) v.srcObject.getTracks().forEach(t => t.stop());
+    v.srcObject = null;
+    v.remove();
   }
 
   private setActive(on: boolean, error?: string) {
@@ -190,31 +221,33 @@ class WebPip {
     this.stateSubs.forEach((f) => f({ active: on, possible: this.supported(), error }));
   }
 
-  /** create the hidden video and get its first frame in, so a later tap floats it at once */
+  /** Warm only the browser's older video-only route, not the Document PiP path. */
   prepare(): void {
-    if (!this.ensure() || !this.video) return;
+    if (this.supportsVideo()) return;
+    try {
+      const v = this.ensureFallback();
+      if (v) this.warmFallback(v);
+    } catch { /* opening the window will report unsupported playback if necessary */ }
+  }
+
+  private warmFallback(v: HTMLVideoElement) {
     this.render(true);
-    if (this.video.paused) {
+    if (v.paused) {
       this.ours = true;
-      this.video.play().catch(() => undefined);
+      v.play().catch(() => undefined);
       setTimeout(() => (this.ours = false), 120);
     }
   }
 
   /** Chrome / Edge: a real floating window with the card and live controls */
   private async startDocument(): Promise<boolean> {
-    const dpip = (
-      window as unknown as {
-        documentPictureInPicture?: {
-          requestWindow(o: { width: number; height: number }): Promise<Window>;
-        };
-      }
-    ).documentPictureInPicture;
+    const dpip = this.documentApi();
     if (!dpip || !this.canvas) return false;
+    const { vi, layout } = this.options;
     const scale = W > 1000 ? 0.42 : W > 700 ? 0.5 : 0.55;
     const win = await dpip.requestWindow({
-      width: Math.round(W * scale),
-      height: Math.round(H * scale) + 64,
+      width: layout === 'off' ? Math.round(W * scale) : 480,
+      height: layout === 'off' ? Math.round(H * scale) + 64 : layout === 'below' ? 378 : 326,
     });
     const d = win.document;
     d.title = this.meta?.title || 'HolySic';
@@ -223,17 +256,47 @@ class WebPip {
     st.textContent = `
       html,body{margin:0;height:100%;background:#050507;color:#fff;overflow:hidden;
         font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif}
-      body{display:flex;flex-direction:column}
+      body,.stage{display:flex;flex-direction:column}
+      [hidden]{display:none!important}
+      .stage{position:relative;flex:1;min-height:0;background:#08090b}
       canvas{flex:1;min-height:0;width:100%;object-fit:contain;display:block}
-      .bar{display:flex;align-items:center;gap:10px;padding:8px 12px 10px;background:#0b0b10}
-      button{all:unset;cursor:pointer;width:32px;height:32px;border-radius:16px;display:grid;
-        place-items:center;font-size:15px;color:#fff}
+      .movie-status{position:absolute;top:6px;left:7px;max-width:calc(100% - 14px);
+        padding:3px 7px;border-radius:6px;background:#17141de8;color:#fff;font-size:12px;
+        line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .line{box-sizing:border-box;color:#fff;text-align:center;font-size:clamp(14px,4.1vw,23px);
+        line-height:1.24;font-weight:650;text-wrap:balance;overflow-wrap:anywhere;overflow:hidden;
+        display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin:6px 4%}
+      [data-layout=overlay] .line{position:absolute;bottom:2%;align-self:center;
+        background:rgba(4,5,10,.76);padding:0 .45em;border-radius:6px;line-height:1.46}
+      .bar{display:flex;align-items:center;gap:6px;padding:4px 6px;background:#101014}
+      button{all:unset;cursor:pointer;width:40px;height:44px;border-radius:18px;display:grid;
+        place-items:center;font-size:16px;color:#fff}
       button:hover{background:rgba(255,255,255,.1)}
-      button.play{background:${accent};color:#000;width:36px;height:36px;border-radius:18px}
-      .t{font-size:12px;font-variant-numeric:tabular-nums;opacity:.75;min-width:38px}
-      input[type=range]{flex:1;accent-color:${accent};height:4px;cursor:pointer}`;
+      button:focus-visible,input:focus-visible{outline:2px solid #fff;outline-offset:-2px}
+      button.play{background:#fff;color:#111;width:38px;height:38px;border-radius:50%}
+      button:not(.cc,.return)::before{content:'';width:16px;height:16px;background:currentColor;
+        clip-path:polygon(0 5%,77% 49%,77% 6%,94% 6%,94% 94%,77% 94%,77% 51%,0 95%)}
+      button.previous::before{transform:scaleX(-1)}
+      button.play::before{clip-path:polygon(20% 0,100% 50%,20% 100%)}
+      button.play.playing::before{clip-path:none;
+        background:linear-gradient(90deg,transparent 7%,currentColor 7% 38%,transparent 38% 62%,currentColor 62% 93%,transparent 93%)}
+      .return{flex-shrink:0}
+      .return svg{width:18px;height:18px}
+      button.cc{font-size:13px;font-weight:750;opacity:.65}
+      button.cc[aria-pressed=true]{opacity:1;text-decoration:underline;text-underline-offset:4px}
+      .t{font-size:12px;font-variant-numeric:tabular-nums;opacity:.8}
+      input[type=range]{flex:1;min-width:34px;margin:0;accent-color:${accent};height:36px;cursor:pointer}
+      @media(max-width:360px){.t{display:none}.bar{gap:1px}}
+      @media(max-width:220px){button{width:30px}.bar{padding-inline:2px}}
+      @media(max-height:210px){.line{font-size:14px;margin-block:3px}.bar{padding-block:1px}
+        button{height:36px}button.play{width:32px;height:32px}}
+    `;
     d.head.appendChild(st);
-    d.body.appendChild(this.canvas);
+    const stage = d.createElement('div');
+    stage.className = 'stage';
+    stage.setAttribute('role', 'region');
+    d.body.appendChild(stage);
+    stage.appendChild(this.canvas);
     Object.assign(this.canvas.style, {
       position: 'static',
       width: '100%',
@@ -252,19 +315,35 @@ class WebPip {
       if (cls) b.className = cls;
       return b;
     };
-    const prev = mk('Previous', '⏮');
-    const play = mk('Play / pause', this.playing ? '❚❚' : '▶', 'play');
-    const next = mk('Next', '⏭');
+    const prev = mk(vi ? 'Bài trước' : 'Previous', '', 'previous');
+    const play = mk(vi ? 'Phát / tạm dừng' : 'Play / pause', '', 'play');
+    const next = mk(vi ? 'Bài tiếp' : 'Next', '');
     const cur = d.createElement('span');
     cur.className = 't';
     const range = d.createElement('input');
     range.type = 'range';
     range.min = '0';
     range.step = '0.1';
-    range.setAttribute('aria-label', 'Seek');
+    range.setAttribute('aria-label', vi ? 'Tua' : 'Seek');
     const left = d.createElement('span');
     left.className = 't';
-    bar.append(prev, play, next, cur, range, left);
+    const cc = mk(vi ? 'Lời' : 'Lyrics', 'CC', 'cc');
+    const back = mk(vi ? 'Về trình phát' : 'Return to player', '', 'return');
+    const ns = 'http://www.w3.org/2000/svg';
+    const icon = d.createElementNS(ns, 'svg');
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('aria-hidden', 'true');
+    const path = d.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M13 5H5v14h14v-8M10 14l9-9m-5 0h5v5');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.8');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    icon.appendChild(path);
+    back.appendChild(icon);
+    bar.append(prev, play, next, cur, range, left, cc, back);
+    this.movie = new PipMovie(stage, cc, this.canvas, () => this.refreshMovie());
     d.body.appendChild(bar);
     const ui = { range, cur, left, play, dragging: false };
     this.docUi = ui;
@@ -272,49 +351,69 @@ class WebPip {
     prev.onclick = () => send({ type: 'previous' });
     next.onclick = () => send({ type: 'next' });
     play.onclick = () => send({ type: this.playing ? 'pause' : 'play' });
+    back.onclick = () => {
+      // Opener focus must be part of this trusted click. Browser-level "back
+      // to tab" is kept too, but does not change the app's navigation.
+      const pane = !this.movie?.visible && this.meta?.showLyrics && this.lyr.synced
+        ? 'lyrics' : 'artwork';
+      try { window.focus(); } catch { /* Older browser: restore the player without raising the tab. */ }
+      try { this.options.onReturn(pane); } finally { void this.stop(); }
+    };
+    // A drag can span a track boundary, even between two occurrences of the same recording.
+    let seekOwner: number | undefined;
+    range.onpointerdown = () => { seekOwner = this.options.playbackToken(); };
+    range.onpointercancel = () => { ui.dragging = false; seekOwner = undefined; };
+    range.onkeydown = () => { seekOwner = this.options.playbackToken(); };
     range.oninput = () => {
+      seekOwner ??= this.options.playbackToken();
       ui.dragging = true;
       cur.textContent = mmss(Number(range.value));
     };
     range.onchange = () => {
       ui.dragging = false;
-      send({ type: 'seekTo', position: Number(range.value) });
+      const owner = seekOwner;
+      seekOwner = undefined;
+      if (owner === this.options.playbackToken()) send({ type: 'seekTo', position: Number(range.value) });
+      else this.updateDocUi(this.clock());
     };
     // keyboard: space plays / pauses, arrows skip 5 s
     d.addEventListener('keydown', (e) => {
-      if (e.target === range) return;
+      if (e.target === range || (e.key === ' ' && (e.target as Element)?.tagName === 'BUTTON')) return;
       if (e.key === ' ') {
         e.preventDefault();
         send({ type: this.playing ? 'pause' : 'play' });
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
         send({ type: 'seek', delta: e.key === 'ArrowLeft' ? -5 : 5 });
     });
-    win.addEventListener('pagehide', () => this.closeDocument());
+    win.addEventListener('pagehide', () => { if (this.docWin === win) this.closeDocument(); });
     this.docWin = win;
+    this.releaseFallback();
+    this.updateDocumentTitle();
     this.setActive(true);
-    this.render(true);
+    this.refreshMovie();
     return true;
+  }
+
+  private refreshMovie() {
+    if (!this.movie) return;
+    this.movie.sync(this.options, !!this.meta?.showLyrics, this.lyr.synced);
+    this.schedule();
+    this.render(true);
   }
 
   /** the window closed: the canvas goes back to the page, hidden */
   private closeDocument() {
     if (!this.docWin) return;
+    this.movie?.close();
+    this.movie = undefined;
     this.docWin = null;
     this.docUi = null;
     if (this.canvas) {
-      Object.assign(this.canvas.style, {
-        position: 'fixed',
-        left: '0',
-        top: '0',
-        width: '2px',
-        height: '2px',
-        opacity: '0',
-        pointerEvents: 'none',
-        zIndex: '-1',
-      });
+      Object.assign(this.canvas.style, outsideWindow);
       document.body.appendChild(this.canvas);
     }
     this.setActive(false);
+    this.render(true);
   }
 
   private updateDocUi(pos: number) {
@@ -322,27 +421,42 @@ class WebPip {
     const m = this.meta;
     if (!ui || !m) return;
     const d = m.duration;
-    ui.range.disabled = !(d > 0);
-    ui.range.max = String(Math.max(1, d));
+    const label = (node: HTMLElement, value: string) => {
+      if (node.textContent !== value) node.textContent = value;
+    };
+    const max = String(Math.max(1, d));
+    if (ui.range.disabled !== !(d > 0)) ui.range.disabled = !(d > 0);
+    if (ui.range.max !== max) ui.range.max = max;
     if (!ui.dragging) {
-      ui.range.value = String(Math.min(d, pos));
-      ui.cur.textContent = mmss(pos);
+      const value = Math.round(Math.min(d, pos) * 10) / 10;
+      if (ui.range.valueAsNumber !== value) ui.range.valueAsNumber = value;
+      label(ui.cur, mmss(pos));
     }
-    ui.left.textContent = d > 0 ? '-' + mmss(Math.max(0, d - pos)) : '';
-    ui.play.textContent = this.playing ? '❚❚' : '▶';
+    label(ui.left, d > 0 ? '-' + mmss(Math.max(0, d - pos)) : '');
+    ui.play.classList.toggle('playing', this.playing);
   }
 
-  async start(): Promise<boolean> {
-    if (!this.ensure()) return false;
+  start(): Promise<boolean> {
+    if (this.active) return Promise.resolve(true);
+    // Closing/replacing an opening window can otherwise race with initialization.
+    return this.opening ??= this.openWindow().finally(() => { this.opening = undefined; });
+  }
+
+  private async openWindow(): Promise<boolean> {
+    if (!this.ensureCanvas()) return false;
+    let documentFailure: unknown;
     try {
-      if (await this.startDocument()) return true;
-    } catch {
-      // not allowed here (no user gesture, iframe…) — fall back to video PiP
+      if (this.supportsVideo() && await this.startDocument()) return true;
+    } catch (e) {
+      documentFailure = e;
     }
-    if (!this.video) return false;
-    const v = this.video as HTMLVideoElement & { requestPictureInPicture(): Promise<unknown> };
     try {
-      this.prepare();
+      const v = this.ensureFallback();
+      if (!v) {
+        if (documentFailure) throw documentFailure;
+        return false;
+      }
+      this.warmFallback(v);
       // the stream needs a frame before the video can float (the browser rejects it otherwise);
       // usually there already is one (prepare() ran when the button showed up)
       if (v.readyState < 1) {
@@ -380,8 +494,24 @@ class WebPip {
       await d.exitPictureInPicture().catch(() => undefined);
   }
 
-  setMeta(m: PipMeta) {
+  private updateDocumentTitle() {
+    if (!this.docWin || !this.meta) return;
+    const d = this.docWin.document;
+    const name = [this.meta.title, this.meta.artist].filter(Boolean).join(' · ') || 'HolySic';
+    if (d.title !== name) d.title = name;
+    d.querySelector('.stage')?.setAttribute('aria-label', name);
+  }
+
+  setMeta(m: PipMeta, options: WindowOptions) {
+    if (options.trackId !== this.options.trackId) {
+      this.lyr = { starts: [], texts: [], offset: 0, synced: false };
+      this.words = [];
+      if (this.docUi) this.docUi.dragging = false;
+    }
+    this.options = options;
     this.meta = m;
+    this.updateDocumentTitle();
+    this.movie?.sync(options, m.showLyrics, this.lyr.synced);
     const [w, h] = pipCanvasSize(m.style);
     if (w !== W || h !== H) {
       // the floating window follows the stream's new shape
@@ -406,6 +536,7 @@ class WebPip {
       synced: synced && n > 0,
     };
     this.words = [];
+    this.movie?.sync(this.options, !!this.meta?.showLyrics, this.lyr.synced);
     this.render(true);
     this.schedule();
   }
@@ -438,7 +569,7 @@ class WebPip {
   /** the PiP window's button shows the song's state (a paused video holds the last frame) */
   private syncVideo() {
     const v = this.video;
-    if (!v || !this.active) return;
+    if (!v || !this.active || this.docWin) return;
     this.ours = true;
     if (this.playing && v.paused) v.play().catch(() => undefined);
     else if (!this.playing && !v.paused) {
@@ -460,8 +591,8 @@ class WebPip {
   private schedule() {
     const need = this.active;
     if (!need) {
-      if (this.timer) clearInterval(this.timer);
-      this.timer = null;
+      this.cancelTimer?.();
+      this.cancelTimer = undefined;
       return;
     }
     const fast =
@@ -469,11 +600,14 @@ class WebPip {
       this.lyr.synced &&
       !!this.meta?.showLyrics &&
       ANIMATED_FX.has(this.meta?.effect || 'glow');
-    const every = fast ? 50 : 80;
-    if (this.timer && this.timerEvery === every) return;
-    if (this.timer) clearInterval(this.timer);
+    const every = this.playing && this.movie?.moving ? 34 : fast ? 50 : 80;
+    if (this.cancelTimer && this.timerEvery === every) return;
+    this.cancelTimer?.();
     this.timerEvery = every;
-    this.timer = setInterval(() => this.render(false), every);
+    // Use the visible document, not the timer of a throttled hidden music tab.
+    const owner = this.docWin || window;
+    const timer = owner.setInterval(() => this.render(false), every);
+    this.cancelTimer = () => owner.clearInterval(timer);
   }
   private timerEvery = 0;
 
@@ -497,6 +631,8 @@ class WebPip {
     if (!ctx || !m) return;
     const pos = this.clock();
     const idx = m.showLyrics ? lineAt(this.lyr, pos) : -1;
+    this.updateDocUi(pos);
+    if (this.movie?.draw(idx >= 0 ? this.lyr.texts[idx] || '' : '')) return;
     let fill = 0;
     if (idx >= 0) {
       const start = this.lyr.starts[idx] + this.lyr.offset;
@@ -529,7 +665,6 @@ class WebPip {
         anim = Math.floor(pos * 20);
     }
     const key = `${idx}|${started}|${progressPx}|${this.playing}|${Math.floor(pos)}|${anim}`;
-    this.updateDocUi(pos);
     if (!force && key === this.lastKey) return;
     this.lastKey = key;
     this.draw(ctx, m, pos, idx, fill);

@@ -3,7 +3,7 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
-import { StyleSheet, Switch, Text, View } from 'react-native';
+import { Platform, StyleSheet, Switch, Text, View } from 'react-native';
 import {
   HolySicPreferences,
   MINIMAL_DEFAULTS,
@@ -13,6 +13,7 @@ import {
 import { useHolySic } from '../../context/HolySicContext';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { Tap } from '../ui/Tap';
+import { settingChoices } from './SettingChoices';
 
 type Opt<T> = readonly (readonly [T, string])[];
 type Pill = {
@@ -68,49 +69,64 @@ const GROUPS: { vi: string; en: string; items: Pill[] }[] = [
 
 export const MinimalSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily }) => {
   const { prefs, updatePrefs, palette, haptic } = useHolySic();
-  const vi = prefs.language === 'vi';
+  const vi=prefs.language==='vi';
+  const [controlsOpen,showControls]=React.useState(false);
   const set = (patch: Partial<HolySicPreferences>) => {
     haptic('selection');
     updatePrefs(patch);
   };
   const show = prefs.minimalShow || {};
+  const visibleControls=GROUPS.flatMap(group=>group.items).filter(item=>minimalHas(show,item.id)).length;
   const custom = (Object.keys(MINIMAL_DEFAULTS) as MinimalItem[]).some(
     (k) => minimalHas(show, k) !== MINIMAL_DEFAULTS[k]
   );
 
-  function segments<T extends string | number>(
-    value: T,
-    options: Opt<T>,
-    onPick: (v: T) => void,
-    label: string
-  ) {
-    return (
-      <View style={styles.segments} accessibilityRole="radiogroup" accessibilityLabel={label}>
-        {options.map(([id, text]) => {
-          const sel = value === id;
-          return (
-            <Tap
-              key={String(id)}
-              onPress={() => onPick(id)}
-              style={[styles.segment, sel && { backgroundColor: palette.accent }]}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: sel }}
-            >
-              <Text
-                numberOfLines={1}
-                style={[styles.segmentText, { color: sel ? palette.onAccent : UI.fg(0.9) }]}
-              >
-                {text}
-              </Text>
-            </Tap>
-          );
-        })}
-      </View>
-    );
-  }
+  const segments = settingChoices(palette);
 
   return (
     <>
+      <Text style={[styles.groupTitle, { fontFamily }]}>{vi?'Thanh tua & lối tắt':'Seek bar & shortcuts'}</Text>
+      <View style={styles.card} testID="settings-player-rail">
+        <Text style={styles.subLabel}>{vi?'Phổ nhạc trên thanh tua':'Spectrum on the seek bar'}</Text>
+        {segments(prefs.playerSeekSpectrum||'off',[
+          ['off',vi?'Tắt':'Off'],['soft',vi?'Dịu':'Soft'],['bars',vi?'Rõ':'Vivid'],
+        ] as Opt<HolySicPreferences['playerSeekSpectrum']>,playerSeekSpectrum=>set({playerSeekSpectrum}),
+        vi?'Phổ nhạc trên thanh tua':'Spectrum on the seek bar')}
+        <Text style={styles.rowDesc}>{vi?'Chỉ chạy khi đang nghe và đọc được âm thanh. Không đổi cách tua.':
+          'Moves only during playback when audio samples are available. Seeking works as before.'}</Text>
+        <View style={[styles.switchRow,{marginTop:9,minHeight:44}]}>
+          <View style={{flex:1,paddingRight:8}}>
+            <Text style={styles.rowTitle}>{vi?'Phổ nhạc kiểu Poster':'Poster sound meter'}</Text>
+            <Text style={styles.rowDesc}>{vi?'Tắt để dành chỗ cho bìa. Phổ trên thanh tua vẫn chỉnh riêng.':
+              'Turn off for more sleeve space. The seek-bar spectrum is separate.'}</Text>
+          </View>
+          <Switch value={prefs.posterSpectrum!==false} accessibilityLabel={vi?'Phổ nhạc kiểu Poster':'Poster sound meter'}
+            onValueChange={posterSpectrum=>set({posterSpectrum})}
+            trackColor={{false:UI.surface('#2A2A36'),true:palette.accent}}/>
+        </View>
+        {prefs.posterSpectrum!==false&&Platform.OS==='ios'&&<>
+          <Text style={[styles.subLabel,{marginTop:9}]}>{vi?'Tốc độ phổ nhạc Poster':'Poster meter rate'}</Text>
+          {segments<30|60>(prefs.visualizerFps||60,[
+            [30,vi?'Tiết kiệm · 30':'Battery · 30'],[60,vi?'Mượt · 60':'Smooth · 60'],
+          ],visualizerFps=>set({visualizerFps}),vi?'Tốc độ phổ nhạc Poster':'Poster meter rate')}
+        </>}
+        <Text style={[styles.subLabel,{marginTop:12}]}>{vi?'Bố cục hàng nút':'Toolbar layout'}</Text>
+        {segments(prefs.playerToolbar||'auto',[
+          ['auto',vi?'Tự co gọn':'Adaptive'],['icons',vi?'Chỉ biểu tượng':'Icons only'],
+        ] as Opt<HolySicPreferences['playerToolbar']>,playerToolbar=>set({playerToolbar}),
+        vi?'Bố cục hàng nút':'Toolbar layout')}
+        <View style={[styles.switchRow,{marginTop:9,minHeight:44}]}>
+          <View style={{flex:1,paddingRight:8}}>
+            <Text style={styles.rowTitle}>{vi?'Lối tắt Lời nhạc':'Lyrics shortcut'}</Text>
+            <Text style={styles.rowDesc}>{vi?'Tắt để chuyển Lời nhạc vào ⋯. Không đổi MiniPlayer.':
+              'Turn off to move Lyrics into ⋯. The MiniPlayer is unchanged.'}</Text>
+          </View>
+          <Switch value={prefs.playerLyricsShortcut!==false}
+            accessibilityLabel={vi?'Hiện Lời nhạc trên thanh Player':'Show Lyrics on the player toolbar'}
+            onValueChange={playerLyricsShortcut=>set({playerLyricsShortcut})}
+            trackColor={{false:UI.surface('#2A2A36'),true:palette.accent}}/>
+        </View>
+      </View>
       <Text style={[styles.groupTitle, { fontFamily }]}>
         {vi ? 'Giao diện tối giản' : 'Minimal player'}
       </Text>
@@ -125,12 +141,13 @@ export const MinimalSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily 
             </Text>
             <Text style={styles.rowDesc}>
               {vi
-                ? 'Chỉ giữ ảnh bìa, tên bài, thanh tua, nút phát và chuyển bài. Trên trình phát: chạm ◐ để chuyển qua lại, giữ ◐ để đổi kiểu.'
+                ? 'Giữ bìa, tên bài, thanh tua và nút phát, chuyển bài. Chạm ◐ để đổi nhanh, giữ để chọn kiểu.'
                 : 'Just the cover, title, seek bar, play and skip. In the player: tap ◐ to switch, hold it for styles.'}
             </Text>
           </View>
           <Switch
             value={!!prefs.playerMinimal}
+            accessibilityState={{ checked: !!prefs.playerMinimal }} aria-checked={!!prefs.playerMinimal}
             onValueChange={(v) => set({ playerMinimal: v })}
             trackColor={{ false: UI.surface('#2A2A36'), true: palette.accent }}
             accessibilityLabel={vi ? 'Giao diện tối giản' : 'Minimal player'}
@@ -148,11 +165,11 @@ export const MinimalSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily 
             ['minimal', vi ? 'Tối giản' : 'Minimal'],
           ] as Opt<HolySicPreferences['minimalOpen']>,
           (v) => set({ minimalOpen: v }),
-          'open as'
+          vi ? 'Khi mở trình phát' : 'When the player opens'
         )}
 
         <Text style={[styles.subLabel, { marginTop: 14 }]}>
-          {vi ? 'Tự lắng các nút' : 'Fade the buttons'}
+          {vi ? 'Làm mờ nút sau' : 'Dim controls after'}
         </Text>
         {segments(
           prefs.minimalDimSec ?? 5,
@@ -164,19 +181,26 @@ export const MinimalSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily 
             [10, '10 s'],
           ] as Opt<number>,
           (v) => set({ minimalDimSec: v }),
-          'idle fade'
+          vi ? 'Làm mờ nút sau' : 'Dim controls after'
         )}
         <Text style={styles.rowDesc}>
           {vi
-            ? 'Khi đang phát mà không chạm, thanh trên và hàng icon mờ dần để ảnh bìa và lời nổi bật. Chạm bất kỳ đâu là sáng lại ngay. Không mờ khi đang dừng hoặc khi bật VoiceOver.'
+            ? 'Thanh trên và hàng nút dưới mờ dần khi phát. Chạm để hiện lại. Không ẩn khi tạm dừng hoặc dùng VoiceOver.'
             : 'While playing and untouched, the top bar and icon row fade back so the cover and lyrics stand out. Any touch brings them back. Never while paused or with VoiceOver.'}
         </Text>
-      </View>
-
-      <Text style={[styles.groupTitle, { fontFamily }]}>
-        {vi ? 'Giữ lại khi tối giản' : 'Keep in the minimal player'}
-      </Text>
-      <View style={styles.card}>
+        <Tap testID="minimal-keep-disclosure" accessibilityRole="button"
+          accessibilityLabel={vi?'Giữ lại khi tối giản':'Keep in the minimal player'}
+          accessibilityHint={vi?`${visibleControls} mục đang giữ`:`${visibleControls} items kept`}
+          accessibilityState={{expanded:controlsOpen}} aria-expanded={controlsOpen}
+          aria-controls={controlsOpen?'minimal-kept-controls':undefined}
+          onPress={()=>showControls(open=>!open)} feedback="opacity" style={styles.keepHeader}>
+          <View style={styles.keepCopy}>
+            <Text style={styles.rowTitle}>{vi?'Giữ lại khi tối giản':'Keep in the minimal player'}</Text>
+            <Text style={styles.keepCount}>{vi?`${visibleControls} mục đang giữ`:`${visibleControls} items kept`}</Text>
+          </View>
+          <Ionicons name={controlsOpen?'chevron-up':'chevron-down'} color={UI.text2} size={17}/>
+        </Tap>
+        {controlsOpen&&<View nativeID="minimal-kept-controls" style={styles.keepBody}>
         {GROUPS.map((g, gi) => (
           <View key={g.en} style={gi > 0 && { marginTop: 14 }}>
             <Text style={styles.subLabel}>{vi ? g.vi : g.en}</Text>
@@ -192,7 +216,7 @@ export const MinimalSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily 
                       on && { backgroundColor: palette.accent + '2E', borderColor: palette.accent },
                     ]}
                     accessibilityRole="switch"
-                    accessibilityState={{ checked: on }}
+                    accessibilityState={{ checked: on }} aria-checked={on}
                     accessibilityLabel={vi ? it.vi : it.en}
                   >
                     <Ionicons name={it.icon} size={14} color={on ? palette.accent : UI.fg(0.7)} />
@@ -222,6 +246,7 @@ export const MinimalSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily 
             </Text>
           </Tap>
         )}
+        </View>}
       </View>
     </>
   );
@@ -264,36 +289,26 @@ const styles = themedSheet(() => ({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: UI.fg(0.08),
   },
-  segments: {
-    flexDirection: 'row',
-    gap: 4,
-    padding: 3,
-    borderRadius: 13,
-    backgroundColor: UI.fg(0.06),
-    marginTop: 8,
-  },
-  segment: {
-    flex: 1,
-    paddingVertical: 8,
-    paddingHorizontal: 4,
-    borderRadius: 10,
-    alignItems: 'center',
-  },
-  segmentText: { fontSize: 12.5, fontWeight: '700' },
+  keepHeader:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8,minHeight:48,
+    borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:UI.fg(.15),marginTop:11,paddingTop:4},
+  keepCopy:{flex:1,minWidth:0},
+  keepCount:{fontSize:12.5,color:UI.text2,marginTop:3},
+  keepBody:{paddingTop:7},
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 8 },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 11,
+    paddingHorizontal: 11, minHeight: 44, maxWidth: '100%',
     paddingVertical: 7,
     borderRadius: 99,
     borderWidth: 1,
     borderColor: UI.fg(0.1),
     backgroundColor: UI.fg(0.04),
   },
-  pillText: { color: UI.fg(0.85), fontSize: 12.5, fontWeight: '700' },
+  pillText: { flexShrink: 1, color: UI.fg(0.85), fontSize: 12.5, fontWeight: '700' },
   resetBtn: {
+    minHeight: 44, maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',

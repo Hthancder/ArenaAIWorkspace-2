@@ -57,25 +57,26 @@ const on = (cost: number): PerfOption[] => [
 ];
 
 const motionOn = (p: HolySicPreferences) => (p.motionFx ?? 'medium') !== 'off';
-const posterBars = (p: HolySicPreferences) => p.playerStyle === 'POSTER';
+const posterBars = (p: HolySicPreferences) => p.playerStyle === 'POSTER' && p.posterSpectrum !== false;
 
 /** how heavy each lyrics effect is (per sung line / word, while the lyrics are on screen) */
 export const LYRICS_EFFECT_COST: Record<LyricsEffect, number> = {
+  silk: 2,
+  echo: 2,
+  tonal: 2,
+  glass: 3,
+  ink: 3,
   minimal: 0,
   typewriter: 1,
   marker: 1,
   bubble: 1,
-  glow: 1,
-  depth: 2,
   wave: 2,
-  focus: 2,
   bloom: 2,
   lift: 2,
   ball: 2,
   pen: 2,
   glitch: 3,
   spectrum: 3,
-  rain: 3,
   scramble: 3,
 };
 
@@ -225,12 +226,12 @@ export const FEATURES: PerfFeature[] = [
     key: 'visualizerFps',
     group: 'visualizer',
     icon: 'speedometer',
-    vi: 'Khung hình cột nhạc lớn',
-    en: 'Big bars frame rate',
+    vi: 'Khung hình phổ Poster (iOS)',
+    en: 'Poster meter rate (iOS)',
     descVi:
-      'Cột nhạc lớn ở kiểu Poster. Ánh sáng, nền và thanh tab đã tự chạy 30 khung/giây — trông như nhau mà nhẹ một nửa',
+      'Tốc độ gửi mẫu phổ Poster trên iOS. Không thay đổi tốc độ âm thanh hoặc tốc độ vẽ trên web.',
     descEn:
-      'The big bars of the Poster style. The glow, backdrop and tab bar already run at 30 fps — they look the same at half the work',
+      'How often iOS sends audio spectrum samples to Poster. Does not change playback or web rendering.',
     res: ['cpu', 'battery'],
     when: 'player',
     kind: 'segment',
@@ -518,7 +519,7 @@ export const FEATURES: PerfFeature[] = [
     res: ['cpu', 'gpu'],
     when: 'lyrics',
     kind: 'chips',
-    fallback: 'glow',
+    fallback: 'lift',
     // filled from LYRICS_EFFECTS in the page (names live there)
     options: [],
   },

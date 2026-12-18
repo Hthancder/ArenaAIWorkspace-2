@@ -15,7 +15,7 @@ export const STRINGS = {
     keepListening: 'Nghe tiếp gần đây',
     vnHotCharts: 'Xu hướng Việt Nam',
     globalCharts: 'Top toàn cầu',
-    mixItTitle: 'Mix It · DJ Tự Động',
+    mixItTitle: 'Mix It · Nối bài liền mạch',
     mixItDesc: 'Tạo danh sách phát liền mạch theo tâm trạng chỉ với một chạm',
     mixItAction: 'Trộn nhạc ngay',
     recapBannerTitle: 'HolySic Recap & Thẻ ID',

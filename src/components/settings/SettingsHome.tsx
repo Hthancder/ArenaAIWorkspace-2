@@ -1,3 +1,4 @@
+import {useAiOnline} from '../../services/net/aiAvailability';
 // Settings › the front page: a short, grouped list of doors (iOS Settings style). Each row opens
 // its own page; the everyday, personal things come first, the technical ones sit lower down.
 
@@ -8,10 +9,12 @@ import { PLAYER_STYLE_META } from '../../constants/preferences';
 import { useHolySic } from '../../context/HolySicContext';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { effectOf, LYRICS_EFFECTS } from '../player/LyricsView';
+import { withAlpha } from '../../theme/colorMath';
 import { Tap } from '../ui/Tap';
 import { storageDetail } from './StorageSettings';
 import { scoreOf } from '../../services/perf/catalog';
 import { activePack } from '../../services/ui/appearance';
+import { LibraryNav } from '../../services/ui/libraryNav';
 
 export type SettingsPageId =
   | 'ai'
@@ -105,7 +108,7 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     // work, or the rename quietly broke search: "context window" and "temperature" are what the
     // old card said, "nhớ lâu" and "cách diễn đạt" are what the new ones say.
     'context window', 'cửa sổ ngữ cảnh', 'trí nhớ', 'nhớ lâu', 'longer memory',
-    'temperature', 'độ ngẫu hứng', 'cách diễn đạt', 'timeout', 'thời hạn chờ',
+    'thông số nâng cao', 'advanced parameters', 'top_p', 'top p', 'seed', 'suy luận', 'reasoning', 'verbosity', 'penalty', 'temperature', 'độ ngẫu hứng', 'cách diễn đạt', 'timeout', 'thời hạn chờ',
   ],
   player: [
     'standby',
@@ -116,11 +119,15 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'tối giản',
     'minimal',
     'gọn',
-    'tự lắng',
+    'tự lắng', 'làm mờ nút', 'dim controls',
     'tập trung',
     'focus',
     'kiểu trình phát',
-    'player style',
+    'player style', 'tùy chỉnh và mẫu', 'customize & presets', 'bố cục trình phát',
+    'khi kéo thanh tua', 'scrub preview', 'khi mở trình phát', 'when the player opens', 'fade the buttons',
+    'phổ nhạc trên thanh tua', 'seek spectrum', 'visualizer thanh tua', 'spectrum', 'lối tắt lời', 'lyrics shortcut',
+    'bố cục hàng nút', 'toolbar layout', 'chỉ biểu tượng', 'icons only',
+    'giữ lại khi tối giản', 'luôn hiện công cụ lời', 'always show lyrics tools',
     'flagship',
     'turntable',
     'đĩa than',
@@ -129,8 +136,6 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'bedside',
     'đồng hồ',
     'clock',
-    'nền trình phát',
-    'player background',
   ],
   tabs: [
     'thanh tab',
@@ -147,7 +152,8 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'tab labels',
   ],
   look: [
-    'bộ giao diện',
+    'không gian', 'spaces', 'quy tắc', 'rules',
+    'phong cách', 'signature', 'my styles', 'bộ giao diện',
     'theme pack',
     'gói giao diện',
     'phông tiêu đề',
@@ -191,17 +197,7 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'aura',
   ],
   motion: [
-    'hiệu ứng mở app',
-    'mở ứng dụng',
-    'launch animation',
-    'intro',
-    'màn hình chờ',
-    'splash',
-    'lời chào',
-    'greeting',
-    'tên của bạn',
-    'your name',
-    'hiệu ứng chuyển động',
+    'hiệu ứng chuyển động', 'tắt hiệu ứng chuyển động', 'giảm chuyển động', 'reduce motion',
     'motion effects',
     'con quay',
     'gyroscope',
@@ -226,6 +222,13 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
   ],
   backdrop: [
     'nền',
+    'sóng âm',
+    'ánh bìa',
+    'màu bài',
+    'màu riêng',
+    'sound bars',
+    'cover glow',
+    'song colour',
     'background',
     'ảnh nền',
     'wallpaper',
@@ -249,13 +252,12 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'lời',
     'lyrics',
     'karaoke',
-    'hiệu ứng lời',
+    'hiệu ứng lời', 'hiệu ứng và kiểu chữ', 'kiểu chữ lời', 'chuyển dòng lời', 'chuyển cảnh lời',
+    'lyric transitions', 'effects and typography', 'song lyrics', 'lyrics font',
     'cỡ chữ',
     'size',
     'nguồn lời',
     'offline lyrics',
-    'giữ màn hình',
-    'keep awake',
     'pip',
     'picture in picture',
     'cửa sổ nổi',
@@ -276,15 +278,15 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'mv',
     'music video',
     'video',
-    '720p',
+    '360p', '480p', '720p', '1080p', 'chất lượng tối đa', 'max quality',
+    'ánh sáng khi ẩn MV', 'ánh sáng từ video', 'lệch hình', 'khớp MV với nhạc', 'video timing',
     'chất lượng video',
     'ambient video',
     'tự phát',
     'autoplay',
-    'lưu mv',
     'lời dưới mv',
     'lời mv',
-    'phụ đề',
+    'phụ đề', 'phụ đề toàn màn hình', 'full-screen lyrics', 'full-screen subtitles',
     'subtitles',
     'toàn màn hình',
     'full screen',
@@ -310,6 +312,9 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'flac',
     'bit-perfect',
     'crossfade',
+    'jukebox',
+    'nối theo nhịp', 'nối bài', 'nối nhạc', 'chuyển bài mượt',
+    'beat blend',
     'gapless',
     'chuyển bài',
     'âm lượng',
@@ -325,6 +330,9 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'hỏi khi tải',
   ],
   controls: [
+    'thuận tay', 'tay trái', 'tay phải', 'tầm với', 'dãy công cụ', 'cử chỉ',
+    'handedness', 'left hand', 'right hand', 'lower reach', 'toolbar', 'gestures',
+    'âm báo', 'tai nghe', 'headphones', 'chime',
     'banner',
     'banner đổi bài',
     'thông báo',
@@ -349,6 +357,7 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
     'màn hình ngang',
     'rotate',
     'landscape',
+    'giữ màn hình', 'keep awake', 'mở trình phát khi chọn bài', 'chuyển bài bằng cách vuốt',
     'phím tắt',
     'shortcuts',
   ],
@@ -376,6 +385,7 @@ const KEYWORDS: Record<SettingsPageId, string[]> = {
   ],
   scrobble: ['scrobble', 'last.fm', 'lastfm', 'listenbrainz'],
   library: [
+    'xóa lịch sử nghe', 'lịch sử', 'xóa nhật ký', 'nhật ký', 'clear listening history', 'journal',
     'sao lưu tự động',
     'auto backup',
     'cập nhật',
@@ -473,33 +483,107 @@ const fold = (t: string) =>
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
+    .replace(/[\s-]+/g, ' ')
     .trim();
 
-export function searchSettings(q: string, vi: boolean): { id: SettingsPageId; hit?: string }[] {
+// Deep links are part of the index, so an ambiguous prefix still opens the main page.
+const PANEL_TERMS = [
+  { page: 'backdrop', panel: 'cover', vi: 'Hiệu ứng bìa toàn màn hình', en: 'Full-screen cover effects', words: [
+    'bìa nổi', 'bìa toàn màn hình', 'nền toàn màn hình', 'phản chiếu', 'hiệu ứng bìa', 'tắt hiệu ứng bìa',
+    'ánh sáng toàn màn hình', 'cover depth', 'full screen cover', 'reflection', 'cover effects', 'mirror',
+  ] },
+  { page: 'backdrop', panel: 'player', vi: 'Nền trình phát · Ánh sáng', en: 'Player background · Light', words: [
+    'nền trình phát', 'nền player', 'màu nền player', 'màu nền trình phát', 'ánh sáng', 'ánh sáng quanh bìa',
+    'ánh sáng nhịp theo nhạc', 'tắt ánh sáng', 'lan sáng', 'ánh sáng ambient', 'ambient', 'ambient light',
+    'chuyển sắc', 'đan màu', 'tông tối', 'player background', 'player light', 'cover light', 'apple mesh',
+    'cover gradient', 'dark tone', 'solid oled', 'breathe with the music',
+  ] },
+  { page: 'player', panel: 'ending', vi: 'Chuyển cảnh cuối bài · Toàn ứng dụng', en: 'Song endings · Everywhere', words: [
+    'chuyển cảnh cuối bài', 'hiệu ứng cuối bài', 'song endings',
+  ] },
+  { page: 'player', panel: 'vocalTail', vi: 'Hết lời · Toàn ứng dụng', en: 'After vocals · Everywhere', words: [
+    'hết lời', 'khép màn lời', 'sau câu hát cuối', 'giữ câu cuối', 'hồi tưởng',
+    'after vocals', 'lyric curtain', 'hold the line', 'reprise',
+  ] },
+  { page: 'player', panel: 'coverEnd', vi: 'Hết bài · Toàn ứng dụng', en: 'End of track · Everywhere', words: [
+    'hết bài', 'khép màn', 'khi bài kết thúc', 'mờ dần', 'gợn sóng', 'end of track', 'curtain', 'fade to dusk', 'ripple',
+  ] },
+  { page: 'motion', panel: 'launch', vi: 'Hiệu ứng mở app · Lời chào', en: 'Launch animation · Greeting', words: [
+    'hiệu ứng mở app', 'xem thử hiệu ứng mở app', 'mở ứng dụng', 'launch animation', 'intro', 'màn hình chờ',
+    'splash', 'lời chào', 'greeting', 'tên của bạn', 'tên để chào', 'your name',
+  ] },
+  { page: 'video', panel: 'save', vi: 'Độ nét khi lưu MV', en: 'Saved video quality', words: [
+    'lưu mv', 'độ nét khi lưu mv', 'bản lưu offline', 'offline copies', 'saved video quality', 'download quality',
+  ] },
+] as const;
+export type SettingsPanel = typeof PANEL_TERMS[number]['panel'] | 'app';
+type Match = { id: SettingsPageId; hit?: string; panel?: SettingsPanel };
+type OpenSetting = (id: SettingsPageId, panel?: SettingsPanel) => void;
+
+export function searchSettings(q: string, vi: boolean): Match[] {
   const n = fold(q);
   if (!n) return [];
-  const out: { id: SettingsPageId; hit?: string; score: number }[] = [];
+  const out: (Match & { score: number })[] = [];
+  const matches = n.length < 3 ? [] : PANEL_TERMS.filter(p => p.words.some(w => fold(w).startsWith(n)));
   (Object.keys(PAGES) as SettingsPageId[]).forEach((id) => {
+    const panels = matches.filter(p => p.page === id);
+    const generic = panels.length && [PAGES[id].vi, PAGES[id].en, ...KEYWORDS[id]].some(w => fold(w).includes(n));
+    const panel = panels.find(p => p.words.some(w => fold(w) === n))
+      ?? (!generic && panels.length === 1 ? panels[0] : undefined);
     const title = fold(vi ? PAGES[id].vi : PAGES[id].en);
     const other = fold(vi ? PAGES[id].en : PAGES[id].vi);
-    if (title.startsWith(n)) out.push({ id, score: 0 });
+    if (panel) {
+      out.push({ id, panel: panel.panel, hit: vi ? panel.vi : panel.en, score: 0 });
+    } else if (title.startsWith(n)) out.push({ id, score: 0 });
     else if (title.includes(n) || other.includes(n)) out.push({ id, score: 1 });
     else {
       const k = KEYWORDS[id].find((w) => fold(w).includes(n));
       if (k) out.push({ id, hit: k, score: fold(k).startsWith(n) ? 2 : 3 });
+      else if (panels.length) out.push({ id, score: 3 });
     }
   });
-  return out.sort((a, b) => a.score - b.score).map(({ id, hit }) => ({ id, hit }));
+  return out.sort((a, b) => a.score - b.score).map(({ id, hit, panel }) => ({ id, hit, panel }));
+}
+
+// Keep these actions together in Listening. The search index only contains
+// feature names; nothing from the listener's library or listening history.
+const tools = [
+  { id: 'equalizer', icon: 'options', title: 'Audio Lab & EQ', words: ['AutoEQ', '8D', 'reverb', 'equalizer', 'bộ chỉnh âm', 'âm thanh'] },
+  { id: 'recap', icon: 'id-card', title: 'HolySic Recap ID', words: ['thống kê', 'tổng kết', 'thẻ nghe nhạc', 'stats', 'listener card'] },
+] as const;
+function ToolRow({ item, vi }: { item: typeof tools[number]; vi: boolean }) {
+  const { palette, setIsAudioLabOpen, setIsRecapOpen } = useHolySic();
+  const audio = item.id === 'equalizer';
+  const detail = audio ? 'AutoEQ · 8D · Reverb' : vi ? 'Thống kê nghe nhạc' : 'Stats & listener card';
+  return <Tap accessibilityRole="button" accessibilityLabel={item.title} accessibilityHint={detail}
+    testID={'settings-tool-' + item.id} feedback="opacity" style={styles.row}
+    onPress={() => audio ? setIsAudioLabOpen(true) : setIsRecapOpen(true)}>
+    <View style={[styles.iconBox, {backgroundColor: palette.accent + '23'}]}>
+      <Ionicons name={item.icon} size={18} color={palette.accent}/>
+    </View>
+    <View style={[styles.rowBody, styles.rowDivider]}>
+      <View style={styles.rowCopy}>
+        <Text style={styles.rowTitle}>{item.title}</Text>
+        <Text style={styles.rowDetail}>{detail}</Text>
+      </View>
+      <Ionicons name="chevron-forward" size={16} color={UI.text2}/>
+    </View>
+  </Tap>;
 }
 
 /** Search results: same rows as the front page, with what matched underneath. */
 export const SettingsSearchResults: React.FC<{
   query: string;
   vi: boolean;
-  open: (id: SettingsPageId) => void;
+  open: OpenSetting;
 }> = ({ query, vi, open }) => {
-  const results = searchSettings(query, vi);
-  if (!results.length)
+  const online=useAiOnline();
+  const results = searchSettings(query, vi).filter(row=>online||row.id!=='ai');
+  const {setActiveTab}=useHolySic();
+  const term=fold(query);
+  const journal=term.length>1&&['nhat ky am nhac','music journal'].some(s=>s.includes(term));
+  const actions = tools.filter(item => term.length > 1 && [item.title, ...item.words].some(w => fold(w).includes(term)));
+  if (!results.length && !journal && !actions.length)
     return (
       <View style={styles.noResults}>
         <Ionicons name="search" size={28} color={UI.fg(0.3)} />
@@ -511,14 +595,24 @@ export const SettingsSearchResults: React.FC<{
       </View>
     );
   return (
-    <View style={[styles.group, { marginTop: 14 }]}>
+    <View style={styles.group} testID="settings-results">
+      {journal&&<Tap testID="settings-journal" accessibilityRole="button" feedback="opacity"
+        onPress={()=>{LibraryNav.open('journal');setActiveTab('library');}} style={styles.row}>
+        <View style={[styles.iconBox,{backgroundColor:'#0E7490'}]}><Ionicons name="calendar" size={16} color="#FFFFFF"/></View>
+        <View style={styles.rowBody}>
+          <Text style={styles.rowTitle}>{vi?'Nhật ký âm nhạc':'Music journal'}</Text>
+          <Ionicons name="chevron-forward" size={16} color={UI.text2}/>
+        </View>
+      </Tap>}
       {results.map((r, i) => {
         const m = PAGES[r.id];
         return (
           <Tap
             key={r.id}
+            testID={'setting-row-' + r.id}
+            accessibilityHint={r.hit}
             feedback="opacity"
-            onPress={() => open(r.id)}
+            onPress={() => open(r.id, r.panel)}
             style={styles.row}
             accessibilityRole="button"
             accessibilityLabel={vi ? m.vi : m.en}
@@ -526,13 +620,13 @@ export const SettingsSearchResults: React.FC<{
             <View style={[styles.iconBox, { backgroundColor: m.tint }]}>
               <Ionicons name={m.icon} size={16} color="#FFFFFF" />
             </View>
-            <View style={[styles.rowBody, i > 0 && styles.rowDivider, { paddingVertical: 8 }]}>
+            <View style={[styles.rowBody, (journal || i > 0) && styles.rowDivider, { paddingVertical: 8 }]}>
               <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={[styles.rowTitle, { flex: 0 }]} numberOfLines={1}>
+                <Text style={styles.rowTitle}>
                   {vi ? m.vi : m.en}
                 </Text>
                 {r.hit ? (
-                  <Text style={styles.hitText} numberOfLines={1}>
+                  <Text style={styles.hitText}>
                     {r.hit}
                   </Text>
                 ) : null}
@@ -542,6 +636,7 @@ export const SettingsSearchResults: React.FC<{
           </Tap>
         );
       })}
+      {actions.map(item => <ToolRow key={item.id} item={item} vi={vi}/>)}
     </View>
   );
 };
@@ -549,9 +644,10 @@ export const SettingsSearchResults: React.FC<{
 export const SettingsHome: React.FC<{
   vi: boolean;
   fontFamily?: string;
-  open: (id: SettingsPageId) => void;
+  open: OpenSetting;
 }> = ({ vi, fontFamily, open }) => {
   const { prefs, perfSaver, updatePrefs, palette, haptic } = useHolySic();
+  const { width:screenWidth,fontScale:scale } = useWindowDimensions();
   const perfScore = scoreOf(prefs);
   const perfDetail = perfSaver.active
     ? vi
@@ -580,7 +676,7 @@ export const SettingsHome: React.FC<{
   }[] = [
     {
       // what plays: the player screen and what it shows
-      title: vi ? 'Trình phát' : 'Player',
+      title: vi ? 'Khi đang phát' : 'Now playing',
       rows: [
         {
           id: 'player',
@@ -612,11 +708,11 @@ export const SettingsHome: React.FC<{
             ? undefined
             : (
                 {
-                  plain: undefined,
+                  plain: vi ? 'Ứng dụng · Trình phát · Bìa' : 'App · Player · Cover',
                   color: vi ? 'Màu riêng' : 'Colour',
-                  artwork: vi ? 'Bài hát' : 'Song',
-                  ambient: 'Ambient',
-                  visualizer: 'Visualizer',
+                  artwork: vi ? 'Màu bài' : 'Song colour',
+                  ambient: vi ? 'Ánh bìa' : 'Cover glow',
+                  visualizer: vi ? 'Sóng âm' : 'Sound bars',
                   media: prefs.appBgMedia
                     ? prefs.appBgMedia.kind === 'video'
                       ? 'Video'
@@ -651,25 +747,22 @@ export const SettingsHome: React.FC<{
     {
       title: vi ? 'Nghe nhạc' : 'Listening',
       rows: [
-        { id: 'playback' },
+        { id: 'playback', detail: prefs.jukeboxMode && prefs.jukeboxMode !== 'off' ? 'Jukebox' : undefined },
         {
           id: 'controls',
-          adv: true,
           // the extras that are on, at a glance
           detail:
-            [prefs.trackBanner ? 'Banner' : '', prefs.shakeSkip ? (vi ? 'Lắc' : 'Shake') : '']
+            [prefs.songCue && prefs.songCue!=='off'?(vi?'Âm báo':'Chime'):'',prefs.songCueVibrate?(vi?'Rung':'Vibration'):'',prefs.trackBanner ? 'Banner' : '', prefs.shakeSkip ? (vi ? 'Lắc' : 'Shake') : '']
               .filter(Boolean)
               .join(' · ') || undefined,
         },
       ],
     },
     {
-      title: vi ? 'AI & Quyền riêng tư' : 'AI & Privacy',
-      rows: [{ id: 'ai', detail: vi ? 'Provider tuỳ chỉnh · mặc định tắt' : 'Custom provider · off by default' }],
-    },
-    {
+
       title: vi ? 'Hệ thống' : 'System',
       rows: [
+        { id: 'ai' },
         { id: 'performance', adv: true, detail: perfDetail },
         { id: 'sources', adv: true },
         { id: 'scrobble', adv: true },
@@ -681,10 +774,11 @@ export const SettingsHome: React.FC<{
     { title: '', rows: [{ id: 'credits' }] },
   ];
   // Basic: the everyday pages only (search still finds every setting)
+  const online=useAiOnline();
   const shown = groups
-    .map((g) => ({ ...g, rows: full ? g.rows : g.rows.filter((r) => !r.adv) }))
+    .map((g) => ({ ...g, rows: g.rows.filter(r=>(full||!r.adv)&&(online||r.id!=='ai')) }))
     .filter((g) => g.rows.length > 0);
-  const hiddenCount = groups.reduce((n, g) => n + g.rows.filter((r) => r.adv).length, 0);
+  const combine=screenWidth>=315 && scale<=1.15;
   const setMode = (m: 'basic' | 'full') => {
     if (m === prefs.settingsMode) return;
     haptic('selection');
@@ -692,8 +786,9 @@ export const SettingsHome: React.FC<{
   };
   return (
     <View>
-      <View style={styles.modeWrap}>
-        <View style={styles.modeSeg} accessibilityRole="tablist">
+      <View style={[styles.modeWrap,combine&&{flexDirection:'row',alignItems:'center',gap:8,marginBottom:4}]}>
+        {combine&&<Text style={[styles.groupTitle,{marginLeft:3,marginTop:0,marginBottom:0,flex:1}]}>{shown[0]?.title}</Text>}
+        <View style={[styles.modeSeg,combine&&{width:vi?148:170}]} accessibilityRole="tablist">
           {(
             [
               { id: 'basic', vi: 'Gọn', en: 'Basic' },
@@ -707,7 +802,8 @@ export const SettingsHome: React.FC<{
                 onPress={() => setMode(o.id)}
                 style={[styles.modeOpt, on && { backgroundColor: palette.accent }]}
                 accessibilityRole="tab"
-                accessibilityState={{ selected: on }}
+                accessibilityState={{ selected: on }} aria-selected={on}
+                accessibilityHint={vi ? 'Tìm kiếm luôn thấy cả mục nâng cao' : 'Search always finds advanced pages'}
               >
                 <Text style={[styles.modeText, { color: on ? palette.onAccent : UI.text }]}>
                   {vi ? o.vi : o.en}
@@ -716,25 +812,18 @@ export const SettingsHome: React.FC<{
             );
           })}
         </View>
-        <Text style={styles.modeHint}>
-          {full
-            ? vi
-              ? 'Mọi trang cài đặt, kể cả nguồn nhạc, hiệu năng, dung lượng.'
-              : 'Every page, including sources, performance and storage.'
-            : vi
-              ? `Những thứ dùng hằng ngày. ${hiddenCount} trang nâng cao đang ẩn — ô tìm kiếm vẫn thấy.`
-              : `The everyday things. ${hiddenCount} advanced pages hidden — search still finds them.`}
-        </Text>
       </View>
       {shown.map((g, gi) => (
         <View key={gi}>
-          {g.title ? <Text style={styles.groupTitle}>{g.title}</Text> : null}
+          {g.title && !(gi===0&&combine) ? <Text style={styles.groupTitle}>{g.title}</Text> : null}
           <View style={[styles.group, !g.title && { marginTop: 18 }]}>
             {g.rows.map((r, i) => {
               const m = PAGES[r.id];
               return (
                 <Tap
                   key={r.id}
+                  testID={'setting-row-' + r.id}
+                  accessibilityHint={r.detail}
                   feedback="opacity"
                   onPress={() => open(r.id)}
                   style={styles.row}
@@ -745,19 +834,17 @@ export const SettingsHome: React.FC<{
                     <Ionicons name={m.icon} size={16} color="#FFFFFF" />
                   </View>
                   <View style={[styles.rowBody, i > 0 && styles.rowDivider]}>
-                    <Text style={styles.rowTitle} numberOfLines={1}>
-                      {vi ? m.vi : m.en}
-                    </Text>
-                    {r.detail ? (
-                      <Text style={styles.rowDetail} numberOfLines={1}>
-                        {r.detail}
-                      </Text>
-                    ) : null}
-                    <Ionicons name="chevron-forward" size={16} color={UI.fg(0.32)} />
+                    <View style={styles.rowCopy}>
+                      <Text style={styles.rowTitle}>{vi ? m.vi : m.en}</Text>
+                      {r.detail && <Text style={styles.rowDetail}>{r.detail}</Text>}
+                    </View>
+                    <Ionicons name="chevron-forward" size={16} color={UI.text2} />
                   </View>
                 </Tap>
               );
             })}
+            {g.rows.some(r => r.id === 'playback') && tools.map(item =>
+              <ToolRow key={item.id} item={item} vi={vi}/>)}
           </View>
         </View>
       ))}
@@ -772,15 +859,17 @@ export const PageHeader: React.FC<{
   onBack: () => void;
   accent: string;
   fontFamily?: string;
-}> = ({ title, back, onBack, accent, fontFamily }) => {
+  trailing?: React.ReactNode;
+}> = ({ title, back, onBack, accent, fontFamily, trailing }) => {
   // narrow phones: just the chevron (like UIKit when the title needs the room)
-  const narrow = useWindowDimensions().width < 360;
+  const {width,height,fontScale}=useWindowDimensions();
+  const narrow = width < 405 || height < 500 || fontScale>1.1 || title.length>22 || back.length>10;
   return (
     <View style={styles.header}>
       <Tap
         onPress={onBack}
         feedback="opacity"
-        hitSlop={10}
+        testID="settings-back"
         style={styles.backBtn}
         accessibilityRole="button"
         accessibilityLabel={back}
@@ -793,26 +882,27 @@ export const PageHeader: React.FC<{
         )}
       </Tap>
       <Text
-        style={[styles.headerTitle, { fontFamily }, narrow && { maxWidth: '76%' }]}
-        numberOfLines={1}
+        style={[styles.headerTitle, { fontFamily }, narrow && { maxWidth: '73%' }, width < 340 && title.length > 20 && { fontSize: 16 }]}
+        accessibilityRole="header"
       >
         {title}
       </Text>
+      {!!trailing&&<View pointerEvents="none" style={styles.headerTail}>{trailing}</View>}
     </View>
   );
 };
 
 const styles = themedSheet(() => ({
-  modeWrap: { marginTop: 18 },
+  modeWrap: { marginTop: 6 },
   modeSeg: {
     flexDirection: 'row',
     padding: 3,
     borderRadius: 12,
     backgroundColor: UI.fg(0.07),
   },
-  modeOpt: { flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center' },
-  modeText: { fontSize: 14, fontWeight: '700' },
-  modeHint: { color: UI.fg(0.5), fontSize: 12.5, lineHeight: 17, marginTop: 8, marginLeft: 4 },
+  modeOpt: { flex: 1, minHeight: 44, justifyContent: 'center', paddingVertical: 6, borderRadius: 10, alignItems: 'center' },
+  modeText: { maxWidth: '100%', textAlign: 'center', fontSize: 14, fontWeight: '700' },
+  modeHint: { color: UI.text2, fontSize: 12.5, lineHeight: 17, marginTop: 8, marginLeft: 4 },
   // Halo Noir: small gold capitals, like the kickers on Home
   groupTitle: {
     color: UI.gold,
@@ -820,19 +910,19 @@ const styles = themedSheet(() => ({
     fontWeight: '800',
     textTransform: 'uppercase',
     letterSpacing: 1.3,
-    marginTop: 22,
-    marginBottom: 8,
+    marginTop: 16,
+    marginBottom: 7,
     marginLeft: 16,
   },
   group: {
-    borderRadius: 14,
-    backgroundColor: UI.fg(0.06),
+    borderRadius: UI.radius??14,
+    backgroundColor: withAlpha(UI.sheet, .94),
     overflow: 'hidden',
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingLeft: 14,
+    paddingLeft: 12,
   },
   iconBox: {
     width: 29,
@@ -848,29 +938,20 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     gap: 8,
     minHeight: 50,
-    marginLeft: 14,
-    paddingRight: 14,
+    paddingVertical: UI.spacing ?? 8,
+    marginLeft: 11,
+    paddingRight: 10,
   },
   rowDivider: {
     borderTopWidth: 0.5,
     borderTopColor: UI.fg(0.1),
   },
-  rowTitle: {
-    flex: 1,
-    minWidth: 0,
-    color: UI.text,
-    fontSize: 16,
-    fontWeight: '500',
-  },
-  hitText: { color: UI.fg(0.5), fontSize: 13, marginTop: 2 },
+  rowCopy: {flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 10, rowGap: 3},
+  rowTitle: {flexGrow: 1, flexShrink: 1, maxWidth: '100%', color: UI.text, fontSize: 16, fontWeight: '500'},
+  hitText: { color: UI.text2, fontSize: 13, marginTop: 2 },
   noResults: { alignItems: 'center', gap: 10, paddingVertical: 40 },
   noResultsText: { color: UI.fg(0.55), fontSize: 15, textAlign: 'center' },
-  rowDetail: {
-    flexShrink: 1,
-    maxWidth: '45%',
-    color: UI.fg(0.5),
-    fontSize: 15,
-  },
+  rowDetail: { flexShrink: 1, maxWidth: '100%', color: UI.text2, fontSize: 14 },
   // a compact navigation bar: the page's own section headings stay the big titles below
   header: {
     flexDirection: 'row',
@@ -879,12 +960,15 @@ const styles = themedSheet(() => ({
     minHeight: 44,
     paddingTop: 2,
   },
+  headerTail:{position:'absolute',right:0,top:0,bottom:0,alignItems:'center',justifyContent:'center'},
   backBtn: {
     position: 'absolute',
     left: -6,
     zIndex: 1,
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 44,
+    minWidth: 44,
     paddingVertical: 6,
     paddingRight: 8,
   },

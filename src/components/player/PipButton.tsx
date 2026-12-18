@@ -11,8 +11,9 @@ import { Tap } from '../ui/Tap';
 export const PipButton: React.FC<{
   size?: number;
   color?: string;
+  hitSlop?: number;
   style?: StyleProp<ViewStyle>;
-}> = ({ size = 19, color = 'rgba(255,255,255,0.6)', style }) => {
+}> = ({ size = 19, color = 'rgba(255,255,255,0.6)', hitSlop=12, style }) => {
   const { supported, active } = usePipState();
   const { prefs, palette, haptic, showToast, currentTrack } = useHolySic();
   const hasTrack = !!currentTrack;
@@ -24,7 +25,7 @@ export const PipButton: React.FC<{
   const vi = prefs.language === 'vi';
   return (
     <Tap
-      hitSlop={12}
+      hitSlop={hitSlop}
       disabled={!currentTrack}
       onPress={async () => {
         haptic('light');
@@ -47,8 +48,8 @@ export const PipButton: React.FC<{
             ? 'Tắt cửa sổ nổi (PiP)'
             : 'Close Picture in Picture'
           : vi
-            ? 'Mở lời trong cửa sổ nổi (PiP)'
-            : 'Lyrics in Picture in Picture'
+            ? 'Mở cửa sổ nổi (PiP)'
+            : 'Open Picture in Picture'
       }
       style={style}
     >

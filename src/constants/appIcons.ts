@@ -1,6 +1,5 @@
-// HolySic app icon skins. Same artwork and layout as the primary icon ("Halo Noir": aura field,
-// beamed eighth notes, floating halo) — only the materials change. The native side compiles
-// them as alternate icons named "AppIcon-<id>" (plugins/withAppIconSkins.js).
+// The Halo Noir monogram uses the same geometry in all nine finishes. Native names
+// stay stable so existing Home Screen selections survive the artwork update.
 
 import type { ImageSourcePropType } from 'react-native';
 

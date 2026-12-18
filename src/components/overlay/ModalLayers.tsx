@@ -12,6 +12,8 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState, Platform } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
+import {QueueDraftReview} from '../player/QueueDraftReview';
+import {useQueueDraftOpen} from '../../services/playback/queueDraftStore';
 import { AudioLabModal } from '../screens/AudioLabModal';
 import { SongInfoEditor, useSongEditorTarget } from '../local/SongInfoEditor';
 import { PlaylistEditor, usePlaylistEditorTarget } from '../library/PlaylistEditor';
@@ -20,6 +22,7 @@ import { CollectionModal } from '../screens/CollectionScreen';
 import { BackdropEditor, useBackdropEditorTarget } from '../backdrop/BackdropEditor';
 import { TrackActionSheet } from '../TrackActionSheet';
 import { TagSheet, useTagSheetTarget } from '../tags/TagSheet';
+import { DownloadIsland } from '../download/DownloadIsland';
 import { DownloadOptionsSheet, useDownloadOptionsTarget } from '../download/DownloadOptionsSheet';
 import { MvOptionsSheet, useMvOptionsTarget } from '../video/MvOptionsSheet';
 import { HomeEditor } from '../home/HomeEditor';
@@ -50,7 +53,8 @@ type SheetId =
   | 'tags'
   | 'download'
   | 'mv'
-  | 'home';
+  | 'home'
+  | 'queueDraft';
 
 let stack: LayerId[] = ['root'];
 const subs = new Set<() => void>();
@@ -85,9 +89,10 @@ export function useModalLayer(id: LayerId, visible: boolean): void {
 export function usePresentGate(want: boolean, self: LayerId): boolean {
   const order = useSyncExternalStore(subscribe, snapshot, snapshot);
   const { actionTrack } = useHolySic();
+  const drafting=useQueueDraftOpen();
   const blocked =
     order.split('>').some((l) => l !== 'root' && l !== self) ||
-    (!!actionTrack && anchors.action.layer === 'root');
+    (!!actionTrack && anchors.action.layer === 'root')||drafting;
   // The delay exists so a root sheet's dismiss animation finishes before UIKit is asked to
   // present the player. A timer is the wrong clock for it: iOS parks timers while the app is in
   // the background. Playing music with the phone locked or the app put away, then asking for the
@@ -159,6 +164,7 @@ const anchors: Record<SheetId, { layer: LayerId; open: boolean }> = {
   download: { layer: 'root', open: false },
   mv: { layer: 'root', open: false },
   home: { layer: 'root', open: false },
+  queueDraft:{layer:'root',open:false},
 };
 const OWN_LAYER: Record<SheetId, LayerId | undefined> = {
   collection: 'collection',
@@ -172,6 +178,7 @@ const OWN_LAYER: Record<SheetId, LayerId | undefined> = {
   download: undefined,
   mv: undefined,
   home: undefined,
+  queueDraft:undefined,
 };
 
 function anchorFor(sheet: SheetId, visible: boolean): LayerId {
@@ -186,9 +193,9 @@ function anchorFor(sheet: SheetId, visible: boolean): LayerId {
 }
 
 /** Shared sheets + toast for one layer. Put it as the LAST child inside each layer's Modal. */
-export const SheetSlot: React.FC<{ layer: LayerId }> = ({ layer }) => {
+export const SheetSlot: React.FC<{ layer: LayerId; coverStage?: boolean; toastColumn?: {left:number;right:number} }> = ({ layer, coverStage, toastColumn }) => {
   const order = useSyncExternalStore(subscribe, snapshot, snapshot);
-  const { collectionTarget, isAudioLabOpen, actionTrack } = useHolySic();
+  const { collectionTarget, isAudioLabOpen, actionTrack, prefs, palette, ambient, activeTab } = useHolySic();
   const top = order.split('>').pop();
   const col = anchorFor('collection', !!collectionTarget) === layer && layer !== 'collection';
   const lab = anchorFor('audiolab', isAudioLabOpen) === layer && layer !== 'audiolab';
@@ -211,9 +218,11 @@ export const SheetSlot: React.FC<{ layer: LayerId }> = ({ layer }) => {
   // a sheet (its own iOS Modal) that is up draws the toast itself — here it would sit behind it
   const sheetHosts = useToastHostCount();
   const hms = anchorFor('home', homeEd) === layer;
+  const drafting=useQueueDraftOpen();
+  const draft=anchorFor('queueDraft',drafting)===layer;
   // over the player: while any sheet (or another layer) is up, the app behind stays drawn
   const anySheet =
-    col || lab || act || ed || ple || lye || bge || tgs || dls || mvs || hms || top !== layer;
+    col || lab || act || ed || ple || lye || bge || tgs || dls || mvs || hms || draft&&drafting || top !== layer;
   useEffect(() => {
     if (layer !== 'player') return;
     PlayerCover.setSheets(anySheet);
@@ -232,7 +241,15 @@ export const SheetSlot: React.FC<{ layer: LayerId }> = ({ layer }) => {
       {dls && <DownloadOptionsSheet />}
       {mvs && <MvOptionsSheet />}
       {hms && <HomeEditor />}
-      {top === layer && sheetHosts === 0 && <ToastPill />}
+      {draft && drafting && <QueueDraftReview />}
+      {/* A root-only island cannot be seen or pressed above a native album
+          or player. Present its details from the visible controller. */}
+      {top===layer&&(layer==='root'||layer==='collection')&&
+        <DownloadIsland accent={palette.accent} vi={prefs.language==='vi'}
+          mode={prefs.downloadIndicator||'island'} collectionOpen={layer==='collection'}
+          occupied={layer==='root'&&activeTab!=='home'}
+          still={ambient.reduceMotion||ambient.lowPower||prefs.motionFx==='off'}/>}
+      {top === layer && sheetHosts === 0 && <ToastPill column={toastColumn} playerCover={layer==='player'&&coverStage} />}
     </>
   );
 };
