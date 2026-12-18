@@ -1,26 +1,32 @@
+import {Reveal} from './ui/Reveal';
 // Floating Glass MiniPlayer with HolySic's MiniLyricsTicker & Artwork Tonal Progress
 
-import { usePositionSecWhile } from '../services/audio/playbackClock';
+import { usePlaybackText, usePositionSecWhile } from '../services/audio/playbackClock';
 import { useOnScreen } from '../services/appActivity';
+import { PlayerPaneBus } from '../services/ui/playerPaneBus';
 import { usePlayerCovering } from '../services/ui/playerStack';
-import React, { useRef, useState } from 'react';
-import { ActivityIndicator, Animated, PanResponder, Platform, Text, View } from 'react-native';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ActivityIndicator, Animated, PanResponder, Platform, Text, useWindowDimensions, View } from 'react-native';
 import { ArtworkImage } from './ArtworkImage';
-import { HOLYSIC_COLORS, resolveFontFamily } from '../constants/theme';
+import { DISPLAY_SERIF, HOLYSIC_COLORS, resolveFontFamily } from '../constants/theme';
 import { useHolySic } from '../context/HolySicContext';
 import { GlassSurface } from './GlassSurface';
 import { useHoldSeek } from '../hooks/useHoldSeek';
+import {usePlaybackTap} from '../hooks/usePlaybackTap';
 import { AmbientSpill, useAmbientColors } from './ambient/AmbientLight';
 import { T as UI, themedSheet } from '../theme/ui';
 import { LikeHeart } from './ui/LikeHeart';
 import { Tap } from './ui/Tap';
 import { MorphIcon, NudgeIcon } from './ui/MorphIcon';
 import { perfCount } from '../services/perfProbe';
-import { useActiveLyricIndex } from '../services/lyrics/lyricClock';
+import {lyricAt} from '../services/lyrics/passage';
+import type { LyricLine } from '../types/music';
 import { NativeMenu, nativeMenuAvailable } from './ui/NativeMenu';
 import { useTrackMenu } from './menu/useTrackMenu';
 
-export const MiniPlayer: React.FC = () => {
+export const MiniPlayer: React.FC<{inline?:boolean}> = ({inline=false}) => {
   perfCount('render:MiniPlayer');
   const {
     currentTrack,
@@ -31,10 +37,12 @@ export const MiniPlayer: React.FC = () => {
     playNext,
     playPrevious,
     haptic,
-    setIsPlayerOpen,
+    setIsPlayerOpen, isPlayerOpen,
     isLiked,
     toggleLike,
-    lyrics,
+    lyrics, lyricsOffsetSec,
+    queuePlaybackToken, listeningOrder,queue,
+    isLoadingLyrics,
     palette,
     prefs,
     seekBy,
@@ -43,60 +51,105 @@ export const MiniPlayer: React.FC = () => {
   } = useHolySic();
   // touch and hold: the song's menu, lifted out of the bar (like Music's mini player)
   const trackMenu = useTrackMenu();
-  const activeLyricIndex = useActiveLyricIndex();
-  const ff = useHoldSeek(seekBy, 1);
 
   const ambientColors = useAmbientColors();
+  const covered = usePlayerCovering();
+  const onScreen = useOnScreen();
+  const blocked = covered || isPlayerOpen || !onScreen;
+  const interactive = !!currentTrack && !blocked;
+  const showLyrics = prefs.showMiniLyricsTicker && !!lyrics?.synced && !!lyrics.lines.length &&
+    lyrics.trackId === currentTrack?.id && !currentTrack?.isLive;
+  // Keep the route reachable even when the next lyric hasn't started. The
+  // caption is paint only; it must not replace a fragment of the Player hit target.
+  const ticker = showLyrics && !isLoadingLyrics ? lyrics?.lines : undefined;
+  const token = queuePlaybackToken();
+  const ff = useHoldSeek(seekBy, 1, queuePlaybackToken, interactive);
+  const trackTap=usePlaybackTap(queuePlaybackToken,interactive);
+  const motionOff = ambient.reduceMotion || ambient.lowPower || prefs.motionFx === 'off';
+  const {width:viewportWidth,fontScale} = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const usableWidth = (Platform.OS==='web'?Math.min(520,viewportWidth):viewportWidth)-insets.left-insets.right;
+  const small = inline || usableWidth < 352 || fontScale >= 1.45;
+  // Keep transports and the title wide. The existing song menu still holds
+  // Like when the 44-point lyric shortcut occupies the utility slot.
+  const keepLike = !showLyrics || (!inline && usableWidth >= 388 && fontScale < 1.35);
 
   // Swipe gestures, like the iOS Music mini player: ← next song · → previous · ↑ open the player
   const [nudge, setNudge] = useState(0);
   const dragX = useRef(new Animated.Value(0)).current;
   const dragY = useRef(new Animated.Value(0)).current;
-  // a swipe must never also count as a tap (web still delivers the click after a drag)
+  // A swipe owns the occurrence at responder grant until it is committed.
+  // The pending animation must not re-read a newly advanced queue as its target.
   const swipedAt = useRef(0);
-  const tapOk = () => Date.now() - swipedAt.current > 400;
   const acts = useRef({
-    playNext,
-    playPrevious,
-    open: () => setIsPlayerOpen(true),
-    haptic,
-    skip: prefs.swipeToSkip !== false,
+    playNext, playPrevious, open: () => setIsPlayerOpen(true), haptic,
+    skip: prefs.swipeToSkip !== false, motionOff, interactive, queuePlaybackToken,
   });
   acts.current = {
-    playNext,
-    playPrevious,
-    open: () => setIsPlayerOpen(true),
-    haptic,
-    skip: prefs.swipeToSkip !== false,
+    playNext, playPrevious, open: () => setIsPlayerOpen(true), haptic,
+    skip: prefs.swipeToSkip !== false, motionOff, interactive, queuePlaybackToken,
   };
-  const axis = useRef<'x' | 'y' | null>(null);
-  const pan = useRef(
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (_e, g) =>
-        (acts.current.skip && Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy)) ||
-        (g.dy < -12 && Math.abs(g.dy) > Math.abs(g.dx)),
+  const tapOk = () => acts.current.interactive && Date.now() - swipedAt.current > 400;
+  const firstTouch = useRef<number|undefined>(undefined);
+  const swipe = useRef<{ token: number|undefined; axis: 'x' | 'y' | null; released: boolean } | null>(null);
+  const resetDrag = useCallback(() => {
+    swipe.current = null;
+    dragX.stopAnimation(); dragY.stopAnimation();
+    dragX.setValue(0); dragY.setValue(0);
+  }, [dragX, dragY]);
+  const [pan] = useState(() => {
+    const valid = (owner: NonNullable<typeof swipe.current>) => swipe.current === owner &&
+      acts.current.interactive && (owner.axis !== 'x' || acts.current.queuePlaybackToken() === owner.token);
+    const back = () => {
+      if (acts.current.motionOff || !acts.current.interactive) { resetDrag(); return; }
+      Animated.spring(dragX, { toValue: 0, useNativeDriver: true, bounciness: 6 }).start();
+      Animated.spring(dragY, { toValue: 0, useNativeDriver: true, bounciness: 6 }).start();
+    };
+    const axisOf = (dx: number, dy: number): 'x' | 'y' => Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+    return PanResponder.create({
+      // Authorize the occurrence at contact, not after a 12px motion claim.
+      // Let the child own stationary taps and long presses as before.
+      onStartShouldSetPanResponderCapture: (event) => {
+        firstTouch.current=acts.current.interactive && (event.nativeEvent.touches?.length??1)<=1
+          ? acts.current.queuePlaybackToken() : undefined;
+        return false;
+      },
+      onMoveShouldSetPanResponderCapture: (_e, g) =>
+        acts.current.interactive && (
+          (acts.current.skip && Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy)) ||
+          (g.dy < -9 && Math.abs(g.dy) > Math.abs(g.dx))),
       onPanResponderGrant: (_e, g) => {
         swipedAt.current = Date.now();
-        // the grant can arrive with dx = dy = 0 (web) — lock the axis on the first real movement
-        axis.current =
-          Math.abs(g.dx) + Math.abs(g.dy) < 6 ? null : Math.abs(g.dx) > Math.abs(g.dy) ? 'x' : 'y';
+        resetDrag();
+        if (acts.current.interactive) swipe.current = {
+          token:firstTouch.current,
+          axis: Math.abs(g.dx) + Math.abs(g.dy) < 6 ? null : axisOf(g.dx,g.dy),
+          released: false,
+        };
       },
       onPanResponderMove: (_e, g) => {
-        if (!axis.current) {
+        const owner = swipe.current;
+        if (!owner || owner.released) return;
+        if(g.numberActiveTouches>1){firstTouch.current=undefined;resetDrag();return;}
+        if (!owner.axis) {
           if (Math.abs(g.dx) + Math.abs(g.dy) < 6) return;
-          axis.current = Math.abs(g.dx) > Math.abs(g.dy) ? 'x' : 'y';
+          owner.axis = axisOf(g.dx,g.dy);
         }
-        if (axis.current === 'x') dragX.setValue(g.dx * 0.9);
+        if (!valid(owner)) { resetDrag(); return; }
+        if (acts.current.motionOff) return;
+        if (owner.axis === 'x') dragX.setValue(g.dx * 0.9);
         else dragY.setValue(Math.max(-60, Math.min(0, g.dy * 0.6)));
       },
       onPanResponderRelease: (_e, g) => {
+        firstTouch.current=undefined;
         swipedAt.current = Date.now();
-        const back = () => {
-          Animated.spring(dragX, { toValue: 0, useNativeDriver: true, bounciness: 6 }).start();
-          Animated.spring(dragY, { toValue: 0, useNativeDriver: true, bounciness: 6 }).start();
-        };
-        if (!axis.current) axis.current = Math.abs(g.dx) > Math.abs(g.dy) ? 'x' : 'y';
-        if (axis.current === 'y') {
+        const owner = swipe.current;
+        if (!owner || owner.released) { resetDrag(); return; }
+        owner.axis ??= axisOf(g.dx,g.dy);
+        if (!valid(owner)) { resetDrag(); return; }
+        owner.released = true;
+        if (owner.axis === 'y') {
+          swipe.current = null;
           if (g.dy < -40 || g.vy < -0.6) {
             acts.current.haptic('light');
             acts.current.open();
@@ -104,29 +157,47 @@ export const MiniPlayer: React.FC = () => {
           back();
           return;
         }
-        if (Math.abs(g.dx) > 80 || (Math.abs(g.dx) > 30 && Math.abs(g.vx) > 0.6)) {
-          const dir = g.dx < 0 ? -1 : 1;
-          acts.current.haptic('medium');
-          Animated.timing(dragX, {
-            toValue: dir * 140,
-            duration: 120,
-            useNativeDriver: true,
-          }).start(() => {
-            if (dir < 0) acts.current.playNext();
-            else acts.current.playPrevious();
-            dragX.setValue(-dir * 90);
-            back();
-          });
-        } else {
+        if (!acts.current.skip || !(Math.abs(g.dx) > 80 || (Math.abs(g.dx) > 30 && Math.abs(g.vx) > 0.6))) {
+          swipe.current = null;
           back();
+          return;
         }
+        const dir = g.dx < 0 ? -1 : 1;
+        const commit = (withSlide: boolean) => {
+          if (!valid(owner) || !acts.current.skip) {
+            if (swipe.current === owner) resetDrag();
+            return;
+          }
+          swipe.current = null;
+          acts.current.haptic('medium');
+          if (dir < 0) acts.current.playNext();
+          else acts.current.playPrevious();
+          if (withSlide) dragX.setValue(-dir * 90);
+          back();
+        };
+        if (acts.current.motionOff) { commit(false); return; }
+        Animated.timing(dragX, {
+          toValue: dir * 140, duration: 120, useNativeDriver: true,
+        }).start(({finished}) => {
+          if (finished) commit(true);
+          else if (swipe.current === owner) resetDrag();
+        });
       },
       onPanResponderTerminate: () => {
-        Animated.spring(dragX, { toValue: 0, useNativeDriver: true }).start();
-        Animated.spring(dragY, { toValue: 0, useNativeDriver: true }).start();
+        firstTouch.current=undefined;
+        swipedAt.current = Date.now();
+        resetDrag();
       },
-    })
-  ).current;
+    });
+  });
+  useLayoutEffect(() => {
+    if(!interactive)firstTouch.current=undefined;
+    if (!interactive || (swipe.current?.axis === 'x' && swipe.current.token !== token)) resetDrag();
+  }, [interactive, token, resetDrag]);
+  useLayoutEffect(() => {
+    if (motionOff) resetDrag();
+  }, [motionOff, resetDrag]);
+  useLayoutEffect(() => resetDrag, [resetDrag]);
 
   if (!currentTrack) return null;
   // OpenSpot-style floating capsule vs. HolySic card
@@ -135,212 +206,175 @@ export const MiniPlayer: React.FC = () => {
   const liked = isLiked(currentTrack.id);
   const fontFamily = resolveFontFamily(prefs.fontStyle);
 
-  const activeLine =
-    prefs.showMiniLyricsTicker && lyrics && activeLyricIndex >= 0 && lyrics.lines[activeLyricIndex]
-      ? lyrics.lines[activeLyricIndex].text
-      : null;
+  const holdSong = () => {
+    if (nativeMenuAvailable || !tapOk() || token!==queuePlaybackToken()) return;
+    haptic('medium');
+    setActionTrack(currentTrack);
+  };
 
+  const vi=prefs.language==='vi';
+  const artSide=capsule?(small?34:40):(small?36:44);
+  const pad=small?8:10;
+  const Meta=motionOff?View:Reveal;
+  const open=()=>{if(tapOk())setIsPlayerOpen(true)};
+  const pauseGlyph=isPlaying?'pause':'play';
   return (
     <Animated.View
+      testID="mini-player"
       {...pan.panHandlers}
-      accessibilityHint="Swipe left or right to change song, swipe up to open the player"
+      pointerEvents={blocked?'none':'auto'}
+      accessibilityElementsHidden={blocked}
+      importantForAccessibility={blocked?'no-hide-descendants':'auto'}
+      {...(Platform.OS==='web'&&blocked?{inert:true,'aria-hidden':true}:{})}
       style={{
-        transform: [
+        transform: motionOff?undefined:[
           { translateX: dragX },
           { translateY: dragY },
-          {
-            scale: dragY.interpolate({
-              inputRange: [-60, 0],
-              outputRange: [1.03, 1],
-              extrapolate: 'clamp',
-            }),
-          },
+          { scale: dragY.interpolate({inputRange:[-60,0],outputRange:[1.03,1],extrapolate:'clamp'}) },
         ],
-        ...(Platform.OS === 'web' ? ({ userSelect: 'none' } as object) : null),
-        opacity: dragX.interpolate({
-          inputRange: [-160, 0, 160],
-          outputRange: [0.35, 1, 0.35],
-          extrapolate: 'clamp',
+        // Keep the gap above the tab bar out of this player's touch area.
+        marginBottom: inline?0:capsule?6:0,
+        ...(Platform.OS === 'web' ? ({ userSelect: 'none', overflowX: 'clip' } as object) : null),
+        opacity: motionOff?1:dragX.interpolate({
+          inputRange: [-160, 0, 160], outputRange: [0.35, 1, 0.35], extrapolate: 'clamp',
         }),
       }}
     >
-      <NativeMenu
-        trigger="longPress"
-        previewRadius={capsule ? 99 : 20}
-        previewBackground={palette.surface}
-        items={trackMenu
-          .itemsFor(currentTrack)
-          // it is already playing: "play next / last" would only queue it twice
-          .filter((it) => it.id !== 'next' && it.id !== 'queue')}
-        onSelect={(id) => trackMenu.select(currentTrack, id)}
-      >
-        <Tap
-          onPress={() => tapOk() && setIsPlayerOpen(true)}
-          // a hold belongs to the native menu; without one it opens the song sheet
-          onLongPress={
-            nativeMenuAvailable
-              ? () => {}
-              : () => {
-                  if (!tapOk()) return;
-                  haptic('medium');
-                  setActionTrack(currentTrack);
-                }
-          }
-          delayLongPress={420}
-          style={styles.outer}
-          accessibilityHint={
-            prefs.language === 'vi'
-              ? 'Chạm để mở trình phát, giữ để xem tuỳ chọn bài hát'
-              : 'Tap to open the player, hold for song options'
-          }
-        >
+        <View style={{paddingLeft:inline?8:insets.left+pad,paddingRight:inline?5:insets.right+pad}}>
           {ambient.spill && !prefs.pureBlack && (
-            <AmbientSpill
-              colors={ambientColors}
+            <AmbientSpill colors={ambientColors} still={blocked || motionOff}
               level={ambient.level * (isPlaying ? 1 : 0.55)}
-              style={capsule ? styles.spillCapsule : styles.spill}
-            />
+              style={capsule ? styles.spillCapsule : styles.spill} />
           )}
-          <GlassSurface
-            intensity={68}
-            tintColor={palette.surface + 'D8'}
-            style={[
-              styles.card,
-              capsule && styles.capsuleCard,
-              { borderColor: palette.accent + '2E' },
-            ]}
-          >
-            {capsule && (
-              <MiniProgress
-                live={!!currentTrack.isLive}
-                durationSec={durationSec}
-                style={styles.capsuleFill}
-                color={palette.accent + '22'}
-              />
-            )}
-            <View style={[styles.row, capsule && { paddingVertical: 7 }]}>
-              <ArtworkImage
-                source={{ uri: currentTrack.artworkUrl }}
-                fallbackSeed={currentTrack.title}
-                style={[styles.cover, capsule && styles.capsuleCover]}
-              />
-
-              <View style={styles.meta}>
-                <Text numberOfLines={1} style={[styles.title, { fontFamily }]}>
-                  {currentTrack.title}
-                </Text>
-                {activeLine ? (
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.lyricTicker, { color: palette.accent, fontFamily }]}
-                  >
-                    ♪ {activeLine}
-                  </Text>
-                ) : (
-                  <Text numberOfLines={1} style={[styles.artist, { fontFamily }]}>
-                    {currentTrack.isLive ? '● LIVE · ' : ''}
-                    {currentTrack.artist}
-                  </Text>
-                )}
-              </View>
-
-              <Tap
-                hitSlop={8}
-                onPress={(e) => {
-                  e.stopPropagation?.();
-                  if (tapOk()) toggleLike(currentTrack);
-                }}
-                style={styles.ctrlBtn}
-                accessibilityRole="button"
-                accessibilityState={{ selected: liked }}
-                accessibilityLabel={prefs.language === 'vi' ? 'Thích' : 'Love'}
+          <GlassSurface intensity={68} tintColor={palette.surface + 'F2'}
+            style={[styles.card,!inline&&!capsule&&styles.joined,capsule&&styles.capsuleCard,capsule&&!small&&styles.roomyCapsule,
+              {borderColor:palette.accent+'2E'}]}>
+            {capsule&&<MiniProgress live={!!currentTrack.isLive} durationSec={durationSec}
+              style={styles.capsuleFill} color={palette.accent+'22'}/>}
+            <View style={[styles.row,small&&styles.smallRow,(capsule||inline)&&styles.capsuleRow]}>
+              {/* The native song menu belongs to the artwork and text, not
+                  to the independent transports (Next holds to fast-forward). */}
+              <NativeMenu
+                style={styles.media}
+                trigger="longPress"
+                previewRadius={capsule ? 99 : 20}
+                previewBackground={palette.surface}
+                items={trackMenu.itemsFor(currentTrack).filter((it) => it.id !== 'next' && it.id !== 'queue')}
+                onSelect={(id) => trackMenu.select(currentTrack, id)}
               >
-                <LikeHeart
-                  key={currentTrack.id}
-                  liked={liked}
-                  size={21}
-                  likedColor={HOLYSIC_COLORS.roseLike}
-                  color={UI.fg(1)}
-                />
+              <Tap {...trackTap.press} testID="mini-queue" accessibilityRole="button"
+                accessibilityLabel={vi?'Mở hàng chờ':'Open queue'}
+                accessibilityHint={queue[listeningOrder[0]]?.title}
+                onPress={trackTap.guard(()=>{
+                  if(!tapOk()||token!==queuePlaybackToken())return;
+                  PlayerPaneBus.request('queue');setIsPlayerOpen(true);
+                })} onLongPress={trackTap.guard(holdSong)} delayLongPress={420}
+                feedback="opacity" style={[styles.artTap,{paddingRight:small?8:10}]}>
+                <ArtworkImage source={{uri:currentTrack.artworkUrl}} trackId={currentTrack.id} recording={currentTrack}
+                  fallbackSeed={currentTrack.title} accessible={false}
+                  style={[styles.cover,{width:artSide,height:artSide,borderRadius:capsule?artSide/2:10}]}/>
+                <View pointerEvents="none" style={[styles.queueMark,{borderColor:palette.surface}]}>
+                  <Ionicons name="list" size={14} color="#fff"/>
+                </View>
               </Tap>
-
-              <Tap
-                hitSlop={8}
-                onPress={(e) => {
-                  e.stopPropagation?.();
-                  if (tapOk()) togglePlay();
-                }}
-                style={[styles.playPill, { backgroundColor: palette.accent }]}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  prefs.language === 'vi'
-                    ? isPlaying
-                      ? 'Tạm dừng'
-                      : 'Phát'
-                    : isPlaying
-                      ? 'Pause'
-                      : 'Play'
-                }
-              >
-                {isBuffering ? (
-                  <ActivityIndicator size="small" color={palette.onAccent} />
-                ) : (
-                  <MorphIcon
-                    on={isPlaying}
-                    onIcon="pause"
-                    offIcon="play"
-                    size={19}
-                    color={palette.onAccent}
-                    offShiftX={2}
-                  />
-                )}
+              <Meta key={currentTrack.id} style={styles.meta}>
+                <Tap {...trackTap.press} testID="mini-player-open" accessibilityRole="button"
+                  accessibilityLabel={vi?'Mở trình phát':'Open player'}
+                  accessibilityHint={[currentTrack.title,currentTrack.artist,
+                    vi?'Giữ để xem tuỳ chọn bài hát':'Hold for song options'].filter(Boolean).join(' · ')}
+                  accessibilityActions={[{name:'songOptions',label:vi?'Tuỳ chọn bài hát':'Song options'}]}
+                  onAccessibilityAction={event=>{
+                    // A VoiceOver custom action is independent of the native
+                    // long-press recognizer; both open the same song controls.
+                    if(event.nativeEvent.actionName==='songOptions'&&tapOk()&&token===queuePlaybackToken())
+                      setActionTrack(currentTrack);
+                  }}
+                  {...(Platform.OS==='web'?{onKeyDown:(event:React.KeyboardEvent)=>{
+                    if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){
+                      event.preventDefault();event.stopPropagation();holdSong();
+                    }
+                  }}:{})}
+                  style={styles.openTitle}
+                  onPress={open} onLongPress={trackTap.guard(holdSong)} delayLongPress={420} feedback="opacity">
+                  <Text testID="mini-title" numberOfLines={1} style={[styles.title,{fontFamily}]}>
+                    {currentTrack.title}
+                  </Text>
+                  <MiniCaption active={interactive&&!!ticker} lines={ticker} offset={lyricsOffsetSec}
+                    artist={(currentTrack.isLive?'● LIVE · ':'')+currentTrack.artist}
+                    accent={palette.accent} fontFamily={fontFamily}/>
+                </Tap>
+              </Meta>
+              </NativeMenu>
+              {showLyrics&&<Tap {...trackTap.press} testID="mini-lyrics" accessibilityRole="button"
+                accessibilityLabel={vi?'Đọc lời':'Read lyrics'} feedback="opacity"
+                onPress={trackTap.guard(()=>{
+                  if(!tapOk()||token!==queuePlaybackToken())return;
+                  PlayerPaneBus.request({kind:'lyrics',readingToken:token});setIsPlayerOpen(true);
+                })} style={styles.ctrlBtn}>
+                <View pointerEvents="none" style={[styles.lyricsPill,{backgroundColor:palette.accent+'21',borderColor:palette.accent+'32'}]}>
+                  <Text numberOfLines={1} maxFontSizeMultiplier={1.17} style={[styles.lyricsWord,{color:palette.accent}]}>
+                    {vi?'Lời':'Lyrics'}
+                  </Text>
+                </View>
+              </Tap>}
+              {keepLike&&<Tap {...trackTap.press} onPress={trackTap.guard(()=>{if(tapOk()&&token===queuePlaybackToken())toggleLike(currentTrack)})} style={styles.ctrlBtn}
+                accessibilityRole="button" accessibilityState={{selected:liked}}
+                {...(Platform.OS==='web'?{'aria-pressed':liked}:{})}
+                feedback="opacity"
+                accessibilityLabel={vi?(liked?'Bỏ thích':'Thích'):(liked?'Unlike':'Like')}>
+                {motionOff?<Ionicons name={liked?'heart':'heart-outline'} size={21}
+                  color={liked?HOLYSIC_COLORS.roseLike:UI.fg(1)}/> :
+                  <LikeHeart key={currentTrack.id} liked={liked} size={21}
+                    likedColor={HOLYSIC_COLORS.roseLike} color={UI.fg(1)}/>}
+              </Tap>}
+              <Tap onPress={()=>{if(tapOk())togglePlay()}} style={styles.ctrlBtn}
+                accessibilityRole="button" feedback="opacity"
+                accessibilityLabel={vi?(isPlaying?'Tạm dừng':'Phát'):(isPlaying?'Pause':'Play')}>
+                <View pointerEvents="none" style={[styles.playPill,{backgroundColor:palette.accent}]}>
+                  {isBuffering?<ActivityIndicator size="small" color={palette.onAccent}/> :
+                    motionOff?<Ionicons name={pauseGlyph} size={19} color={palette.onAccent}
+                      style={!isPlaying&&styles.playShift}/> :
+                      <MorphIcon on={isPlaying} onIcon="pause" offIcon="play" size={19}
+                        color={palette.onAccent} offShiftX={2}/>}
+                </View>
               </Tap>
-
-              <Tap
-                hitSlop={8}
-                onPress={(e) => {
-                  e.stopPropagation?.();
-                  if (tapOk())
-                    ff.guard(() => {
-                      setNudge((n) => n + 1);
+              <Tap onPress={()=>{
+                    if(tapOk())ff.guard(()=>{
+                      if(!motionOff)setNudge(n=>n+1);
                       playNext();
                     })();
-                }}
-                onLongPress={ff.onLongPress}
-                onPressOut={ff.onPressOut}
-                delayLongPress={ff.delayLongPress}
-                style={styles.ctrlBtn}
-                accessibilityRole="button"
-                accessibilityLabel={prefs.language === 'vi' ? 'Bài tiếp' : 'Next'}
-                accessibilityHint={
-                  prefs.language === 'vi' ? 'Giữ để tua nhanh' : 'Hold to fast-forward'
-                }
-              >
-                <NudgeIcon
-                  name="play-skip-forward"
-                  size={20}
-                  color={UI.text}
-                  dir={1}
-                  pulse={nudge}
-                />
+                  }}
+                onPressIn={ff.onPressIn} onLongPress={ff.onLongPress} onPressOut={ff.onPressOut} delayLongPress={ff.delayLongPress}
+                style={styles.ctrlBtn} feedback="opacity" accessibilityRole="button"
+                accessibilityLabel={vi?'Bài tiếp':'Next'} accessibilityHint={vi?'Giữ để tua nhanh':'Hold to fast-forward'}>
+                {motionOff?<Ionicons name="play-skip-forward" size={20} color={UI.text}/> :
+                  <NudgeIcon name="play-skip-forward" size={20} color={UI.text} dir={1} pulse={nudge}/>}
               </Tap>
             </View>
-
-            {/* Bottom hairline progress bar */}
-            <View style={[styles.progressTrack, capsule && { display: 'none' }]}>
-              <MiniProgress
-                live={!!currentTrack.isLive}
-                durationSec={durationSec}
-                style={styles.progressFill}
-                color={palette.accent}
-              />
-            </View>
+            {!capsule&&<View style={styles.progressTrack}>
+              <MiniProgress live={!!currentTrack.isLive} durationSec={durationSec}
+                style={styles.progressFill} color={palette.accent}/>
+            </View>}
           </GlassSurface>
-        </Tap>
-      </NativeMenu>
+        </View>
     </Animated.View>
   );
 };
+
+// Only the subtitle commits on a sung-line boundary. The artwork, NativeMenu,
+// gesture and transport tree keep their identity while the audio advances.
+const MiniCaption = React.memo(function MiniCaption({active,lines,offset,artist,accent,fontFamily}:{
+  active:boolean;lines?:readonly LyricLine[];offset:number;artist:string;accent:string;fontFamily?:string;
+}){
+  perfCount('render:MiniCaption');
+  const line=usePlaybackText(active,seconds=>lines?lyricAt(lines,seconds,offset)?.text:undefined);
+  return <View pointerEvents="none" style={styles.caption} testID="mini-caption">
+    {line&&<View style={[styles.captionInk,{backgroundColor:accent}]}/>}
+    <Text numberOfLines={1} style={line?styles.lyricTicker:[styles.artist,{fontFamily}]}>
+      {line||artist}
+    </Text>
+  </View>;
+});
 
 /** Progress fill: follows the playback clock without re-rendering the whole mini player. */
 const MiniProgress: React.FC<{
@@ -351,7 +385,7 @@ const MiniProgress: React.FC<{
 }> = ({ live, durationSec, color, style }) => {
   // under the open player (or a full-screen editor) the bar can't be seen: it holds still
   const covered = usePlayerCovering();
-  const positionSec = usePositionSecWhile(useOnScreen() && !covered);
+  const positionSec = usePositionSecWhile(useOnScreen() && !covered && !live);
   const progress = live
     ? 1
     : durationSec > 0
@@ -368,74 +402,32 @@ const MiniProgress: React.FC<{
 const styles = themedSheet(() => ({
   spill: { position: 'absolute', left: -6, right: -6, top: -18, bottom: -4 },
   spillCapsule: { position: 'absolute', left: 8, right: 8, top: -16, bottom: -2 },
-  outer: {
-    paddingHorizontal: 10,
-    // the same 10 pt as the sides: the mini player and the tab bar sit on an even grid
-    marginBottom: 10,
-  },
-  card: {
-    borderRadius: 20,
-    overflow: 'hidden',
-  },
-  capsuleCard: {
-    borderRadius: 99,
-    borderWidth: 1,
-    marginHorizontal: 14,
-  },
-  capsuleCover: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-  },
-  capsuleFill: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    bottom: 0,
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-  },
-  cover: {
-    width: 44,
-    height: 44,
-    borderRadius: 11,
-    marginRight: 11,
-    backgroundColor: '#222',
-  },
-  meta: {
-    flex: 1,
-    marginRight: 8,
-  },
-  title: {
-    color: UI.text,
-    fontSize: 14.5,
-    fontWeight: '700',
-  },
-  artist: {
-    color: UI.text2,
-    fontSize: 12.5,
-    marginTop: 2,
-  },
-  lyricTicker: {
-    fontSize: 12,
-    fontWeight: '600',
-    marginTop: 2,
-  },
-  ctrlBtn: {
-    padding: 8,
-  },
-  playPill: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginHorizontal: 3,
-  },
+  card: {borderRadius:20,overflow:'hidden'},
+  joined:{borderBottomLeftRadius:0,borderBottomRightRadius:0,borderBottomWidth:0},
+  capsuleCard: {borderRadius:99,borderWidth:1},
+  roomyCapsule: {marginHorizontal:6},
+  capsuleFill: {position:'absolute',left:0,top:0,bottom:0},
+  row:{flexDirection:'row',alignItems:'center',paddingHorizontal:8,paddingVertical:5},
+  smallRow:{paddingHorizontal:6},
+  capsuleRow:{paddingVertical:6},
+  media:{flex:1,minWidth:0,flexDirection:'row',alignItems:'center'},
+  queueMark:{position:'absolute',right:4,bottom:0,width:20,height:20,borderRadius:10,
+    borderWidth:1.5,alignItems:'center',justifyContent:'center',backgroundColor:'#121115ee'},
+  artTap:{minWidth:44,minHeight:44,alignItems:'center',justifyContent:'center'},
+  cover:{backgroundColor:'#222'},
+  meta:{flex:1,minWidth:0,marginRight:3},
+  openTitle:{justifyContent:'center',minHeight:44},
+  title:{color:UI.text,fontSize:14.5,fontWeight:'700'},
+  caption:{flexDirection:'row',alignItems:'center',gap:5,minWidth:0,minHeight:18,marginTop:2},
+  captionInk:{width:2,height:10,borderRadius:1},
+  artist:{color:UI.text2,fontSize:12.5,flexShrink:1},
+  lyricTicker:{flexShrink:1,fontFamily:DISPLAY_SERIF,fontStyle:'italic',color:UI.text,fontSize:14},
+  lyricsPill:{minWidth:34,height:31,paddingHorizontal:4,borderWidth:1,borderRadius:15.5,
+    alignItems:'center',justifyContent:'center'},
+  lyricsWord:{fontWeight:'800',fontSize:10.5,letterSpacing:.15},
+  ctrlBtn:{width:44,height:44,alignItems:'center',justifyContent:'center'},
+  playPill:{width:36,height:36,borderRadius:18,alignItems:'center',justifyContent:'center'},
+  playShift:{marginLeft:2},
   progressTrack: {
     height: 2.5,
     backgroundColor: UI.fg(0.12),

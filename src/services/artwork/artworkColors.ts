@@ -5,10 +5,11 @@
 //    pure JS (jpeg-js), so no native module is needed and Expo Go keeps working.
 //  • Built-in SVG covers: reads their gradient colours straight from the markup.
 
+import { sleeveLighting, type SleeveLighting } from './sleeveLighting';
 import { Platform } from 'react-native';
 import { decodeSvgDataUri, normalizeArtworkUrl } from '../../components/ArtworkImage';
 
-export interface ArtColors {
+export interface ArtColors extends SleeveLighting {
   /** Most prominent vivid colour */
   primary: string;
   /** Second colour from a different part of the cover (for the mesh / second glow lobe) */
@@ -69,7 +70,7 @@ const hueDist = (a: number, b: number) => {
 };
 
 /** Hue-bucket quantiser: favours vivid, mid-light colours, like Android's Palette "vibrant". */
-export function analysePixels(pixels: RGB[], gridWidth = 0): ArtColors | null {
+export function analysePixels(pixels: RGB[], gridWidth = 0, aspect?: number): ArtColors | null {
   if (pixels.length === 0) return null;
   const base = analyseCore(pixels);
   if (!base) return null;
@@ -88,7 +89,7 @@ export function analysePixels(pixels: RGB[], gridWidth = 0): ArtColors | null {
       glowTone([parseHex(c)!], base)
     ) as [string, string, string, string];
   }
-  return { ...base, corners };
+  return { ...base, corners, ...sleeveLighting(pixels, gridWidth, aspect) };
 }
 
 /** A region's colour made glow-friendly: its dominant vivid hue (averaging opposite hues would
@@ -270,7 +271,7 @@ function fromCanvas(url: string): Promise<ArtColors | null> {
         const px: RGB[] = [];
         for (let i = 0; i < d.length; i += 4)
           px.push(d[i + 3] > 128 ? [d[i], d[i + 1], d[i + 2]] : [0, 0, 0]);
-        resolve(analysePixels(px, S));
+        resolve(analysePixels(px, S, img.naturalWidth / img.naturalHeight));
       } catch {
         resolve(null); // tainted canvas (no CORS)
       }

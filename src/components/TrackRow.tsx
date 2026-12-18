@@ -1,3 +1,6 @@
+import { occurrenceForPlayback } from '../services/library/listeningQueue';
+import { matchingDownload, downloadedView } from '../services/download/downloadRecord';
+import {origin} from '../services/playback/playerLook';
 // Song Row Component with active equalizer bars, Offline/FLAC badges, Like & Menu, iOS swipe actions
 
 import { Ionicons } from '@expo/vector-icons';
@@ -19,26 +22,44 @@ import { useTrackMenu } from './menu/useTrackMenu';
 import { perfCount } from '../services/perfProbe';
 import { useTrackTagColors } from '../services/library/tags';
 import { TagDots } from './tags/TagChip';
+import {useSwipeSlots} from '../services/ui/handednessStore';
+import {useDownloadRequest} from './download/DownloadOptionsSheet';
+import {isBlacklisted} from '../services/library/libraryTools';
+import {privateDeviceTrack} from '../services/audio/devicePlayback';
+import {ToastStore} from '../services/ui/toastStore';
+import type {Swipe} from '../services/ui/handedness';
 import { swipedRecently, SwipeAction, SwipeRow } from './ui/SwipeRow';
 
 interface TrackRowProps {
   track: Track;
+  onPlay?: (track: Track) => void;
   queueContext?: Track[];
+  collectionRow?: { position: number; current: boolean };
+  sourcePlaylist?:string;
   indexBadge?: number;
+  titleLines?: number;
+  subtitle?:string;
+  edition?:string;
+  roomyActions?: boolean;
   /** chart movement under the rank: places up (+) / down (−), 0 = same, 'new' = new entry */
   rankMove?: number | 'new';
   compact?: boolean;
   onRemove?: () => void;
   /** what the ⊗ button does, for VoiceOver (default: remove from playlist) */
   removeLabel?: string;
+  swipeList?: Track[];
+  liveSwipeList?: React.RefObject<Track[] | undefined>;
+  swipeRow?: string;
   /** iOS swipe actions: → like · download, ← play next · play last (off in horizontal carousels) */
   swipeable?: boolean;
 }
 
 interface RowActions {
+  readTurn:()=>string;
   press: () => void;
   like: () => void;
   next: () => void;
+  download: () => void;
   sheet: () => void;
   remove: () => void;
   menu: (id: string) => void;
@@ -53,16 +74,19 @@ interface RowActions {
  */
 export const TrackRow: React.FC<TrackRowProps> = ({
   track,
-  queueContext,
+  onPlay, queueContext, sourcePlaylist, collectionRow,
   indexBadge,
+  titleLines = 1,
+  subtitle,edition,
+  roomyActions = false,
   rankMove,
   compact = false,
   onRemove,
-  removeLabel,
+  removeLabel,swipeList,liveSwipeList,swipeRow,
   swipeable = true,
 }) => {
   const {
-    currentTrack,
+    currentTrack,queue,queueIndex,
     isPlaying,
     playTrack,
     togglePlay,
@@ -78,19 +102,24 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     isOnline,
   } = useHolySic();
   const trackMenu = useTrackMenu();
+  const requestDownload=useDownloadRequest();
   const tagColors = useTrackTagColors(track.id);
-  const active = currentTrack?.id === track.id;
-  const isOffline = Boolean(downloads[track.id]);
-  const rowTrack = useMemo(() => {
-    const artworkLocalUri = downloads[track.id]?.artworkLocalUri;
-    return artworkLocalUri ? { ...track, artworkUrl: artworkLocalUri } : track;
-  }, [track, downloads[track.id]?.artworkLocalUri]);
-  const unavailable =
+  const sameSource = !queueContext || sourcePlaylist === origin(queue[queueIndex])?.playlist;
+  const active = currentTrack?.id === track.id && currentTrack.source === track.source &&
+    (!collectionRow || (sameSource && collectionRow.current));
+  const offline = matchingDownload(track, downloads);
+  const isOffline = !!offline;
+  const blocked=useMemo(()=>isBlacklisted(track,prefs.blacklist),[track,prefs.blacklist]);
+  const rowTrack = useMemo(
+    () => downloadedView(track, downloads, isOnline),
+    [track, downloads, isOnline]
+  );
+  const unavailable = (collectionRow?.position??0)<0 || (
     !isOnline &&
     !isOffline &&
     track.source !== 'local' &&
     track.source !== 'synth' &&
-    !track.synthPreset;
+    !track.synthPreset);
   const menuItems = useMemo(
     () => (nativeMenuAvailable ? trackMenu.itemsFor(track) : EMPTY_MENU),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -98,9 +127,19 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   );
   const actions = useRef<RowActions>(null as unknown as RowActions);
   actions.current = {
-    press: () => (active ? togglePlay() : playTrack(track, queueContext)),
+    press: () => {
+      if (onPlay) return onPlay(track);
+      if (active && sameSource) return togglePlay();
+      if (collectionRow && queueContext) {
+        const picked = occurrenceForPlayback(queueContext, collectionRow.position);
+        return playTrack(picked.track, picked.list, 0, undefined, sourcePlaylist, 'collection');
+      }
+      return playTrack(track, queueContext, 0, undefined, sourcePlaylist);
+    },
     like: () => toggleLike(track),
     next: () => addToQueue(track, true),
+    readTurn:()=>origin(queue[queueIndex])?.key??(queueIndex+':'+(currentTrack?.id??'')),
+    download: () => requestDownload([track],{confirm:true}),
     sheet: () => setActionTrack(track),
     remove: () => onRemove?.(),
     menu: (id) => trackMenu.select(track, id),
@@ -110,10 +149,16 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     <TrackRowBody
       track={rowTrack}
       indexBadge={indexBadge}
+      titleLines={titleLines}
+      subtitle={subtitle} edition={edition}
+      roomyActions={roomyActions}
       rankMove={rankMove}
       compact={compact}
       removable={!!onRemove}
       removeLabel={removeLabel}
+      swipeList={swipeList} liveSwipeList={liveSwipeList} swipeRow={swipeRow}
+      blocked={blocked}
+      online={isOnline}
       swipeable={swipeable}
       active={active}
       playing={active && isPlaying}
@@ -170,12 +215,21 @@ const moveLabel = (m: number | 'new', vi: boolean) =>
           : 'no change';
 
 interface BodyProps {
+  blocked: boolean;
+  online:boolean;
   track: Track;
   indexBadge?: number;
+  titleLines?: number;
+  subtitle?:string;
+  edition?:string;
+  roomyActions?: boolean;
   rankMove?: number | 'new';
   compact: boolean;
   removable: boolean;
   removeLabel?: string;
+  swipeList?: Track[];
+  liveSwipeList?: React.RefObject<Track[] | undefined>;
+  swipeRow?: string;
   swipeable: boolean;
   active: boolean;
   playing: boolean;
@@ -198,11 +252,14 @@ interface BodyProps {
 const TrackRowBody = React.memo(function TrackRowBody({
   track,
   indexBadge,
+  titleLines = 1,
+  subtitle,edition,
+  roomyActions = false,
   rankMove,
   compact,
   removable,
-  removeLabel,
-  swipeable,
+  removeLabel,swipeList,liveSwipeList,swipeRow,
+  swipeable,blocked,online,
   active,
   playing,
   liked,
@@ -218,6 +275,8 @@ const TrackRowBody = React.memo(function TrackRowBody({
   menuItems,
   actions,
 }: BodyProps) {
+  const slots=useSwipeSlots();
+  const removing=useRef<{list?:Track[];row?:string}|undefined>(undefined);
   perfCount('render:TrackRow');
   const haptic = (k: 'light' | 'medium' | 'selection') => actions.current.haptic(k);
 
@@ -249,8 +308,45 @@ const TrackRowBody = React.memo(function TrackRowBody({
               : 'AAC';
   const lossless = /FLAC|ALAC|WAV|AIFF/.test(track.source === 'local' ? badgeLabel : qb);
 
+  const unavailableDownload=blocked?(vi?'Đã chặn':'Blocked')
+    :isDownloading?(vi?'Đang tải':'Downloading')
+    :isOffline?(vi?'Đã tải':'Downloaded')
+    :privateDeviceTrack(track)?(vi?'Trên máy':'On device')
+    :track.isLive||track.source==='synth'||track.source==='radio'||track.synthPreset
+      ?(vi?'Không hỗ trợ':'Unsupported')
+    :!online?(vi?'Ngoại tuyến':'Offline'):null;
+  const commands: Record<Swipe,SwipeAction> = {
+    like:{key:'like', icon:liked?'heart-dislike':'heart',
+      label:liked?(vi?'Bỏ thích':'Unlike'):(vi?'Thích':'Love'),
+      color:SWIPE_COLORS.pink,onPress:()=>actions.current.like()},
+    download:{key:'download',icon:unavailableDownload?'information-circle-outline':'arrow-down',
+      label:unavailableDownload??(vi?'Mở tải xuống':'Download options'),
+      color:unavailableDownload?'#525260':SWIPE_COLORS.green,
+      onPress:()=>unavailableDownload?ToastStore.show(unavailableDownload):actions.current.download()},
+    next:{key:'next',icon:'return-down-forward',label:vi?'Phát kế':'Play next',
+      color:SWIPE_COLORS.indigo,onPress:()=>actions.current.next()},
+    last:{key:'last',icon:'list',label:vi?'Thêm cuối':'Play last',
+      color:SWIPE_COLORS.orange,onPress:()=>actions.current.menu('queue')},
+  };
+  const side=(i:number)=>slots.slice(i,i+2).flatMap(key=>key?[commands[key]]:[]);
+  const leading=swipeable?side(0):[],trailing=swipeable?side(2):[];
+  const accessibleActions=[...leading,...trailing];
+  // Keep a separate, explicit removal action for screen readers, not a swipe slot.
+  if(removable)accessibleActions.push({key:'remove',icon:'close-circle-outline',color:UI.text3,
+    label:removeLabel||(vi?'Gỡ khỏi playlist':'Remove from playlist'),onPress:()=>actions.current.remove()});
+  // Quick picks is a horizontal carousel. Real non-overlapping targets keep a
+  // heart tap distinct from More; other list and grid geometries stay intact.
+  const actionStyle=roomyActions?styles.roomyAction:styles.iconBtn;
+  // In an editable compact playlist, use the trailing gutter to grow the
+  // two independent targets instead of sacrificing the album or song name.
+  const album=track.album&&edition&&(edition===track.album||edition.endsWith(' · '+track.album))?undefined:track.album;
+  const rowName=edition?[track.title,edition,track.artist,album].filter(Boolean).join(' · '):track.title;
+  const snug=compact&&roomyActions&&removable;
   const row = (
     <Pressable
+      accessibilityLabel={edition?rowName:subtitle?track.title+', '+subtitle:undefined}
+      accessibilityActions={accessibleActions.map(a=>({name:a.key,label:a.label}))}
+      onAccessibilityAction={e=>accessibleActions.find(a=>a.key===e.nativeEvent.actionName)?.onPress()}
       onPress={handlePress}
       // touch and hold → the song menu, with a haptic tap (like Music's context menu)
       onLongPress={() => {
@@ -264,8 +360,9 @@ const TrackRowBody = React.memo(function TrackRowBody({
       style={({ pressed }) => [
         styles.row,
         compact && styles.rowCompact,
+        snug && {paddingRight:0},
         active && { backgroundColor: container + '55' },
-        unavailable && { opacity: 0.38 },
+        // An unavailable recording can still be liked, removed or inspected.
         pressed && { opacity: 0.78 },
       ]}
     >
@@ -289,10 +386,10 @@ const TrackRowBody = React.memo(function TrackRowBody({
         </View>
       )}
 
-      <View style={styles.artWrap}>
+      <View style={[styles.artWrap,roomyActions&&narrow&&styles.roomyArt,unavailable&&{opacity:.55}]}>
         <ArtworkImage
+          trackId={track.id} recording={track}
           source={{ uri: track.artworkUrl }}
-          fallbackSeed={track.title}
           style={styles.art}
         />
         {active && (
@@ -302,14 +399,14 @@ const TrackRowBody = React.memo(function TrackRowBody({
         )}
       </View>
 
-      <View style={styles.meta}>
+      <View style={[styles.meta,snug&&{marginRight:2}]}>
         <View style={styles.titleRow}>
           <Text
-            numberOfLines={1}
+            numberOfLines={titleLines}
             style={[
               styles.title,
               {
-                color: active ? accent : UI.text,
+                color: active ? accent : unavailable ? UI.text2 : UI.text,
                 fontFamily,
               },
             ]}
@@ -324,8 +421,14 @@ const TrackRowBody = React.memo(function TrackRowBody({
           <TagDots colors={tagColors} />
         </View>
 
+        {edition&&<Text style={[styles.subtitle,{color:UI.text,fontFamily,fontWeight:'600',
+          fontVariant:['tabular-nums'],marginTop:2}]}>{edition}</Text>}
         <View style={styles.subRow}>
-          {isOffline && marks & 1 ? (
+          {unavailable && marks & 1 ? (
+            <Ionicons name={online?'alert-circle-outline':'cloud-offline-outline'} size={14}
+              color={UI.text2} style={{marginRight:4}}
+              accessibilityLabel={vi?'Bản này chưa phát được':'Unavailable recording'}/>
+          ) : isOffline && marks & 1 ? (
             <Ionicons
               name="arrow-down-circle"
               size={13}
@@ -350,12 +453,11 @@ const TrackRowBody = React.memo(function TrackRowBody({
             </View>
           ) : null}
           <Text numberOfLines={1} style={[styles.subtitle, { fontFamily }]}>
-            {track.artist}
-            {track.album ? ` · ${track.album}` : ''}
+            {subtitle??<>{track.artist}{album ? ` · ${album}` : ''}</>}
           </Text>
           {/* compact (shelves, grids): the length rides on the artist line, like Music's grids,
               so the title gets the column the duration used to take */}
-          {compact && !track.isLive && !narrow && track.durationSec > 0 && (
+          {compact && !edition && !track.isLive && !narrow && track.durationSec > 0 && (
             <Text style={[styles.subDuration, { fontFamily }]}>
               {' · '}
               {formatTimeSec(track.durationSec)}
@@ -365,7 +467,7 @@ const TrackRowBody = React.memo(function TrackRowBody({
       </View>
 
       {/* no length known (chart rows until a source is found): no empty column eating the title */}
-      {((!compact && track.durationSec > 0) || track.isLive) && (
+      {((!compact && !edition && track.durationSec > 0) || track.isLive) && (
         <Text
           style={[
             styles.duration,
@@ -379,12 +481,14 @@ const TrackRowBody = React.memo(function TrackRowBody({
 
       <Tap
         feedback="opacity"
-        hitSlop={8}
+        hitSlop={roomyActions?0:8}
         onPress={(e) => {
           e.stopPropagation?.();
-          actions.current.like();
+          if(!swipedRecently())actions.current.like();
         }}
-        style={styles.iconBtn}
+        style={actionStyle}
+        accessibilityRole="button"
+        accessibilityLabel={`${liked ? (vi ? 'Bỏ thích' : 'Unlike') : (vi ? 'Thích' : 'Like')}: ${rowName}`}
       >
         <Ionicons
           name={liked ? 'heart' : 'heart-outline'}
@@ -396,15 +500,21 @@ const TrackRowBody = React.memo(function TrackRowBody({
       {removable ? (
         <Tap
           feedback="opacity"
-          hitSlop={8}
+          hitSlop={roomyActions?0:8}
+          onPressIn={()=>{removing.current={list:swipeList,row:swipeRow};}}
           onPress={(e) => {
             e.stopPropagation?.();
+            if(swipedRecently())return;
+            const press=removing.current;removing.current=undefined;
+            if(press&&(press.list!==swipeList||press.row!==swipeRow)){
+              ToastStore.show(vi?'Danh sách đã thay đổi':'List changed');return;
+            }
             actions.current.remove();
           }}
-          style={styles.iconBtn}
+          style={actionStyle}
           accessibilityRole="button"
           accessibilityLabel={
-            (removeLabel || (vi ? 'Xoá khỏi playlist' : 'Remove from playlist')) +
+            (removeLabel || (vi ? 'Gỡ khỏi playlist' : 'Remove from playlist')) +
             ': ' +
             track.title
           }
@@ -416,22 +526,22 @@ const TrackRowBody = React.memo(function TrackRowBody({
           items={menuItems}
           onSelect={onMenu}
           title={`${track.title} · ${track.artist}`}
-          label={(vi ? 'Tuỳ chọn ' : 'Options for ') + track.title}
-          style={styles.iconBtn}
+          label={(vi ? 'Tuỳ chọn ' : 'Options for ') + rowName}
+          style={actionStyle}
         >
           <Ionicons name="ellipsis-horizontal" size={18} color={UI.text2} />
         </NativeMenu>
       ) : (
         <Tap
           feedback="opacity"
-          hitSlop={8}
+          hitSlop={roomyActions?0:8}
           onPress={(e) => {
             e.stopPropagation?.();
-            actions.current.sheet();
+            if(!swipedRecently())actions.current.sheet();
           }}
-          style={styles.iconBtn}
+          style={actionStyle}
           accessibilityRole="button"
-          accessibilityLabel={(vi ? 'Tuỳ chọn ' : 'Options for ') + track.title}
+          accessibilityLabel={(vi ? 'Tuỳ chọn ' : 'Options for ') + rowName}
         >
           <Ionicons name="ellipsis-horizontal" size={18} color={UI.text2} />
         </Tap>
@@ -454,66 +564,15 @@ const TrackRowBody = React.memo(function TrackRowBody({
   );
 
   if (!swipeable) return lifted;
-  // iOS list actions: → like · download, ← play next · play last (in a playlist: ← delete first)
-  const canDownload =
-    !isOffline &&
-    !isDownloading &&
-    !track.isLive &&
-    track.source !== 'local' &&
-    track.source !== 'synth' &&
-    track.source !== 'radio' &&
-    !track.synthPreset;
-  const leading: SwipeAction[] = [
-    {
-      key: 'like',
-      icon: liked ? 'heart-dislike' : 'heart',
-      label: liked ? (vi ? 'Bỏ thích' : 'Unlike') : vi ? 'Thích' : 'Love',
-      color: SWIPE_COLORS.pink,
-      onPress: () => actions.current.like(),
-    },
-    ...(canDownload
-      ? [
-          {
-            key: 'download',
-            icon: 'arrow-down' as const,
-            label: vi ? 'Tải về' : 'Download',
-            color: SWIPE_COLORS.green,
-            onPress: () => actions.current.menu('download'),
-          },
-        ]
-      : []),
-  ];
-  const queueActs: SwipeAction[] = [
-    {
-      key: 'next',
-      icon: 'return-down-forward',
-      label: vi ? 'Phát tiếp' : 'Play Next',
-      color: SWIPE_COLORS.indigo,
-      onPress: () => actions.current.next(),
-    },
-    {
-      key: 'last',
-      icon: 'list',
-      label: vi ? 'Cuối hàng' : 'Play Last',
-      color: SWIPE_COLORS.orange,
-      onPress: () => actions.current.menu('queue'),
-    },
-  ];
-  const trailing: SwipeAction[] = removable
-    ? [
-        {
-          key: 'remove',
-          icon: 'trash',
-          label: vi ? 'Xoá' : 'Delete',
-          color: SWIPE_COLORS.red,
-          destructive: true,
-          onPress: () => actions.current.remove(),
-        },
-        queueActs[0],
-      ]
-    : queueActs;
+  // Quick swipes reveal controls only. Removal remains a separate occurrence-bound
+  // button. Queue operations have no occurrence-safe undo, so never arm a full swipe.
   return (
-    <SwipeRow leading={leading} trailing={trailing} haptic={haptic} radius={14} inset={2}>
+    <SwipeRow leading={leading} trailing={trailing} fullSwipe={false} haptic={haptic} radius={14} inset={2}
+      readTurn={()=>actions.current.readTurn()} owner={swipeList} liveOwner={liveSwipeList} identity={(swipeRow??'')+'|'+track.id}
+      intent={slots.join(',')+'|'+unavailableDownload+'|'+liked}
+      onChanged={list=>ToastStore.show(list?(vi?'Danh sách đã thay đổi':'List changed'):
+        (unavailableDownload??(vi?'Thao tác đã thay đổi':'Actions changed')))}
+      closeLabel={vi?'Đóng thao tác':'Close actions'}>
       {lifted}
     </SwipeRow>
   );
@@ -628,6 +687,8 @@ const styles = themedSheet(() => ({
     minWidth: 34,
     textAlign: 'right',
   },
+  roomyAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  roomyArt: { width: 40, height: 40, marginRight: 8 },
   iconBtn: {
     padding: 5,
     marginLeft: 2,
@@ -642,7 +703,7 @@ const RowDownloadMark: React.FC<{ id: string }> = ({ id }) => {
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, marginRight: 5 }}>
       <ProgressRing size={12} stroke={2} fraction={f} color={HOLYSIC_COLORS.iosBlue} />
       <Text style={{ color: HOLYSIC_COLORS.iosBlue, fontSize: 10.5, fontWeight: '800' }}>
-        {!job || job.phase === 'finding' ? '…' : `${Math.round(f * 100)}%`}
+        {!job?.total || job.phase !== 'downloading' ? '…' : `${Math.floor(f * 100)}%`}
       </Text>
     </View>
   );

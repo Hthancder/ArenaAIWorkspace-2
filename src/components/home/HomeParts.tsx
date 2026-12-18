@@ -1,5 +1,8 @@
+import {recordingHints} from '../../services/library/recordingHints';
+import { exactHeight, type useHomeMotionLock } from './useHomeMotionLock';
+import { HomeEditorStore } from './homeEditorStore';
 // The pieces of the Home (preview 52 — "Apple Music × Halo Noir"): every block has its own form so
-// the page reads like a composed magazine rather than a stack of identical shelves — tall Top Picks
+// the page reads like a composed magazine rather than a stack of identical shelves — compact Top Picks
 // cards, a two-row library grid, typographic mix covers, a memory banner, the chart with its big
 // outlined "1", round live radio, genre tiles and a numbered list. Presentational: HomeScreen owns
 // the data and decides what may show (see services/home/tasteSignals).
@@ -19,6 +22,8 @@ import {
   useWindowDimensions,
   ViewStyle,
 } from 'react-native';
+import {mixPrint} from '../../services/artwork/soundPrint';
+import {SoundPrint} from '../art/SoundPrint';
 import Svg, { Text as SvgText } from 'react-native-svg';
 import { DISPLAY_SERIF } from '../../constants/theme';
 import { useOnScreen } from '../../services/appActivity';
@@ -28,6 +33,9 @@ import { usePlayerCovering } from '../../services/ui/playerStack';
 import { mix, withAlpha } from '../../theme/colorMath';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { AlbumSummary, Track } from '../../types/music';
+import {PlaylistJacket} from '../library/PlaylistJacket';
+import type {DownloadIndex} from '../../services/download/downloadRecord';
+import type {Playlist} from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
 import { HALO_GOLD } from '../brand/HaloGlow';
 import { TrackRow } from '../TrackRow';
@@ -51,13 +59,15 @@ export const SectionHead: React.FC<{
   onToggle?: () => void;
   more?: { label: string; onPress: () => void };
   right?: React.ReactNode;
+  wrapTitle?: boolean;
   accent: string;
   vi: boolean;
-}> = ({ title, sub, folded, onToggle, more, right, accent, vi }) => {
+}> = ({ title, sub, folded, onToggle, more, right, wrapTitle, accent, vi }) => {
   // 4" phones: one size down so "Thư viện của bạn" fits beside its link
-  const narrow = useWindowDimensions().width < 360;
+  const {width,height} = useWindowDimensions();
+  const narrow = width < 360;
   return (
-    <View style={styles.head}>
+    <View style={[styles.head,height<650&&{marginTop:24,marginBottom:10}]}>
       <Tap
         feedback="opacity"
         onPress={() => {
@@ -73,7 +83,7 @@ export const SectionHead: React.FC<{
       >
         <View style={styles.headTitleRow}>
           <Text
-            numberOfLines={1}
+            numberOfLines={wrapTitle ? undefined : 1}
             style={[styles.headTitle, narrow && { fontSize: 24 }, { flexShrink: 1 }]}
           >
             {title[0]} <Text style={[styles.headItalic, { color: accent }]}>{title[1]}</Text>
@@ -146,12 +156,14 @@ export const TextTabs: React.FC<{
 /** Artwork with an arched top — the Halo Noir silhouette (resume, the chart's number one) */
 export const Arch: React.FC<{
   uri?: string;
+  trackId?: string;
   seed?: string;
   w: number;
   h?: number;
   style?: StyleProp<ViewStyle>;
-}> = ({ uri, seed, w, h = w * 1.18, style }) => (
+}> = ({ uri, trackId, seed, w, h = w * 1.18, style }) => (
   <ArtworkImage
+    trackId={trackId}
     source={{ uri }}
     fallbackSeed={seed}
     style={[
@@ -171,12 +183,13 @@ export const Arch: React.FC<{
 
 /** A square cover with the radius scaled to its size */
 export const Cover: React.FC<{
-  track: Pick<Track, 'artworkUrl' | 'title' | 'artist'>;
+  track: Pick<Track, 'artworkUrl' | 'title' | 'artist'> & Partial<Pick<Track, 'id'>>;
   w: number;
   round?: boolean;
   style?: StyleProp<ViewStyle>;
 }> = ({ track, w, round, style }) => (
   <ArtworkImage
+    trackId={track.id}
     source={{ uri: track.artworkUrl }}
     fallbackSeed={track.title + track.artist}
     style={[
@@ -200,6 +213,7 @@ const Mosaic: React.FC<{ tracks: Track[]; size: number }> = ({ tracks, size }) =
       {four.map((t, i) => (
         <ArtworkImage
           key={i}
+          trackId={t.id}
           source={{ uri: t.artworkUrl }}
           fallbackSeed={t.title + t.artist}
           style={{ width: half, height: half }}
@@ -240,7 +254,7 @@ export const ResumeCard: React.FC<{
   vi: boolean;
 }> = ({ track, label, live, playing, dur, frac, onPlay, onOpen, vi }) => {
   const narrow = useWindowDimensions().width < 360;
-  const panel = useCoverPanel(track.artworkUrl, '#2A2230');
+  const panel = useCoverPanel(track.artworkUrl, '#2A2230', track.id);
   return (
     <Tap
       onPress={onOpen}
@@ -248,6 +262,7 @@ export const ResumeCard: React.FC<{
       accessibilityLabel={`${label}: ${track.title}, ${track.artist}`}
     >
       <ArtworkImage
+        trackId={track.id}
         source={{ uri: track.artworkUrl }}
         fallbackSeed={track.title + track.artist}
         blurRadius={Platform.OS === 'web' ? 34 : 40}
@@ -255,6 +270,7 @@ export const ResumeCard: React.FC<{
       />
       <View style={styles.resumeVeil} />
       <Arch
+        trackId={track.id}
         uri={track.artworkUrl}
         seed={track.title + track.artist}
         w={narrow ? 84 : 100}
@@ -304,36 +320,54 @@ export const ResumeCard: React.FC<{
 /** a shortcut's colour, deepened on light backgrounds (the pale gold / pink vanish on ivory) */
 export const doorTint = (tint: string) => (UI.dark ? tint : mix(tint, '#000000', 0.32));
 
-/** The (up to) four shortcuts pinned from the ⋯ sheet — round glass doors under the greeting */
+/** The (up to) four shortcuts pinned from the ⋯ sheet — a single row, without stacking badges over the art */
 export const Pins: React.FC<{
   doors: DoorId[];
+  playlists:Playlist[];downloads:DownloadIndex;
+  labels:Record<string,{name:string;art?:string}>;
   badges: Partial<Record<DoorId, string>>;
   onDoor: (id: DoorId) => void;
   vi: boolean;
-}> = ({ doors, badges, onDoor, vi }) => {
-  const front = doors.map((id) => DOORS.find((d) => d.id === id)!).filter(Boolean);
+}> = ({ doors, badges, onDoor, vi, labels, playlists, downloads }) => {
+  const {width,height,fontScale}=useWindowDimensions();
+  const low=height<=440 && width>height;
+  const front=doors.map(id=>{
+    const title=labels[id]?.name || (vi?'Mất kết nối':'Unavailable');
+    return DOORS.find(d=>d.id===id) ?? {id,vi:title,en:title,icon:id.startsWith('playlist:')?'list':id.startsWith('folder:')?'folder':id.startsWith('artist:')?'person':'musical-notes',tint:'#DCAB72'};
+  });
+  const jackets=new Map(front.map(({id})=>[id,id.startsWith('playlist:')?playlists.find(p=>p.id===id.slice(9)):undefined] as const));
+  const [largeLabels,setLargeLabels]=useState(false);
+  const cols=Math.max(1,front.length);
+  const wide=!low && (largeLabels||front.some(d=>(vi?d.vi:d.en).length*6.7*fontScale>(width-36)/cols));
+  const count=wide?Math.min(2,cols):cols;
+  const sleeve=low?36:52;
+  const hasArt=front.some(({id})=>!!jackets.get(id)||!!labels[id]?.art);
   if (!front.length) return null;
   return (
-    <View style={styles.pins}>
-      {front.map((d) => (
+    <View style={[styles.pins,low&&{marginTop:0,rowGap:0}]} testID="home-pins">
+      {front.map((d,i) => (
         <Tap
           key={d.id}
           onPress={() => onDoor(d.id)}
-          style={styles.pin}
+          delayLongPress={450} onLongPress={HomeEditorStore.open}
+          style={[styles.pin,low&&{minHeight:44,paddingVertical:2},{width:(100/count+'%') as `${number}%`}]}
           accessibilityRole="button"
-          accessibilityLabel={`${vi ? d.vi : d.en}${badges[d.id] ? `, ${badges[d.id]}` : ''}`}
+          accessibilityLabel={`${d.id.startsWith('folder:')?(vi?'Thư mục ':'Folder '):d.id.startsWith('playlist:')?'Playlist, ':''}${vi ? d.vi : d.en}${badges[d.id] ? `, ${badges[d.id]}` : ''}`}
         >
-          <View style={styles.pinCircle}>
-            <Ionicons name={d.icon as any} size={21} color={doorTint(d.tint)} />
-            {badges[d.id] ? (
-              <View style={styles.badge}>
-                <Text numberOfLines={1} style={styles.badgeText}>
-                  {badges[d.id]}
-                </Text>
-              </View>
-            ) : null}
+          {i%count!==0&&!hasArt&&<View pointerEvents="none" style={styles.divider}/>}
+          <View style={[styles.pinIcon,hasArt&&{minHeight:sleeve}]}>
+            {jackets.get(d.id)?<PlaylistJacket pl={jackets.get(d.id)!} downloads={downloads} style={{width:sleeve,height:sleeve,borderRadius:9}}/>:
+            labels[d.id]?.art ? <ArtworkImage source={{uri:labels[d.id].art!}} fallbackSeed={d.vi}
+              style={{width:sleeve,height:sleeve,borderRadius:9}}/> :
+              <Ionicons name={d.icon as any} size={21} color={doorTint(d.tint)} />}
+            {/* Reserve the scaled line height even at zero. The first like
+                should never push the song under the listener's finger down. */}
+            {d.id in badges && <Text numberOfLines={1} style={[styles.badgeText,!!badges[d.id]&&{marginLeft:5}]}>
+              {badges[d.id] || '\u200b'}
+            </Text>}
           </View>
-          <Text numberOfLines={1} style={styles.pinLabel}>
+          <Text numberOfLines={wide || low?2:1} style={styles.pinLabel}
+            onLayout={Platform.OS==='web'&&!wide&&!low?e=>{if(e.nativeEvent.layout.height>20)setLargeLabels(true)}:undefined}>
             {vi ? d.vi : d.en}
           </Text>
         </Tap>
@@ -347,12 +381,11 @@ export const Pins: React.FC<{
 export type PickArt =
   | { kind: 'cover'; track: Track }
   | { kind: 'mosaic'; tracks: Track[] }
-  | { kind: 'idcard'; big: string; caption: string; stats: [string, string][]; tint: Track[] }
-  | { kind: 'icon'; icon: string; colors: [string, string] };
+  | { kind: 'record';part:keyof typeof mixPrint };
 
 export interface TopPick {
   id: string;
-  /** small label above the card — why it is here */
+  /** Spoken context, also visible on music selections. */
   label: string;
   kicker: string;
   title: string;
@@ -361,139 +394,77 @@ export interface TopPick {
   /** panel colour when the cover's can't be read */
   tint: string;
   onPress: () => void;
+  busy?:boolean;
+  browse?:boolean;
   secondaryAction?: { label: string; onPress: () => void };
   /** a second door under the first (Describe a mix / Talk to the DJ) */
   tertiaryAction?: { label: string; onPress: () => void };
 }
 
-const leadUri = (a: PickArt) =>
-  a.kind === 'cover'
-    ? a.track.artworkUrl
-    : a.kind === 'mosaic'
-      ? a.tracks[0]?.artworkUrl
-      : a.kind === 'idcard'
-        ? a.tint[0]?.artworkUrl
-        : undefined;
-
-const PickCardView: React.FC<{ p: TopPick; w: number }> = ({ p, w }) => {
-  const panel = useCoverPanel(leadUri(p.art), p.tint);
-  const idTint = useCoverColors(p.art.kind === 'idcard' ? p.art.tint[1]?.artworkUrl : undefined);
-  const a = p.art;
+const PickCardView: React.FC<{p:TopPick;w:number}> = ({p,w}) => {
+  const a=p.art;
+  const record=a.kind==='record';
+  const {fontScale}=useWindowDimensions();
+  const printSize=Math.round(w*.62);
+  const lead=a.kind==='mosaic'?a.tracks[0]:a.kind==='cover'?a.track:undefined;
+  const panel=useCoverPanel(lead?.artworkUrl,p.tint,lead?.id);
+  const size=Math.min(126,Math.max(72,Math.round(w*.34)));
+  const caption=p.id==='repeat'||p.id==='artist'?p.kicker:p.label;
   return (
-    <View style={{ width: w }}>
-      <Text numberOfLines={1} style={styles.pickLabel}>
-        {p.label}
-      </Text>
-      <Tap
-        onPress={p.onPress}
-        style={[styles.pickCard, { backgroundColor: panel }]}
-        accessibilityLabel={`${p.label}. ${p.title}. ${p.sub}`}
-      >
-        <View style={{ width: w, height: w, overflow: 'hidden' }}>
-          {a.kind === 'cover' && <Cover track={a.track} w={w} style={{ borderRadius: 0 }} />}
-          {a.kind === 'mosaic' && <Mosaic tracks={a.tracks} size={w} />}
-          {a.kind === 'icon' && (
-            <LinearGradient
-              colors={a.colors}
-              start={{ x: 0.2, y: 0 }}
-              end={{ x: 0.8, y: 1 }}
-              style={styles.center}
-            >
-              <View style={[styles.pickGlow, { backgroundColor: withAlpha(a.colors[0], 0.6) }]} />
-              <Ionicons name={a.icon as any} size={78} color="rgba(255,243,214,0.92)" />
-            </LinearGradient>
-          )}
-          {a.kind === 'idcard' && (
-            <LinearGradient
-              colors={[panel, idTint ? mix(idTint.primary, INK, 0.55) : '#141018']}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={styles.idcard}
-            >
-              <Text style={styles.idCaps}>{a.caption}</Text>
-              <Text
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.5}
-                style={styles.idBig}
-              >
-                {a.big}
-              </Text>
-              <View style={styles.idRow}>
-                {a.stats.map(([n, l]) => (
-                  <View key={l}>
-                    <Text style={styles.idNum}>{n}</Text>
-                    <Text style={styles.idLab}>{l}</Text>
-                  </View>
-                ))}
-              </View>
-            </LinearGradient>
-          )}
-          <LinearGradient
-            colors={[withAlpha(panel, 0), panel]}
-            style={styles.pickFade}
-            pointerEvents="none"
-          />
-          <View style={styles.pickPlay}>
-            <Ionicons name="play" size={15} color="#fff" style={{ marginLeft: 2 }} />
+    <View style={{width:w}}>
+      <Tap testID={'home-pick-'+p.id} onPress={p.onPress} disabled={p.busy}
+        accessibilityRole="button" accessibilityState={{busy:!!p.busy,disabled:!!p.busy}}
+        accessibilityLabel={[...new Set([p.label,p.kicker,p.title,p.sub])].join('. ')} feedback="opacity"
+        style={[styles.pickCard,{backgroundColor:panel}]}>
+        {record ? <View pointerEvents="none" style={[styles.pickWash,{backgroundColor:'#261C34',justifyContent:'center'}]}>
+          <View style={{position:'absolute',right:0,width:printSize,top:0,bottom:0,overflow:'hidden',justifyContent:'center'}}>
+            <View style={{width:printSize,aspectRatio:1,flexShrink:0}}>
+              <SoundPrint banner seed={mixPrint[a.part]}/>
+            </View>
           </View>
+          <LinearGradient colors={['#261C34','#261C34','#261C34DB','#261C3400']}
+            locations={[0,.38,.47,.72]} start={{x:0,y:0}} end={{x:1,y:0}} style={styles.pickWash}/>
+        </View> : <LinearGradient pointerEvents="none" colors={[panel,mix(panel,INK,.4)]}
+          start={{x:0,y:.7}} end={{x:1,y:0}} style={styles.pickWash}/>}
+        <View style={[styles.pickPanel,record&&{paddingVertical:w>295?6:2}]}>
+          <Text numberOfLines={2} style={styles.pickKicker}>{caption}</Text>
+          <Text numberOfLines={2} style={[styles.pickTitle,record&&w>295&&{fontSize:27,lineHeight:32}]}>{p.title}</Text>
+          <Text numberOfLines={3} style={styles.pickSub} accessibilityLiveRegion={record?'polite':undefined}>{p.sub}</Text>
+          {record&&<View style={styles.playMix}>
+            {p.busy?<ActivityIndicator color={INK} size="small"/>:
+              <Ionicons name={p.browse?'chevron-forward':'play'} size={17} color={INK}/>}
+          </View>}
         </View>
-        <View style={styles.pickPanel}>
-          <Text numberOfLines={1} style={styles.pickKicker}>
-            {p.kicker}
-          </Text>
-          <Text numberOfLines={1} style={styles.pickTitle}>
-            {p.title}
-          </Text>
-          <Text numberOfLines={2} style={styles.pickSub}>
-            {p.sub}
-          </Text>
-        </View>
+        {record?<View style={{width:Math.round(w*(fontScale>1.25?.29:.37))}}/>:
+          <View pointerEvents="none" style={{width:size,height:size,alignItems:'center',justifyContent:'center'}}>
+            <View style={{overflow:'hidden',borderRadius:10}}>
+              {a.kind==='cover'?<Cover track={a.track} w={size}/>:<Mosaic tracks={a.tracks} size={size}/>}
+            </View>
+            <View style={styles.pickPlay}><Ionicons name="play" size={17} color={INK}/></View>
+          </View>}
       </Tap>
-      {p.secondaryAction ? (
-        <Tap
-          onPress={p.secondaryAction.onPress}
-          style={styles.pickSecondary}
-          accessibilityRole="button"
-          accessibilityLabel={p.secondaryAction.label}
-        >
-          <Ionicons name="sparkles" size={14} color={UI.gold} />
-          <Text style={styles.pickSecondaryText}>{p.secondaryAction.label}</Text>
-        </Tap>
-      ) : null}
-      {p.tertiaryAction ? (
-        <Tap
-          onPress={p.tertiaryAction.onPress}
-          style={styles.pickSecondary}
-          accessibilityRole="button"
-          accessibilityLabel={p.tertiaryAction.label}
-        >
-          <Ionicons name="chatbubbles-outline" size={14} color={UI.gold} />
-          <Text style={styles.pickSecondaryText}>{p.tertiaryAction.label}</Text>
-        </Tap>
-      ) : null}
+      {(p.secondaryAction||p.tertiaryAction)&&<View style={styles.pickActions}>
+        {[p.secondaryAction,p.tertiaryAction].map((action,i)=>action&&
+          <Tap key={i} onPress={action.onPress} style={styles.pickSecondary}
+            accessibilityRole="button" accessibilityLabel={action.label}>
+            <Ionicons name={i?'chatbubbles-outline':'sparkles'} size={15} color={UI.text2}/>
+            <Text style={styles.pickSecondaryText}>{action.label}</Text>
+          </Tap>)}
+      </View>}
     </View>
   );
 };
 
-export const PicksRow: React.FC<{ picks: TopPick[] }> = ({ picks }) => {
-  const winW = useWindowDimensions().width;
-  // the next card always peeks in (NN/g: show there is more)
-  const w = Math.min(252, Math.max(200, winW - 96));
-  return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={styles.hs}
-      snapToInterval={w + 14}
-      snapToAlignment="start"
-      decelerationRate="fast"
-    >
-      {picks.map((p) => (
-        <PickCardView key={p.id} p={p} w={w} />
-      ))}
-    </ScrollView>
-  );
+export const PicksRow:React.FC<{picks:TopPick[]}> = ({picks})=>{
+  const {width}=useWindowDimensions();
+  const [measured,setMeasured]=useState(0);
+  const available=(measured || Math.min(520,width))-2*PAD;
+  const w=picks.length===1?available:Math.min(360,Math.max(222,available-32));
+  return <ScrollView horizontal showsHorizontalScrollIndicator={false} testID="home-picks"
+    onLayout={e=>setMeasured(e.nativeEvent.layout.width)}
+    contentContainerStyle={styles.hs} snapToInterval={w+14} snapToAlignment="start" decelerationRate="fast">
+    {picks.map(p=><PickCardView key={p.id} p={p} w={w}/>)}
+  </ScrollView>;
 };
 
 // ─────────────────────────── library grid ───────────────────────────
@@ -513,46 +484,40 @@ export const LibraryGrid: React.FC<{
 }> = ({ tabs, onPlay, playingId, accent }) => {
   const [sel, setSel] = useState(tabs[0]?.id);
   const tab = tabs.find((t) => t.id === sel) || tabs[0];
+  const {width}=useWindowDimensions();
   if (!tab) return null;
-  const two = tab.items.length >= 6;
+  const hints=recordingHints(tab.items.map(item=>item.track));
+  const span=Math.max(195,Math.min(width-84,312));
+
   const cols: { item: ShelfTab['items'][number]; i: number }[][] = [];
   tab.items.forEach((item, i) => {
-    if (!two || i % 2 === 0) cols.push([{ item, i }]);
+    if (i % 2 === 0) cols.push([{ item, i }]);
     else cols[cols.length - 1].push({ item, i });
   });
   return (
     <View>
-      <TextTabs tabs={tabs} sel={tab.id} onSel={setSel} />
-      <ScrollView
-        key={tab.id}
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.hs}
-        snapToInterval={148 + 14}
-        decelerationRate="fast"
-      >
-        {cols.map((col, c) => (
-          <View key={c} style={{ gap: 18 }}>
-            {col.map(({ item, i }) => (
-              <Tap
-                key={item.track.id}
-                onPress={() => onPlay(tab, i)}
-                style={styles.sq}
-                accessibilityLabel={`${item.track.title}, ${item.track.artist}, ${item.note}`}
-              >
-                <Cover track={item.track} w={148} />
-                <Text
-                  numberOfLines={1}
-                  style={[styles.sqTitle, playingId === item.track.id && { color: accent }]}
-                >
-                  {item.track.title}
-                </Text>
-                <Text numberOfLines={1} style={styles.sqSub}>
-                  {item.track.artist}
-                  {item.note ? ` · ${item.note}` : ''}
-                </Text>
-              </Tap>
-            ))}
+      {tabs.length>1?<TextTabs tabs={tabs} sel={tab.id} onSel={setSel}/>:
+        <Text style={styles.shelfLabel}>{tab.label}</Text>}
+      <ScrollView key={tab.id} horizontal showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.hs} snapToInterval={span+14} decelerationRate="fast">
+        {cols.map((col,c)=>(
+          <View key={c} style={{gap:10}}>
+            {col.map(({item,i})=>{
+              const t=item.track,edition=hints.get(t.id);
+              return <Tap key={i+":"+t.id} onPress={()=>onPlay(tab,i)} testID={'home-shelf-'+i}
+                feedback="opacity" accessibilityRole="button"
+                accessibilityLabel={[t.title,edition,t.artist,item.note].filter(Boolean).join(', ')}
+                style={[styles.shelfItem,{width:span}]}>
+                <Cover track={t} w={58}/>
+                <View style={{flex:1,minWidth:0,gap:3}}>
+                  <Text numberOfLines={2} style={[styles.shelfTitle,playingId===t.id&&{color:accent}]}>{t.title}</Text>
+                  <Text numberOfLines={edition?2:1} style={styles.shelfArtist}>
+                    {[edition,t.artist].filter(Boolean).join(' · ')}
+                  </Text>
+                  {!!item.note&&<Text numberOfLines={1} style={styles.shelfNote}>{item.note}</Text>}
+                </View>
+              </Tap>;
+            })}
           </View>
         ))}
       </ScrollView>
@@ -562,7 +527,30 @@ export const LibraryGrid: React.FC<{
 
 // ─────────────────────────── quick picks (pages of 4) ───────────────────────────
 
-export const QuickPages: React.FC<{ tracks: Track[]; pageW: number }> = ({ tracks, pageW }) => {
+// Home's network-only shelves (including the mood strip above Quick Picks)
+// disappear offline. Keep only their geometry during a gesture, not a stale
+// copy of any actions, songs or network content.
+export function HomeFootprint({hold,children,region}:{hold:boolean | undefined; children:React.ReactNode; region?:string}){
+  const height=useRef<number | undefined>(undefined), node=useRef<View>(null);
+  if(hold===undefined)return <>{children}</>;
+  return <View ref={node} testID={region?'home-region-'+region:undefined}
+    onLayout={e=>{if(!hold)height.current=exactHeight(node.current,e.nativeEvent.layout.height)}}
+    style={hold && height.current!==undefined ? {height:height.current,overflow:'hidden'}:undefined}>
+    {children}
+  </View>;
+}
+// Retire a revoked row, including its menu and keyboard targets, immediately.
+// Keep only its previous footprint until the user finishes their gesture.
+function QuickSlot({hidden,children}:{hidden:boolean;children:React.ReactNode}){
+  const height=useRef<number | undefined>(undefined), slot=useRef<View>(null);
+  return hidden ? <View pointerEvents="none" style={{height:height.current ?? 64}} /> :
+    <View ref={slot} onLayout={e=>{if(e.nativeEvent.layout.height)height.current=exactHeight(slot.current,e.nativeEvent.layout.height)}}>{children}</View>;
+}
+export const QuickPages: React.FC<{ tracks: Track[]; pageW: number;
+  onPlay?: (t:Track)=>void;
+  motion?: ReturnType<typeof useHomeMotionLock>;
+  allowed?:(t:Track)=>boolean;
+}> = ({ tracks, pageW, onPlay, motion, allowed }) => {
   const pages: Track[][] = [];
   for (let i = 0; i < Math.min(tracks.length, 16); i += 4) pages.push(tracks.slice(i, i + 4));
   return (
@@ -573,12 +561,18 @@ export const QuickPages: React.FC<{ tracks: Track[]; pageW: number }> = ({ track
       snapToInterval={pageW + 10}
       snapToAlignment="start"
       decelerationRate="fast"
+      onMomentumScrollBegin={motion?.mark}
+      onMomentumScrollEnd={motion?.settle}
+      onScrollBeginDrag={motion?.mark}
+      onScrollEndDrag={motion?.settle}
     >
       {pages.map((p, i) => (
         <View key={i} style={{ width: pageW }}>
-          {p.map((t) => (
-            <TrackRow key={t.id} track={t} queueContext={tracks} compact swipeable={false} />
-          ))}
+          {p.map(t => {
+            const key=t.source+':'+t.id;
+            const row=<TrackRow key={key} track={t} onPlay={onPlay} queueContext={tracks} compact roomyActions titleLines={pageW<300?3:2} swipeable={false} />;
+            return allowed?<QuickSlot key={key} hidden={!allowed(t)}>{row}</QuickSlot>:row;
+          })}
         </View>
       ))}
     </ScrollView>
@@ -681,7 +675,7 @@ export const MemoryBanner: React.FC<{
   onDismiss: () => void;
   vi: boolean;
 }> = ({ kicker, quote, detail, tracks, onPlay, onShuffle, onDismiss, vi }) => {
-  const tint = useCoverColors(tracks[0]?.artworkUrl);
+  const tint = useCoverColors(tracks[0]?.artworkUrl, tracks[0]?.id);
   const narrow = useWindowDimensions().width < 360;
   const glow = tint ? tint.primary : '#7D61AB';
   return (
@@ -831,6 +825,7 @@ export const ChartBlock: React.FC<{
               <OutlinedNumeral n="1" size={narrow ? 140 : 170} color={numColor} />
             </View>
             <Arch
+              trackId={lead.id}
               uri={lead.artworkUrl}
               seed={lead.title}
               w={narrow ? 88 : 104}
@@ -1099,15 +1094,15 @@ const styles = themedSheet(() => ({
     alignItems: 'flex-end',
     gap: 10,
     paddingHorizontal: PAD,
-    marginTop: 42,
-    marginBottom: 14,
+    marginTop: 23,
+    marginBottom: 9,
   },
-  headL: { flex: 1, minWidth: 0 },
+  headL: { flex: 1, minWidth: 0, minHeight:44,justifyContent:'center' },
   headTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   headTitle: {
     color: UI.text,
-    fontSize: 27,
-    lineHeight: 32,
+    fontSize: 25,
+    lineHeight: 31,
     fontWeight: Platform.OS === 'ios' ? '600' : '700',
     letterSpacing: -0.3,
     fontFamily: DISPLAY_SERIF,
@@ -1124,7 +1119,7 @@ const styles = themedSheet(() => ({
   linkText: { fontSize: 12.5, fontWeight: '600' },
   linkTextBold: { fontSize: 13, fontWeight: '700' },
   ttabs: { paddingHorizontal: PAD, gap: 18, marginTop: -2, marginBottom: 14 },
-  ttab: { paddingBottom: 6, borderBottomWidth: 1.5, borderBottomColor: 'transparent' },
+  ttab: { minHeight:44,justifyContent:'center',paddingBottom: 3, borderBottomWidth: 1.5, borderBottomColor: 'transparent' },
   ttabText: { color: UI.text3, fontSize: 13, fontWeight: '600' },
   hs: { paddingHorizontal: PAD, gap: 14 },
   hRowTight: { paddingHorizontal: 10, gap: 10 },
@@ -1194,106 +1189,34 @@ const styles = themedSheet(() => ({
   },
   progFill: { height: 2, backgroundColor: '#F5EFE6' },
   // pins
-  pins: { flexDirection: 'row', paddingHorizontal: 12, marginTop: 24 },
-  pin: { width: '25%', alignItems: 'center', gap: 8, paddingVertical: 2 },
-  pinCircle: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: UI.fg(0.1),
-    backgroundColor: UI.fg(0.045),
-  },
-  pinLabel: { color: UI.text2, fontSize: 12, fontWeight: '500', maxWidth: '96%' },
-  badge: {
-    position: 'absolute',
-    top: -3,
-    right: -6,
-    minWidth: 22,
-    height: 18,
-    paddingHorizontal: 6,
-    borderRadius: 9,
-    backgroundColor: UI.surface('#1A1714'),
-    borderWidth: 1,
-    borderColor: UI.fg(0.12),
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  badgeText: { color: UI.text2, fontSize: 10, fontWeight: '700' },
+  pins: { flexDirection:'row', paddingHorizontal:10, marginTop:16, flexWrap:'wrap',rowGap:12 },
+  pin: { alignItems:'center',justifyContent:'center',minHeight:52,gap:4,paddingVertical:4 },
+  pinIcon: {flexDirection:'row',alignItems:'center',justifyContent:'center',maxWidth:'98%'},
+  pinLabel: { color:UI.text, fontSize:12.5, fontWeight:'500', maxWidth:'98%',textAlign:'center' },
+  divider: {position:'absolute',left:0,height:24,width:1,backgroundColor:UI.fg(.11)},
+  badgeText: { color:UI.text2, fontSize:13,fontWeight:'600',fontVariant:['tabular-nums'],flexShrink:1 },
   // picks
-  pickLabel: { color: UI.text3, fontSize: 12.5, fontWeight: '500', marginBottom: 8 },
-  pickCard: {
-    borderRadius: 22,
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOpacity: 0.45,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 14 },
-  },
-  pickFade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '45%' },
-  pickPlay: {
-    position: 'absolute',
-    right: 14,
-    top: 14,
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(0,0,0,0.38)',
-  },
-  pickGlow: {
-    position: 'absolute',
-    width: '90%',
-    height: '90%',
-    top: '-10%',
-    right: '-20%',
-    borderRadius: 999,
-    opacity: 0.55,
-  },
-  pickPanel: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16, minHeight: 104 },
-  pickSecondary: { flexDirection: 'row', alignItems: 'center', gap: 7, alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 8, marginTop: 8, marginLeft: 4, borderRadius: 16, borderWidth: 1, borderColor: UI.fg(0.13), backgroundColor: UI.fg(0.04) },
-  pickSecondaryText: { color: UI.gold, fontSize: 12, fontWeight: '700' },
-  pickKicker: {
-    color: 'rgba(255,255,255,0.66)',
-    fontSize: 9,
-    fontWeight: '700',
-    letterSpacing: 1.5,
-    textTransform: 'uppercase',
-  },
-  pickTitle: {
-    color: '#FFFFFF',
-    fontSize: 22,
-    lineHeight: 26,
-    fontWeight: '600',
-    fontFamily: DISPLAY_SERIF,
-    marginTop: 5,
-  },
-  pickSub: { color: 'rgba(255,255,255,0.74)', fontSize: 12, lineHeight: 17, marginTop: 4 },
-  idcard: { flex: 1, padding: 20, justifyContent: 'space-between' },
-  idCaps: {
-    color: 'rgba(255,255,255,0.72)',
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1.7,
-    textTransform: 'uppercase',
-  },
-  idBig: {
-    color: '#FFFFFF',
-    fontSize: 60,
-    lineHeight: 64,
-    fontStyle: 'italic',
-    fontWeight: '600',
-    letterSpacing: -1.5,
-    fontFamily: DISPLAY_SERIF,
-  },
-  idRow: { flexDirection: 'row', gap: 18, marginBottom: 30 },
-  idNum: { color: '#FFFFFF', fontSize: 22, fontWeight: '600', fontFamily: DISPLAY_SERIF },
-  idLab: { color: 'rgba(255,255,255,0.7)', fontSize: 11, marginTop: 2 },
+  pickCard:{flexDirection:'row',alignItems:'center',padding:12,paddingLeft:17,
+    gap:9,borderRadius:17,overflow:'hidden'},
+  pickWash:{position:'absolute',top:0,left:0,right:0,bottom:0},
+  pickPanel:{flex:1,minWidth:0,paddingVertical:4,gap:5},
+  pickKicker:{color:'#F4D1BC',fontSize:11,fontWeight:'700',letterSpacing:1.1,textTransform:'uppercase'},
+  pickTitle:{color:'#FFF8F1',fontSize:23,lineHeight:27,fontWeight:'600',fontFamily:DISPLAY_SERIF},
+  pickSub:{color:'#F5E8E4',fontSize:13,lineHeight:18},
+  pickPlay:{position:'absolute',right:6,bottom:6,width:34,height:34,borderRadius:17,
+    alignItems:'center',justifyContent:'center',backgroundColor:'#FFF8F1'},
+  playMix:{marginTop:6,width:35,height:35,paddingLeft:2,borderRadius:18,alignItems:'center',
+    justifyContent:'center',backgroundColor:'#FFF2D8'},
+  pickActions:{flexDirection:'row',flexWrap:'wrap',columnGap:14,justifyContent:'center',marginTop:2},
+  pickSecondary:{flexDirection:'row',alignItems:'center',justifyContent:'center',gap:6,
+    minHeight:44,paddingHorizontal:5,maxWidth:'100%'},
+  pickSecondaryText:{color:UI.text,fontSize:13,fontWeight:'600',flexShrink:1},
   // squares
-  sq: { width: 148 },
+  shelfLabel:{paddingHorizontal:PAD,marginBottom:12,fontSize:13,color:UI.text2,fontWeight:'600'},
+  shelfItem:{flexDirection:'row',alignItems:'center',gap:12,minHeight:62},
+  shelfTitle:{fontSize:16,fontWeight:'700',color:UI.text},
+  shelfArtist:{fontSize:13,color:UI.text2,fontVariant:['tabular-nums']},
+  shelfNote:{fontSize:12,color:UI.text2},
   sqTitle: { color: UI.text, fontSize: 13.5, fontWeight: '600', marginTop: 8 },
   sqSub: { color: UI.text3, fontSize: 12, marginTop: 2 },
   albumTitle: {

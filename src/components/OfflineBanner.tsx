@@ -9,6 +9,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, AppState, Easing, StyleSheet, Text } from 'react-native';
+import { useToastNotice } from '../services/ui/toastStore';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 type Mode = 'offline' | 'back';
@@ -23,6 +24,7 @@ export const OfflineBanner: React.FC<{ isOnline: boolean; vi: boolean; enabled?:
   enabled = true,
 }) => {
   const insets = useSafeAreaInsets();
+  const notice = useToastNotice();
   const v = useRef(new Animated.Value(0)).current;
   const [mode, setMode] = useState<Mode | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -86,7 +88,9 @@ export const OfflineBanner: React.FC<{ isOnline: boolean; vi: boolean; enabled?:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (!mode) return null;
+  // One top lane. Never draw the connection banner over an action like
+  // Undo. The timer still runs so an old status won't reappear minutes later.
+  if (!enabled || !mode || notice) return null;
   const offline = mode === 'offline';
   return (
     <Animated.View

@@ -1,3 +1,13 @@
+import {useDockClearance} from '../ui/BrowseFrame';
+import { restorePlace, savePlace, useSettingsKeys, type SettingsPlace } from '../settings/settingFocus';
+import { withAlpha } from '../../theme/colorMath';
+import {aiAvailableNow,onAiOffline,useAiOnline} from '../../services/net/aiAvailability';
+import {SpaceEntry} from '../settings/Spaces';
+import {HandednessEntry} from '../settings/Handedness';
+import {CueCard} from '../settings/CueCard';
+import {StyleStudio} from '../player/StyleStudio';
+import {SheetModal as LookSheet} from '../ui/SheetModal';
+import type {AiSettingsDoor} from '../../services/ai-dj/readiness';
 // HolySic Tab (Settings, Player Customizer, Source Modules, iOS Install Guide & Complete Open-Source Credits)
 // Preserves full attribution to realidkroo/Mochy-Music and all upstream open-source contributors.
 
@@ -11,11 +21,11 @@ import {
   Linking,
   PanResponder,
   Platform,
-  ScrollView,
   StyleSheet,
   Switch,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import {
@@ -28,22 +38,24 @@ import {
   AppFontStyle,
   JioSaavnQuality,
   PLAYER_STYLE_META,
-  PlayerBackgroundStyle,
   PlayerStyle,
 } from '../../constants/preferences';
-import { DISPLAY_SERIF, HOLYSIC_COLORS, resolveFontFamily } from '../../constants/theme';
+import { DISPLAY_SERIF, resolveFontFamily } from '../../constants/theme';
 import { RawPrefsScope, useHolySic } from '../../context/HolySicContext';
 import { StreamFileCache } from '../../services/audio/streamFileCache';
 import { SourceMemory } from '../../services/providers/sourceMemory';
 import { MergedSettings } from '../merge/MergedSettings';
 import { EffectsSettings } from '../settings/EffectsSettings';
+import { ProfileHeader } from '../settings/ListenerProfile';
 import { LyricsIconSettings } from '../settings/LyricsIconSettings';
 import { VideoSettings } from '../settings/VideoSettings';
+import { settingChoices } from '../settings/SettingChoices';
 import { MinimalSettings } from '../settings/MinimalSettings';
 import { CleanLookSettings } from '../settings/CleanLookSettings';
 import { LockLyricsCard, StandbyCard, TrackBannerCard } from '../settings/SystemSettings';
 import { StorageSettings } from '../settings/StorageSettings';
 import { PerformanceSettings } from '../settings/PerformanceSettings';
+import { aiDjEntryTicket, withAiDjEntry, useAiDjEntries } from '../../services/ai-dj/entryVisibility';
 import { AiPrivacySettings } from '../settings/AiPrivacySettings';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { TabBus, useTabScrollToTop } from '../../services/ui/tabBus';
@@ -52,6 +64,7 @@ import { ScrollEdgeBar } from '../ui/ScrollEdgeBar';
 import {
   PageHeader,
   SettingsHome,
+  type SettingsPanel,
   SettingsPageId,
   SettingsSearchResults,
   pageTitle,
@@ -60,6 +73,13 @@ import { TabBarSettings, ThemePacks, TypeSettings } from '../settings/LookPacks'
 import { perfCount } from '../../services/perfProbe';
 
 let lastSettingsPage: SettingsPageId | null = null;
+// One-time route request; not a saved preference or a grant. A mounted Settings tab and a
+// lazily-created one should land at the same destination without dropping the DJ's draft.
+let requestedAiDoor:AiSettingsDoor|null=null;
+type AiReturn={source:'chat'|'composer'|'workbench';open:()=>void};
+let requestedAiReturn:(AiReturn & {ticket:number})|undefined;
+type StudioEntry = 'style' | 'ending' | 'vocalTail' | 'coverEnd';
+const settingsLinks=new Set<(page:SettingsPageId,door:AiSettingsDoor|null)=>void>();
 
 /**
  * Open Settings on a specific page.
@@ -68,8 +88,10 @@ let lastSettingsPage: SettingsPageId | null = null;
  * person told "enable AI DJ in settings" landed somewhere unrelated and had to hunt for it. Deep
  * links into one feature are the difference between an error message and a fix.
  */
-export function openSettingsPage(id: SettingsPageId): void {
-  lastSettingsPage = id;
+export function openSettingsPage(id: SettingsPageId,door?:AiSettingsDoor,backTo?:AiReturn): void {
+  if(id==='ai'&&!aiAvailableNow())return;
+  lastSettingsPage=id;requestedAiDoor=id==='ai'?door??null:null;requestedAiReturn=id==='ai'&&backTo?{...backTo,ticket:aiDjEntryTicket()}:undefined;
+  for(const update of settingsLinks)update(id,requestedAiDoor);
 }
 
 /** Settings shows (and changes) your saved settings — not what the automatic performance saver
@@ -82,12 +104,15 @@ export const SettingsScreen: React.FC = () => (
 
 const SettingsScreenInner: React.FC = () => {
   perfCount('render:Settings');
+  const {width, height, fontScale} = useWindowDimensions();
+  const short = height < 640;
+  const clearance=useDockClearance();
+  const shortKicker = width < 360 || fontScale > 1.25;
   const {
     prefs,
+    activeTab,
     updatePrefs,
     palette,
-    setIsAudioLabOpen,
-    setIsRecapOpen,
     monochromeServers,
     addMonochromeServer,
     removeMonochromeServer,
@@ -96,8 +121,11 @@ const SettingsScreenInner: React.FC = () => {
     ambient,
   } = useHolySic();
   const scrollRef = useTabScrollToTop('settings');
+  const settingsKeys = useSettingsKeys();
   const scrollY = useRef(new Animated.Value(0)).current;
 
+  const [studio, setStudio] = useState<StudioEntry | null>(null);
+  const studioEntry = useRef<SettingsPlace | undefined>(undefined);
   const [newServerUrl, setNewServerUrl] = useState('');
   const [invDraft, setInvDraft] = useState<string | null>(null);
   const [newServerKind, setNewServerKind] = useState<'streamer' | 'relay'>('relay');
@@ -106,25 +134,89 @@ const SettingsScreenInner: React.FC = () => {
   const [memoryCount, setMemoryCount] = useState(() => SourceMemory.stats().tracks);
 
   const vi = prefs.language === 'vi';
+  const setupLabel = prefs.setupProgress ? (vi ? 'Tiếp tục thiết lập' : 'Resume setup')
+    : (vi ? 'Thiết lập ban đầu' : 'Initial setup');
   const fontFamily = resolveFontFamily(prefs.fontStyle);
 
   // Settings is a short list of doors; each opens its own page (like iOS Settings) instead of
   // one endless scroll. Every option still exists — just one tap deeper, grouped by purpose.
   // kept outside the component too: changing light / dark or the title font re-mounts the UI, and
   // you should stay on the page you were changing it from
-  const [page, setPageState] = useState<SettingsPageId | null>(() => lastSettingsPage);
+  const online=useAiOnline();
+  const [selectedPage,setPageState]=useState<SettingsPageId|null>(()=>lastSettingsPage);
+  const page=!online && selectedPage==='ai'?null:selectedPage;
+  useEffect(()=>{
+    const leave=()=>{
+      if(lastSettingsPage==='ai'){lastSettingsPage=null;requestedAiDoor=null;requestedAiReturn=undefined;}
+      setPageState(id=>id==='ai'?null:id);
+    };
+    if(!aiAvailableNow())leave();
+    return onAiOffline(leave);
+  },[]);
+  const [doorRequest,setDoorRequest]=useState(()=>({door:requestedAiDoor,seq:0}));
+  useEffect(()=>{const handle=(id:SettingsPageId,door:AiSettingsDoor|null)=>{setPageState(id);setDoorRequest(prev=>({door,seq:prev.seq+1}));};settingsLinks.add(handle);return ()=>{settingsLinks.delete(handle);};},[]);
   const setPage = (id: SettingsPageId | null) => {
+    requestedAiDoor=null;requestedAiReturn=undefined;setDoorRequest(prev=>({door:null,seq:prev.seq+1}));
     lastSettingsPage = id;
     setPageState(id);
   };
   // search the settings (iOS Settings style); kept when you open a result and come back
   const [query, setQuery] = useState('');
+  const searchField = useRef<TextInput>(null);
+  const [panel, setPanel] = useState<SettingsPanel>('app');
+  const home = useRef<SettingsPlace | undefined>(undefined);
+  const parent = useRef<{ page: 'look' | 'player'; place: SettingsPlace } | undefined>(undefined);
+  const returning = useRef<SettingsPlace | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    const place = returning.current;
+    returning.current = undefined;
+    if (page === 'ai') return;
+    const keyboard = (parent.current?.place ?? home.current)?.keyboard;
+    if (!place && !keyboard) return;
+    const frame = requestAnimationFrame(() => {
+      if (place) restorePlace(scrollRef.current, place);
+      else if (Platform.OS === 'web' && document.activeElement === document.body) {
+        document.querySelector<HTMLElement>('[data-testid="settings-back"]')?.focus({ preventScroll: true });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [page, scrollRef]);
   const searching = page === null && query.trim().length > 0;
   const enter = useRef(new Animated.Value(1)).current;
-  const openPage = (id: SettingsPageId | null) => {
+  const openStudio = (section: StudioEntry, row: string) => {
+    studioEntry.current = savePlace(scrollRef.current, scrollY, row);
+    searchField.current?.blur();
+    setStudio(section);
+  };
+  const closeStudio = () => {
+    const place = studioEntry.current;
+    studioEntry.current = undefined;
+    setStudio(null);
+    if (place) requestAnimationFrame(() => restorePlace(scrollRef.current, place));
+  };
+  const openPage = (id: SettingsPageId | null, scope: SettingsPanel = 'app') => {
+    if(id==='ai'&&!aiAvailableNow())return;
     haptic('selection');
+    if (id === 'player' && (scope === 'ending' || scope === 'vocalTail' || scope === 'coverEnd')) {
+      return openStudio(scope, 'setting-row-player');
+    }
+    setPanel(scope);
+    if (!page && id) {
+      home.current = savePlace(scrollRef.current, scrollY, 'setting-row-' + id);
+      searchField.current?.blur();
+    }
+    if (id === 'backdrop') {
+      parent.current = page === 'look' || page === 'player'
+        ? { page, place: savePlace(scrollRef.current, scrollY, 'settings-light-link') } : undefined;
+    }
+    if (!id) {
+      returning.current = home.current;
+      home.current = undefined;
+      parent.current = undefined;
+    }
     setPage(id);
-    (scrollRef.current as any)?.scrollTo?.({ y: 0, animated: false });
+    scrollRef.current?.scrollTo?.({ y: 0, animated: false });
+    if (ambient.reduceMotion || ambient.lowPower || prefs.motionFx === 'off') { enter.stopAnimation(); enter.setValue(1); return; }
     enter.setValue(0);
     Animated.timing(enter, {
       toValue: 1,
@@ -133,10 +225,31 @@ const SettingsScreenInner: React.FC = () => {
       useNativeDriver: true,
     }).start();
   };
-  const back = () => openPage(null);
+  const djEntries = useAiDjEntries();
+  // A return belongs only to this visit. Switching tabs manually must not make
+  // Back in ordinary Settings open an old conversation or mix.
+  useEffect(()=>{if(!djEntries||activeTab!=='settings') requestedAiReturn=undefined;},[djEntries,activeTab]);
+  const origin = page==='ai' && djEntries ? requestedAiReturn : undefined;
+  const returnLabel = origin?.source==='chat' ? (vi?'Quay lại hội thoại':'Return to chat')
+    : origin?.source==='composer' ? (vi?'Quay lại trình tạo mix':'Return to mix composer')
+    : (vi?'Quay lại bản mix':'Return to mix workspace');
+  const back = () => {
+    if (page === 'backdrop' && parent.current) {
+      const previous = parent.current;
+      parent.current = undefined;
+      returning.current = previous.place;
+      openPage(previous.page);
+      return;
+    }
+    if (!origin) {openPage(null);return;}
+    if(requestedAiReturn!==origin)return;
+    requestedAiReturn=undefined;requestedAiDoor=null;
+    setDoorRequest(p=>({door:null,seq:p.seq+1}));
+    void withAiDjEntry(origin.open,origin.ticket);
+  };
   // re-tapping the HolySic tab on a settings page goes back to the front page (UIKit pops to root)
   const backFn = useRef(back);
-  backFn.current = back;
+  backFn.current = () => page === 'backdrop' && parent.current ? openPage(null) : back();
   const onPage = useRef(false);
   onPage.current = page !== null;
   useEffect(
@@ -154,9 +267,12 @@ const SettingsScreenInner: React.FC = () => {
   const edgePan = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponderCapture: (_e, g) =>
-        pageRef.current !== null && g.x0 < 28 && g.dx > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 2,
+        // x0 is still zero before grant. Do not steal a slider drag, text
+        // selection, or horizontal scroll that started inside the page.
+        pageRef.current !== null && g.numberActiveTouches===1 && g.moveX-g.dx < 28 &&
+        g.dx > 12 && g.dx > Math.abs(g.dy) * 2,
       onPanResponderRelease: (_e, g) => {
-        if (g.dx > 70 || g.vx > 0.6) backRef.current();
+        if (g.dx > Math.abs(g.dy) * 1.5 && (g.dx > 70 || (g.dx > 32 && g.vx > 0.6))) backRef.current();
       },
     })
   ).current;
@@ -173,12 +289,36 @@ const SettingsScreenInner: React.FC = () => {
     updatePrefs({ moduleOrder: [...vis, ...rest] });
   };
 
+  const lightLink = <Tap testID="settings-light-link" accessibilityRole="button"
+    feedback="opacity" onPress={() => openPage('backdrop', 'player')} style={[styles.switchRow, { borderBottomWidth: 0 }]}>
+    <Ionicons name="color-filter-outline" color={palette.accent} size={20} />
+    <View style={{ flex: 1, marginHorizontal: 10 }}>
+      <Text style={styles.rowTitle}>{vi ? 'Nền trình phát & hiệu ứng bìa' : 'Player background & cover effects'}</Text>
+      <Text style={styles.rowDesc}>{vi ? 'Ánh sáng và phản chiếu' : 'Light, reflection and full-screen artwork'}</Text>
+    </View>
+    <Ionicons name="chevron-forward" size={17} color={UI.text2} />
+  </Tap>;
   return (
     <View style={{ flex: 1 }} {...edgePan.panHandlers}>
-      <Animated.ScrollView
+      {page&&<View style={{paddingHorizontal:16,paddingVertical:5,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:UI.fg(.12)}}>
+            {origin ? <Tap testID="dj-settings-return" accessibilityRole="button" accessibilityLabel={returnLabel}
+              feedback="opacity" style={styles.djReturn} onPress={back}>
+              <Ionicons name="chevron-back" size={22} color={palette.accent}/>
+              <Text style={{color:palette.accent,fontWeight:'600',fontSize:16,flexShrink:1}}>{returnLabel}</Text>
+            </Tap> : <PageHeader
+              title={pageTitle(page, vi)}
+              back={page === 'backdrop' && parent.current ? pageTitle(parent.current.page, vi) : vi ? 'Cài đặt' : 'Settings'}
+              onBack={back}
+              accent={palette.accent}
+              fontFamily={fontFamily}
+            />}
+      </View>}
+      {page==='ai' ? <AiPrivacySettings routeRequest={doorRequest} scrollRef={scrollRef}/> : <Animated.ScrollView
         ref={scrollRef as any}
+        testID="settings-scroll"
+        {...settingsKeys}
         style={styles.container}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, short && {paddingTop: 6},clearance!=null&&{paddingBottom:clearance}]}
         showsVerticalScrollIndicator={false}
         scrollEventThrottle={16}
         onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
@@ -186,9 +326,10 @@ const SettingsScreenInner: React.FC = () => {
         })}
         automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
+        keyboardDismissMode={Platform.OS === 'web' ? 'none' : 'on-drag'}
       >
         <Animated.View
+          testID={page ? 'settings-page-' + page : searching ? 'settings-search' : 'settings-index'}
           style={{
             opacity: enter,
             transform: [
@@ -204,44 +345,52 @@ const SettingsScreenInner: React.FC = () => {
           {page === null && !searching && (
             // Halo Noir head: a gold kicker with your name, then the serif title
             <View style={styles.homeHead}>
-              <Text numberOfLines={1} style={styles.homeKick}>
-                {(prefs.profileName?.trim()
-                  ? `${prefs.profileName.trim()} · ${vi ? 'cá nhân hoá' : 'personalise'}`
-                  : vi
-                    ? 'Cá nhân hoá · HolySic'
-                    : 'Personalise · HolySic'
-                ).toUpperCase()}
-              </Text>
-              <Text numberOfLines={1} style={styles.homeTitle} accessibilityRole="header">
-                {vi ? 'Theo ý ' : 'Make it '}
-                <Text style={{ fontStyle: 'italic', color: palette.accent }}>
-                  {vi ? 'bạn' : 'yours'}
-                </Text>
-              </Text>
+              <ProfileHeader vi={vi} name={prefs.profileName}>
+                <View style={{flexDirection:'row',alignItems:'center',gap:6}}>
+                  <View style={{flex:1,minWidth:0}}>
+                    {!!prefs.profileName?.trim() && <Text numberOfLines={1} style={styles.homeKick}>{prefs.profileName.trim()}</Text>}
+                    <Text accessibilityRole="header" style={[styles.homeTitle,{fontSize:short?25:29}]}>
+                      {vi?'Cài đặt':'Settings'}
+                    </Text>
+                  </View>
+                  <Tap accessibilityRole="button" accessibilityLabel={setupLabel} onPress={()=>updatePrefs({onboarded:false})}
+                    style={{minWidth:44,minHeight:44,alignItems:'center',justifyContent:'center',flexDirection:'row',gap:5}}>
+                    <Ionicons name="options-outline" size={18} color={palette.accent}/>
+                    {!shortKicker&&<Text style={{color:palette.accent,fontSize:14,fontWeight:'600'}}>
+                      {prefs.setupProgress?(vi?'Tiếp tục':'Resume'):(vi?'Thiết lập':'Setup')}
+                    </Text>}
+                  </Tap>
+                </View>
+              </ProfileHeader>
             </View>
           )}
           {page === null && (
             <View style={styles.searchBox}>
               <Ionicons name="search" size={16} color={UI.fg(0.45)} />
               <TextInput
+                ref={searchField}
                 value={query}
+                onKeyPress={e => {
+                  if (e.nativeEvent.key === 'Escape' && query) setQuery('');
+                }}
                 onChangeText={setQuery}
                 placeholder={vi ? 'Tìm cài đặt' : 'Search settings'}
-                placeholderTextColor={UI.fg(0.4)}
+                placeholderTextColor={UI.text2}
                 style={styles.searchInput}
                 autoCorrect={false}
                 autoCapitalize="none"
                 returnKeyType="search"
-                clearButtonMode="while-editing"
+                clearButtonMode="never"
                 accessibilityLabel={vi ? 'Tìm cài đặt' : 'Search settings'}
               />
-              {query.length > 0 && Platform.OS !== 'ios' && (
+              {query.length > 0 && (
                 <Tap
-                  onPress={() => setQuery('')}
-                  hitSlop={10}
+                  onPress={() => { setQuery(''); searchField.current?.focus(); }}
+                  accessibilityRole="button"
+                  style={styles.clearSearch}
                   accessibilityLabel={vi ? 'Xoá' : 'Clear'}
                 >
-                  <Ionicons name="close-circle" size={16} color={UI.fg(0.4)} />
+                  <Ionicons name="close-circle" size={19} color={UI.text2} />
                 </Tap>
               )}
             </View>
@@ -249,9 +398,8 @@ const SettingsScreenInner: React.FC = () => {
           {searching ? (
             <SettingsSearchResults query={query} vi={vi} open={openPage} />
           ) : page === null ? (
-            <>
-              {/* Hero Brand Banner */}
-              <View style={[styles.brandBanner, { borderColor: palette.accent + '35' }]}>
+            <View style={styles.brandBanner}>
+              <View style={styles.brandTop}>
                 <Image
                   source={skinPreview(prefs.appIcon)}
                   style={styles.heroIcon}
@@ -267,99 +415,66 @@ const SettingsScreenInner: React.FC = () => {
                       ? 'Nghe nhạc lossless trên iPhone · dựa trên Mochy Music của realidkroo (GPL-3.0)'
                       : 'Lossless listening on iPhone · built on Mochy Music by realidkroo (GPL-3.0)'}
                   </Text>
-                  <View style={styles.bannerLinksRow}>
-                    <Tap
-                      onPress={() => Linking.openURL(UPSTREAM_ORIGIN_URL)}
-                      style={[styles.miniLinkPill, { backgroundColor: palette.accent }]}
-                    >
-                      <Ionicons name="logo-github" size={14} color={palette.onAccent} />
-                      <Text style={{ color: palette.onAccent, fontSize: 12, fontWeight: '800' }}>
-                        {vi ? 'Mã nguồn gốc' : 'Upstream'}
-                      </Text>
-                    </Tap>
-                    <Tap
-                      onPress={() => Linking.openURL(UPSTREAM_DISCORD_URL)}
-                      style={styles.miniLinkPillGhost}
-                    >
-                      <Ionicons name="chatbubbles-outline" size={14} color={UI.text} />
-                      <Text style={{ color: UI.text, fontSize: 12, fontWeight: '700' }}>
-                        Discord
-                      </Text>
-                    </Tap>
-                  </View>
                 </View>
               </View>
-
-              {/* Quick Tools */}
-              <View style={styles.quickRow}>
-                <Tap onPress={() => setIsAudioLabOpen(true)} style={styles.quickToolCard}>
-                  <Ionicons name="options" size={22} color={palette.accent} />
-                  <Text style={styles.quickToolTitle}>Audio Lab & EQ</Text>
-                  <Text style={styles.quickToolSub}>AutoEQ · 8D · Reverb</Text>
+              <View style={styles.bannerLinksRow}>
+                <Tap
+                  accessibilityRole="button" onPress={() => Linking.openURL(UPSTREAM_ORIGIN_URL)}
+                  style={styles.miniLink}
+                >
+                  <Ionicons name="logo-github" size={16} color={UI.text} />
+                  <Text style={styles.linkText}>
+                    {vi ? 'Mã nguồn gốc' : 'Upstream'}
+                  </Text>
                 </Tap>
-
-                <Tap onPress={() => setIsRecapOpen(true)} style={styles.quickToolCard}>
-                  <Ionicons name="id-card" size={22} color="#34D399" />
-                  <Text style={styles.quickToolTitle}>HolySic Recap ID</Text>
-                  <Text style={styles.quickToolSub}>Stats & Listener Card</Text>
+                <Tap
+                  accessibilityRole="button" onPress={() => Linking.openURL(UPSTREAM_DISCORD_URL)}
+                  style={styles.miniLink}
+                >
+                  <Ionicons name="chatbubbles-outline" size={14} color={UI.text} />
+                  <Text style={styles.linkText}>
+                    Discord
+                  </Text>
                 </Tap>
               </View>
-            </>
-          ) : (
-            <PageHeader
-              title={pageTitle(page, vi)}
-              back={vi ? 'Cài đặt' : 'Settings'}
-              onBack={back}
-              accent={palette.accent}
-              fontFamily={fontFamily}
-            />
-          )}
+            </View>
+          ) : null}
 
           {page === null && !searching && (
             <SettingsHome vi={vi} fontFamily={fontFamily} open={openPage} />
           )}
           {page === 'player' && (
             <>
+              <View style={[styles.cardGroup, { paddingVertical: 4 }]}>
+                <Tap testID="settings-style" accessibilityRole="button" feedback="opacity" style={styles.switchRow}
+                  onPress={() => openStudio('style', 'settings-style')}>
+                  <Ionicons name="albums-outline" color={palette.accent} size={20}/>
+                  <View style={{ flex: 1, marginHorizontal: 10 }}>
+                    <Text style={styles.rowTitle}>{vi ? 'Kiểu trình phát' : 'Player style'}</Text>
+                    <Text style={styles.rowDesc}>{PLAYER_STYLE_META.find(m => m.id === prefs.playerStyle)?.[vi ? 'titleVi' : 'titleEn']}
+                      {vi ? ' · Tùy chỉnh và mẫu' : ' · Customize & presets'}</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={17} color={UI.text2} />
+                </Tap>
+                <Tap testID="settings-ending" accessibilityRole="button" feedback="opacity" style={styles.switchRow}
+                  onPress={() => openStudio('ending', 'settings-ending')}>
+                  <Ionicons name="film-outline" color={palette.accent} size={20} />
+                  <View style={{ flex: 1, marginHorizontal: 10 }}>
+                    <Text style={styles.rowTitle}>{vi ? 'Chuyển cảnh cuối bài' : 'Song endings'}</Text>
+                    <Text style={styles.rowDesc}>{vi ? 'Hết lời, hết bài · Toàn ứng dụng' : 'Vocals & track · Everywhere'}</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={17} color={UI.text2} />
+                </Tap>
+                {lightLink}
+              </View>
               <MinimalSettings fontFamily={fontFamily} />
               <StandbyCard fontFamily={fontFamily} />
-              {/* Player Style Selector */}
-              <Text style={styles.sectionTitle}>{t(prefs.language, 'playerStyleTitle')}</Text>
-              <View style={styles.cardGroup}>
-                {PLAYER_STYLE_META.map((meta) => {
-                  const active = prefs.playerStyle === meta.id;
-                  return (
-                    <Tap
-                      key={meta.id}
-                      onPress={() => {
-                        haptic('selection');
-                        updatePrefs({ playerStyle: meta.id as PlayerStyle });
-                      }}
-                      style={[
-                        styles.styleRow,
-                        active && {
-                          borderColor: palette.accent,
-                          backgroundColor: palette.container + '55',
-                        },
-                      ]}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.rowTitle}>{vi ? meta.titleVi : meta.titleEn}</Text>
-                        <Text style={styles.rowDesc}>{vi ? meta.descVi : meta.descEn}</Text>
-                      </View>
-                      <Ionicons
-                        name={active ? 'checkmark-circle' : 'ellipse-outline'}
-                        size={22}
-                        color={active ? palette.accent : UI.text3}
-                      />
-                    </Tap>
-                  );
-                })}
-              </View>
             </>
           )}
           {page === 'look' && (
             <>
-              <ThemePacks />
+              <SpaceEntry />
+              <ThemePacks onLyrics={()=>setPage('lyrics')} />
               <TypeSettings />
               {/* Customize HolySic Appearance */}
               <Text style={styles.sectionTitle}>{t(prefs.language, 'customizeLook')}</Text>
@@ -475,144 +590,29 @@ const SettingsScreenInner: React.FC = () => {
                   />
                 </View>
 
-                {/* Player Background Mode */}
-                <Text style={[styles.inlineSubLabel, { marginTop: 12 }]}>
-                  {vi ? 'Hiệu ứng màu nền Player' : 'Player Background Palette'}
-                </Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  <View style={{ flexDirection: 'row', gap: 8, paddingVertical: 6 }}>
-                    {(
-                      [
-                        ['AMBIENT', 'Ambient Light'],
-                        ['APPLE_MUSIC', 'Apple Mesh'],
-                        ['COVER_GRADIENT', 'Cover Gradient'],
-                        ['DARK_GRADIENT', 'Dark Tone'],
-                        ['SOLID', 'Solid OLED'],
-                      ] as [PlayerBackgroundStyle, string][]
-                    ).map(([id, label]) => {
-                      const selected = prefs.playerBackground === id;
-                      return (
-                        <Tap
-                          key={id}
-                          onPress={() => updatePrefs({ playerBackground: id })}
-                          style={[
-                            styles.smallOptionPill,
-                            selected && { backgroundColor: palette.accent },
-                          ]}
-                        >
-                          <Text
-                            style={{
-                              fontSize: 12,
-                              fontWeight: '700',
-                              color: selected ? palette.onAccent : UI.fg(1),
-                            }}
-                          >
-                            {label}
-                          </Text>
-                        </Tap>
-                      );
-                    })}
-                  </View>
-                </ScrollView>
-
-                {/* Ambient Light (YouTube-style glow from the cover's real colours) */}
-                <Text style={[styles.inlineSubLabel, { marginTop: 12 }]}>
-                  {vi ? 'Ánh sáng Ambient (như YouTube)' : 'Ambient light (YouTube-style)'}
-                </Text>
-                <Text style={{ color: UI.text3, fontSize: 12, lineHeight: 17 }}>
-                  {vi
-                    ? 'Màu thật của ảnh bìa lan ra nền, toả sáng quanh ảnh và nhịp theo tiếng bass.'
-                    : "The cover's real colours flood the background, glow around the art and pulse with the bass."}
-                </Text>
-                <View style={{ flexDirection: 'row', gap: 8, paddingVertical: 8 }}>
-                  {(
-                    [
-                      ['off', vi ? 'Tắt' : 'Off'],
-                      ['low', vi ? 'Nhẹ' : 'Low'],
-                      ['medium', vi ? 'Vừa' : 'Medium'],
-                      ['high', vi ? 'Mạnh' : 'High'],
-                    ] as const
-                  ).map(([id, label]) => {
-                    const selected = prefs.ambientLight === id;
-                    return (
-                      <Tap
-                        key={id}
-                        onPress={() => updatePrefs({ ambientLight: id })}
-                        style={[
-                          styles.smallOptionPill,
-                          selected && { backgroundColor: palette.accent },
-                        ]}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 12,
-                            fontWeight: '700',
-                            color: selected ? palette.onAccent : UI.fg(1),
-                          }}
-                        >
-                          {label}
-                        </Text>
-                      </Tap>
-                    );
-                  })}
-                </View>
-                <View style={styles.switchRow}>
-                  <Text style={[styles.rowTitle, { flex: 1, paddingRight: 10 }]}>
-                    {vi ? 'Ánh sáng nhịp theo nhạc' : 'Light breathes with the music'}
-                  </Text>
-                  <Switch
-                    value={prefs.ambientBreathing}
-                    onValueChange={(v) => updatePrefs({ ambientBreathing: v })}
-                    trackColor={{ false: UI.surface('#2A2A36'), true: palette.accent }}
-                  />
-                </View>
-                <View style={styles.switchRow}>
-                  <Text style={[styles.rowTitle, { flex: 1, paddingRight: 10 }]}>
-                    {vi
-                      ? 'Lan sáng ra MiniPlayer & Trang chủ'
-                      : 'Spill light onto mini player & Home'}
-                  </Text>
-                  <Switch
-                    value={prefs.ambientSpill}
-                    onValueChange={(v) => updatePrefs({ ambientSpill: v })}
-                    trackColor={{ false: UI.surface('#2A2A36'), true: palette.accent }}
-                  />
-                </View>
-                {ambient.lowPower && prefs.ambientLight !== 'off' && (
-                  <Text style={{ color: HOLYSIC_COLORS.aacAmber, fontSize: 12, marginBottom: 4 }}>
-                    {vi
-                      ? '⚡ iPhone đang bật Chế độ nguồn điện thấp: ánh sáng tự dịu bớt và đứng yên để tiết kiệm pin.'
-                      : '⚡ Low Power Mode is on: the light is dimmed and steady to save battery.'}
-                  </Text>
-                )}
-                {ambient.reduceMotion && !ambient.lowPower && prefs.ambientLight !== 'off' && (
-                  <Text style={{ color: UI.text2, fontSize: 12, marginBottom: 4 }}>
-                    {vi
-                      ? 'Trợ năng › Giảm chuyển động đang bật: ánh sáng vẫn nhịp theo nhạc nhưng không phóng to/thu nhỏ.'
-                      : 'Accessibility › Reduce Motion is on: the light still pulses but never zooms.'}
-                  </Text>
-                )}
+                {lightLink}
               </View>
 
               <CleanLookSettings fontFamily={fontFamily} />
               <MergedSettings part="look" />
             </>
           )}
-          {page === 'ai' && <AiPrivacySettings />}
           {page === 'tabs' && <TabBarSettings />}
-          {page === 'backdrop' && <EffectsSettings fontFamily={fontFamily} part="backdrop" />}
-          {page === 'motion' && <EffectsSettings fontFamily={fontFamily} part="motion" />}
+          {page === 'backdrop' && <EffectsSettings fontFamily={fontFamily} part="backdrop" initialPanel={panel === 'player' || panel === 'cover' ? panel : 'app'}/>}
+          {page === 'motion' && <EffectsSettings fontFamily={fontFamily} part="motion" initialLaunch={panel === 'launch'}/>}
           {page === 'lyrics' && (
             <>
               <LyricsIconSettings fontFamily={fontFamily} part="lyrics" />
               <LockLyricsCard fontFamily={fontFamily} />
             </>
           )}
-          {page === 'video' && <VideoSettings fontFamily={fontFamily} />}
+          {page === 'video' && <VideoSettings fontFamily={fontFamily} showSave={panel === 'save'}/>}
           {page === 'icon' && <LyricsIconSettings fontFamily={fontFamily} part="icon" />}
           {page === 'playback' && <MergedSettings part="playback" />}
           {page === 'controls' && (
             <>
+              <HandednessEntry/>
+              <CueCard/>
               <EffectsSettings fontFamily={fontFamily} part="controls" />
               <TrackBannerCard fontFamily={fontFamily} />
             </>
@@ -957,37 +957,14 @@ const SettingsScreenInner: React.FC = () => {
           {page === 'storage' && (
             <StorageSettings fontFamily={fontFamily} onOpenPage={(id) => openPage(id)} />
           )}
-          {page === 'language' && (
-            <>
-              {/* Language Switch */}
-              <Text style={styles.sectionTitle}>
-                {vi ? 'Ngôn ngữ / Language' : 'Language / Ngôn ngữ'}
-              </Text>
-              <View style={styles.segmentedRow}>
-                {(['vi', 'en'] as const).map((lang) => {
-                  const active = prefs.language === lang;
-                  return (
-                    <Tap
-                      key={lang}
-                      onPress={() => {
-                        haptic('selection');
-                        updatePrefs({ language: lang });
-                      }}
-                      style={[styles.segmentBtn, active && { backgroundColor: palette.accent }]}
-                    >
-                      <Text
-                        style={{
-                          fontWeight: '800',
-                          color: active ? palette.onAccent : UI.fg(1),
-                        }}
-                      >
-                        {lang === 'vi' ? '🇻🇳 Tiếng Việt' : '🌐 English'}
-                      </Text>
-                    </Tap>
-                  );
-                })}
-              </View>
-            </>
+          {page === 'language' && settingChoices(palette)(
+            prefs.language,
+            [['vi', 'Tiếng Việt'], ['en', 'English']] as const,
+            language => {
+              haptic('selection');
+              updatePrefs({ language });
+            },
+            'Language / Ngôn ngữ'
           )}
           {page === 'credits' && (
             <>
@@ -1026,19 +1003,25 @@ const SettingsScreenInner: React.FC = () => {
             </>
           )}
         </Animated.View>
-      </Animated.ScrollView>
-      <ScrollEdgeBar
+      </Animated.ScrollView>}
+      {studio && <LookSheet visible title={vi ? 'Toàn ứng dụng' : 'Everywhere'}
+        still={ambient.reduceMotion || ambient.lowPower || prefs.motionFx === 'off'}
+        closeLabel={vi ? 'Đóng' : 'Close'} onClose={closeStudio}>
+        <StyleStudio target={{global: true}} initialEnding={studio === 'style' ? undefined : studio} close={closeStudio}/>
+      </LookSheet>}
+      {!page&&!searching&&<ScrollEdgeBar
         scrollY={scrollY}
-        title={page ? pageTitle(page, vi) : 'HolySic'}
+        title="HolySic"
         from={60}
         to={110}
         fontFamily={fontFamily}
-      />
+      />}
     </View>
   );
 };
 
 const styles = themedSheet(() => ({
+  djReturn: {alignSelf:'flex-start',maxWidth:'100%',minHeight:44,flexDirection:'row',alignItems:'center',gap:4},
   disclosureRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1086,30 +1069,19 @@ const styles = themedSheet(() => ({
     paddingBottom: 185,
   },
   searchBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: UI.fg(0.08),
-    borderRadius: 11,
-    paddingHorizontal: 10,
-    height: 38,
-    marginBottom: 14,
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    backgroundColor: withAlpha(UI.sheet, .94), borderColor: UI.fg(.14), borderWidth: 1,
+    borderRadius: 14, paddingLeft: 12, minHeight: 46, marginBottom: 11,
   },
-  searchInput: { flex: 1, color: UI.text, fontSize: 16, paddingVertical: 0 },
-  brandBanner: {
-    flexDirection: 'row',
-    gap: 14,
-    padding: 16,
-    borderRadius: 24,
-    backgroundColor: UI.fg(0.05),
-    borderWidth: 1,
-    alignItems: 'center',
-  },
+  clearSearch: { width: 44, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  searchInput: { flex: 1, minWidth: 0, minHeight: 44, color: UI.text, fontSize: 16, paddingVertical: 0 },
+  brandBanner: { borderRadius: 18, backgroundColor: withAlpha(UI.sheet, .9), paddingTop: 11, paddingHorizontal: 12 },
+  brandTop: { flexDirection: 'row', alignItems: 'center', gap: 11 },
   // the real app icon, in the iOS squircle proportion (corner ≈ 22.5% of the side)
   heroIcon: {
-    width: 62,
-    height: 62,
-    borderRadius: 14,
+    width: 46,
+    height: 46,
+    borderRadius: 11,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: UI.fg(0.14),
@@ -1122,7 +1094,7 @@ const styles = themedSheet(() => ({
     letterSpacing: -0.2,
   },
   brandOs: { color: UI.text3, fontSize: 15, fontStyle: 'normal' },
-  homeHead: { paddingTop: 4, paddingBottom: 12, paddingHorizontal: 2 },
+  homeHead: { paddingTop: 0, paddingBottom: 7, paddingHorizontal: 2 },
   homeKick: { color: UI.gold, fontSize: 10.5, fontWeight: '800', letterSpacing: 1.3 },
   homeTitle: {
     color: UI.text,
@@ -1139,53 +1111,9 @@ const styles = themedSheet(() => ({
     lineHeight: 18,
     marginTop: 3,
   },
-  bannerLinksRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 10,
-  },
-  miniLinkPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 99,
-  },
-  miniLinkPillGhost: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 99,
-    backgroundColor: UI.fg(0.1),
-  },
-  quickRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 14,
-  },
-  quickToolCard: {
-    flex: 1,
-    padding: 14,
-    borderRadius: 20,
-    backgroundColor: UI.fg(0.05),
-    borderWidth: 1,
-    borderColor: UI.fg(0.08),
-  },
-  quickToolTitle: {
-    color: UI.text,
-    fontSize: 14.5,
-    fontWeight: '800',
-    marginTop: 8,
-  },
-  quickToolSub: {
-    color: UI.text3,
-    fontSize: 11.5,
-    marginTop: 2,
-  },
+  bannerLinksRow: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 12, justifyContent: 'center' },
+  miniLink: { flexDirection: 'row', maxWidth: '100%', minHeight: 44, alignItems: 'center', gap: 6, paddingHorizontal: 5 },
+  linkText: { flexShrink: 1, color: UI.text, fontSize: 12.5, fontWeight: '700' },
   // Halo Noir: page sections in the display serif (follows Settings › Look › Big titles)
   sectionTitle: {
     color: UI.text,
@@ -1197,33 +1125,12 @@ const styles = themedSheet(() => ({
     marginTop: 24,
     marginBottom: 10,
   },
-  segmentedRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  segmentBtn: {
-    flex: 1,
-    paddingVertical: 11,
-    borderRadius: 14,
-    backgroundColor: UI.fg(0.07),
-    alignItems: 'center',
-  },
   cardGroup: {
     padding: 15,
     borderRadius: 22,
     backgroundColor: UI.fg(0.045),
     borderWidth: 1,
     borderColor: UI.fg(0.08),
-  },
-  styleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    padding: 12,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: UI.fg(0.07),
-    marginBottom: 8,
   },
   switchRow: {
     flexDirection: 'row',
