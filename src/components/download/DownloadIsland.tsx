@@ -1,18 +1,17 @@
 // The download island — a small dark capsule under the status bar (like a Live Activity).
 //
-//   a download starts  → it drops in expanded: cover, title, "Đang tìm nguồn…" / 42 % · 3,1/7,4 MB
-//   ~2.6 s later       → it shrinks to a tiny pill (ring + 42 % or 2/5) and stays out of the way
-//   tap the pill       → expanded again for a few seconds; tap expanded → Library › Đã tải
-//   swipe it up        → hidden until the next download starts
-//   all finished       → "Đã tải xong" with a check for a moment, then it is gone
+//   New work expands once, then the listener can keep playing or inspect all
+//   parts in place. The compact counter counts songs, never guessed bytes.
+//   A 100% audio response is not a successful lyric or video download.
 //
-// Settings › Library › "Chỉ báo tải xuống": island (default) · brief (only start & end) · off.
+// Settings › Playback › "Chỉ báo tải xuống": island (default) · brief (only start & end) · off.
 // It never takes touches outside itself and is native-driven (opacity / scale / translate).
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
+  useWindowDimensions,
   Animated,
   Easing,
   PanResponder,
@@ -22,36 +21,56 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArtworkImage } from '../ArtworkImage';
-import { jobFraction, useDownloadSummary } from '../../services/download/downloadJobs';
+import { useDownloadJob } from '../../services/download/downloadJobs';
+import { useOfflinePulse } from './useOfflinePlan';
+import { useMvTransfer } from '../../services/video/mvCache';
+import { deviceArtwork } from '../../services/audio/devicePlayback';
+import { ToastStore } from '../../services/ui/toastStore';
+import { OfflineSheet, viewingTransfers } from './OfflineSheet';
+import { transferLabel } from './transferLabel';
 import { ProgressRing } from '../ui/ProgressRing';
 import { Tap } from '../ui/Tap';
 
 type Mode = 'hidden' | 'expanded' | 'compact' | 'finished';
 
 const EXPAND_MS = 2600;
-const PEEK_MS = 3800;
 const FINISH_MS = 2300;
 
-const mb = (n: number) => (n / 1048576).toFixed(1).replace('.', ',');
+const empty = [] as const;
 
 export const DownloadIsland: React.FC<{
   accent: string;
   vi: boolean;
   mode: 'island' | 'brief' | 'off';
-  onOpen: () => void;
-  /** the full player is up: the island sits a little lower, clear of its grabber */
-  playerOpen?: boolean;
-}> = ({ accent, vi, mode: pref, onOpen, playerOpen }) => {
+  still: boolean;
+  /** The Player reserves a place in its header, never over its controls. */
+  inlineWidth?: number;
+  onInlineVisible?:(visible:boolean)=>void;
+  collectionOpen?:boolean;
+  /** Tabs whose sticky header already uses the whole width. */
+  occupied?:boolean;
+}> = ({ accent, vi, mode: pref, still, inlineWidth, collectionOpen, occupied, onInlineVisible }) => {
   const insets = useSafeAreaInsets();
-  const sum = useDownloadSummary();
-  const [mode, setMode] = useState<Mode>('hidden');
+  const {width} = useWindowDimensions();
+  const [viewing, setViewing] = useState(false);
+  const pulse=useOfflinePulse();
+  const {lead,part,active,rows,attention,stopped}=pulse;
+  const audio=useDownloadJob(lead?.track.id??'');
+  const mv=useMvTransfer(lead?.track.id??'');
+  const total=rows.length;
+  const many=total>1;
+  const problem=!!(attention||stopped);
+  const result=attention
+    ?vi?attention+' bài cần xem lại':attention+' to review'
+    :stopped?vi?'Đã dừng '+stopped+' bài':'Stopped: '+stopped
+    :many?vi?'Đã tải xong · '+total+' bài':'Downloaded · '+total+' songs'
+    :vi?'Đã tải xong':'Download complete';
+  const [mode, setMode] = useState<Mode>(active&&pref==='island'?'compact':'hidden');
+  const lastEvent=useRef({seq:pulse.seq,busy:!!active});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dismissed = useRef(false);
   const big = useRef(new Animated.Value(0)).current;
   const small = useRef(new Animated.Value(0)).current;
   const drag = useRef(new Animated.Value(0)).current;
-  const modeRef = useRef<Mode>('hidden');
-  modeRef.current = mode;
 
   const clear = () => {
     if (timer.current) clearTimeout(timer.current);
@@ -65,23 +84,35 @@ export const DownloadIsland: React.FC<{
   const goRef = useRef(go);
   goRef.current = go;
 
-  // a new download → expand (again), then shrink (or hide, in "brief")
+  // Announce the whole batch once, not every time a new song gets a slot.
+  const busy=active>0;
   useEffect(() => {
-    if (!sum.startSeq || pref === 'off') return;
-    dismissed.current = false;
-    go('expanded', { ms: EXPAND_MS, to: pref === 'brief' ? 'hidden' : 'compact' });
-    AccessibilityInfo.announceForAccessibility?.(
-      vi ? `Đang tải ${sum.lead?.title ?? ''}` : `Downloading ${sum.lead?.title ?? ''}`
-    );
+    // Mounting a new layer while the job runs must not replay a toast or
+    // block the Player controls with another full-size announcement.
+    if(lastEvent.current.seq===pulse.seq && lastEvent.current.busy===busy)return;
+    lastEvent.current={seq:pulse.seq,busy};
+    if(!pulse.seq || !lead || viewing) return;
+    if(viewingTransfers()) {
+      go(busy&&pref==='island'?'compact':'hidden');
+      return;
+    }
+    if(!busy) {
+      // A direct video already has its own receipt (possibly actionable).
+      if((!many && lead.fromPlayer && !lead.parts.audio) || stopped===total ||
+          ToastStore.get()?.action) {go('hidden');return;}
+      if(pref==='off'||occupied) {
+        ToastStore.show(result+(many?'':': '+lead.track.title));
+        go('hidden');
+      } else go('finished', {ms:FINISH_MS,to:'hidden'});
+    } else if(pref!=='off') {
+      go('expanded', {ms:EXPAND_MS,to:pref==='brief'?'hidden':'compact'});
+      AccessibilityInfo.announceForAccessibility?.(
+        vi ? 'Đang tải '+lead.track.title : 'Downloading '+lead.track.title
+      );
+    }
+    // Byte ticks, player position and detail changes must not restart the timer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sum.startSeq]);
-
-  // everything finished → a short "done" (even after a swipe-away: the end is worth knowing)
-  useEffect(() => {
-    if (!sum.endSeq || pref === 'off') return;
-    go('finished', { ms: FINISH_MS, to: 'hidden' });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sum.endSeq]);
+  }, [pulse.seq,busy]);
 
   useEffect(() => clear, []);
 
@@ -90,6 +121,11 @@ export const DownloadIsland: React.FC<{
     const showBig = mode === 'expanded' || mode === 'finished';
     const showSmall = mode === 'compact';
     if (mode !== 'hidden') drag.setValue(0);
+    if(still) {
+      big.setValue(showBig?1:0);
+      small.setValue(showSmall?1:0);
+      return;
+    }
     Animated.parallel([
       showBig
         ? Animated.spring(big, { toValue: 1, useNativeDriver: true, speed: 16, bounciness: 7 })
@@ -108,88 +144,95 @@ export const DownloadIsland: React.FC<{
             useNativeDriver: true,
           }),
     ]).start();
-  }, [mode, big, small, drag]);
+  }, [mode, big, small, drag, still]);
 
   // swipe up to tuck it away
+  const quietMotion = useRef(still);
+  quietMotion.current=still;
   const pan = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dy) > 6 && Math.abs(g.dy) > Math.abs(g.dx),
       onPanResponderMove: (_e, g) => drag.setValue(Math.min(0, g.dy)),
       onPanResponderRelease: (_e, g) => {
         if (g.dy < -18 || g.vy < -0.5) {
-          dismissed.current = true;
+          if(quietMotion.current) {goRef.current('hidden');return;}
           Animated.timing(drag, { toValue: -80, duration: 160, useNativeDriver: true }).start(() =>
             goRef.current('hidden')
           );
-        } else Animated.spring(drag, { toValue: 0, useNativeDriver: true }).start();
+        } else if(quietMotion.current)drag.setValue(0);
+        else Animated.spring(drag, { toValue: 0, useNativeDriver: true }).start();
       },
     })
   ).current;
 
-  if (pref === 'off') return null;
-  const lead = sum.lead;
-  if (!lead && mode === 'hidden') return null;
-
-  const pct = Math.round(sum.fraction * 100);
-  const many = sum.total > 1;
-  const allFailed = sum.failed > 0 && sum.done === 0 && sum.active === 0;
-  const finished = mode === 'finished';
-  const ringColor = finished ? (allFailed ? '#F87171' : '#34D399') : accent;
-
-  let title = '';
-  let sub = '';
-  if (finished) {
-    title = allFailed
-      ? vi
-        ? 'Không tải được'
-        : 'Download failed'
-      : many
-        ? vi
-          ? `Đã tải xong ${sum.done} bài`
-          : `Downloaded ${sum.done} songs`
-        : vi
-          ? 'Đã tải xong'
-          : 'Downloaded';
-    sub = many
-      ? sum.failed
-        ? vi
-          ? `${sum.failed} bài lỗi · chạm để xem`
-          : `${sum.failed} failed · tap to see`
-        : vi
-          ? 'Nghe được cả khi không có mạng'
-          : 'Ready to play offline'
-      : lead
-        ? `${lead.title} · ${lead.artist}`
-        : '';
-  } else if (lead) {
-    title = many
-      ? vi
-        ? `Đang tải ${sum.done + sum.failed + 1}/${sum.total} · ${lead.title}`
-        : `Downloading ${sum.done + sum.failed + 1}/${sum.total} · ${lead.title}`
-      : lead.title;
-    sub =
-      lead.phase === 'finding'
-        ? vi
-          ? 'Đang tìm nguồn tốt nhất…'
-          : 'Finding the best source…'
-        : lead.phase === 'saving'
-          ? vi
-            ? 'Đang lưu…'
-            : 'Saving…'
-          : lead.total > 0
-            ? `${Math.round(jobFraction(lead) * 100)}% · ${mb(lead.received)}/${mb(lead.total)} MB${lead.quality ? ` · ${lead.quality}` : ''}`
-            : `${vi ? 'Đang tải' : 'Downloading'}${lead.quality ? ` · ${lead.quality}` : ''}`;
-  }
-
-  const top = insets.top + (playerOpen ? 26 : 4);
+  const wideSlot=!!inlineWidth && inlineWidth>=340;
+  const slot={width:wideSlot?80:44,height:44};
+  const present=viewing||(!occupied&&pref!=='off'&&!!lead&&mode!=='hidden');
+  // Only layout transitions can move the Player header, never byte ticks.
+  React.useLayoutEffect(()=>{
+    if(!onInlineVisible||!present)return;
+    onInlineVisible(true);
+    return ()=>onInlineVisible(false);
+  },[onInlineVisible,present]);
+  if(viewing)return <View style={inlineWidth?slot:styles.wrap}>
+    <OfflineSheet copies={empty} history onClose={()=>{
+      setViewing(false);
+      go(active&&pref==='island'?'compact':'hidden');
+    }}/>
+  </View>;
+  if(!present||!lead)return null;
+  const open=()=>{go('hidden');setViewing(true);};
+  const transfer=part==='audio'?audio:part==='mv'?mv:undefined;
+  const moving=transfer&&(transfer.phase==='loading'||transfer.phase==='downloading');
+  const measured=moving&&transfer.total>0;
+  const count=total-active;
+  const fraction=many?count/total:measured?Math.min(1,transfer.received/transfer.total):0;
+  const partLabel=part==='mv'?'MV':part==='lyrics'?(vi?'Lời':'Lyrics'):part==='cover'?
+    (vi?'Bìa':'Art'):(vi?'Nhạc':'Audio');
+  const finished=!active;
+  const ringColor=finished?(problem?'#FFD280':'#34D399'):accent;
+  const title=finished?result:(many?count+'/'+total+' · ':'')+lead.track.title;
+  const step=part&&lead.parts[part];
+  const detail=step==='committing'?(vi?'Đang lưu…':'Saving…'):
+    step==='stopping'?(vi?'Đang dừng…':'Stopping…'):
+    step==='queued'?(vi?'Chờ lượt':'Queued'):
+    transfer&&(moving||transfer.phase==='finding')?transferLabel(transfer,vi):
+    vi?'Đang lấy…':'Retrieving…';
+  const sub=finished?(problem?(vi?'Chạm để xem từng phần':'Tap to review each part'):
+    many?(vi?'Xem từng bài đã tải':'View downloaded songs'):lead.track.title):
+    partLabel+' · '+detail;
+  const compact=many?partLabel+' '+count+'/'+total:partLabel+(measured?' '+Math.floor(fraction*100)+'%':'…');
+  const expanded=mode!=='compact';
+  const hint=vi?'Xem từng phần của lượt tải':'View transfer details';
+  if(inlineWidth)return <Tap testID="download-island-compact" onPress={open}
+    style={[styles.inline,slot]} accessibilityRole="button" accessibilityLabel={title+'. '+sub}
+    accessibilityHint={hint}>
+    <View style={styles.inlineStatus}>
+      <ProgressRing size={wideSlot?16:22} stroke={2} fraction={finished?1:fraction} color={ringColor}>
+        <Ionicons name={finished?(problem?'alert':'checkmark'):wideSlot?'arrow-down':
+          part==='mv'?'film-outline':part==='lyrics'?'text':part==='cover'?'image-outline':'musical-note'}
+          size={wideSlot?9:12} color="#fff"/>
+      </ProgressRing>
+      {wideSlot&&<Text numberOfLines={1} style={[styles.smallText,{flexShrink:1}]}>{finished?'':compact}</Text>}
+    </View>
+  </Tap>;
+  // Leave the album back button and both trailing controls reachable.
+  const top = collectionOpen ? Math.max(insets.top,16)-2 : insets.top+(expanded?4:0);
+  const narrow=!!collectionOpen;
+  const available=width-insets.left-insets.right;
+  const showArt=!narrow||available>=440;
   return (
     <View pointerEvents="box-none" style={[styles.wrap, { top }]}>
       {/* expanded */}
       <Animated.View
-        pointerEvents={mode === 'expanded' || mode === 'finished' ? 'auto' : 'none'}
+        pointerEvents={expanded?'auto':'none'}
+        accessibilityElementsHidden={!expanded} aria-hidden={!expanded}
+        importantForAccessibility={expanded?'auto':'no-hide-descendants'}
         {...pan.panHandlers}
         style={[
           styles.bigWrap,
+          !expanded&&styles.hidden,
+          narrow&&{width:Math.max(124,available-188),marginRight:collectionOpen?52:0},
           {
             opacity: big,
             transform: [
@@ -207,28 +250,24 @@ export const DownloadIsland: React.FC<{
       >
         <Tap
           feedback="scale"
-          onPress={() => {
-            clear();
-            setMode('hidden');
-            onOpen();
-          }}
-          style={styles.big}
+          onPress={open} testID="download-island-expanded" disabled={!expanded}
+          style={[styles.big,!showArt&&{paddingLeft:14}]}
           accessibilityRole="button"
           accessibilityLabel={`${title}. ${sub}`}
-          accessibilityHint={vi ? 'Mở danh sách đã tải' : 'Opens your downloads'}
+          accessibilityHint={hint}
         >
-          <View>
+          {showArt&&<View>
             <ArtworkImage
-              source={{ uri: lead?.artworkUrl }}
-              fallbackSeed={(lead?.title || '') + (lead?.artist || '')}
+              source={{ uri:deviceArtwork(lead.track) }}
+              trackId={lead.track.id} recording={lead.track}
               style={styles.art}
             />
             {finished && (
               <View style={[styles.artBadge, { backgroundColor: ringColor }]}>
-                <Ionicons name={allFailed ? 'close' : 'checkmark'} size={11} color="#0A0708" />
+                <Ionicons name={problem ? 'alert' : 'checkmark'} size={11} color="#0A0708" />
               </View>
             )}
-          </View>
+          </View>}
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text numberOfLines={1} style={styles.title}>
               {title}
@@ -240,19 +279,19 @@ export const DownloadIsland: React.FC<{
           <ProgressRing
             size={30}
             stroke={3}
-            fraction={finished ? 1 : sum.fraction}
+            fraction={finished ? 1 : fraction}
             color={ringColor}
           >
             {finished ? (
-              <Ionicons name={allFailed ? 'close' : 'checkmark'} size={15} color={ringColor} />
+              <Ionicons name={problem ? 'alert' : 'checkmark'} size={15} color={ringColor} />
             ) : (
               <Ionicons name="arrow-down" size={13} color="#fff" />
             )}
           </ProgressRing>
-          {!finished && (
+          {!finished && (many || measured) && (
             <View style={styles.barTrack}>
               <View
-                style={[styles.barFill, { backgroundColor: accent, width: `${Math.max(3, pct)}%` }]}
+                style={[styles.barFill, { backgroundColor: accent, width: `${fraction*100}%` }]}
               />
             </View>
           )}
@@ -261,37 +300,36 @@ export const DownloadIsland: React.FC<{
 
       {/* compact pill */}
       <Animated.View
-        pointerEvents={mode === 'compact' ? 'auto' : 'none'}
+        pointerEvents={!expanded?'auto':'none'}
+        accessibilityElementsHidden={expanded} aria-hidden={expanded}
+        importantForAccessibility={!expanded?'auto':'no-hide-descendants'}
         {...pan.panHandlers}
         style={[
           styles.smallWrap,
+          expanded&&styles.hidden,
+          collectionOpen&&{marginRight:52},
           {
             opacity: small,
             transform: [
               { translateY: drag },
-              { scale: small.interpolate({ inputRange: [0, 1], outputRange: [0.7, 1] }) },
             ],
           },
         ]}
       >
         <Tap
           feedback="scale"
-          hitSlop={10}
-          onPress={() => go('expanded', { ms: PEEK_MS, to: 'compact' })}
-          style={styles.small}
+          testID="download-island-compact" onPress={open} disabled={expanded}
+          style={styles.touch}
           accessibilityRole="button"
-          accessibilityLabel={
-            vi
-              ? `Đang tải ${sum.active} bài, ${pct} phần trăm`
-              : `Downloading ${sum.active} songs, ${pct} percent`
-          }
+          accessibilityLabel={title+'. '+sub}
+          accessibilityHint={hint}
         >
-          <ProgressRing size={18} stroke={2.4} fraction={sum.fraction} color={accent}>
-            <Ionicons name="arrow-down" size={9} color="#fff" />
-          </ProgressRing>
-          <Text style={styles.smallText}>
-            {many ? `${sum.done + sum.failed}/${sum.total}` : `${pct}%`}
-          </Text>
+          <View style={styles.small}>
+            <ProgressRing size={18} stroke={2.4} fraction={fraction} color={accent}>
+              <Ionicons name="arrow-down" size={9} color="#fff" />
+            </ProgressRing>
+            <Text style={styles.smallText}>{compact}</Text>
+          </View>
         </Tap>
       </Animated.View>
     </View>
@@ -352,13 +390,18 @@ const styles = StyleSheet.create({
   },
   barFill: { height: '100%', borderRadius: 2 },
   smallWrap: { position: 'absolute', top: 0 },
+  inline: {alignItems:'center',justifyContent:'center',flexShrink:0},
+  inlineStatus: {flexDirection:'row',gap:3,alignItems:'center',justifyContent:'center',
+    backgroundColor:'rgba(0,0,0,.28)',paddingHorizontal:5,paddingVertical:6,borderRadius:18,maxWidth:'100%'},
+  hidden: {display:'none'},
+  touch: { minWidth:48,minHeight:48,alignItems:'center',justifyContent:'flex-start',paddingTop:2 },
   small: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     paddingLeft: 5,
     paddingRight: 10,
-    height: 28,
+    minHeight: 28,
     borderRadius: 14,
     backgroundColor: 'rgba(12,9,10,0.97)',
     borderWidth: StyleSheet.hairlineWidth,

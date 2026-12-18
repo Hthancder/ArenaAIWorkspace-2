@@ -640,8 +640,8 @@ export const TrackBannerCard: React.FC<{ fontFamily?: string }> = ({ fontFamily 
         )}
         <Text style={styles.rowDesc}>
           {vi
-            ? 'Chỉ hiện khi HolySic không ở trên màn hình. Chuyển nhanh nhiều bài chỉ báo bài cuối cùng; banner mới thay banner cũ, không chất đống. Giữ (hoặc kéo xuống) banner để Chuyển bài hay Thích mà không cần mở app; chạm vào để mở trình phát. Không phát âm thanh.'
-            : 'Only while HolySic is not on screen. Skipping through songs announces only the last one; a new banner replaces the old one. Hold (or pull down) the banner to skip or like without opening the app; tap it for the player. Silent.'}
+            ? 'Chỉ hiện khi HolySic không ở trên màn hình. Chuyển nhanh nhiều bài chỉ báo bài cuối cùng; banner mới thay banner cũ, không chất đống. Giữ (hoặc kéo xuống) banner để Chuyển bài hay Thích mà không cần mở app; chạm vào để mở trình phát. Âm và rung khi đổi bài được đặt riêng ở trên.'
+            : 'Only while HolySic is not on screen. Skipping through songs announces only the last one; a new banner replaces the old one. Hold (or pull down) the banner to skip or like without opening the app; tap it for the player. Set sound and vibration separately above.'}
           {Platform.OS === 'web'
             ? vi
               ? ' Trên web: dùng thông báo của trình duyệt khi tab bị ẩn.'

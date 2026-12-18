@@ -39,10 +39,11 @@ async function host(): Promise<string> {
   return hostCache.host;
 }
 
-async function api(path: string): Promise<any[]> {
+async function api(path: string, signal?: AbortSignal): Promise<any[]> {
   const sep = path.includes('?') ? '&' : '?';
   const tried = new Set<string>();
   for (const h of [await host(), ...FALLBACK_HOSTS]) {
+    if (signal?.aborted) throw new Error('Search cancelled');
     if (tried.has(h)) continue;
     tried.add(h);
     try {
@@ -55,6 +56,7 @@ async function api(path: string): Promise<any[]> {
       /* next host */
     }
   }
+  if (signal) throw new Error('Catalogue unavailable');
   return [];
 }
 
@@ -76,10 +78,11 @@ function toTrack(t: any, h: string): Track | null {
   };
 }
 
-export async function searchAudiusTracks(q: string, limit = 20): Promise<Track[]> {
+export async function searchAudiusTracks(q: string, limit = 20, signal?: AbortSignal): Promise<Track[]> {
   const query = q.trim();
   if (!query) return [];
-  const data = await api(`/tracks/search?query=${encodeURIComponent(query)}&limit=${limit}`);
+  const data = await api(`/tracks/search?query=${encodeURIComponent(query)}&limit=${limit}`, signal);
+  if (signal?.aborted) throw new Error('Search cancelled');
   const h = await host();
   return data
     .map((t) => toTrack(t, h))

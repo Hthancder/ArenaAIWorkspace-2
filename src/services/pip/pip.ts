@@ -7,6 +7,7 @@
 import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 import type { HolySicPiPNative, PipCommandEvent, PipMeta } from '../../../modules/holysic-pip';
+import type { WindowOptions } from './pipMovie';
 import { webPip } from './pipWeb';
 
 export interface PipState {
@@ -135,9 +136,10 @@ export const Pip = {
     if (!native) return;
     safe(() => (p ? native.setPlayer(p) : native.clearPlayer()));
   },
-  setMeta(m: PipMeta): void {
+  supportsVideo: () => isWeb && webPip.supportsVideo(),
+  setMeta(m: PipMeta, options: WindowOptions): void {
     if (native) safe(() => native.setMeta(m));
-    else if (isWeb) webPip.setMeta(m);
+    else if (isWeb) webPip.setMeta(m, options);
   },
   setLyrics(starts: number[], texts: string[], offsetSec: number, synced: boolean): void {
     if (native) safe(() => native.setLyrics(starts, texts, offsetSec, synced));

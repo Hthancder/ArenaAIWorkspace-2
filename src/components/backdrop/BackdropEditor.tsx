@@ -5,7 +5,7 @@
 // Opened for the app (Settings › Background) or for one page (album / playlist / artist ⋯ menu).
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -33,6 +33,7 @@ import {
   styleMeta,
   sweepBackdropFiles,
 } from '../../services/backdrop/backdropMedia';
+import { type BackdropTarget, openBackdropEditor, useBackdropEditorTarget } from '../../services/backdrop/editorTarget';
 import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { LabeledSlider } from '../audio/EqControls';
 import { MediaBackdrop } from '../ambient/MediaBackdrop';
@@ -42,29 +43,7 @@ import { TouchGuardOverlay } from '../ui/TouchGuard';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
 import { ToastHere } from '../overlay/ToastPill';
 
-// ---------- open/close store ----------
-
-export type BackdropTarget =
-  { scope: 'app' } | { scope: 'page'; key: string; title: string; cover?: string };
-
-let target: BackdropTarget | null = null;
-const subs = new Set<() => void>();
-export function openBackdropEditor(t: BackdropTarget | null) {
-  target = t;
-  subs.forEach((f) => f());
-}
-const subscribe = (cb: () => void) => {
-  subs.add(cb);
-  return () => {
-    subs.delete(cb);
-  };
-};
-export const useBackdropEditorTarget = () =>
-  useSyncExternalStore(
-    subscribe,
-    () => target,
-    () => target
-  );
+export { type BackdropTarget, openBackdropEditor, useBackdropEditorTarget };
 
 // ---------- the sheet ----------
 
@@ -221,7 +200,7 @@ const EditorBody: React.FC<{ tg: BackdropTarget }> = ({ tg }) => {
   const ph = Math.round((pw * win.height) / win.width);
   const scale = pw / win.width;
   const energy = useAmbientEnergy(
-    !!draft && draft.motion === 'pulse' && !ambient.reduceMotion,
+    !!draft && draft.motion === 'pulse' && !ambient.reduceMotion && !ambient.lowPower && prefs.motionFx !== 'off',
     true,
     isPlaying
   );

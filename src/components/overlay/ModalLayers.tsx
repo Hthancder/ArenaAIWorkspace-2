@@ -20,6 +20,7 @@ import { CollectionModal } from '../screens/CollectionScreen';
 import { BackdropEditor, useBackdropEditorTarget } from '../backdrop/BackdropEditor';
 import { TrackActionSheet } from '../TrackActionSheet';
 import { TagSheet, useTagSheetTarget } from '../tags/TagSheet';
+import { DownloadIsland } from '../download/DownloadIsland';
 import { DownloadOptionsSheet, useDownloadOptionsTarget } from '../download/DownloadOptionsSheet';
 import { MvOptionsSheet, useMvOptionsTarget } from '../video/MvOptionsSheet';
 import { HomeEditor } from '../home/HomeEditor';
@@ -186,9 +187,9 @@ function anchorFor(sheet: SheetId, visible: boolean): LayerId {
 }
 
 /** Shared sheets + toast for one layer. Put it as the LAST child inside each layer's Modal. */
-export const SheetSlot: React.FC<{ layer: LayerId }> = ({ layer }) => {
+export const SheetSlot: React.FC<{ layer: LayerId; coverStage?: boolean; toastColumn?: {left:number;right:number} }> = ({ layer, coverStage, toastColumn }) => {
   const order = useSyncExternalStore(subscribe, snapshot, snapshot);
-  const { collectionTarget, isAudioLabOpen, actionTrack } = useHolySic();
+  const { collectionTarget, isAudioLabOpen, actionTrack, prefs, palette, ambient, activeTab } = useHolySic();
   const top = order.split('>').pop();
   const col = anchorFor('collection', !!collectionTarget) === layer && layer !== 'collection';
   const lab = anchorFor('audiolab', isAudioLabOpen) === layer && layer !== 'audiolab';
@@ -232,7 +233,14 @@ export const SheetSlot: React.FC<{ layer: LayerId }> = ({ layer }) => {
       {dls && <DownloadOptionsSheet />}
       {mvs && <MvOptionsSheet />}
       {hms && <HomeEditor />}
-      {top === layer && sheetHosts === 0 && <ToastPill />}
+      {/* A root-only island cannot be seen or pressed above a native album
+          or player. Present its details from the visible controller. */}
+      {top===layer&&(layer==='root'||layer==='collection')&&
+        <DownloadIsland accent={palette.accent} vi={prefs.language==='vi'}
+          mode={prefs.downloadIndicator||'island'} collectionOpen={layer==='collection'}
+          occupied={layer==='root'&&activeTab!=='home'}
+          still={ambient.reduceMotion||ambient.lowPower||prefs.motionFx==='off'}/>}
+      {top === layer && sheetHosts === 0 && <ToastPill column={toastColumn} playerCover={layer==='player'&&coverStage} />}
     </>
   );
 };

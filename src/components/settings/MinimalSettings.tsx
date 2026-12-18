@@ -13,6 +13,7 @@ import {
 import { useHolySic } from '../../context/HolySicContext';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { Tap } from '../ui/Tap';
+import { settingChoices } from './SettingChoices';
 
 type Opt<T> = readonly (readonly [T, string])[];
 type Pill = {
@@ -78,36 +79,7 @@ export const MinimalSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily 
     (k) => minimalHas(show, k) !== MINIMAL_DEFAULTS[k]
   );
 
-  function segments<T extends string | number>(
-    value: T,
-    options: Opt<T>,
-    onPick: (v: T) => void,
-    label: string
-  ) {
-    return (
-      <View style={styles.segments} accessibilityRole="radiogroup" accessibilityLabel={label}>
-        {options.map(([id, text]) => {
-          const sel = value === id;
-          return (
-            <Tap
-              key={String(id)}
-              onPress={() => onPick(id)}
-              style={[styles.segment, sel && { backgroundColor: palette.accent }]}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: sel }}
-            >
-              <Text
-                numberOfLines={1}
-                style={[styles.segmentText, { color: sel ? palette.onAccent : UI.fg(0.9) }]}
-              >
-                {text}
-              </Text>
-            </Tap>
-          );
-        })}
-      </View>
-    );
-  }
+  const segments = settingChoices(palette);
 
   return (
     <>
@@ -125,12 +97,13 @@ export const MinimalSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily 
             </Text>
             <Text style={styles.rowDesc}>
               {vi
-                ? 'Chỉ giữ ảnh bìa, tên bài, thanh tua, nút phát và chuyển bài. Trên trình phát: chạm ◐ để chuyển qua lại, giữ ◐ để đổi kiểu.'
+                ? 'Giữ bìa, tên bài, thanh tua và nút phát, chuyển bài. Chạm ◐ để đổi nhanh, giữ để chọn kiểu.'
                 : 'Just the cover, title, seek bar, play and skip. In the player: tap ◐ to switch, hold it for styles.'}
             </Text>
           </View>
           <Switch
             value={!!prefs.playerMinimal}
+            accessibilityState={{ checked: !!prefs.playerMinimal }} aria-checked={!!prefs.playerMinimal}
             onValueChange={(v) => set({ playerMinimal: v })}
             trackColor={{ false: UI.surface('#2A2A36'), true: palette.accent }}
             accessibilityLabel={vi ? 'Giao diện tối giản' : 'Minimal player'}
@@ -148,11 +121,11 @@ export const MinimalSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily 
             ['minimal', vi ? 'Tối giản' : 'Minimal'],
           ] as Opt<HolySicPreferences['minimalOpen']>,
           (v) => set({ minimalOpen: v }),
-          'open as'
+          vi ? 'Khi mở trình phát' : 'When the player opens'
         )}
 
         <Text style={[styles.subLabel, { marginTop: 14 }]}>
-          {vi ? 'Tự lắng các nút' : 'Fade the buttons'}
+          {vi ? 'Làm mờ nút sau' : 'Dim controls after'}
         </Text>
         {segments(
           prefs.minimalDimSec ?? 5,
@@ -164,11 +137,11 @@ export const MinimalSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily 
             [10, '10 s'],
           ] as Opt<number>,
           (v) => set({ minimalDimSec: v }),
-          'idle fade'
+          vi ? 'Làm mờ nút sau' : 'Dim controls after'
         )}
         <Text style={styles.rowDesc}>
           {vi
-            ? 'Khi đang phát mà không chạm, thanh trên và hàng icon mờ dần để ảnh bìa và lời nổi bật. Chạm bất kỳ đâu là sáng lại ngay. Không mờ khi đang dừng hoặc khi bật VoiceOver.'
+            ? 'Thanh trên và hàng nút dưới mờ dần khi phát. Chạm để hiện lại. Không ẩn khi tạm dừng hoặc dùng VoiceOver.'
             : 'While playing and untouched, the top bar and icon row fade back so the cover and lyrics stand out. Any touch brings them back. Never while paused or with VoiceOver.'}
         </Text>
       </View>
@@ -192,7 +165,7 @@ export const MinimalSettings: React.FC<{ fontFamily?: string }> = ({ fontFamily 
                       on && { backgroundColor: palette.accent + '2E', borderColor: palette.accent },
                     ]}
                     accessibilityRole="switch"
-                    accessibilityState={{ checked: on }}
+                    accessibilityState={{ checked: on }} aria-checked={on}
                     accessibilityLabel={vi ? it.vi : it.en}
                   >
                     <Ionicons name={it.icon} size={14} color={on ? palette.accent : UI.fg(0.7)} />
@@ -264,36 +237,21 @@ const styles = themedSheet(() => ({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: UI.fg(0.08),
   },
-  segments: {
-    flexDirection: 'row',
-    gap: 4,
-    padding: 3,
-    borderRadius: 13,
-    backgroundColor: UI.fg(0.06),
-    marginTop: 8,
-  },
-  segment: {
-    flex: 1,
-    paddingVertical: 8,
-    paddingHorizontal: 4,
-    borderRadius: 10,
-    alignItems: 'center',
-  },
-  segmentText: { fontSize: 12.5, fontWeight: '700' },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 8 },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 11,
+    paddingHorizontal: 11, minHeight: 44, maxWidth: '100%',
     paddingVertical: 7,
     borderRadius: 99,
     borderWidth: 1,
     borderColor: UI.fg(0.1),
     backgroundColor: UI.fg(0.04),
   },
-  pillText: { color: UI.fg(0.85), fontSize: 12.5, fontWeight: '700' },
+  pillText: { flexShrink: 1, color: UI.fg(0.85), fontSize: 12.5, fontWeight: '700' },
   resetBtn: {
+    minHeight: 44, maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',

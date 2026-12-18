@@ -6,11 +6,11 @@ import React, { useMemo, useState } from 'react';
 import {
   Image,
   Platform,
-  ScrollView,
   StyleSheet,
   Switch,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -24,7 +24,7 @@ import {
 } from '../../constants/preferences';
 import { DISPLAY_SERIF, HOLYSIC_COLORS } from '../../constants/theme';
 import { useHolySic } from '../../context/HolySicContext';
-import { backgroundTone, isHex, mix } from '../../theme/colorMath';
+import { backgroundTone, isHex, mix, withAlpha } from '../../theme/colorMath';
 import { T as UI, themedSheet, useUi } from '../../theme/ui';
 import { useAmbientColors } from '../ambient/AmbientLight';
 import { resolveBackdropColor } from '../ambient/AppBackdrop';
@@ -33,19 +33,34 @@ import { openBackdropEditor } from '../backdrop/BackdropEditor';
 import { MotionPreview } from '../motion/MotionPreview';
 import { LaunchIntroBus } from '../brand/LaunchIntro';
 import { resolveBgUri, styleMeta, sweepBackdropFiles } from '../../services/backdrop/backdropMedia';
+import { BackdropLighting, backdropPanels, type BackdropPanel } from './BackdropPanels';
+import { settingChoices, SettingsTabs } from './SettingChoices';
 import { WidgetDiagnostics } from './WidgetDiagnostics';
 
 type Opt<T> = readonly (readonly [T, string])[];
 
+const motionPanels = [
+  ['motion', 'Chuyển động', 'Motion'],
+  ['launch', 'Mở ứng dụng', 'Launch'],
+] as const;
+
 export const EffectsSettings: React.FC<{
   fontFamily?: string;
   part?: 'backdrop' | 'motion' | 'controls';
-}> = ({ fontFamily, part }) => {
+  initialPanel?: BackdropPanel;
+  initialLaunch?: boolean;
+}> = ({ fontFamily, part, initialPanel = 'app', initialLaunch }) => {
+  // Keep unapplied custom colours in this view while switching between scopes.
+  const [panel, choose] = useState(initialPanel);
+  const [motionPanel, selectMotion] = useState<typeof motionPanels[number][0]>(initialLaunch ? 'launch' : 'motion');
   const show = (k: string) => !part || part === k;
   const { prefs, updatePrefs, palette, haptic, showToast, ambient } = useHolySic();
   const ui = useUi();
   const art = useAmbientColors();
   const vi = prefs.language === 'vi';
+  const {fontScale}=useWindowDimensions();
+  const [gridWidth,setGridWidth]=useState(0);
+  const cell=fontScale>1.35?'50%':gridWidth>=468&&fontScale<=1.18?'16.6666%':'33.3333%';
   const [hex1, setHex1] = useState(isHex(prefs.appBgColor) ? prefs.appBgColor : '');
   const [hex2, setHex2] = useState(isHex(prefs.appBgColor2) ? prefs.appBgColor2 : '');
 
@@ -54,12 +69,13 @@ export const EffectsSettings: React.FC<{
     updatePrefs(patch);
   };
 
-  const sw = (value: boolean, onChange: (v: boolean) => void, label?: string) => (
+  const sw = (value: boolean, onChange: (v: boolean) => void, label: string) => (
     <Switch
       value={value}
       onValueChange={onChange}
       trackColor={{ false: UI.surface('#2A2A36'), true: palette.accent }}
       accessibilityLabel={label}
+      accessibilityState={{ checked: value }} aria-checked={value}
     />
   );
   const row = (title: string, desc: string, control: React.ReactNode, last = false) => (
@@ -71,36 +87,16 @@ export const EffectsSettings: React.FC<{
       {control}
     </View>
   );
-  function segments<T extends string | number>(
-    value: T,
-    options: Opt<T>,
-    onPick: (v: T) => void,
-    label: string
-  ) {
-    return (
-      <View style={styles.segments} accessibilityRole="radiogroup" accessibilityLabel={label}>
-        {options.map(([id, text]) => {
-          const on = value === id;
-          return (
-            <Tap
-              key={String(id)}
-              onPress={() => onPick(id)}
-              style={[styles.segment, on && { backgroundColor: palette.accent }]}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: on }}
-            >
-              <Text
-                numberOfLines={1}
-                style={[styles.segmentText, { color: on ? palette.onAccent : UI.fg(0.9) }]}
-              >
-                {text}
-              </Text>
-            </Tap>
-          );
-        })}
-      </View>
-    );
-  }
+  // RN Web doesn't emit onEndEditing. Commit the latest edit on blur,
+  // submit or tab change, never once per keystroke or twice for one edit.
+  const greeting = React.useRef<string | undefined>(undefined);
+  const saveGreeting = () => {
+    if (greeting.current === undefined) return;
+    const profileName = greeting.current.trim().slice(0, 24);
+    greeting.current = undefined;
+    if (profileName !== (prefs.profileName || '')) updatePrefs({ profileName });
+  };
+  const segments = settingChoices(palette);
 
   const mode: BackdropMode = prefs.appBackdrop || 'plain';
   const customTop = resolveBackdropColor(prefs.appBgColor, ui.scheme) ?? ui.bg;
@@ -118,18 +114,18 @@ export const EffectsSettings: React.FC<{
         en: 'Colour',
         colors: [customTop, customBottom ?? mix(ui.bg, customTop, 0.5)],
       },
-      { id: 'artwork' as const, vi: 'Bài hát', en: 'Song colour', colors: [songTop, ui.bg] },
+      { id: 'artwork' as const, vi: 'Màu bài', en: 'Song colour', colors: [songTop, ui.bg] },
       {
         id: 'ambient' as const,
-        vi: 'Ambient',
-        en: 'Ambient',
+        vi: 'Ánh bìa',
+        en: 'Cover glow',
         colors: [songTop, songMid, ui.bg],
         glow: true,
       },
       {
         id: 'visualizer' as const,
-        vi: 'Visualizer',
-        en: 'Visualizer',
+        vi: 'Sóng âm',
+        en: 'Sound bars',
         colors: [songMid, ui.bg],
         bars: true,
       },
@@ -166,23 +162,24 @@ export const EffectsSettings: React.FC<{
 
   return (
     <>
-      {show('backdrop') && (
+      {part === 'backdrop' && <SettingsTabs panel={panel} choose={choose} items={backdropPanels} label={vi ? 'Nền cho' : 'Background for'}/>}
+      {show('backdrop') && (panel !== 'app' ? <BackdropLighting panel={panel} key={panel}/> :
         <>
           {/* ───────── Background & effects ───────── */}
-          <Text style={styles.sectionTitle}>{vi ? 'Nền & hiệu ứng' : 'Background & effects'}</Text>
-          <View style={styles.card}>
+          {!part&&<Text style={styles.sectionTitle}>{vi ? 'Nền & hiệu ứng' : 'Background & effects'}</Text>}
+          <View style={[styles.card,{backgroundColor:withAlpha(ui.bg,.87)}]}>
             <Text style={styles.rowTitle}>{vi ? 'Nền ứng dụng' : 'App background'}</Text>
             <Text style={styles.rowDesc}>
               {vi
-                ? 'Nằm phía sau mọi tab. Chữ luôn dễ đọc, hiệu ứng đứng yên khi mở trình phát.'
-                : 'Sits behind every tab. Text stays readable; effects hold still while the player is open.'}
+                ? 'Nền dùng chung các tab. Khi mở trình phát, nền phía sau đứng yên.'
+                : 'Applies across tabs and rests behind the player.'}
             </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={{ marginHorizontal: -4, marginTop: 10 }}
-            >
-              <View style={styles.tileRow} accessibilityRole="radiogroup">
+            <View style={styles.tileRow} accessibilityRole="radiogroup"
+              accessibilityLabel={vi?'Kiểu nền ứng dụng':'App background style'}
+              testID="app-background-grid" onLayout={e=>{
+                const width=Math.round(e.nativeEvent.layout.width);
+                setGridWidth(old=>width===old?old:width);
+              }}>
                 {tiles.map((t) => {
                   const on = mode === t.id;
                   return (
@@ -197,9 +194,10 @@ export const EffectsSettings: React.FC<{
                         }
                         set({ appBackdrop: t.id });
                       }}
-                      style={styles.tileWrap}
+                      testID={'app-background-'+t.id}
+                      style={[styles.tileWrap,{width:cell}]}
                       accessibilityRole="radio"
-                      accessibilityState={{ selected: on }}
+                      accessibilityState={{ checked: on }} aria-checked={on}
                       accessibilityLabel={vi ? t.vi : t.en}
                     >
                       <View
@@ -253,12 +251,12 @@ export const EffectsSettings: React.FC<{
                               />
                             </View>
                           ))}
-                        {/* a fake list so the preview reads as "a screen" */}
-                        <View style={styles.tileLines}>
-                          <View style={[styles.tileLine, { width: '70%' }]} />
-                          <View style={[styles.tileLine, { width: '50%' }]} />
-                          <View style={[styles.tileLine, { width: '60%' }]} />
-                        </View>
+                        {/* A still glimpse of the tab surface, not another copy of
+                            the actual visualizer or a preview that runs offscreen. */}
+                        {!t.media&&<View style={styles.tileLines}>
+                          <View style={[styles.tileLine, { width: '61%' }]} />
+                          <View style={[styles.tileLine, { width: '43%' }]} />
+                        </View>}
                         {on && (
                           <View style={[styles.tileCheck, { backgroundColor: palette.accent }]}>
                             <Ionicons name="checkmark" size={11} color={palette.onAccent} />
@@ -266,7 +264,6 @@ export const EffectsSettings: React.FC<{
                         )}
                       </View>
                       <Text
-                        numberOfLines={1}
                         style={[
                           styles.tileLabel,
                           on && { color: palette.accent, fontWeight: '800' },
@@ -277,8 +274,7 @@ export const EffectsSettings: React.FC<{
                     </Tap>
                   );
                 })}
-              </View>
-            </ScrollView>
+            </View>
 
             {off && mode !== 'plain' && (
               <Text style={styles.note}>
@@ -291,7 +287,7 @@ export const EffectsSettings: React.FC<{
             {mode === 'color' && (
               <View style={{ marginTop: 14 }}>
                 <Text style={styles.subLabel}>{vi ? 'Màu nền' : 'Background colour'}</Text>
-                <View style={styles.swatches}>
+                <View style={styles.swatches} accessibilityRole="radiogroup" accessibilityLabel={vi ? 'Màu nền' : 'Background colour'}>
                   {BACKDROP_COLORS.map((c) => {
                     const on = prefs.appBgColor === c.id;
                     const tone = ui.scheme === 'light' ? c.light : c.dark;
@@ -304,7 +300,7 @@ export const EffectsSettings: React.FC<{
                         }}
                         style={styles.swatchWrap}
                         accessibilityRole="radio"
-                        accessibilityState={{ selected: on }}
+                        accessibilityState={{ checked: on }} aria-checked={on}
                         accessibilityLabel={vi ? c.vi : c.en}
                       >
                         <View
@@ -317,12 +313,7 @@ export const EffectsSettings: React.FC<{
                             on && { borderWidth: 2.5 },
                           ]}
                         />
-                        <Text
-                          numberOfLines={1}
-                          adjustsFontSizeToFit
-                          minimumFontScale={0.75}
-                          style={styles.swatchLabel}
-                        >
+                        <Text style={styles.swatchLabel}>
                           {vi ? c.vi : c.en}
                         </Text>
                       </Tap>
@@ -333,6 +324,7 @@ export const EffectsSettings: React.FC<{
                   <View style={[styles.hexDot, { backgroundColor: customTop }]} />
                   <TextInput
                     value={hex1}
+                    accessibilityLabel={vi ? 'Màu nền riêng' : 'Custom background colour'}
                     onChangeText={setHex1}
                     onSubmitEditing={() => applyHex(1)}
                     placeholder={vi ? 'Màu riêng: #2B1055' : 'Custom: #2B1055'}
@@ -342,7 +334,7 @@ export const EffectsSettings: React.FC<{
                     style={[styles.input, { flex: 1 }]}
                   />
                   <Tap
-                    onPress={() => applyHex(1)}
+                    accessibilityRole="button" onPress={() => applyHex(1)}
                     style={[styles.btn, { backgroundColor: palette.accent }]}
                   >
                     <Text style={{ color: palette.onAccent, fontWeight: '800' }}>
@@ -361,6 +353,7 @@ export const EffectsSettings: React.FC<{
                   />
                   <TextInput
                     value={hex2}
+                    accessibilityLabel={vi ? 'Màu chuyển sắc' : 'Gradient colour'}
                     onChangeText={setHex2}
                     onSubmitEditing={() => applyHex(2)}
                     placeholder={vi ? 'Màu 2 để chuyển sắc' : '2nd colour (gradient)'}
@@ -369,7 +362,7 @@ export const EffectsSettings: React.FC<{
                     autoCorrect={false}
                     style={[styles.input, { flex: 1 }]}
                   />
-                  <Tap onPress={() => applyHex(2)} style={styles.btnGhost}>
+                  <Tap accessibilityRole="button" onPress={() => applyHex(2)} style={styles.btnGhost}>
                     <Text style={{ color: UI.text, fontWeight: '700' }}>
                       {hex2.trim() ? (vi ? 'Dùng' : 'Apply') : vi ? 'Bỏ' : 'Clear'}
                     </Text>
@@ -426,7 +419,7 @@ export const EffectsSettings: React.FC<{
                   vi
                     ? 'Trang chưa có ảnh nền riêng sẽ dùng ảnh này.'
                     : 'Pages without their own background use this one.',
-                  sw(!!prefs.pagesUseAppBg, (v) => set({ pagesUseAppBg: v })),
+                  sw(!!prefs.pagesUseAppBg, (v) => set({ pagesUseAppBg: v }), vi ? 'Dùng cho trang album & playlist' : 'Also behind album & playlist pages'),
                   true
                 )}
               </View>
@@ -474,7 +467,7 @@ export const EffectsSettings: React.FC<{
             {mode === 'visualizer' && (
               <>
                 <Text style={[styles.subLabel, { marginTop: 14 }]}>
-                  {vi ? 'Kiểu visualizer' : 'Visualizer style'}
+                  {vi ? 'Kiểu sóng âm' : 'Sound bar style'}
                 </Text>
                 {segments<BackdropVisualizer>(
                   prefs.appBgVisualizer || 'mirror',
@@ -484,7 +477,7 @@ export const EffectsSettings: React.FC<{
                     ['wave', vi ? 'Sóng mềm' : 'Soft wave'],
                   ] as const,
                   (v) => set({ appBgVisualizer: v }),
-                  vi ? 'Kiểu visualizer' : 'Visualizer style'
+                  vi ? 'Kiểu sóng âm' : 'Sound bar style'
                 )}
               </>
             )}
@@ -495,7 +488,7 @@ export const EffectsSettings: React.FC<{
                 vi
                   ? 'Tắt để nền đứng yên (vẫn đổi màu theo bài). Tự đứng yên khi bật Nguồn điện thấp.'
                   : 'Off = a still background that still follows the song. Always still in Low Power Mode.',
-                sw(prefs.appBgReactive !== false, (v) => set({ appBgReactive: v })),
+                sw(prefs.appBgReactive !== false, (v) => set({ appBgReactive: v }), vi ? 'Chuyển động theo nhạc' : 'Moves with the music'),
                 true
               )}
             {ambient.lowPower && mode !== 'plain' && mode !== 'color' && mode !== 'media' && (
@@ -528,15 +521,16 @@ export const EffectsSettings: React.FC<{
           </View>
         </>
       )}
-      {show('motion') && (
+      {part === 'motion' && <SettingsTabs panel={motionPanel} choose={next => { saveGreeting(); selectMotion(next); }}
+        items={motionPanels} label={vi ? 'Loại chuyển động' : 'Motion settings'}/>}
+      {show('motion') && (!part || motionPanel === 'launch') && (
         <>
-          {/* ───────── Launch animation ───────── */}
-          <Text style={styles.sectionTitle}>{vi ? 'Hiệu ứng mở app' : 'Launch animation'}</Text>
+          {!part && <Text style={styles.sectionTitle}>{vi ? 'Hiệu ứng mở app' : 'Launch animation'}</Text>}
           <View style={styles.card}>
             <Text style={styles.rowDesc}>
               {vi
-                ? 'Từ màn hình chờ vào app: vầng hào quang toả ra từ biểu tượng, lời chào hiện lên rồi giao diện trượt vào. Chạm để bỏ qua.'
-                : 'From the splash into the app: a halo opens from the icon, a greeting rises, then the app slides in. Tap to skip.'}
+                ? 'Ở chế độ Đầy đủ, vòng vàng xoay theo rãnh đĩa và hiện lời chào. Chạm để bỏ qua. Khi tiết kiệm pin, app dùng chế độ Nhanh.'
+                : 'Full spins the halo over a record and greets you. Tap to skip. Low Power Mode uses Quick.'}
             </Text>
             {segments(
               prefs.launchAnimation || 'full',
@@ -558,21 +552,19 @@ export const EffectsSettings: React.FC<{
             <Text style={[styles.subLabel, { marginTop: 14 }]}>
               {vi ? 'Tên để chào (tuỳ chọn)' : 'Name to greet (optional)'}
             </Text>
-            <View style={styles.inline}>
+            <View style={[styles.inline, { flexWrap: 'wrap' }]}>
               <TextInput
                 defaultValue={prefs.profileName || ''}
-                onEndEditing={(e) =>
-                  updatePrefs({ profileName: e.nativeEvent.text.trim().slice(0, 24) })
-                }
-                onSubmitEditing={(e) =>
-                  updatePrefs({ profileName: e.nativeEvent.text.trim().slice(0, 24) })
-                }
+                onChangeText={text => { greeting.current = text; }}
+                onBlur={saveGreeting}
+                onEndEditing={saveGreeting}
+                onSubmitEditing={saveGreeting}
                 placeholder={vi ? 'Ví dụ: Linh' : 'e.g. Sam'}
                 placeholderTextColor={UI.text3}
                 maxLength={24}
                 autoCapitalize="words"
                 returnKeyType="done"
-                style={[styles.input, { flex: 1, minWidth: 0, width: 0 }]}
+                style={[styles.input, { flexGrow: 1, flexBasis: 132, maxWidth: '100%' }]}
                 accessibilityLabel={vi ? 'Tên của bạn' : 'Your name'}
               />
               <Tap
@@ -598,28 +590,22 @@ export const EffectsSettings: React.FC<{
             </View>
           </View>
 
-          {/* ───────── Depth & motion (gyroscope) — its own page since Phase 27 ───────── */}
-          <Text style={styles.sectionTitle}>
-            {vi ? 'Chiều sâu & chuyển động' : 'Depth & motion'}
-          </Text>
+        </>
+      )}
+      {show('motion') && (!part || motionPanel === 'motion') && (
+        <>
+          {!part && <Text style={styles.sectionTitle}>{vi ? 'Chiều sâu & chuyển động' : 'Depth & motion'}</Text>}
           <View style={styles.card}>
             <Text style={styles.rowDesc}>
               {vi
-                ? 'Dùng con quay hồi chuyển: bìa, nền và lời có chiều sâu 3D khi bạn nghiêng máy.'
-                : 'Uses the gyroscope: the cover, backgrounds and lyrics gain 3D depth as you tilt your phone.'}
+                ? 'Độ nghiêng của bìa, nền và lời nhạc.'
+                : 'Tilt for covers, backgrounds and lyrics.'}
             </Text>
-            {motionFx !== 'off' && !motionBlocked && (
-              <MotionPreview
-                cover={prefs.motionCover !== false}
-                edge={prefs.motionCoverEdge !== false}
-              />
-            )}
-            <Text
-              style={[
-                styles.subLabel,
-                { marginTop: motionFx !== 'off' && !motionBlocked ? 0 : 12 },
-              ]}
-            >
+            <MotionPreview
+              cover={prefs.motionCover !== false}
+              edge={prefs.motionCoverEdge !== false}
+            />
+            <Text style={styles.subLabel}>
               {vi ? 'Cường độ' : 'Strength'}
             </Text>
             {segments(
@@ -637,18 +623,11 @@ export const EffectsSettings: React.FC<{
               <Text style={styles.note}>
                 {ambient.reduceMotion
                   ? vi
-                    ? 'Đang tắt vì bạn bật “Giảm chuyển động” trong Cài đặt iPhone › Trợ năng.'
-                    : 'Paused because Reduce Motion is on (iPhone Settings › Accessibility).'
+                    ? 'Đang nghỉ vì hệ thống bật Giảm chuyển động.'
+                    : 'Paused because Reduce Motion is on.'
                   : vi
                     ? '⚡ Đang tắt vì bật Nguồn điện thấp, để tiết kiệm pin.'
                     : '⚡ Paused in Low Power Mode to save battery.'}
-              </Text>
-            )}
-            {Platform.OS === 'web' && (
-              <Text style={[styles.rowDesc, { marginTop: 8 }]}>
-                {vi
-                  ? 'Bản web: di chuột để xem trước (không có con quay).'
-                  : 'Web preview: move the mouse (there is no gyroscope).'}
               </Text>
             )}
           </View>
@@ -908,7 +887,7 @@ export const EffectsSettings: React.FC<{
               vi
                 ? 'Vuốt ngang MiniPlayer hoặc ảnh bìa (cả bài offline)'
                 : 'Swipe the mini player or the cover sideways (offline songs too)',
-              sw(prefs.swipeToSkip !== false, (v) => set({ swipeToSkip: v }))
+              sw(prefs.swipeToSkip !== false, (v) => set({ swipeToSkip: v }), vi ? 'Vuốt để chuyển bài' : 'Swipe to change songs')
             )}
             {Platform.OS !== 'web' &&
               row(
@@ -939,21 +918,21 @@ export const EffectsSettings: React.FC<{
               vi
                 ? 'Chạm một bài là mở luôn màn hình đang phát'
                 : 'Tapping a song also opens Now Playing',
-              sw(!!prefs.openPlayerOnPlay, (v) => set({ openPlayerOnPlay: v }))
+              sw(!!prefs.openPlayerOnPlay, (v) => set({ openPlayerOnPlay: v }), vi ? 'Mở trình phát khi chọn bài' : 'Open the player when a song starts')
             )}
             {row(
               vi ? 'Giữ màn hình sáng khi xem lời' : 'Keep the screen on for lyrics',
               vi
                 ? 'Không tự khoá máy khi đang mở lời bài hát'
                 : 'No auto-lock while lyrics are open',
-              sw(!!prefs.keepAwakeLyrics, (v) => set({ keepAwakeLyrics: v }))
+              sw(!!prefs.keepAwakeLyrics, (v) => set({ keepAwakeLyrics: v }), vi ? 'Giữ màn hình sáng khi xem lời' : 'Keep the screen on for lyrics')
             )}
             {row(
               vi ? 'Thông báo ngoại tuyến' : 'Offline notice',
               vi
                 ? 'Viên “Ngoại tuyến” nhỏ khi mất mạng'
                 : 'The small “Offline” pill when the network drops',
-              sw(prefs.offlinePill !== false, (v) => set({ offlinePill: v }))
+              sw(prefs.offlinePill !== false, (v) => set({ offlinePill: v }), vi ? 'Thông báo ngoại tuyến' : 'Offline notice')
             )}
             <Text style={[styles.subLabel, { marginTop: 12 }]}>
               {vi ? 'Hẹn giờ ngủ: nhỏ dần trước khi dừng' : 'Sleep timer fade-out'}
@@ -1022,7 +1001,7 @@ const styles = themedSheet(() => ({
   rowDesc: { color: UI.text2, fontSize: 12, lineHeight: 17, marginTop: 2 },
   subLabel: { color: UI.fg(0.88), fontSize: 13, fontWeight: '700', marginBottom: 8 },
   tabChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 },
-  tabChip: {
+  tabChip: { minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -1032,7 +1011,7 @@ const styles = themedSheet(() => ({
     borderWidth: 1,
   },
   tabChipText: { fontSize: 12.5, fontWeight: '700' },
-  resetLink: {
+  resetLink: { minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
@@ -1050,52 +1029,36 @@ const styles = themedSheet(() => ({
     borderBottomColor: UI.fg(0.08),
   },
   divider: { height: StyleSheet.hairlineWidth, backgroundColor: UI.fg(0.1), marginVertical: 14 },
-  segments: {
-    flexDirection: 'row',
-    gap: 4,
-    padding: 3,
-    borderRadius: 13,
-    backgroundColor: UI.fg(0.06),
-    marginTop: 8,
-  },
-  segment: {
-    flex: 1,
-    paddingVertical: 8,
-    paddingHorizontal: 4,
-    borderRadius: 10,
-    alignItems: 'center',
-  },
-  segmentText: { fontSize: 12.5, fontWeight: '700' },
-  tileRow: { flexDirection: 'row', gap: 10, paddingHorizontal: 4, paddingVertical: 2 },
-  tileWrap: { alignItems: 'center', width: 70 },
+  tileRow: { flexDirection:'row',flexWrap:'wrap',marginHorizontal:-4,marginTop:9 },
+  tileWrap: { alignItems:'stretch',paddingHorizontal:4,paddingVertical:5,minHeight:62 },
   tile: {
-    width: 64,
-    height: 96,
-    borderRadius: 14,
+    width:'100%',
+    height:42,
+    borderRadius:10,
     borderWidth: 1,
     overflow: 'hidden',
   },
   tileGlow: {
     position: 'absolute',
-    top: -26,
-    left: -10,
-    width: 84,
-    height: 60,
-    borderRadius: 42,
+    top:-30,
+    left:'-14%',
+    width:'95%',
+    height:57,
+    borderRadius:32,
   },
   tileBars: {
     position: 'absolute',
     left: 6,
     right: 6,
-    bottom: 6,
-    height: 26,
+    bottom: 4,
+    height: 23,
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 2,
     opacity: 0.6,
   },
   tileBar: { flex: 1, borderRadius: 2 },
-  tileLines: { position: 'absolute', left: 8, right: 8, top: 34, gap: 5 },
+  tileLines: { position:'absolute',left:7,right:18,top:12,gap:5 },
   tileMediaIcon: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
@@ -1129,15 +1092,16 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  tileLabel: { color: UI.text2, fontSize: 11, marginTop: 5, fontWeight: '600' },
+  tileLabel:{color:UI.text2,fontSize:12,marginTop:4,fontWeight:'600',textAlign:'center',
+    ...(Platform.OS==='web'?{overflowWrap:'anywhere'}:{})},
   swatches: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 8 },
   swatchWrap: { alignItems: 'center', width: '25%', paddingVertical: 2 },
   swatch: { width: 38, height: 38, borderRadius: 19, borderWidth: 1 },
-  swatchLabel: { color: UI.text3, fontSize: 11, marginTop: 4, maxWidth: '92%' },
+  swatchLabel: { color: UI.text2, fontSize: 12, textAlign: 'center', marginTop: 4, maxWidth: '92%' },
   inline: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
   hexDot: { width: 26, height: 26, borderRadius: 13 },
   input: {
-    color: UI.text,
+    minWidth: 0, minHeight: 44, color: UI.text,
     backgroundColor: UI.fg(0.06),
     borderRadius: 12,
     borderWidth: 1,
@@ -1147,13 +1111,13 @@ const styles = themedSheet(() => ({
     fontSize: 14,
   },
   btn: {
-    paddingHorizontal: 16,
+    minHeight: 44, paddingHorizontal: 16,
     paddingVertical: 10,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  btnGhost: {
+  btnGhost: { minHeight: 44,
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderRadius: 12,

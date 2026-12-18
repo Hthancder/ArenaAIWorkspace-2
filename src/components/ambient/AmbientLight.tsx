@@ -1,22 +1,23 @@
 // HolySic Ambient Light — a YouTube "ambient mode" for music. The cover's real colours bleed
-// out into the player: a huge blurred copy of the artwork floods the background, a soft glow
+// out into the player: a soft room made from the artwork palette, and a glow
 // shaped like the cover's colour layout (each corner glows its own colour) surrounds the art,
 // and the light breathes with the bass. Changing songs crossfades the light over ~1 s.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Image, Platform, StyleSheet, View, ViewStyle } from 'react-native';
+import { Animated, Easing, Platform, StyleSheet, View, ViewStyle } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Defs, Ellipse, RadialGradient, Rect, Stop } from 'react-native-svg';
-import { normalizeArtworkUrl } from '../ArtworkImage';
 import { perfCount } from '../../services/perfProbe';
 import { useOnScreen } from '../../services/appActivity';
 import { audioEngine } from '../../services/audio/audioEngine';
 import { useHolySic } from '../../context/HolySicContext';
 import { getUi } from '../../theme/ui';
 import { Tilt } from '../../services/motion/tilt';
+import { SleeveLight } from './SleeveLight';
+import type { SleeveLighting } from '../../services/artwork/sleeveLighting';
 import { LowRes } from '../ui/LowRes';
 
-export interface AmbientColors {
+export interface AmbientColors extends SleeveLighting {
   primary: string;
   secondary: string;
   dark: string;
@@ -46,10 +47,12 @@ export function useAmbientEnergy(activeIn: boolean, breathing: boolean, isPlayin
     const to = (v: number, ms: number, easing = Easing.out(Easing.quad)) =>
       Animated.timing(energy, { toValue: v, duration: ms, easing, useNativeDriver: true });
     if (!breathing || !isPlaying) {
-      to(isPlaying ? 0.5 : 0.24, 700, Easing.inOut(Easing.quad)).start();
-      return;
+      const settle = to(isPlaying ? 0.5 : 0.24, 700, Easing.inOut(Easing.quad));
+      settle.start();
+      return () => settle.stop();
     }
     let level = 0.35;
+    let displayed = -1;
     let lastReal = 0;
     let lastPush = 0;
     let calm: Animated.CompositeAnimation | null = null;
@@ -65,8 +68,10 @@ export function useAmbientEnergy(activeIn: boolean, breathing: boolean, isPlayin
       calm.start();
     };
     const stopCalm = () => {
-      calm?.stop();
+      if (!calm) return;
+      calm.stop();
       calm = null;
+      displayed = -1;
     };
     const unsub = audioEngine.subscribeSpectrum((b) => {
       const now = Date.now();
@@ -85,11 +90,13 @@ export function useAmbientEnergy(activeIn: boolean, breathing: boolean, isPlayin
       const target = Math.min(1, bass * 0.85 + all * 0.35);
       // fast attack, slow release, like a light reacting to a kick drum. Smoothed here and sent
       // as one value (not a new native animation per event: that was 3 bridge calls each time)
-      const next = target > level ? level + (target - level) * 0.6 : level + (target - level) * 0.1;
-      if (Math.abs(next - level) < 0.008) return;
-      level = next;
+      // Quantize only the visual update, not the smoothing state. Otherwise
+      // a release step under .008 is lost forever, freezing on quiet music.
+      level += (target - level) * (target > level ? .6 : .1);
+      if (Math.abs(level - displayed) < .008) return;
+      displayed = level;
       perfCount('anim:ambient');
-      energy.setValue(next);
+      energy.setValue(level);
     });
     const watch = setInterval(() => {
       if (Date.now() - lastReal > 1200) startCalm();
@@ -119,22 +126,46 @@ export function useCrossfade<T>(key: string, value: T, ms = 1000): Layer<T>[] {
   const [layers, setLayers] = useState<Layer<T>[]>(() => [
     { key, value, op: new Animated.Value(1) },
   ]);
+  const latest = useRef(layers[0]);
   useEffect(() => {
-    setLayers((prev) => {
-      if (prev[prev.length - 1]?.key === key) return prev;
-      const op = new Animated.Value(0);
-      Animated.timing(op, {
-        toValue: 1,
-        duration: ms,
-        easing: Easing.inOut(Easing.quad),
-        useNativeDriver: true,
-      }).start(({ finished }) => {
-        if (finished) setLayers((cur) => cur.filter((l) => l.key === key));
-      });
-      return [...prev.slice(-1), { key, value: valueRef.current, op }];
+    const previous = latest.current;
+    if (previous.key === key) {
+      previous.op.setValue(1);
+      setLayers(cur => cur.length === 1 ? cur : [previous]);
+      return;
+    }
+    const next = { key, value: valueRef.current, op: new Animated.Value(ms>0?0:1) };
+    latest.current = next;
+    if(ms<=0){setLayers([next]);return;}
+    previous.op.setValue(1);
+    setLayers([previous, next]);
+    const transition = Animated.timing(next.op, {
+      toValue: 1, duration: ms, easing: Easing.inOut(Easing.quad), useNativeDriver: true,
     });
+    let active = true;
+    transition.start(({ finished }) => {
+      if (finished && active) setLayers(cur => cur[cur.length - 1] === next ? [next] : cur);
+    });
+    return () => { active = false; transition.stop(); };
   }, [key, ms]);
   return layers;
+}
+
+// Unlike opaque artwork, two transparent lights add up. Fade the old one
+// out on the same clock, otherwise it flashes just before its removal. Keep
+// the entire opacity branch on the small native surface, not the room.
+function useLightLayers(key: string, colors: AmbientColors, ms: number,
+  strength: number | Animated.AnimatedInterpolation<number>) {
+  const layers = useCrossfade(key, colors, ms);
+  return useMemo(() => {
+    if (layers.length === 1) return [{ ...layers[0], op: strength }];
+    const incoming = layers[1].op;
+    const outgoing = incoming.interpolate({ inputRange: [0, 1], outputRange: [1, 0] });
+    return [
+      { ...layers[0], op: Animated.multiply<number>(outgoing, strength) },
+      { ...layers[1], op: Animated.multiply<number>(incoming, strength) },
+    ];
+  }, [layers, strength]);
 }
 
 export const canShowImage = (uri: string) =>
@@ -201,72 +232,71 @@ function useDrift(amount: number) {
 
 // ---------------------------------------------------------------- full-screen backdrop
 
-/** Full-screen ambient backdrop for the player: blurred cover flood + colour lobes + scrim. */
+type RoomFocus = 'sleeve' | 'words' | 'utility';
+
+/** Two soft fields, drawn once per palette instead of blurring a second cover.
+ *  The baseline is dark and constant when the colour changes; only light
+ *  belongs to the art, neither the lyrics stage nor the transport text. */
+const RoomFields=React.memo(({colors, level, wide, focus}:{
+  colors:AmbientColors;level:number;wide:boolean;focus:RoomFocus;
+})=>{
+  const ids=useIds(2);
+  const sleeve=focus==='sleeve';
+  const words=focus==='words';
+  const far=wide?29:50;
+  const upper=wide ? 33 : sleeve ? 35 : 24;
+  // A distant wash in the album palette, distinct from the immediate
+  // contour light. Do not relight the transport or the reading pane.
+  const key = colors.corners[0];
+  const bounce = colors.corners[3];
+  const strength=level*(sleeve ? .38 : words ? .32 : .23);
+  return <Svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none">
+    <Defs>
+      <RadialGradient id={ids[0]} cx="50%" cy="50%" rx="50%" ry="50%">
+        <Stop offset="0" stopColor={key} stopOpacity={strength}/>
+        <Stop offset=".44" stopColor={key} stopOpacity={strength*.64}/>
+        <Stop offset="1" stopColor={key} stopOpacity={0}/>
+      </RadialGradient>
+      <RadialGradient id={ids[1]} cx="50%" cy="50%" rx="50%" ry="50%">
+        <Stop offset="0" stopColor={bounce} stopOpacity={strength*.72}/>
+        <Stop offset=".49" stopColor={bounce} stopOpacity={strength*.4}/>
+        <Stop offset="1" stopColor={bounce} stopOpacity={0}/>
+      </RadialGradient>
+    </Defs>
+    <Ellipse cx={far-(wide?2:18)} cy={upper} rx={wide?34:63} ry={sleeve?53:45} fill={"url(#"+ids[0]+")"}/>
+    <Ellipse cx={far+(wide?4:27)} cy={sleeve?53:49} rx={wide?27:46} ry={sleeve?43:34} fill={"url(#"+ids[1]+")"}/>
+  </Svg>;
+});
+
+/** Only the uncovered artwork pane uses live light motion. The quieter views
+ *  still follow album colours without adding a time/spectrum subscriber. */
 export const AmbientBackdrop: React.FC<{
-  artworkUrl?: string;
   colors: AmbientColors;
   level: number;
   energy: Animated.Value;
-  /** Reduce Motion: breathe with opacity only, never zoom */
+  focus: RoomFocus;
+  wide: boolean;
   still?: boolean;
-  /** motion effects: points the light drifts with the tilt (0 = fixed) */
   drift?: number;
-  /** covered by the music video's ambient blur: no breathing (it would force a full-screen
-   *  re-blur on every energy step, between the video's own frames) */
   rest?: boolean;
-}> = React.memo(({ artworkUrl, colors, level, energy, still, drift = 0, rest = false }) => {
-  const uri = normalizeArtworkUrl(artworkUrl);
-  const layers = useCrossfade(`${uri}|${colors.primary}|${colors.corners.join()}`, {
-    uri,
-    colors,
-  });
-  const breathe = rest ? 0.86 : energy.interpolate({ inputRange: [0, 1], outputRange: [0.72, 1] });
-  const scale =
-    still || rest ? 1 : energy.interpolate({ inputRange: [0, 1], outputRange: [1, 1.07] });
-  const driftStyle = useDrift(drift);
-  return (
-    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      {layers.map((l) => (
-        <Animated.View key={l.key} style={[StyleSheet.absoluteFill, { opacity: l.op }]}>
-          <LinearGradient
-            colors={[l.value.colors.dark, '#050507']}
-            start={{ x: 0.2, y: 0 }}
-            end={{ x: 0.8, y: 1 }}
-            style={StyleSheet.absoluteFill}
-          />
-          {/* the light is far behind the cover: it drifts with the eye. Only the oversized
-              flood and lobes move — the base gradient and the scrim stay put (no edges) */}
-          <Animated.View style={[StyleSheet.absoluteFill, driftStyle]}>
-            {canShowImage(l.value.uri) && (
-              <Image
-                source={{ uri: l.value.uri }}
-                blurRadius={Platform.OS === 'web' ? 80 : 70}
-                resizeMode="cover"
-                style={[styles.flood, { opacity: 0.62 * level }]}
-              />
-            )}
-            {/* the breathing opacity goes on the lobes' small box, not on this big one */}
-            <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ scale }] }]}>
-              <View style={styles.lobesTop}>
-                <Lobes
-                  colors={l.value.colors}
-                  strength={0.9 * level}
-                  spread={1.6}
-                  opacity={breathe}
-                />
-              </View>
-            </Animated.View>
-          </Animated.View>
-        </Animated.View>
-      ))}
-      {/* legibility scrim: lighter at the top where the cover sits, darker under the controls */}
-      <LinearGradient
-        colors={['rgba(0,0,0,0.08)', 'rgba(0,0,0,0.26)', 'rgba(0,0,0,0.5)']}
-        locations={[0, 0.45, 1]}
-        style={StyleSheet.absoluteFill}
-      />
-    </View>
-  );
+}> = React.memo(({colors, level, energy, focus, wide, still, drift = 0, rest = false}) => {
+  const moving = focus==='sleeve' && !still && !rest;
+  const light = useMemo(() => energy.interpolate({inputRange:[0,1],outputRange:[.77,1]}),[energy]);
+  const layers = useLightLayers(colors.corners.join('|'), colors, still || rest ? 0 : 330, moving ? light : 1);
+  const driftStyle = useDrift(moving ? drift : 0);
+  return <View pointerEvents="none" testID="player-light-room"
+      style={[StyleSheet.absoluteFill,{overflow:'hidden',backgroundColor:'#0a0a10'}]}>
+    <Animated.View style={[StyleSheet.absoluteFill,driftStyle]}>
+      {layers.map(layer => <LowRes key={layer.key} opacity={layer.op}>
+        <RoomFields colors={layer.value} level={level} wide={wide} focus={focus}/>
+      </LowRes>)}
+    </Animated.View>
+    {wide
+      ? <LinearGradient colors={['#08090b00','#08090b23','#08090bc0']} locations={[0,.53,1]}
+          start={{x:0,y:.5}} end={{x:1,y:.5}} style={StyleSheet.absoluteFill}/>
+      : <LinearGradient colors={['#08090b00','#08090b19','#08090bed']} locations={[0,.61,1]}
+          style={StyleSheet.absoluteFill}/>}
+  </View>;
 });
 
 // ---------------------------------------------------------------- glow around the cover
@@ -283,41 +313,54 @@ export const CoverGlow: React.FC<{
   /** motion effects: points the glow drifts with the tilt — it sits behind the cover */
   drift?: number;
 }> = ({ colors, level, energy, size, children, style, still, drift = 0 }) => {
-  const layers = useCrossfade(`${colors.primary}|${colors.corners.join()}`, colors);
-  const driftStyle = useDrift(drift);
-  const pad = size * 0.55;
-  const opacity = energy.interpolate({ inputRange: [0, 1], outputRange: [0.55, 1] });
-  const scale = still ? 1 : energy.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1.1] });
   return (
     <View style={style}>
-      {level > 0 && (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            { position: 'absolute', left: -pad, top: -pad, right: -pad, bottom: -pad },
-            driftStyle,
-          ]}
-        >
-          <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ scale }] }]}>
-            {layers.map((l) => (
-              <Animated.View key={l.key} style={[StyleSheet.absoluteFill, { opacity: l.op }]}>
-                <Lobes colors={l.value} strength={level} spread={1.3} opacity={opacity} />
-              </Animated.View>
-            ))}
-          </Animated.View>
-        </Animated.View>
-      )}
+      {level > 0 && <Aura {...{ colors, level, energy, size, still, drift }} />}
       {children}
     </View>
   );
 };
 
+// Mount only the light, never a second photograph. With the effect off there
+// are no invisible transitions or energy subscriptions on a song change.
+const Aura = React.memo(function Aura({ colors, level, energy, size, still, drift }: {
+  colors: AmbientColors; level: number; energy: Animated.Value; size: number;
+  still?: boolean; drift: number;
+}) {
+  const motion = useOnScreen() && !still;
+  const key = colors.rim ? colors.rim.join()+'|'+colors.rimY : [colors.primary, colors.secondary, ...colors.corners].join();
+  const driftStyle = useDrift(motion ? drift : 0);
+  const opacity = useMemo(() => energy.interpolate({
+    inputRange: [0, .12, 1], outputRange: [.57, .72, 1],
+  }), [energy]);
+  const scale = useMemo(() => energy.interpolate({
+    inputRange: [0, .12, 1], outputRange: [.98, 1.01, 1.075],
+  }), [energy]);
+  const layers = useLightLayers(key, colors, motion ? 420 : 0, motion ? opacity : .78);
+  const x = -size * .38;
+  const y = -size * .235;
+  return (
+    <Animated.View pointerEvents="none" testID="player-cover-light"
+      style={[{ position: 'absolute', left:x, top:y, right:x, bottom:y }, driftStyle]}>
+      <Animated.View style={[StyleSheet.absoluteFill, motion && { transform: [{ scale }] }]}>
+        {layers.map(l => (
+          <LowRes key={l.key} opacity={l.op}>
+            <SleeveLight colors={l.value} level={level} />
+          </LowRes>
+        ))}
+      </Animated.View>
+    </Animated.View>
+  );
+});
+
 // ---------------------------------------------------------------- spill (mini player / Home)
 
-const Band: React.FC<{ colors: AmbientColors; level: number }> = ({ colors, level }) => {
+const Band = React.memo(function Band({ colors, level, opacity }: {
+  colors: AmbientColors; level: number; opacity: number | Animated.AnimatedInterpolation<number>;
+}) {
   const ids = useIds(4);
   return (
-    <LowRes>
+    <LowRes opacity={opacity}>
       <Svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none">
         <Defs>
           {colors.corners.map((c, i) => (
@@ -342,7 +385,7 @@ const Band: React.FC<{ colors: AmbientColors; level: number }> = ({ colors, leve
       </Svg>
     </LowRes>
   );
-};
+});
 
 const Wash: React.FC<{ colors: AmbientColors; level: number }> = ({ colors, level }) => {
   const ids = useIds(1);
@@ -373,21 +416,22 @@ export const AmbientSpill: React.FC<{
   colors: AmbientColors;
   level: number;
   style?: ViewStyle;
+  still?: boolean;
   /** 'band' = wide strip (mini player), 'wash' = top-of-screen wash fading downwards */
   variant?: 'band' | 'wash';
-}> = ({ colors, level, style, variant = 'band' }) => {
-  const layers = useCrossfade(`${colors.primary}|${colors.corners.join()}`, colors, 900);
+}> = ({ colors, level, style, still, variant = 'band' }) => {
+  // A queue change can reach the mini player while a larger sheet covers
+  // it. Adopt the new palette without animating behind that sheet.
+  const key = (variant === 'band' ? '' : colors.primary) + '|' + colors.corners.join();
+  const layers = useLightLayers(key, colors, still ? 0 : 420, 1);
   return (
     <View pointerEvents="none" style={style}>
-      {layers.map((l) => (
+      {layers.map(l => variant === 'band' ?
+        <Band key={l.key} colors={l.value} level={level} opacity={l.op}/> :
         <Animated.View key={l.key} style={[StyleSheet.absoluteFill, { opacity: l.op }]}>
-          {variant === 'band' ? (
-            <Band colors={l.value} level={level} />
-          ) : (
-            <Wash colors={l.value} level={level} />
-          )}
+          <Wash colors={l.value} level={level} />
         </Animated.View>
-      ))}
+      )}
     </View>
   );
 };
@@ -408,17 +452,3 @@ export function useAmbientColors(): AmbientColors {
     };
   }, [artColors, palette]);
 }
-
-const styles = StyleSheet.create({
-  // both reach past the bottom edge (they used to stop at 90 %: the strip with the Lyrics /
-  // Queue / Audio Lab buttons sat on the bare dark base, uncovered by the light)
-  // (same centres as before — the light still sits behind the cover — just taller)
-  flood: {
-    position: 'absolute',
-    top: '-40%',
-    left: '-45%',
-    width: '190%',
-    height: '150%',
-  },
-  lobesTop: { position: 'absolute', top: '-42%', left: '-30%', width: '160%', height: '152%' },
-});

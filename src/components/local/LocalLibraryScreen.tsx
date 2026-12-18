@@ -1,3 +1,4 @@
+import {useDockClearance} from '../ui/BrowseFrame';
 // "Nhạc trên máy" — Spotify-style Local Files, organised by the user's own folders.
 // A page that slides over the tabs (the mini player & tab bar stay visible, like Spotify), so the
 // full player and the ⋯ track menu open normally on top of it. Its sheets/prompts render in
@@ -36,6 +37,7 @@ import { NowPlayingBars } from '../ui/NowPlayingBars';
 import { ArtworkImage } from '../ArtworkImage';
 import { openSongEditor } from './SongInfoEditor';
 import { queueM3UImport } from '../merge/ImportModal';
+import { TrackPlaylistModal } from '../library/TrackPlaylistPicker';
 import { exportPlaylistM3U } from '../../services/import/playlistFiles';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { Tap } from '../ui/Tap';
@@ -52,6 +54,7 @@ type ActionItem = {
   onPress: () => void;
 };
 type Overlay =
+  | { type: 'playlist'; tracks: Track[]; initialName: string; createOnly?: boolean; onDone?: () => void }
   | { type: 'actions'; title: string; subtitle?: string; items: ActionItem[] }
   | {
       type: 'prompt';
@@ -166,6 +169,7 @@ const f0 = (a: LocalFile[]) => a[0];
 
 export const LocalLibraryScreen: React.FC = () => {
   const st = useLocalLibrary();
+  const clearance=useDockClearance();
   const insets = useSafeAreaInsets();
   const {
     prefs,
@@ -173,9 +177,6 @@ export const LocalLibraryScreen: React.FC = () => {
     playTrack,
     addToQueue,
     setActionTrack,
-    savePlaylistFromTracks,
-    playlists,
-    addTracksToPlaylist,
     showToast,
     haptic,
     currentTrack,
@@ -361,7 +362,7 @@ export const LocalLibraryScreen: React.FC = () => {
         );
       else if (skipMsg) showToast(skipMsg.charAt(0).toUpperCase() + skipMsg.slice(1));
     } catch (e: any) {
-      showToast(String(e?.message || e));
+      showToast(fileMoveMessage(e, vi));
     }
   };
 
@@ -400,49 +401,13 @@ export const LocalLibraryScreen: React.FC = () => {
     );
   };
 
-  const savePlaylist = (tracks: Track[], name: string) =>
-    setOverlay({
-      type: 'prompt',
-      title: vi ? 'Lưu thành playlist' : 'Save as playlist',
-      initial: name,
-      confirm: vi ? 'Lưu' : 'Save',
-      onSubmit: (v) => {
-        savePlaylistFromTracks(
-          v.trim() || name,
-          tracks,
-          vi ? 'Từ Nhạc trên máy' : 'From Local Files'
-        );
-        showToast(vi ? `Đã lưu playlist ${tracks.length} bài` : `Saved ${tracks.length} songs`);
-      },
-    });
-
-  /** selected songs → a new playlist or one you already have (mixing local and online songs) */
-  const toPlaylistMenu = (tracks: Track[], name: string, done?: () => void) =>
-    setOverlay({
-      type: 'actions',
-      title: vi ? `Thêm ${tracks.length} bài vào playlist` : `Add ${tracks.length} to a playlist`,
-      items: [
-        {
-          icon: 'add-circle-outline',
-          label: vi ? 'Playlist mới…' : 'New playlist…',
-          onPress: () => {
-            savePlaylist(tracks, name);
-            done?.();
-          },
-        },
-        ...playlists
-          .filter((p) => !p.isSystem)
-          .slice(0, 30)
-          .map((p) => ({
-            icon: 'musical-notes-outline' as const,
-            label: `${p.name} · ${p.tracks.length}`,
-            onPress: () => {
-              addTracksToPlaylist(p.id, tracks);
-              done?.();
-            },
-          })),
-      ],
-    });
+  const savePlaylist = (tracks: Track[], name: string, onDone?: () => void) => {
+    if (!tracks.length) {
+      showToast(vi ? 'Không có bài nào để thêm.' : 'No songs to add.');
+      return;
+    }
+    setOverlay({ type: 'playlist', tracks, initialName: name, createOnly: !onDone, onDone });
+  };
 
   const folderMenu = () =>
     setOverlay({
@@ -925,7 +890,7 @@ export const LocalLibraryScreen: React.FC = () => {
 
   const header = (
     <View>
-      <View style={styles.hero}>
+      {(!selecting || st.scanning || st.fetching) && <View style={styles.hero}>
         {nav.kind === 'folder' && !atRoot && !selecting ? (
           <Pressable
             onPress={() => setOverlay({ type: 'cover', dir: currentDir })}
@@ -1000,7 +965,7 @@ export const LocalLibraryScreen: React.FC = () => {
             </View>
           )}
         </View>
-      </View>
+      </View>}
 
       {scopeTracks.length > 0 && !selecting && (
         <View style={styles.playRow}>
@@ -1195,7 +1160,8 @@ export const LocalLibraryScreen: React.FC = () => {
         >
           <Ionicons name={selecting ? 'close' : 'chevron-back'} size={22} color={UI.text} />
         </Tap>
-        <Text numberOfLines={1} style={[styles.topTitle, { fontFamily }]}>
+        <Text key={selecting ? 'count' : 'title'} numberOfLines={selecting ? 2 : 1}
+          style={[styles.topTitle, { fontFamily }, selecting && { fontSize: 14 }]}>
           {selecting
             ? `${selected.size} ${vi ? 'đã chọn' : 'selected'}`
             : atRoot
@@ -1240,8 +1206,70 @@ export const LocalLibraryScreen: React.FC = () => {
         )}
       </View>
 
+      {/* Keep the selection tools next to their count, outside both the scrolling
+          list and the variable-height player dock. Pairs wrap together at large type. */}
+      {selecting && (
+        <View style={styles.selBar} testID="local-selection-actions">
+          <View style={styles.selPair}>
+            <SelAction
+              icon="arrow-redo-outline"
+              label={vi ? 'Chuyển' : 'Move'}
+              disabled={!selected.size}
+              onPress={() =>
+                setOverlay({
+                  type: 'move',
+                  paths: [...selected],
+                  onDone: () => {
+                    setSelecting(false);
+                    setSelected(new Set());
+                  },
+                })
+              }
+            />
+            <SelAction
+              icon="list-outline"
+              label={vi ? 'Hàng chờ' : 'Queue'}
+              disabled={!selected.size}
+              onPress={() => {
+                const ts = tracksForPaths([...selected]);
+                ts.forEach((t) => addToQueue(t, false));
+                showToast(vi ? `Đã thêm ${ts.length} bài vào hàng chờ` : `Queued ${ts.length} songs`);
+                setSelecting(false);
+                setSelected(new Set());
+              }}
+            />
+          </View>
+          <View style={styles.selPair}>
+            <SelAction
+              icon="albums-outline"
+              label="Playlist"
+              disabled={!selected.size}
+              onPress={() =>
+                savePlaylist(tracksForPaths([...selected]), title, () => {
+                  setSelecting(false);
+                  setSelected(new Set());
+                })
+              }
+            />
+            <SelAction
+              icon="trash-outline"
+              label={vi ? 'Xoá' : 'Delete'}
+              danger
+              disabled={!selected.size}
+              onPress={() =>
+                confirmDelete(
+                  [...selected],
+                  vi ? `${selected.size} mục đã chọn` : `${selected.size} items`
+                )
+              }
+            />
+          </View>
+        </View>
+      )}
+
       <FlatList
         data={items}
+        automaticallyAdjustKeyboardInsets
         keyExtractor={(i) => i.k}
         keyboardDismissMode="interactive"
         ListHeaderComponent={header}
@@ -1254,66 +1282,11 @@ export const LocalLibraryScreen: React.FC = () => {
                 ? renderPlaylist(item.pl)
                 : renderFile(item.file!)
         }
-        contentContainerStyle={{ paddingBottom: 190 + insets.bottom }}
+        contentContainerStyle={{ paddingBottom: clearance ?? 190 + insets.bottom }}
         keyboardShouldPersistTaps="handled"
         initialNumToRender={20}
         windowSize={11}
       />
-
-      {selecting && (
-        <View style={[styles.selBar, { bottom: 150 + insets.bottom }]}>
-          <SelAction
-            icon="arrow-redo-outline"
-            label={vi ? 'Chuyển' : 'Move'}
-            disabled={!selected.size}
-            onPress={() =>
-              setOverlay({
-                type: 'move',
-                paths: [...selected],
-                onDone: () => {
-                  setSelecting(false);
-                  setSelected(new Set());
-                },
-              })
-            }
-          />
-          <SelAction
-            icon="list-outline"
-            label={vi ? 'Hàng chờ' : 'Queue'}
-            disabled={!selected.size}
-            onPress={() => {
-              const ts = tracksForPaths([...selected]);
-              ts.forEach((t) => addToQueue(t, false));
-              showToast(vi ? `Đã thêm ${ts.length} bài vào hàng chờ` : `Queued ${ts.length} songs`);
-              setSelecting(false);
-              setSelected(new Set());
-            }}
-          />
-          <SelAction
-            icon="albums-outline"
-            label="Playlist"
-            disabled={!selected.size}
-            onPress={() =>
-              toPlaylistMenu(tracksForPaths([...selected]), title, () => {
-                setSelecting(false);
-                setSelected(new Set());
-              })
-            }
-          />
-          <SelAction
-            icon="trash-outline"
-            label={vi ? 'Xoá' : 'Delete'}
-            danger
-            disabled={!selected.size}
-            onPress={() =>
-              confirmDelete(
-                [...selected],
-                vi ? `${selected.size} mục đã chọn` : `${selected.size} items`
-              )
-            }
-          />
-        </View>
-      )}
     </View>
   );
 };
@@ -1337,6 +1310,8 @@ const SelAction: React.FC<{
   <Tap
     onPress={onPress}
     disabled={disabled}
+    accessibilityRole="button"
+    accessibilityLabel={label}
     style={[styles.selAction, disabled && { opacity: 0.35 }]}
   >
     <Ionicons name={icon} size={20} color={danger ? '#F87171' : UI.fg(1)} />
@@ -1453,6 +1428,10 @@ export const LocalOverlayHost: React.FC = () => {
   }, [st.openAt]);
   if (!o || st.openAt === null) return null;
   const close = () => setOverlay(null);
+  if (o.type === 'playlist') {
+    return <TrackPlaylistModal tracks={o.tracks} initialName={o.initialName} createOnly={o.createOnly}
+      description={vi ? 'Từ Nhạc trên máy' : 'From Local Files'} onAdded={o.onDone} onClose={close} />;
+  }
 
   return (
     <View style={StyleSheet.absoluteFill}>
@@ -1714,6 +1693,17 @@ const CoverPicker: React.FC<{
   );
 };
 
+function fileMoveMessage(error: unknown, vi: boolean) {
+  const code = error instanceof Error ? error.message : String(error);
+  if (code === 'lyrics_file_exists')
+    return vi ? 'Tên này đã có tệp lời. Chọn tên khác để giữ riêng lời của từng bài.' : 'Lyrics already exist at this name. Choose another name to keep them separate.';
+  if (code === 'lyrics_file_move_failed')
+    return vi ? 'Không chuyển được tệp lời. Bài nhạc đã được trả về vị trí cũ.' : 'Could not move the lyrics. The song was restored to its original location.';
+  if (code === 'file_move_recovery_required')
+    return vi ? 'Không khôi phục được vị trí cũ. Kiểm tra cả hai thư mục trong Tệp trước khi thử lại.' : 'Could not restore the original location. Check both folders in Files before retrying.';
+  return code;
+}
+
 const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 
 const PromptBody: React.FC<{
@@ -1733,7 +1723,7 @@ const PromptBody: React.FC<{
       await o.onSubmit(v);
       close();
     } catch (e: any) {
-      showToast(String(e?.message || e));
+      showToast(fileMoveMessage(e, vi));
       setBusy(false);
     }
   };
@@ -1777,6 +1767,7 @@ const MovePicker: React.FC<{
 }> = ({ o, close, vi, accent, onAccent, showToast }) => {
   const st = useLocalLibrary();
   const [path, setPath] = useState('');
+  const [busy, setBusy] = useState(false);
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState('');
   const node = LocalLibrary.folder(path) || st.root;
@@ -1786,14 +1777,20 @@ const MovePicker: React.FC<{
   );
   const allHere = sources.size === 1 && sources.has(path);
   const doMove = async () => {
-    const n = await LocalLibrary.move(o.paths, path);
-    close();
-    o.onDone?.();
-    showToast(
-      vi
-        ? `Đã chuyển ${n} mục vào “${path ? path.split('/').pop() : 'HolySic'}”`
-        : `Moved ${n} items to “${path ? path.split('/').pop() : 'HolySic'}”`
-    );
+    if (busy) return;
+    setBusy(true);
+    try {
+      const n = await LocalLibrary.move(o.paths, path);
+      close();
+      o.onDone?.();
+      showToast(vi ? `Đã chuyển ${n} mục vào “${path ? path.split('/').pop() : 'HolySic'}”`
+        : `Moved ${n} items to “${path ? path.split('/').pop() : 'HolySic'}”`);
+    } catch (error) {
+      o.onDone?.();
+      showToast(fileMoveMessage(error, vi));
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <>
@@ -1872,8 +1869,7 @@ const MovePicker: React.FC<{
           <Text style={styles.playText}>{vi ? 'Huỷ' : 'Cancel'}</Text>
         </Tap>
         <Tap
-          onPress={doMove}
-          disabled={allHere}
+          onPress={doMove} disabled={busy || allHere}
           style={[styles.dialogBtn, { backgroundColor: accent, opacity: allHere ? 0.4 : 1 }]}
         >
           <Text style={[styles.playText, { color: onAccent }]}>
@@ -2099,18 +2095,20 @@ const styles = themedSheet(() => ({
   helpText: { flex: 1, color: UI.fg(0.78), fontSize: 13.5, lineHeight: 19 },
   helpBtns: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 4 },
   selBar: {
-    position: 'absolute',
-    left: 14,
-    right: 14,
+    marginHorizontal: 12,
+    marginBottom: 6,
     flexDirection: 'row',
-    justifyContent: 'space-around',
-    paddingVertical: 10,
+    flexWrap: 'wrap',
+    rowGap: 8,
+    paddingVertical: 6,
     borderRadius: 20,
     backgroundColor: UI.shade(28, 28, 38, 0.97),
     borderWidth: 1,
     borderColor: UI.fg(0.1),
   },
-  selAction: { alignItems: 'center', gap: 4, minWidth: 64 },
+  selPair: { flexDirection: 'row', flexGrow: 1, minWidth: '50%', maxWidth: '100%' },
+  selAction: { width: '50%', alignItems: 'center', justifyContent: 'center', gap: 4,
+    paddingHorizontal: 5, minWidth: 56, minHeight: 44 },
   selLabel: { color: UI.text, fontSize: 11.5, fontWeight: '700' },
   scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: UI.shade(0, 0, 0, 0.55) },
   sheetWrap: { flex: 1, justifyContent: 'flex-end' },

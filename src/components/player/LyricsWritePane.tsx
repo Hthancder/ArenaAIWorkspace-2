@@ -14,6 +14,8 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Keyboard, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
 import { PlaybackClock } from '../../services/audio/playbackClock';
+import { fileOffsetSec } from '../../services/lyrics/lyricWords';
+import { audioEngine } from '../../services/audio/audioEngine';
 import { cleanLrcText, isMetaLine, setLrcTime, stripAllTimes } from '../../services/lyrics/lrcEdit';
 import {
   lrcLineOfTextLine,
@@ -55,6 +57,7 @@ export const LyricsWritePane: React.FC<{
   onSave: () => void;
   onGoSync: () => void;
   onGoSearch: () => void;
+  onCopyFrom: () => void;
 }> = ({
   text,
   onType,
@@ -69,6 +72,7 @@ export const LyricsWritePane: React.FC<{
   onSave,
   onGoSync,
   onGoSearch,
+  onCopyFrom,
 }) => {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
@@ -89,8 +93,9 @@ export const LyricsWritePane: React.FC<{
   // The words view shows exactly what was typed (spaces and all) while the LRC is the one it
   // wrote; any other change (undo, the sync tab, paste…) shows the LRC's words afresh.
   const [typed, setTyped] = useState<{ plain: string; forLrc: string } | null>(null);
-  const derived = useMemo(() => lyricsTextOnly(text), [text]);
-  const plain = typed && typed.forLrc === text ? typed.plain : derived;
+  // Raw LRC editing must not strip/reparse the whole song for a words view that is not shown.
+  // A words-view keystroke already produced the exact plain text in typeWords below.
+  const plain=useMemo(()=>view!=='words'?'':typed?.forLrc===text?typed.plain:lyricsTextOnly(text),[view,typed,text]);
 
   const typeWords = (v: string) => {
     const r = mergeTextEdit(text, v);
@@ -117,7 +122,8 @@ export const LyricsWritePane: React.FC<{
       );
       return;
     }
-    const t = Math.max(0, Math.round((PlaybackClock.now(isPlaying) - lyricsOffsetSec) * 100) / 100);
+    const position = audioEngine.positionNow() ?? PlaybackClock.now(isPlaying);
+    const t = Math.max(0, Math.round((position - lyricsOffsetSec + fileOffsetSec(text)) * 100) / 100);
     haptic('light');
     const next = setLrcTime(text, raw, t);
     onChange(next);
@@ -131,8 +137,24 @@ export const LyricsWritePane: React.FC<{
     setSelection({ start: pos, end: pos });
   };
 
+  // The platform may present its own paste permission dialog. A late approval
+  // must not replace newer typing, another paste or a newly opened editor.
+  const pasteSequence = useRef(0);
+  const latestText = useRef(text);
+  latestText.current = text;
+  React.useEffect(() => () => { pasteSequence.current++; }, []);
   const paste = async () => {
-    const clip = await Clipboard.getStringAsync().catch(() => '');
+    const request = ++pasteSequence.current;
+    const clip = await Clipboard.getStringAsync().catch(() => null);
+    if (request !== pasteSequence.current) return;
+    if (latestText.current !== text) {
+      showToast(vi ? 'Lời đã đổi · Dán lại nếu cần' : 'Lyrics changed · Paste again if needed');
+      return;
+    }
+    if (clip === null) {
+      showToast(vi ? 'Không đọc được bộ nhớ tạm' : 'Could not read the clipboard');
+      return;
+    }
     if (!clip.trim()) {
       showToast(vi ? 'Bộ nhớ tạm đang trống' : 'Clipboard is empty');
       return;
@@ -194,6 +216,13 @@ export const LyricsWritePane: React.FC<{
     on?: boolean;
   }[] = [];
   menuItems.push({
+    id: 'fromSong',
+    icon: 'copy-outline',
+    label: vi ? 'Lấy lời từ bài khác' : 'Copy from another song',
+    note: vi ? 'Chọn bài trên máy và xem trước lời' : 'Choose a song and preview its lyrics',
+    onPress: onCopyFrom,
+  });
+  menuItems.push({
     id: 'view',
     icon: 'code-slash',
     label: vi ? 'Hiện mã thời gian (LRC)' : 'Show time codes (LRC)',
@@ -237,7 +266,10 @@ export const LyricsWritePane: React.FC<{
       label: vi ? 'Sao chép lời' : 'Copy lyrics',
       note: vi ? 'Dạng LRC, kèm giờ — dán sang app khác' : 'As LRC, with times',
       onPress: async () => {
-        await Clipboard.setStringAsync(text).catch(() => undefined);
+        if (!await Clipboard.setStringAsync(text).catch(() => false)) {
+          showToast(vi ? 'Không sao chép được lời' : 'Could not copy lyrics');
+          return;
+        }
         haptic('light');
         showToast(vi ? 'Đã sao chép lời (LRC)' : 'Lyrics copied (LRC)');
       },

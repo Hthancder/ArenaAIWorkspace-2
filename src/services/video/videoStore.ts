@@ -1,8 +1,9 @@
 // Shared state of the music video (one muted player for the whole app, see MusicVideoHost).
 // Outside React context on purpose: it changes often and only the video views care.
 
+import type { MatchIssue } from './mvDiscovery';
 import { useSyncExternalStore } from 'react';
-import type { VideoPlayer } from 'expo-video';
+import type { useMvPlayer } from '../../components/video/MvPicture';
 
 export type VideoStatus =
   | 'off'
@@ -20,6 +21,7 @@ export interface VideoState {
   trackId: string | null;
   videoId: string | null;
   status: VideoStatus;
+  issue?: MatchIssue;
   /** "720p · H.264 · YouTube visionOS" */
   label?: string;
   /** width / height of the picture */
@@ -55,12 +57,13 @@ export const VideoStore = {
   get: () => state,
   set(patch: Partial<VideoState>) {
     const next = { ...state, ...patch };
+    if (patch.status && patch.status !== 'none') next.issue = undefined;
     if ((Object.keys(next) as (keyof VideoState)[]).every((k) => next[k] === state[k])) return;
     state = next;
     subs.forEach((f) => f());
   },
   subscribe,
-  player: null as VideoPlayer | null,
+  player: null as ReturnType<typeof useMvPlayer> | null,
   /** load this song's video now (auto-play off) */
   request(trackId: string) {
     VideoStore.set({ requested: trackId });
@@ -104,18 +107,23 @@ export const useVideoHidden = () =>
 
 // ── which views are on screen and "live" (the picture moves only while one is) ──
 let live = 0;
+let windows = 0;
 const liveSubs = new Set<() => void>();
 const dropSubs = new Set<() => void>();
 export const VideoLive = {
-  hold() {
+  /** A visible Document PiP window can outlive the active tab. */
+  inWindow: () => windows > 0,
+  hold(inWindow = false) {
     live += 1;
-    if (live === 1) liveSubs.forEach((f) => f());
+    if (inWindow) windows += 1;
+    if (live === 1 || inWindow) liveSubs.forEach((f) => f());
     let done = false;
     return () => {
       if (done) return;
       done = true;
       live = Math.max(0, live - 1);
-      if (live === 0) liveSubs.forEach((f) => f());
+      if (inWindow) windows = Math.max(0, windows - 1);
+      if (live === 0 || inWindow) liveSubs.forEach((f) => f());
       // one view went away while another still shows the picture (the camera button hid the
       // video, the blurred background stays): the host nudges the shared player
       else dropSubs.forEach((f) => f());
