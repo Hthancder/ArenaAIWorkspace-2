@@ -23,10 +23,10 @@ if (!fs.existsSync(file)) {
 }
 let src = fs.readFileSync(file, 'utf8');
 const MARK = '// HOLYSIC-PATCH v2';
-if (src.includes(MARK)) {
-  console.log('patch-expo-audio: already patched');
-  process.exit(0);
-}
+const COMMANDS = '// HOLYSIC-COMMANDS v1';
+const CLOCK = '// HOLYSIC-JUKEBOX-CLOCK v1';
+const recordsFile = path.join(path.dirname(file), 'AudioRecords.swift');
+let records = fs.readFileSync(recordsFile,'utf8');
 
 const edits = [
   {
@@ -85,7 +85,7 @@ const edits = [
   },
 ];
 
-for (const e of edits) {
+for (const e of (src.includes(MARK) ? [] : edits)) {
   const n = src.split(e.from).length - 1;
   if (n !== 1) {
     console.error(`patch-expo-audio: "${e.name}" matched ${n}× (expected 1) — expo-audio changed?`);
@@ -94,5 +94,65 @@ for (const e of edits) {
   src = src.replace(e.from, e.to);
 }
 
+// Block-based MPRemoteCommand handlers must be removed by token. Replacing
+// an AVPlayer for every track otherwise leaves multiple toggles on the headset.
+if (!src.includes(COMMANDS)) {
+  const names = ['play', 'pause', 'togglePlayPause', 'changePlaybackPosition', 'skipForward', 'skipBackward'];
+  function once(from, to) {
+    if (src.split(from).length !== 2) throw Error('Unexpected expo-audio remote command layout: ' + from);
+    src = src.replace(from,to);
+  }
+  const enable = '  private func enableRemoteCommands(options: LockScreenOptions?) {';
+  once(enable,`  ${COMMANDS}
+  private var holyTargets: [(MPRemoteCommand, Any)] = []
+
+  private func clearHolyTargets() {
+    for (command, token) in holyTargets { command.removeTarget(token) }
+    holyTargets.removeAll()
+  }
+
+${enable}
+    clearHolyTargets()`);
+  for (const name of names) {
+    const add = 'remoteCommandCenter.' + name + 'Command.addTarget {';
+    once(add, 'let ' + name + 'Token = ' + add);
+  }
+  const enabled = '    remoteCommandCenter.playCommand.isEnabled = true';
+  once(enabled, '    holyTargets = [\n' + names.map(name =>
+    '      (remoteCommandCenter.' + name + 'Command, ' + name + 'Token)'
+  ).join(',\n') + '\n    ]\n' + enabled);
+  once(names.map(name => '    remoteCommandCenter.' + name + 'Command.removeTarget(self)').join('\n'),
+    '    clearHolyTargets()');
+}
+
+if (!src.includes(CLOCK)) {
+  function exact(from,to) {
+    if(src.split(from).length!==2)throw Error('Unexpected expo-audio clock layout: '+from);
+    src=src.replace(from,to);
+  }
+  exact('    nowPlayingInfo[MPMediaItemPropertyPlaybackDuration] = player.duration\n    nowPlayingInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = player.currentTime',
+    '    '+CLOCK+'\n'+
+    '    let origin = player.metadata?.holyOrigin ?? 0\n'+
+    '    let measured = player.metadata?.holyDuration ?? player.duration\n'+
+    '    nowPlayingInfo[MPMediaItemPropertyPlaybackDuration] = measured\n'+
+    '    nowPlayingInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = min(measured, max(0, player.currentTime - origin))');
+  exact('    nowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate] = player.isPlaying ? player.ref.rate : 1.0',
+    '    nowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate] = player.isPlaying ? player.ref.rate : 0.0');
+  exact('      let seekTime = CMTime(seconds: event.positionTime, preferredTimescale: 1)\n      player.ref.seek(to: seekTime)',
+    '      guard event.positionTime.isFinite else { return .commandFailed }\n'+
+    '      if let origin = player.metadata?.holyOrigin, let lo = player.metadata?.holyMin, let hi = player.metadata?.holyMax {\n'+
+    '        let seekTime = CMTime(seconds: min(hi, max(lo, event.positionTime + origin)), preferredTimescale: 1000)\n'+
+    '        player.ref.seek(to: seekTime, toleranceBefore: .zero, toleranceAfter: .zero)\n'+
+    '      } else {\n'+
+    '        player.ref.seek(to: CMTime(seconds: event.positionTime, preferredTimescale: 1))\n'+
+    '      }');
+}
+if (!records.includes(CLOCK)) {
+  const begin='struct Metadata: Record {';
+  if(records.split(begin).length!==2)throw Error('Unexpected ExpoAudio Metadata layout');
+  records=records.replace(begin,begin+'\n  '+CLOCK+'\n'+
+    '  @Field var holyOrigin: Double?\n  @Field var holyDuration: Double?\n  @Field var holyMin: Double?\n  @Field var holyMax: Double?');
+}
+fs.writeFileSync(recordsFile, records);
 fs.writeFileSync(file, src);
 console.log('patch-expo-audio: MediaController patched (artwork once per song)');

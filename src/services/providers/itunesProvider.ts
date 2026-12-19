@@ -1,6 +1,7 @@
 // Apple / iTunes Catalog & High-Quality AAC Stream Provider
 // Works 100% natively on iOS AND with open CORS (*) in every browser!
 
+import { albumPosition } from '../home/savedAlbum';
 import { AlbumSummary, ArtistSummary, Track } from '../../types/music';
 
 function upgradeArtwork(url?: string, size = 600): string {
@@ -40,6 +41,7 @@ export function mapItunesTrack(item: any): Track | null {
     artists: [artist],
     album: item.collectionName || undefined,
     albumId: item.collectionId ? String(item.collectionId) : undefined,
+    albumPosition: albumPosition(item),
     artistId: item.artistId ? String(item.artistId) : undefined,
     artworkUrl: upgradeArtwork(item.artworkUrl100 || item.artworkUrl60, 600),
     durationSec: fullDurationSec,
@@ -53,25 +55,56 @@ export function mapItunesTrack(item: any): Track | null {
   };
 }
 
+/** Opt-in for the single GET adapter. Mirror-based providers already have
+ * their own fallback. This never replays an agent turn, tool dispatch or POST. */
+export interface CatalogueReadRecovery {
+  authorize: () => Promise<boolean>;
+  onRetry: () => void;
+}
+async function readTracks(url:string, signal:AbortSignal, recovery?:CatalogueReadRecovery):Promise<Response> {
+  const first = await fetch(url, { signal });
+  // Unknown transport failures, bad content, empty lists, rate limits and
+  // explicit server backoff all fall through to the normal result handling.
+  if (!recovery || ![502, 503, 504].includes(first.status) ||
+      first.headers?.has?.('Retry-After') !== false || signal.aborted) return first;
+  // Stay inside the original source job and its deadline, including the wait.
+  await new Promise<void>(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 400);
+    signal.addEventListener('abort', finish, { once: true });
+  });
+  if (signal.aborted || !await recovery.authorize() || signal.aborted) return first;
+  recovery.onRetry();
+  return fetch(url, { signal });
+}
+
 export async function searchItunesTracks(
   query: string,
   limit = 24,
-  country: 'VN' | 'US' = 'VN'
+  country: 'VN' | 'US' = 'VN',
+  signal?: AbortSignal,
+  recovery?: CatalogueReadRecovery
 ): Promise<Track[]> {
   if (!query.trim()) return [];
   try {
     const encoded = encodeURIComponent(query.trim());
     const url = `https://itunes.apple.com/search?term=${encoded}&media=music&entity=song&limit=${limit}&country=${country}`;
-    const res = await fetchWithTimeout(url);
-    if (!res.ok) return [];
+    const res = signal ? await readTracks(url, signal, recovery) : await fetchWithTimeout(url);
+    if (!res.ok) throw new Error('HTTP '+res.status);
     const data = await res.json();
+    if (!Array.isArray(data?.results)) throw new Error('Invalid catalogue response');
     const list: Track[] = [];
     for (const raw of data?.results || []) {
       const mapped = mapItunesTrack(raw);
       if (mapped) list.push(mapped);
     }
     return list;
-  } catch {
+  } catch (error) {
+    if (signal) throw error;
     return [];
   }
 }
@@ -79,15 +112,17 @@ export async function searchItunesTracks(
 export async function searchItunesAlbums(
   query: string,
   limit = 10,
-  country: 'VN' | 'US' = 'VN'
+  country: 'VN' | 'US' = 'VN',
+  signal?: AbortSignal
 ): Promise<AlbumSummary[]> {
   if (!query.trim()) return [];
   try {
     const encoded = encodeURIComponent(query.trim());
     const url = `https://itunes.apple.com/search?term=${encoded}&media=music&entity=album&limit=${limit}&country=${country}`;
-    const res = await fetchWithTimeout(url);
-    if (!res.ok) return [];
+    const res = signal ? await fetch(url, {signal}) : await fetchWithTimeout(url);
+    if (!res.ok) throw new Error('HTTP '+res.status);
     const data = await res.json();
+    if (!Array.isArray(data?.results)) throw new Error('Invalid catalogue response');
     return (data?.results || [])
       .filter((r: any) => r.collectionId && r.collectionName)
       .map((r: any): AlbumSummary => ({
@@ -99,7 +134,8 @@ export async function searchItunesAlbums(
         trackCount: r.trackCount,
         genre: r.primaryGenreName,
       }));
-  } catch {
+  } catch (error) {
+    if (signal) throw error;
     return [];
   }
 }
@@ -158,6 +194,8 @@ export async function fetchArtistDetails(artistNameOrId: string): Promise<Artist
           };
         }
       }
+      // A numeric artist key must never fall through to an unrelated text search.
+      return null;
     }
     const tracks = await searchItunesTracks(artistNameOrId, 18, 'VN');
     const albums = await searchItunesAlbums(artistNameOrId, 8, 'VN');

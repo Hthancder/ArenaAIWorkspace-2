@@ -5,10 +5,11 @@
 //    pure JS (jpeg-js), so no native module is needed and Expo Go keeps working.
 //  • Built-in SVG covers: reads their gradient colours straight from the markup.
 
-import { Platform } from 'react-native';
+import { sleeveLighting, type SleeveLighting } from './sleeveLighting';
+import { Image as NativeImage, Platform } from 'react-native';
 import { decodeSvgDataUri, normalizeArtworkUrl } from '../../components/ArtworkImage';
 
-export interface ArtColors {
+export interface ArtColors extends SleeveLighting {
   /** Most prominent vivid colour */
   primary: string;
   /** Second colour from a different part of the cover (for the mesh / second glow lobe) */
@@ -69,7 +70,7 @@ const hueDist = (a: number, b: number) => {
 };
 
 /** Hue-bucket quantiser: favours vivid, mid-light colours, like Android's Palette "vibrant". */
-export function analysePixels(pixels: RGB[], gridWidth = 0): ArtColors | null {
+export function analysePixels(pixels: RGB[], gridWidth = 0, aspect?: number): ArtColors | null {
   if (pixels.length === 0) return null;
   const base = analyseCore(pixels);
   if (!base) return null;
@@ -88,7 +89,7 @@ export function analysePixels(pixels: RGB[], gridWidth = 0): ArtColors | null {
       glowTone([parseHex(c)!], base)
     ) as [string, string, string, string];
   }
-  return { ...base, corners };
+  return { ...base, corners, ...sleeveLighting(pixels, gridWidth, aspect) };
 }
 
 /** A region's colour made glow-friendly: its dominant vivid hue (averaging opposite hues would
@@ -270,7 +271,7 @@ function fromCanvas(url: string): Promise<ArtColors | null> {
         const px: RGB[] = [];
         for (let i = 0; i < d.length; i += 4)
           px.push(d[i + 3] > 128 ? [d[i], d[i + 1], d[i + 2]] : [0, 0, 0]);
-        resolve(analysePixels(px, S));
+        resolve(analysePixels(px, S, img.naturalWidth / img.naturalHeight));
       } catch {
         resolve(null); // tainted canvas (no CORS)
       }
@@ -327,6 +328,34 @@ async function fromJpeg(url: string): Promise<ArtColors | null> {
   }
 }
 
+// Native already owns a saved PNG/WebP/HEIC. Sample a tiny JPEG from it
+// rather than letting a perfectly visible local cover fall back to a black room.
+async function fromNativeThumb(uri:string):Promise<ArtColors|null> {
+  if (!uri.startsWith('file:///')&&
+      !(uri.startsWith('data:image/')&&uri.length<2_800_000))return null;
+  try {
+    const {File}=await import('expo-file-system');
+    if(uri.startsWith('file:///')&&new File(uri).size>8*1024*1024)return null;
+    const {width,height}=await NativeImage.getSize(uri);
+    if(width<=0||height<=0||width*height>16_000_000)return null;
+    const {ImageManipulator,SaveFormat}=await import('expo-image-manipulator');
+    const task=ImageManipulator.manipulate(uri);
+    try {
+      task.resize({width:32,height:32});
+      const frame=await task.renderAsync();
+      try {
+        const small=await frame.saveAsync({format:SaveFormat.JPEG,compress:.78,base64:true});
+        try { return small.base64?await fromJpeg('data:image/jpeg;base64,'+small.base64):null; }
+        finally {
+          if(small.uri!==uri&&small.uri.startsWith('file:///')){
+            try{new File(small.uri).delete()}catch{/* reused native cache, nothing to retain */}
+          }
+        }
+      }finally{frame.release()}
+    }finally{task.release()}
+  }catch{return null}
+}
+
 /** Colours of a cover, cached per URL. Resolves null when the image can't be read. */
 export function extractArtworkColors(raw?: string | null): Promise<ArtColors | null> {
   const uri = normalizeArtworkUrl(raw);
@@ -340,6 +369,8 @@ export function extractArtworkColors(raw?: string | null): Promise<ArtColors | n
     else {
       const small = smallArtworkUrl(uri);
       if (Platform.OS === 'web') out = (await fromCanvas(small)) || (await fromCanvas(uri));
+      else if(Platform.OS==='ios'&&(uri.startsWith('file:///')||uri.startsWith('data:image/')))
+        out = (await fromNativeThumb(uri)) || await fromJpeg(uri);
       else out = (await fromJpeg(small)) || (small !== uri ? await fromJpeg(uri) : null);
     }
     if (cache.size > 120) cache.delete(cache.keys().next().value as string);

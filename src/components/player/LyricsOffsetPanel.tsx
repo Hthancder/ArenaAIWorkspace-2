@@ -7,65 +7,96 @@
 // change can be checked at once.
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useHolySic } from '../../context/HolySicContext';
 import { audioEngine } from '../../services/audio/audioEngine';
 import { PlaybackClock } from '../../services/audio/playbackClock';
 import { Tap } from '../ui/Tap';
+import { lrcTime } from '../../services/lyrics/lyricWords';
+import type { LyricsData } from '../../types/music';
 import { fmtOffset, parseOffsetInput } from '../../services/lyrics/offsetFormat';
 
 export { fmtOffset };
 
-const STEPS = [-5, -1, -0.1, 0, 0.1, 1, 5] as const; // 0 = back to zero
+const STEPS = [[-5, -1, -0.1], [0.1, 1, 5]] as const;
 
-export const LyricsOffsetPanel: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+// Owned by the player, not the portrait/landscape trees it swaps on rotation.
+// The source reference also retires a selection when a new lyric file replaces it.
+type Selection = {
+  source: LyricsData;
+  token: number;
+  lines: LyricsData['lines'];
+  index: number;
+  draft: React.RefObject<string | null>;
+};
+
+export function useOffsetPanel(source: LyricsData | null, token: number) {
+  const [selected, select] = useState<Selection>();
+  const draft = useRef<string | null>(null);
+  const active = selected?.source === source && selected?.token === token ? selected : undefined;
+  useEffect(() => {
+    if (selected && !active) select(undefined);
+  }, [selected, active]);
+  const toggle = (playing: boolean, delay: number) => {
+    if (active || !source) return select(undefined);
+    // Take exactly one reading when opened. The playhead (including a seek
+    // or a loop) never moves the target, even after the first tap.
+    const lines = source.lines.filter((l) => l.text.trim() && Number.isFinite(l.startSec));
+    const now = (audioEngine.positionNow() ?? PlaybackClock.now(playing)) - delay;
+    const next = lines.findIndex((l) => l.startSec >= now - 0.4);
+    draft.current = null;
+    select({ source, token, lines, draft, index: next >= 0 ? next : Math.max(0, lines.length - 1) });
+  };
+  const move = (delta: number) =>
+    select((s) => {
+      if (!s || s.source !== source || s.token !== token) return s;
+      const index = s.index + delta;
+      return index >= 0 && index < s.lines.length ? { ...s, index } : s;
+    });
+  return { active, toggle, move, close: () => select(undefined) };
+}
+
+export const LyricsOffsetPanel: React.FC<{
+  selection: Selection;
+  move: (delta: number) => void;
+  onClose: () => void;
+}> = React.memo(({ selection, move, onClose }) => {
   const {
-    lyrics,
     lyricsOffsetSec,
-    setLyricsOffset,
+    setLyricsOffset: writeOffset,
     isPlaying,
+    queuePlaybackToken,
     haptic,
     prefs,
     darkPalette: palette,
   } = useHolySic();
+  const [largeType, setLargeType] = useState(false);
   const vi = prefs.language === 'vi';
   const offRef = useRef(lyricsOffsetSec);
   offRef.current = lyricsOffsetSec;
-  const lines = (lyrics?.lines ?? []).filter((l) => l.text.trim());
-  const lead = typeof prefs.lyricsTapLead === 'number' ? prefs.lyricsTapLead : 0.05;
-  const songNow = () => audioEngine.positionNow() ?? PlaybackClock.now(isPlaying);
-
-  // ── the line to tap on: the one about to be sung (as the lyrics are timed now) ──
-  //  followed while the song plays; the arrows pick another one (when the lyrics are far off,
-  //  "about to be sung" by the old delay may not be the line you are hearing)
-  const autoLine = () => {
-    const lyr = songNow() - offRef.current;
-    const k = lines.findIndex((l) => l.startSec >= lyr - 0.4);
-    return k >= 0 ? k : Math.max(0, lines.length - 1);
-  };
-  const [pick, setPick] = useState<number | null>(null);
-  const [auto, setAuto] = useState(autoLine);
-  useEffect(() => {
-    if (!isPlaying || pick !== null) return;
-    const id = setInterval(() => setAuto(autoLine()), 300);
-    return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPlaying, pick, lines.length]);
-  const target = Math.min(pick ?? auto, lines.length - 1);
+  const { lines, index: target, token } = selection;
   const line = lines[target];
+  const lead = typeof prefs.lyricsTapLead === 'number' ? prefs.lyricsTapLead : 0.05;
+  // A held step or a touch release must never land on the next recording.
+  const mounted = useRef(false);
+  const setLyricsOffset = (ms: number) => {
+    if (mounted.current && queuePlaybackToken() === token) writeOffset(ms);
+  };
 
-  // the moment the finger landed is read on touch-down and applied on release
-  const downAt = useRef<number | null>(null);
+  // Measure at touch-down (not release) including the rate and pause state
+  // at that instant. Keyboard/assistive activation may have no touch-down.
+  const capture = () => (audioEngine.positionNow() ?? PlaybackClock.now(isPlaying)) -
+    (isPlaying ? lead * PlaybackClock.rate() : 0);
+  const down = useRef<{ at: number; index: number } | null>(null);
   const tapSync = () => {
-    if (!line) return;
-    // the moment the finger landed (less its usual lag) is when this line starts in the song
-    const landed = downAt.current ?? songNow();
-    downAt.current = null;
-    const at = landed - (isPlaying ? lead * PlaybackClock.rate() : 0);
+    const press = down.current;
+    down.current = null;
+    if (!line || (press && press.index !== target)) return;
+    const at = press?.at ?? capture();
+    if (!Number.isFinite(at)) return;
     setLyricsOffset(Math.round((at - line.startSec) * 100) * 10);
     haptic('medium');
-    setPick(null);
   };
 
   // ── steps: hold to keep going ──
@@ -75,7 +106,13 @@ export const LyricsOffsetPanel: React.FC<{ onClose: () => void }> = ({ onClose }
     if (rep.current.i) clearInterval(rep.current.i);
     rep.current = {};
   };
-  useEffect(() => stopRep, []);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      stopRep();
+    };
+  }, []);
   const step = (d: number) => {
     setLyricsOffset(Math.round((offRef.current + d) * 1000));
     haptic('selection');
@@ -99,7 +136,12 @@ export const LyricsOffsetPanel: React.FC<{ onClose: () => void }> = ({ onClose }
   };
 
   // ── type it ──
-  const [typing, setTyping] = useState<string | null>(null);
+  const [typing, setTyping] = useState(selection.draft.current);
+  // Keep the unsubmitted field through a rotation without re-rendering
+  // the player on every digit. A new opening gets a blank field.
+  useLayoutEffect(() => {
+    selection.draft.current = typing;
+  }, [typing, selection.draft]);
   const typed = typing !== null ? parseOffsetInput(typing) : null;
   const applyTyped = () => {
     if (typed === null) return;
@@ -109,19 +151,28 @@ export const LyricsOffsetPanel: React.FC<{ onClose: () => void }> = ({ onClose }
   };
 
   return (
-    <View style={styles.card}>
+    <View style={styles.card} testID="lyrics-offset-panel">
       <View style={styles.head}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.title}>{vi ? 'Lệch lời bài này' : 'Lyrics delay'}</Text>
-          <Text style={styles.sub} numberOfLines={1}>
-            {vi ? '+ hiện trễ hơn · − sớm hơn' : '+ later · − earlier'}
-          </Text>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          {largeType ? <Ionicons name="timer-outline" size={17} color="#FFF" /> : (
+            <>
+              <Text style={styles.title} numberOfLines={1}>{vi ? 'Lệch lời' : 'Lyrics delay'}</Text>
+              <Text style={styles.sub} numberOfLines={1}>
+                {vi ? '+ trễ · − sớm' : '+ later · − earlier'}
+              </Text>
+            </>
+          )}
         </View>
-        <Text style={[styles.value, lyricsOffsetSec !== 0 && { color: palette.accent }]}>
+        <Text
+          testID="lyrics-offset-value"
+          onLayout={(e) => setLargeType(e.nativeEvent.layout.height > 30)}
+          accessibilityLabel={(vi ? 'Lệch lời: ' : 'Lyrics delay: ') + fmtOffset(lyricsOffsetSec)}
+          style={[styles.value, lyricsOffsetSec !== 0 && { color: palette.accent }]}
+        >
           {fmtOffset(lyricsOffsetSec)}
         </Text>
         <Tap
-          hitSlop={8}
+          accessibilityRole="button"
           onPress={onClose}
           style={styles.close}
           accessibilityLabel={vi ? 'Đóng chỉnh lệch' : 'Close the delay'}
@@ -130,167 +181,200 @@ export const LyricsOffsetPanel: React.FC<{ onClose: () => void }> = ({ onClose }
         </Tap>
       </View>
 
-      {/* steps */}
-      <View style={styles.steps}>
-        {STEPS.map((d) =>
-          d === 0 ? (
+      <ScrollView style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={styles.body}
+        automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" testID="lyrics-offset-scroll">
+        {line && (
+          <View style={styles.syncRow}>
             <Tap
-              key="zero"
-              onPress={() => {
-                setLyricsOffset(0);
-                haptic('selection');
-              }}
-              disabled={lyricsOffsetSec === 0}
-              style={[styles.step, styles.zero, lyricsOffsetSec === 0 && { opacity: 0.35 }]}
-              accessibilityLabel={vi ? 'Về 0' : 'Reset to 0'}
+              accessibilityRole="button"
+              disabled={target <= 0}
+              onPress={() => move(-1)}
+              style={[styles.arrow, target <= 0 && { opacity: 0.3 }]}
+              accessibilityLabel={vi ? 'Câu trước' : 'Previous line'}
             >
-              <Ionicons name="refresh" size={14} color="#FFF" />
+              <Ionicons name="chevron-back" size={18} color="#FFF" />
             </Tap>
-          ) : (
             <Pressable
-              key={d}
-              onPressIn={() => startRep(d)}
-              onPressOut={stopRep}
-              onPress={() => {
-                if (!repeated.current) step(d);
+              testID="lyrics-offset-anchor"
+              onPressIn={() => { down.current = { at: capture(), index: target }; }}
+              onPressOut={() => {
+                // Native Pressability can call onPressOut *before* onPress.
+                const pending = down.current;
+                requestAnimationFrame(() => {
+                  if (down.current === pending) down.current = null;
+                });
               }}
+              onPress={tapSync}
+              {...(Platform.OS === 'web' ? {delayPressIn: 0, onKeyDown: (e: React.KeyboardEvent) => {
+                if (e.ctrlKey || e.metaKey || e.altKey) return;
+                if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                e.preventDefault();
+                e.stopPropagation();
+                move(e.key === 'ArrowLeft' ? -1 : 1);
+              }} : {})}
               style={({ pressed }) => [
-                styles.step,
-                pressed && { backgroundColor: palette.accent + '55' },
+                styles.syncBtn,
+                { borderColor: palette.accent + '88' },
+                pressed && { backgroundColor: palette.accent + '44' },
               ]}
               accessibilityRole="button"
               accessibilityLabel={
                 vi
-                  ? `${d < 0 ? 'Sớm' : 'Trễ'} hơn ${Math.abs(d)} giây`
-                  : `${Math.abs(d)} s ${d < 0 ? 'earlier' : 'later'}`
+                  ? `Chạm đúng lúc câu “${line.text}” bắt đầu. Đang giữ câu ${target + 1} trên ${lines.length}, ${lrcTime(line.startSec)}`
+                  : `Tap the moment “${line.text}” starts. Locked to line ${target + 1} of ${lines.length}, ${lrcTime(line.startSec)}`
               }
             >
-              <Text style={styles.stepText} numberOfLines={1}>
-                {d < 0 ? '−' : '+'}
-                {Math.abs(d)}
+              <View style={styles.anchor}>
+                <Ionicons name="lock-closed" size={11} color={palette.accent} />
+                <Text style={[styles.index, { color: palette.accent }]}>
+                  {target + 1} / {lines.length}{largeType ? '\n' : ' · '}{lrcTime(line.startSec).replace(/\.00$/, '')}
+                </Text>
+              </View>
+              <Text style={styles.syncLine} numberOfLines={2}>{line.text}</Text>
+              <Text style={styles.syncLabel}>
+                {vi ? 'Chạm khi câu này bắt đầu' : 'Tap as this line starts'}
               </Text>
             </Pressable>
-          )
+            <Tap
+              accessibilityRole="button"
+              disabled={target >= lines.length - 1}
+              onPress={() => move(1)}
+              style={[styles.arrow, target >= lines.length - 1 && { opacity: 0.3 }]}
+              accessibilityLabel={vi ? 'Câu sau' : 'Next line'}
+            >
+              <Ionicons name="chevron-forward" size={18} color="#FFF" />
+            </Tap>
+          </View>
         )}
-      </View>
 
-      {/* tap when the line starts */}
-      {line && (
-        <View style={styles.syncRow}>
+        {/* Keep each direction together when space/large text requires two rows. */}
+        <View style={styles.steps}>
+          <View style={styles.stepGroups}>
+            {STEPS.map((group) => (
+              <View style={styles.direction} key={group[0]}>
+                {group.map((d) => (
+                  <Pressable
+                    key={d}
+                    onPressIn={() => startRep(d)}
+                    onPressOut={stopRep}
+                    onPress={() => {
+                      if (!repeated.current) step(d);
+                    }}
+                    style={({ pressed }) => [
+                      styles.step,
+                      pressed && { backgroundColor: palette.accent + '55' },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      vi
+                        ? `${d < 0 ? 'Sớm' : 'Trễ'} hơn ${Math.abs(d)} giây`
+                        : `${Math.abs(d)} s ${d < 0 ? 'earlier' : 'later'}`
+                    }
+                  >
+                    <Text style={styles.stepText} numberOfLines={1}>
+                      {d < 0 ? '−' : '+'}
+                      {Math.abs(d)}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            ))}
+          </View>
           <Tap
-            hitSlop={6}
-            disabled={target <= 0}
-            onPress={() => setPick(Math.max(0, target - 1))}
-            style={[styles.arrow, target <= 0 && { opacity: 0.3 }]}
-            accessibilityLabel={vi ? 'Câu trước' : 'Previous line'}
-          >
-            <Ionicons name="chevron-back" size={16} color="#FFF" />
-          </Tap>
-          <Pressable
-            onPressIn={() => (downAt.current = songNow())}
-            onPress={tapSync}
-            style={({ pressed }) => [
-              styles.syncBtn,
-              { borderColor: palette.accent + '88' },
-              pressed && { backgroundColor: palette.accent + '44' },
-            ]}
             accessibilityRole="button"
-            accessibilityLabel={
-              vi
-                ? `Chạm đúng lúc câu “${line.text}” bắt đầu`
-                : `Tap the moment “${line.text}” starts`
-            }
+            onPress={() => {
+              setLyricsOffset(0);
+              haptic('selection');
+            }}
+            disabled={lyricsOffsetSec === 0}
+            style={[styles.step, styles.zero, lyricsOffsetSec === 0 && { opacity: 0.35 }]}
+            accessibilityLabel={vi ? 'Về 0' : 'Reset to 0'}
           >
-            <Text style={[styles.syncLabel, { color: palette.accent }]} numberOfLines={1}>
-              {vi ? 'Chạm khi câu này bắt đầu' : 'Tap as this line starts'}
-            </Text>
-            <Text style={styles.syncLine} numberOfLines={1}>
-              {line.text}
-            </Text>
-          </Pressable>
-          <Tap
-            hitSlop={6}
-            disabled={target >= lines.length - 1}
-            onPress={() => setPick(Math.min(lines.length - 1, target + 1))}
-            style={[styles.arrow, target >= lines.length - 1 && { opacity: 0.3 }]}
-            accessibilityLabel={vi ? 'Câu sau' : 'Next line'}
-          >
-            <Ionicons name="chevron-forward" size={16} color="#FFF" />
+            <Ionicons name="refresh" size={14} color="#FFF" />
           </Tap>
         </View>
-      )}
 
-      {/* type it */}
-      <View style={styles.typeRow}>
-        <TextInput
-          value={typing ?? ''}
-          onChangeText={setTyping}
-          onFocus={() => setTyping((t) => t ?? '')}
-          onSubmitEditing={applyTyped}
-          placeholder={vi ? 'Nhập: 12.5 · −3 · 1:05' : 'Type: 12.5 · −3 · 1:05'}
-          placeholderTextColor="rgba(255,255,255,0.35)"
-          keyboardType="numbers-and-punctuation"
-          returnKeyType="done"
-          style={[styles.input, typing && typed === null && { borderColor: '#F87171' }]}
-          accessibilityLabel={vi ? 'Nhập số giây lệch' : 'Type the delay in seconds'}
-        />
-        <Tap
-          onPress={applyTyped}
-          disabled={typed === null}
-          style={[
-            styles.pill,
-            { backgroundColor: palette.accent },
-            typed === null && { opacity: 0.35 },
-          ]}
-          accessibilityLabel={vi ? 'Áp dụng' : 'Apply'}
-        >
-          <Text style={[styles.pillText, { color: palette.onAccent }]}>{vi ? 'Đặt' : 'Set'}</Text>
-        </Tap>
-      </View>
+        {/* type it */}
+        <View style={styles.typeRow}>
+          <TextInput
+            value={typing ?? ''}
+            onChangeText={setTyping}
+            onFocus={() => setTyping((t) => t ?? '')}
+            onSubmitEditing={applyTyped}
+            placeholder={largeType ? (vi ? 'Số giây' : 'Seconds') : '12.5 · −3 · 1:05'}
+            placeholderTextColor="rgba(255,255,255,0.57)"
+            keyboardType="numbers-and-punctuation"
+            returnKeyType="done"
+            style={[styles.input, typing && typed === null && { borderColor: '#F87171' }]}
+            accessibilityLabel={vi ? 'Nhập số giây lệch' : 'Type the delay in seconds'}
+          />
+          <Tap
+            accessibilityRole="button"
+            onPress={applyTyped}
+            disabled={typed === null}
+            style={[
+              styles.pill,
+              { backgroundColor: palette.accent },
+              typed === null && { opacity: 0.35 },
+            ]}
+            accessibilityLabel={vi ? 'Áp dụng' : 'Apply'}
+          >
+            <Text style={[styles.pillText, { color: palette.onAccent }]}>{vi ? 'Đặt' : 'Set'}</Text>
+          </Tap>
+        </View>
+      </ScrollView>
     </View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   card: {
     position: 'absolute',
-    left: 8,
-    right: 8,
-    bottom: 8,
-    padding: 12,
-    gap: 8,
+    width: '98%',
+    maxWidth: 480,
+    alignSelf: 'center',
+    maxHeight: '98%',
+    bottom: 2,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 6,
     borderRadius: 20,
-    backgroundColor: 'rgba(14,14,20,0.95)',
+    backgroundColor: '#121319',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'rgba(255,255,255,0.14)',
   },
-  head: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  body: { gap: 6 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   title: { color: '#FFF', fontSize: 15, fontWeight: '800' },
-  sub: { color: 'rgba(255,255,255,0.5)', fontSize: 11.5, marginTop: 1 },
+  sub: { color: 'rgba(255,255,255,0.68)', fontSize: 11.5, marginTop: 1 },
   value: { color: '#FFF', fontSize: 20, fontWeight: '800', fontVariant: ['tabular-nums'] },
   close: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(255,255,255,0.1)',
   },
-  steps: { flexDirection: 'row', gap: 5 },
-  zero: { flex: 0.8, backgroundColor: 'rgba(255,255,255,0.05)' },
+  steps: { flexDirection: 'row', gap: 4 },
+  stepGroups: { flex: 1, flexDirection: 'row', gap: 4, flexWrap: 'wrap' },
+  direction: { flexGrow: 1, flexDirection: 'row', gap: 4 },
+  zero: { flexGrow: 0, width: 34, backgroundColor: 'rgba(255,255,255,0.07)' },
   step: {
-    flex: 1,
-    height: 36,
+    flexGrow: 1,
+    minWidth: 31,
+    paddingHorizontal: 2,
+    minHeight: 36,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(255,255,255,0.09)',
   },
-  stepText: { color: '#FFF', fontSize: 13.5, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  syncRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  stepText: { color: '#FFF', fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  syncRow: { flexDirection: 'row', alignItems: 'stretch', gap: 4 },
   arrow: {
-    width: 30,
-    height: 46,
+    width: 42,
+    minHeight: 46,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
@@ -298,23 +382,28 @@ const styles = StyleSheet.create({
   },
   syncBtn: {
     flex: 1,
-    height: 46,
+    minWidth: 0,
+    minHeight: 66,
+    alignItems: 'center',
+    paddingVertical: 6,
     borderRadius: 12,
     borderWidth: 1,
-    paddingHorizontal: 12,
+    paddingHorizontal: 4,
     justifyContent: 'center',
     backgroundColor: 'rgba(255,255,255,0.05)',
   },
-  syncLabel: { fontSize: 11, fontWeight: '700' },
-  syncLine: { color: '#FFF', fontSize: 15, fontWeight: '700', marginTop: 2 },
+  anchor: { flexDirection: 'row', gap: 4, alignItems: 'center' },
+  index: { fontSize: 11.5, fontWeight: '700', fontVariant: ['tabular-nums'], flexShrink: 1, textAlign: 'center' },
+  syncLabel: { color: '#ffffffc9', fontSize: 11.5, fontWeight: '600', textAlign: 'center' },
+  syncLine: { color: '#FFF', fontSize: 15, fontWeight: '700', marginVertical: 2, textAlign: 'center' },
   typeRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   input: {
     flex: 1,
     minWidth: 0,
     width: 0, // web: a text field has a natural width; let the row decide
-    height: 36,
+    minHeight: 36,
     borderRadius: 10,
-    paddingHorizontal: 12,
+    paddingHorizontal: 8,
     color: '#FFF',
     fontSize: 14,
     fontWeight: '600',
@@ -323,7 +412,7 @@ const styles = StyleSheet.create({
     borderColor: 'transparent',
   },
   pill: {
-    height: 36,
+    minHeight: 36,
     paddingHorizontal: 14,
     borderRadius: 10,
     flexDirection: 'row',

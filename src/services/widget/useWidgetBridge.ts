@@ -190,7 +190,7 @@ export function useWidgetBridge() {
   }, [enabled, lyricsId, songLyrics]);
 
   // state (re-published on changes and position jumps only)
-  const liked = currentTrack ? isLiked(currentTrack.id) : false;
+  const liked = currentTrack ? isLiked(currentTrack.id,currentTrack) : false;
   const upNext = queue
     .slice(queueIndex + 1, queueIndex + 5)
     .map((t) => ({ title: t.title, artist: t.artist }));

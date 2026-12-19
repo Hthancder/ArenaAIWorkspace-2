@@ -87,13 +87,21 @@ function hslToHex(h: number, s: number, l: number): string {
   return `#${toHex(r1)}${toHex(g1)}${toHex(b1)}`;
 }
 
-function relativeLuminance(hex: string): number {
+export function relativeLuminance(hex: string): number {
   const clean = hex.replace('#', '');
   const r = parseInt(clean.slice(0, 2), 16) / 255;
   const g = parseInt(clean.slice(2, 4), 16) / 255;
   const b = parseInt(clean.slice(4, 6), 16) / 255;
   const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+/** Keep the chosen colour; a pale purple or mint still needs a dark label.
+ * The old 0.42 cutoff chose white on some buttons with barely 2:1 contrast. */
+function buttonInk(accent: string): string {
+  const light = relativeLuminance(accent) + .05;
+  if (light / (relativeLuminance('#0A0A0E') + .05) >= 4.5) return '#0A0A0E';
+  return 1.05 / light >= 4.5 ? '#FFFFFF' : '#000000';
 }
 
 /**
@@ -133,7 +141,7 @@ export function buildArtworkPalette(seedKey?: string, hintHue?: number): Artwork
   const container = hslToHex(hue, saturation * 0.55, 0.25);
   const surface = hslToHex(hue, saturation * 0.38, 0.11);
 
-  const onAccent = relativeLuminance(accent) > 0.42 ? '#0A0A0E' : '#FFFFFF';
+  const onAccent = buttonInk(accent);
   const onContainer = relativeLuminance(container) > 0.42 ? '#0A0A0E' : '#FFFFFF';
 
   const secondaryHue = (hue + 38) % 360;
@@ -179,7 +187,7 @@ export function buildPaletteFromArtColors(
   return {
     seed: c.primary,
     accent,
-    onAccent: relativeLuminance(accent) > 0.42 ? '#0A0A0E' : '#FFFFFF',
+    onAccent: buttonInk(accent),
     container,
     onContainer: relativeLuminance(container) > 0.42 ? '#0A0A0E' : '#FFFFFF',
     surface: hslToHex(c.hue, artSat * 0.4, 0.11),
@@ -204,8 +212,7 @@ export const SERIF_FAMILY: string | undefined =
       : 'serif';
 
 /** The font of the big titles. A live binding: Settings › Look › Titles can swap the serif for
- *  the app's text font (setDisplayFont, called by the root before it renders; the root re-mounts
- *  with a new style variant so module-level sheets pick it up). */
+ *  the app's text font. The root updates the style variant so sheets pick it up in place. */
 export let DISPLAY_SERIF: string | undefined = SERIF_FAMILY;
 export function setDisplayFont(kind: 'serif' | 'body' | undefined, bodyFamily?: string): string {
   DISPLAY_SERIF = kind === 'body' ? bodyFamily : SERIF_FAMILY;
@@ -278,10 +285,11 @@ export function paletteForLightUi(p: ArtworkPalette): ArtworkPalette {
   if (!a) return p;
   const [h, s] = a;
   const sat = Math.min(0.62, Math.max(0.38, s));
+  const accent = hslToHex(h, sat, 0.45);
   return {
     ...p,
-    accent: hslToHex(h, sat, 0.45),
-    onAccent: '#FFFFFF',
+    accent,
+    onAccent: buttonInk(accent),
     container: hslToHex(h, Math.min(0.55, sat), 0.9),
     onContainer: hslToHex(h, sat, 0.28),
     surface: hslToHex(h, Math.min(0.35, sat), 0.96),

@@ -15,10 +15,12 @@ import { perfCount, perfOn, perfSample, perfTruePos } from '../perfProbe';
 import { AppActivity } from '../appActivity';
 
 let index = -1;
+let liveCue = false;
 const subs = new Set<() => void>();
 
-function set(next: number): void {
+function set(next: number, continuous = false): void {
   if (next === index) return;
+  liveCue = continuous && next > index && AppActivity.isActive();
   index = next;
   perfCount('lyricLine');
   subs.forEach((f) => f());
@@ -26,6 +28,8 @@ function set(next: number): void {
 
 export const LyricClock = {
   get: (): number => index,
+  /** Optional decoration: ordinary progress versus an explicit jump/cold restore. */
+  liveCue: (): boolean => liveCue,
   subscribe(f: () => void): () => void {
     subs.add(f);
     return () => {
@@ -34,9 +38,11 @@ export const LyricClock = {
   },
 };
 
-/** index of the line being sung (-1 = none / untimed lyrics) */
-export function useActiveLyricIndex(): number {
-  return useSyncExternalStore(subscribeVisible, LyricClock.get, LyricClock.get);
+// Covering a lyric surface need not stop the clock for any other listener.
+// On reveal useSyncExternalStore reads the current cue before subscribing.
+const skipCues = () => () => undefined;
+export function useActiveLyricIndex(visible = true): number {
+  return useSyncExternalStore(visible ? subscribeVisible : skipCues, LyricClock.get, LyricClock.get);
 }
 
 // on-screen readers only re-render while the app is visible (catch up when it returns)
@@ -94,14 +100,14 @@ export function runLyricClock(
     const dt = Math.min(1, (Date.now() - baseAt) / 1000) * PlaybackClock.rate();
     return basePos + dt - offsetSec;
   };
-  const step = () => {
+  const step = (allowJitter = false, continuous = false) => {
     if (timer) clearTimeout(timer);
     timer = null;
     const pos = now();
     let i = indexAt(pos);
     // a report that lands a moment behind the timer's switch is jitter, not a seek back:
     // don't flick back to the previous line for it
-    if (i === index - 1 && index >= 0 && starts[index] !== undefined) {
+    if (allowJitter && isPlaying() && i === index - 1 && index >= 0 && starts[index] !== undefined) {
       if (pos + LEAD_SEC + 0.5 >= starts[index]) i = index;
     }
     if (perfOn() && i !== index && i >= 0 && isPlaying()) {
@@ -109,19 +115,22 @@ export function runLyricClock(
       if (tp !== null)
         perfSample('lyricLateMs:new', Math.round((tp - offsetSec - starts[i]) * 1000));
     }
-    set(i);
+    set(i, continuous && isPlaying());
     if (!isPlaying()) return;
     const next = starts[i + 1];
-    if (next === undefined) return;
-    const ms = (next - LEAD_SEC - pos) * 1000;
+    if (next === undefined || Date.now() - baseAt >= 1000) return;
+    const ms = (next - LEAD_SEC - pos) * 1000 / PlaybackClock.rate();
     // the next report comes within ~250 ms; only bridge the gap up to it (plus slack)
-    if (ms <= 600) timer = setTimeout(step, Math.max(0, ms) + 4);
+    if (ms <= 600) timer = setTimeout(() => step(true, true), Math.max(0, ms) + 4);
   };
   // bench only: what the old clock-only follow (+0.15 s lead, 4 reports/s) would have done
   let oldIdx = -1;
   const unsub = PlaybackClock.subscribe(() => {
+    const previous = basePos;
+    const now = Date.now();
+    const expected = Math.max(0, now - baseAt) * PlaybackClock.rate() / 1000;
     basePos = PlaybackClock.get();
-    baseAt = Date.now();
+    baseAt = now;
     if (perfOn()) {
       const p = basePos - offsetSec;
       let o = -1;
@@ -133,7 +142,11 @@ export function runLyricClock(
       }
       oldIdx = o;
     }
-    step();
+    const delta = basePos-previous;
+    // Ignore ordinary decoder-report jitter without turning an adjacent seek
+    // into a late animated cue. This only labels the render; the lyric index,
+    // seek and clock cadence aren't changed.
+    step(delta >= 0,delta >= -.04 && Math.abs(delta-expected)<.58);
   });
   step();
   return () => {

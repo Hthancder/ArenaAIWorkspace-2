@@ -57,7 +57,7 @@ const IPOD_PALETTES: Record<
   },
 };
 
-export const IpodClassicView: React.FC = () => {
+export const IpodClassicView: React.FC<{finale?:React.ReactNode}> = ({finale}) => {
   const {
     currentTrack,
     isPlaying,
@@ -72,11 +72,11 @@ export const IpodClassicView: React.FC = () => {
     prefs,
     updatePrefs,
     haptic,
-    seekBy,
+    seekBy, queuePlaybackToken, isPlayerOpen,
   } = useHolySic();
   const positionSec = usePositionSecWhile(useOnScreen());
-  const ff = useHoldSeek(seekBy, 1);
-  const rw = useHoldSeek(seekBy, -1);
+  const ff = useHoldSeek(seekBy, 1, queuePlaybackToken, isPlayerOpen && !!currentTrack);
+  const rw = useHoldSeek(seekBy, -1, queuePlaybackToken, isPlayerOpen && !!currentTrack);
 
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -163,11 +163,11 @@ export const IpodClassicView: React.FC = () => {
           ) : (
             <View style={styles.lcdBody}>
               <View style={styles.lcdMainRow}>
-                <ArtworkImage
-                  source={{ uri: currentTrack.artworkUrl }}
-                  fallbackSeed={currentTrack.title}
-                  style={styles.lcdArt}
-                />
+                <View style={[styles.lcdArt,{overflow:'hidden'}]}>
+                  <ArtworkImage trackId={currentTrack.id} source={{uri:currentTrack.artworkUrl}} fallbackSeed={currentTrack.title}
+                    style={StyleSheet.absoluteFill}/>
+                  {finale}
+                </View>
                 <View style={{ flex: 1 }}>
                   <Text
                     style={{
@@ -279,7 +279,7 @@ export const IpodClassicView: React.FC = () => {
             accessibilityLabel={vi ? 'Bài trước' : 'Previous'}
             hitSlop={12}
             onPress={rw.guard(playPrevious)}
-            onLongPress={rw.onLongPress}
+            onPressIn={rw.onPressIn} onLongPress={rw.onLongPress}
             onPressOut={rw.onPressOut}
             delayLongPress={rw.delayLongPress}
             style={styles.wheelLeft}
@@ -293,7 +293,7 @@ export const IpodClassicView: React.FC = () => {
             accessibilityLabel={vi ? 'Bài tiếp' : 'Next'}
             hitSlop={12}
             onPress={ff.guard(playNext)}
-            onLongPress={ff.onLongPress}
+            onPressIn={ff.onPressIn} onLongPress={ff.onLongPress}
             onPressOut={ff.onPressOut}
             delayLongPress={ff.delayLongPress}
             style={styles.wheelRight}

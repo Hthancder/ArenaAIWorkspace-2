@@ -19,6 +19,8 @@ export interface NativeSpotlightItem {
 }
 
 export interface HolySicShortcutsNative {
+  /** Local Home folder identity, in the same order as the requested relative paths. */
+  folderKeys?(paths:string[]):Promise<string[]>;
   consumeInitial(): string | null;
   setItems(items: NativeShortcutItem[]): void;
   /** replace the Spotlight index (liked songs, playlists); a tapped result → `spotlight:<id>` */
