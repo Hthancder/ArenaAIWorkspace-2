@@ -40,8 +40,12 @@ export interface ReadOptions<T> {
   fallback: T;
   /** shape check; a value that fails it is treated like a corrupt one */
   validate?: (v: unknown) => boolean;
+  /** Read only the current key: no quarantine, backup, or recovery side effects. */
+  primaryOnly?: boolean;
   /** keep a rolling known-good copy of this key */
   backup?: boolean;
+  /** Generation-specific recovery. The caller keeps its owner lock through the backup. */
+  backupKey?: string;
 }
 
 export const BAK = (key: string) => `${key}::bak`;
@@ -139,11 +143,11 @@ export function createDurable(
     return backupIndex;
   }
 
-  async function backupRaw(key: string, raw: string, force: boolean) {
+  async function backupRaw(key: string, raw: string, force: boolean, slot=BAK(key)) {
     const idx = await loadBackupIndex();
     if (!force && idx[key] && now() - idx[key] < backupEvery) return;
     try {
-      await kv.setItem(BAK(key), raw);
+      await kv.setItem(slot, raw);
       idx[key] = now();
       await kv.setItem(BACKUP_INDEX_KEY, JSON.stringify(idx));
     } catch {
@@ -164,7 +168,7 @@ export function createDurable(
   async function fromBackup<T>(key: string, o: ReadOptions<T>): Promise<T | undefined> {
     let rawB: string | null = null;
     try {
-      rawB = await kv.getItem(BAK(key));
+      rawB = await kv.getItem(o.backupKey ?? BAK(key));
     } catch {
       return undefined;
     }
@@ -193,7 +197,7 @@ export function createDurable(
       }
       if (raw == null) {
         // the key vanished but a backup survived (e.g. a half-finished write): bring it back
-        if (o.backup) {
+        if (o.backup && !o.primaryOnly) {
           const b = await fromBackup(key, o);
           if (b !== undefined) return { value: b, source: 'backup' };
         }
@@ -201,9 +205,13 @@ export function createDurable(
       }
       const p = parse(raw, o.validate);
       if (p.ok) {
-        if (o.backup) backupRaw(key, raw, false);
+        if (o.backup && !o.primaryOnly) {
+          if (o.backupKey) await backupRaw(key, raw, false, o.backupKey);
+          else void backupRaw(key, raw, false);
+        }
         return { value: p.value as T, source: 'stored' };
       }
+      if (o.primaryOnly) return { value: o.fallback, source: 'fallback' };
       // corrupt: keep the bytes for a later rescue, then try the last good copy
       try {
         await kv.setItem(CORRUPT(key), raw);
@@ -295,11 +303,11 @@ export function createDurable(
     isUnreadable: (key: string) => unreadable.has(key),
 
     /** force a fresh known-good copy of each key that currently holds a valid value */
-    async snapshot(keys: { key: string; validate?: (v: unknown) => boolean }[]) {
-      for (const { key, validate } of keys) {
+    async snapshot(keys: { key: string; backupKey?: string; validate?: (v: unknown) => boolean }[]) {
+      for (const { key, validate, backupKey } of keys) {
         try {
           const raw = await kv.getItem(key);
-          if (raw != null && parse(raw, validate).ok) await backupRaw(key, raw, true);
+          if (raw != null && parse(raw, validate).ok) await backupRaw(key, raw, true, backupKey);
         } catch {
           // ignore
         }

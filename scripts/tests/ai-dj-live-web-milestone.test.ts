@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import {newTurnActivity,startTool,finishTool,closeActivity,stepSources,stepWebReason} from '../../src/components/screens/djTurnActivity';
+import {publicTurnReceipt} from '../../src/services/ai-dj/localActivityReceipt';
+import {djWebHref,invalidateDjWebSources,registerDjWebSources} from '../../src/services/ai-dj/djWebSources';
+
+const web='dj-web-search',read='dj-web-read';
+const source={id:'w1',title:'TRANSIENT TITLE',domain:'musicbrainz.org',excerpt:'TRANSIENT EXCERPT'};
+const url='https://musicbrainz.org/artist/test';
+const result=registerDjWebSources([{source,url}]);
+const running=startTool(newTurnActivity(),web);
+assert.equal(finishTool(newTurnActivity(),web,false,result).steps.length,0);
+assert.equal(closeActivity(running).steps[0].phase,'unconfirmed');
+const failed=finishTool(running,web,true,result);
+assert.equal(failed.steps[0].phase,'failed');
+assert.deepEqual(stepSources(failed.steps[0]),[]);
+for(const altered of [{...result,receipt:NaN},{...result,sources:[{...source,title:'MISMATCH'}]}]){
+ const step=finishTool(running,web,false,altered).steps[0];
+ assert.equal(step.outcome,'unavailable');
+ assert.deepEqual(stepSources(step),[]);
+}
+const done=finishTool(running,web,false,result);
+const reread=registerDjWebSources([{source:{...source,excerpt:'TRANSIENT FULL EXCERPT'},url}]);
+const log=closeActivity(finishTool(startTool(done,read),read,false,reread));
+const [searchStep,readStep]=log.steps;
+assert.equal(searchStep.count,1);
+assert.equal(readStep.count,1);
+assert.equal(stepSources(searchStep)[0].excerpt,source.excerpt);
+assert.equal(stepSources(readStep)[0].excerpt,'TRANSIENT FULL EXCERPT');
+const captured=stepSources(readStep)[0];
+assert.equal(djWebHref(captured),url);
+assert.equal(djWebHref({...captured}),undefined);
+assert.deepEqual(stepSources({...searchStep}),[]);
+assert.equal(publicTurnReceipt(log),undefined);
+assert.doesNotMatch(JSON.stringify(log),/TRANSIENT|https:|musicbrainz|receipt/);
+const declined=finishTool(running,web,false,{status:'unavailable',reason:'denied'}).steps[0];
+assert.match(stepWebReason(declined,true)??'',/Chưa gửi/);
+assert.match(stepWebReason(declined,false)??'',/wasn’t sent/);
+assert.equal(stepWebReason({...declined},false),undefined);
+const unknown=finishTool(running,web,false,{status:'unavailable',reason:'PRIVATE QUERY'}).steps[0];
+assert.equal(stepWebReason(unknown,false),undefined);
+assert.doesNotMatch(JSON.stringify(unknown),/PRIVATE/);
+invalidateDjWebSources();
+assert.deepEqual(stepSources(searchStep),[]);
+assert.deepEqual(stepSources(readStep),[]);
+assert.equal(djWebHref(captured),undefined);
+assert.equal(finishTool(running,web,false,result).steps[0].outcome,'unavailable');
+console.log('PASS DJ source receipts: host-bound / ephemeral, no replay, failures, forged metadata and link revocation.');

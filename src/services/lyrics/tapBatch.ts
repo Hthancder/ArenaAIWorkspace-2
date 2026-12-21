@@ -26,7 +26,7 @@ export type TapEvent =
   /** word `i` of `line` starts at `t` (word 0 starts a fresh pass over the line) */
   | { k: 'word'; line: number; i: number; t: number }
   /** the finger stayed on word `i` until `t`: a long note — that word ends there */
-  | { k: 'hold'; line: number; i: number; t: number };
+  | { k: 'hold'; line: number; i: number; t: number; start?:number };
 
 const r2 = (s: number) => Math.round(s * 100) / 100;
 
@@ -105,7 +105,8 @@ export function applyTaps(text: string, events: TapEvent[], durationSec: number)
       // held on a long note: the word ends where the finger lifted
       const w = ws[i];
       const t = r2(ev.t);
-      if (!w || w.start === null || t <= w.start + 0.1) continue;
+      if(!w||w.start===null||t<=w.start+.1||
+        ev.start!==undefined&&Math.abs(ev.start-w.start)>.006)continue;
       const est = L.estAt.get(i) ?? L.est;
       const next = ws[i + 1]?.start;
       ws[i] = { ...w, end: next != null && !est.has(i + 1) ? Math.min(t, next) : t };

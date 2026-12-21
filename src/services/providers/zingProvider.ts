@@ -111,11 +111,12 @@ export interface ZingResponse<T = any> {
 /** a signed API call; `err` 0 is success (Zing answers HTTP 200 with an error code otherwise) */
 export async function zingCall<T = any>(
   path: string,
-  params: Record<string, string | number> = {}
+  params: Record<string, string | number> = {}, signal?: AbortSignal
 ): Promise<ZingResponse<T> | null> {
   if (!native()) return null;
   await ensureSession();
   const once = async (manualCookie: string): Promise<ZingResponse<T> | null> => {
+    if (signal?.aborted) throw new Error('Search cancelled');
     const res = await http(
       zingApiUrl(path, params),
       {
@@ -135,6 +136,7 @@ export async function zingCall<T = any>(
   let body = await once(session?.cookie || '');
   // stale session / blocked request: a fresh session, then the known-good cookie
   if (!body || body.err === -201 || body.err === -403 || body.err === -102) {
+    if (signal?.aborted) throw new Error('Search cancelled');
     await ensureSession(true);
     body = (await once(session?.cookie || '')) || body;
     if (!body || body.err === -201 || body.err === -403 || body.err === -102)
@@ -182,25 +184,28 @@ const toTrack = (s: ZingSong): Track => {
 
 const playable = (s: ZingSong) => !!s?.encodeId && !!s?.title && s.streamingStatus !== 2;
 
-async function searchSongs(q: string, count: number): Promise<ZingSong[]> {
+async function searchSongs(q: string, count: number, signal?: AbortSignal): Promise<ZingSong[]> {
   const r = await zingCall<{ items?: ZingSong[] }>('/api/v2/search', {
     q,
     type: 'song',
     page: 1,
     count: Math.min(30, Math.max(5, count)),
-  });
+  }, signal);
   let items = r?.err === 0 && Array.isArray(r.data?.items) ? r.data!.items! : [];
+  if (signal && r?.err === 0 && Array.isArray(r.data?.items) && !items.length) return [];
   if (!items.length) {
-    const m = await zingCall<{ songs?: ZingSong[] }>('/api/v2/search/multi', { q });
+    if (signal?.aborted) throw new Error('Search cancelled');
+    const m = await zingCall<{ songs?: ZingSong[] }>('/api/v2/search/multi', { q }, signal);
+    if (signal && !(m?.err === 0 && m.data)) throw new Error('Catalogue unavailable');
     items = m?.err === 0 && Array.isArray(m.data?.songs) ? m.data!.songs! : [];
   }
   return items.filter(playable);
 }
 
-export async function searchZingTracks(q: string, limit = 20): Promise<Track[]> {
+export async function searchZingTracks(q: string, limit = 20, signal?: AbortSignal): Promise<Track[]> {
   const query = q.trim();
   if (!query || !native()) return [];
-  const songs = await searchSongs(query, limit).catch(() => [] as ZingSong[]);
+  const songs = signal ? await searchSongs(query, limit, signal) : await searchSongs(query, limit).catch(() => [] as ZingSong[]);
   return songs.slice(0, limit).map(toTrack);
 }
 
@@ -388,7 +393,7 @@ export async function zingLyricsById(
 /** songs to look lyrics up by (title / artist / length), for the lyrics sources */
 export async function searchZingSongs(
   q: string,
-  count = 8
+  count = 8, signal?:AbortSignal
 ): Promise<{ id: string; title: string; artist: string; durationSec?: number; album?: string }[]> {
   if (!native()) return [];
   const r = await zingCall<{ items?: ZingSong[] }>('/api/v2/search', {
@@ -396,7 +401,8 @@ export async function searchZingSongs(
     type: 'song',
     page: 1,
     count,
-  });
+  },signal);
+  if(signal && !(r?.err===0 && r.data))throw Error('unavailable');
   const items = r?.err === 0 && Array.isArray(r.data?.items) ? r.data!.items! : [];
   return items
     .filter((s) => s?.encodeId && s.title)

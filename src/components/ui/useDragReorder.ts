@@ -19,7 +19,7 @@ export function useDragReorder(opts: {
   const dragY = useRef(new Animated.Value(0)).current;
   const shifts = useRef<Animated.Value[]>([]);
   while (shifts.current.length < count) shifts.current.push(new Animated.Value(0));
-  const live = useRef({ len: count, to: -1, from: -1 });
+  const live = useRef({ len: count, to: -1, from: -1, rowH });
   live.current.len = count;
   const fns = useRef(opts);
   fns.current = opts;
@@ -33,6 +33,7 @@ export function useDragReorder(opts: {
   }, [orderKey, dragFrom, dragY]);
 
   const settle = (from: number, to: number) => {
+    const { rowH } = live.current;
     shifts.current.forEach((v, i) => {
       let target = 0;
       if (i !== from) {
@@ -48,7 +49,7 @@ export function useDragReorder(opts: {
     });
   };
   const finish = () => {
-    const { from, to } = live.current;
+    const { from, to, rowH } = live.current;
     if (from < 0) return;
     Animated.spring(dragY, {
       toValue: (to - from) * rowH,
@@ -76,6 +77,9 @@ export function useDragReorder(opts: {
         onPanResponderTerminationRequest: () => false,
         onShouldBlockNativeResponder: () => true,
         onPanResponderGrant: () => {
+          // Cached responders outlive the original measurements. Freeze the
+          // current row size for this gesture, including Dynamic Type changes.
+          live.current.rowH = fns.current.rowH;
           live.current.from = idx;
           live.current.to = idx;
           dragY.setValue(0);
@@ -84,7 +88,7 @@ export function useDragReorder(opts: {
         },
         onPanResponderMove: (_e, g) => {
           dragY.setValue(g.dy);
-          const to = Math.max(0, Math.min(live.current.len - 1, idx + Math.round(g.dy / rowH)));
+          const to = Math.max(0, Math.min(live.current.len - 1, idx + Math.round(g.dy / live.current.rowH)));
           if (to !== live.current.to) {
             live.current.to = to;
             fns.current.haptic?.('selection');

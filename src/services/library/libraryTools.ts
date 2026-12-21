@@ -9,6 +9,7 @@ import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
 import { extForMime, MIDI_EXT, PLAYABLE_EXT, UNPLAYABLE_EXT } from '../audio/formatSniff';
 import { HolySicPreferences } from '../../constants/preferences';
+import { sanitizeHistory } from '../storage/sanitize';
 import { HISTORY_CAP } from '../../constants/limits';
 import {
   AudioLabSettings,
@@ -88,7 +89,7 @@ export function parseBackup(text: string): LibraryBackup {
             return { ...p, tracks, trackIds: tracks.map((t: Track) => t.id) };
           })
       : [],
-    history: Array.isArray(j.history) ? j.history.filter((h: any) => h && isTrack(h.track)) : [],
+    history: Array.isArray(j.history) ? sanitizeHistory(j.history.filter((h: any) => h && isTrack(h.track))).value : [],
     searchHistory: Array.isArray(j.searchHistory)
       ? j.searchHistory.filter((s: any) => typeof s === 'string')
       : [],
@@ -143,7 +144,7 @@ export function mergeLibrary(
     return {
       likedTracks: incoming.likedTracks,
       playlists: incoming.playlists,
-      history: incoming.history.slice(0, HISTORY_CAP),
+      history: sanitizeHistory(incoming.history).value.slice(0, HISTORY_CAP),
       searchHistory: incoming.searchHistory.slice(0, 15),
     };
   }
@@ -160,10 +161,7 @@ export function mergeLibrary(
   return {
     likedTracks: uniqueBy([...current.likedTracks, ...incoming.likedTracks], (t) => t.id),
     playlists: Array.from(byId.values()),
-    history: uniqueBy(
-      [...current.history, ...incoming.history],
-      (h) => `${h.track.id}-${h.playedAt}`
-    )
+    history: sanitizeHistory([...current.history, ...incoming.history]).value
       .sort((a, b) => b.playedAt - a.playedAt)
       .slice(0, HISTORY_CAP),
     searchHistory: uniqueBy([...current.searchHistory, ...incoming.searchHistory], (s) =>

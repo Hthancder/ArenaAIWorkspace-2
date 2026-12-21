@@ -94,7 +94,15 @@ export function sanitizePlaylists(raw: unknown, now = Date.now()): SanitizeResul
       fixed.push(`playlist[${i}]:dropped`);
       return;
     }
-    const tracks = cleanTracks(p.tracks);
+    // A playlist can intentionally contain the same recording twice. Preserve
+    // occurrence order when BOTH persisted representations agree. Legacy damaged
+    // lists, likes and ordinary single-track additions keep their existing rules.
+    const mirrored = Array.isArray(p.tracks) && Array.isArray(p.trackIds)
+      && p.tracks.length === p.trackIds.length
+      && p.tracks.every((t:unknown, j:number) => isTrack(t) && t.id === p.trackIds[j]);
+    const tracks:Track[] = mirrored
+      ? p.tracks.map((t:Track) => typeof t.artist === 'string' ? t : {...t, artist:''})
+      : cleanTracks(p.tracks);
     let id = typeof p.id === 'string' && p.id ? p.id : `pl-restored-${now.toString(36)}-${i}`;
     // two playlists with one id: keep both, give the second its own id
     if (ids.has(id)) {
@@ -135,7 +143,10 @@ export function sanitizePlaylists(raw: unknown, now = Date.now()): SanitizeResul
 
 export function sanitizeHistory(raw: unknown): SanitizeResult<ListeningEvent[]> {
   if (!Array.isArray(raw)) return { value: [], fixed: raw == null ? [] : ['history:*'] };
-  const seen = new Set<string>();
+  // Resolve a repeated source event before minting any replacement React key.
+  // A second recording at the same time, or a separate original ID, is a distinct play.
+  const ids = new Set<string>();
+  const positions = new Map<string, number>();
   const out: ListeningEvent[] = [];
   let changed = 0;
   raw.forEach((e: any, i: number) => {
@@ -143,11 +154,33 @@ export function sanitizeHistory(raw: unknown): SanitizeResult<ListeningEvent[]> 
       changed++;
       return;
     }
-    let id = typeof e.id === 'string' && e.id ? e.id : `h-${Number(e.playedAt) || 0}-${i}`;
-    if (seen.has(id)) id = `${id}-${i}`;
+    const hasId = typeof e.id === 'string' && !!e.id;
+    let id: string = hasId ? e.id : `h-${Number(e.playedAt) || 0}-${i}`;
+    // Never infer lineage by stripping a suffix from an older id.
+    const origin = typeof e.originPlayId === 'string' && e.originPlayId ? e.originPlayId : id;
+    const fingerprint = JSON.stringify([origin, e.playedAt, e.track.source, e.track.id]);
+    if (hasId && Number.isFinite(e.playedAt) && e.playedAt > 0) {
+      const index = positions.get(fingerprint);
+      if (index !== undefined) {
+        const prior = out[index];
+        if (Number.isFinite(e.listenedSec) && e.listenedSec >= 0 &&
+            (!Number.isFinite(prior.listenedSec) || prior.listenedSec < e.listenedSec)) {
+          out[index] = { ...prior, listenedSec: e.listenedSec };
+        }
+        changed++;
+        return;
+      }
+      positions.set(fingerprint, out.length);
+    }
+    if (ids.has(id)) {
+      const base = 'hs-play:' + fingerprint;
+      let n = 1;
+      id = base;
+      while (ids.has(id)) id = base + ':' + (++n);
+    }
     if (id !== e.id) changed++;
-    seen.add(id);
-    out.push((id === e.id ? e : { ...e, id }) as ListeningEvent);
+    ids.add(id);
+    out.push((id === e.id ? e : { ...e, id, ...(hasId ? { originPlayId: origin } : {}) }) as ListeningEvent);
   });
   return { value: out, fixed: changed ? [`history:${changed}`] : [] };
 }

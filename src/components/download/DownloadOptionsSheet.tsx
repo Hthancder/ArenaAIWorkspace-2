@@ -1,26 +1,34 @@
+import {canDownloadPairRecording} from '../../services/download/pairDownload';
+import {searchSourceAccess} from '../../services/discovery/searchBroker';
 // "Tải để nghe offline": what comes along with the audio — the lyrics and / or the music
 // video, each on its own. Shown when a download starts (song menu, Download all, Select ›
 // Download) while Settings › Playback › "Hỏi mỗi lần tải" is on; the ticks start from the last
 // choice. "Không hỏi lại" downloads straight away with that choice from then on.
 
 import { Ionicons } from '@expo/vector-icons';
-import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { Modal, Platform, Pressable, Switch, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Modal, Platform, Pressable, ScrollView, Switch, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useHolySic } from '../../context/HolySicContext';
-import { isLocalTrack } from '../../services/local/localLibrary';
+import {hasLyricsSource} from '../../services/lyrics/lyricsSources';
+import {deviceArtwork} from '../../services/audio/devicePlayback';
+import {downloadOffer, downloadOfferLabel} from '../../services/download/downloadOffer';
 import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { Track } from '../../types/music';
 import { ArtworkImage } from '../ArtworkImage';
 import { Tap } from '../ui/Tap';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
+import {videoEstimate} from './transferLabel';
 import { ToastHere } from '../overlay/ToastPill';
 
 // ---------- open / close ----------
 
-let target: { tracks: Track[] } | null = null;
+type DownloadChoice = {tracks:Track[];alwaysConfirm?:boolean;returnFocus?:()=>void;forPair?:boolean};
+let target: DownloadChoice | null = null;
+let closing:DownloadChoice|null=null;
 const subs = new Set<() => void>();
-export function openDownloadOptions(t: { tracks: Track[] } | null) {
+export function openDownloadOptions(t: DownloadChoice | null) {
+  closing=t?null:target;
   target = t;
   subs.forEach((f) => f());
 }
@@ -43,29 +51,21 @@ export const useDownloadOptionsTarget = () =>
  * skipped. Returns how many will download.
  */
 export function useDownloadRequest() {
-  const { prefs, downloads, downloadTrack, showToast } = useHolySic();
+  const { prefs, downloads, downloadingIds, downloadTrack, showToast, isOnline } = useHolySic();
   const vi = prefs.language === 'vi';
   return useCallback(
-    (tracks: Track[]): number => {
-      const seen = new Set<string>();
-      const todo = tracks.filter((t) => {
-        if (seen.has(t.id)) return false;
-        seen.add(t.id);
-        return !downloads[t.id] && !t.isLive && !isLocalTrack(t);
-      });
-      if (!todo.length) {
-        showToast(vi ? 'Các bài này đã có sẵn offline' : 'These songs are already offline');
-        return 0;
-      }
-      if (prefs.downloadAsk !== false) openDownloadOptions({ tracks: todo });
+    (tracks: Track[], options?:{confirm?:boolean;returnFocus?:()=>void;forPair?:boolean}): number => {
+      const offer=downloadOffer(tracks,downloads,downloadingIds,tracks.length);
+      const todo=offer.tracks;
+      if(!todo.length){showToast(downloadOfferLabel(offer,vi));return 0;}
+      if(!isOnline){showToast(vi?'Kết nối mạng để tải nhạc.':'Connect before downloading.');return 0;}
+      if (options?.confirm || prefs.downloadAsk !== false) openDownloadOptions({tracks:todo,alwaysConfirm:options?.confirm,returnFocus:options?.returnFocus,forPair:options?.forPair});
       else {
         todo.forEach((t) => downloadTrack(t));
-        if (todo.length > 1)
-          showToast(vi ? `Đang tải ${todo.length} bài…` : `Downloading ${todo.length} songs…`);
       }
       return todo.length;
     },
-    [downloads, prefs.downloadAsk, downloadTrack, showToast, vi]
+    [downloads, downloadingIds, prefs.downloadAsk, downloadTrack, showToast, vi,isOnline]
   );
 }
 
@@ -73,51 +73,76 @@ export function useDownloadRequest() {
 
 export const DownloadOptionsSheet: React.FC = () => {
   const tg = useDownloadOptionsTarget();
-  const [last, setLast] = useState(tg);
+  const [last,setLast]=useState(tg);
+  const {ambient}=useHolySic();
+  const cancelRef=useRef<View>(null);
+  const onShow=()=>{
+    if(Platform.OS==='web'&&tg?.alwaysConfirm)requestAnimationFrame(()=>{
+      if(target===tg)cancelRef.current?.focus();
+    });
+  };
+  const onDismiss=()=>{
+    const entry=closing;
+    closing=null;
+    if(Platform.OS==='web'&&entry?.returnFocus)requestAnimationFrame(()=>{
+      if(!target)entry.returnFocus?.();
+    });
+  };
   useEffect(() => {
     if (tg) setLast(tg);
   }, [tg]);
   const shown = tg || last;
   if (!shown) return null;
+  // The web modal's keyboard owner is installed at onShow. Don't leave
+  // a visible confirm button while Escape still belongs to the player.
   return (
     <Modal
       supportedOrientations={ANY_ORIENTATION}
       visible={!!tg}
       transparent
-      animationType="slide"
+      animationType={Platform.OS==='web'||ambient.reduceMotion||ambient.lowPower?'none':'slide'}
+      onShow={onShow} onDismiss={onDismiss}
       onRequestClose={() => openDownloadOptions(null)}
     >
-      <Body tracks={shown.tracks} key={shown.tracks.map((t) => t.id).join(',')} />
+      <Body tracks={shown.tracks} alwaysConfirm={shown.alwaysConfirm} forPair={shown.forPair} cancelRef={cancelRef} key={shown.tracks.map((t) => t.id).join(',')} />
       <ToastHere visible={!!tg} />
     </Modal>
   );
 };
 
-const Body: React.FC<{ tracks: Track[] }> = ({ tracks }) => {
+const Body:React.FC<DownloadChoice&{cancelRef:React.RefObject<View|null>}>=({tracks,alwaysConfirm,cancelRef,forPair})=> {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
-  const { prefs, updatePrefs, palette, haptic, downloadTrack, showToast } = useHolySic();
+  const { prefs, updatePrefs, palette, haptic, downloadTrack, downloads,downloadingIds,showToast,isOnline } = useHolySic();
   const vi = prefs.language === 'vi';
-  const [lyrics, setLyrics] = useState(prefs.downloadLyrics !== false);
-  const [mv, setMv] = useState(!!prefs.downloadMv);
+  const [lyrics, setLyrics] = useState(!forPair&&prefs.downloadLyrics!==false);
+  const [mv, setMv] = useState(!forPair&&!!prefs.downloadMv);
   const [remember, setRemember] = useState(false);
   const one = tracks.length === 1 ? tracks[0] : null;
-  const q = prefs.videoQuality || 720;
+  const q = prefs.mvSaveQuality || prefs.videoQuality || 720;
   // rough H.264 sizes for a 4-minute music video (video only)
-  const perMv = q >= 1080 ? '60–120' : q >= 720 ? '25–60' : q >= 480 ? '12–30' : '8–18';
+  const perMv = videoEstimate(q);
 
   const close = () => openDownloadOptions(null);
   const start = () => {
+    if(!isOnline){showToast(vi?'Kết nối mạng để tải nhạc.':'Connect before downloading.');return;}
+    // Don't launch or claim transfers that became ineligible while options were open.
+    const access=searchSourceAccess(prefs.enabledModules,Platform.OS);
+    const requested=forPair?tracks.filter(t=>canDownloadPairRecording(t,access)):tracks;
+    if(!requested.length){
+      showToast(vi?'Không còn nguồn tải đã xác minh cho bản thu này.':'No verified download source remains for this recording.');
+      return;
+    }
+    const offer=downloadOffer(requested,downloads,downloadingIds,requested.length);
+    if(!offer.remaining){showToast(downloadOfferLabel(offer,vi));close();return;}
     haptic('medium');
-    updatePrefs({
+    if(!forPair)updatePrefs({
       downloadLyrics: lyrics,
       downloadMv: mv,
-      ...(remember ? { downloadAsk: false } : {}),
+      ...(!alwaysConfirm && remember ? { downloadAsk: false } : {}),
     });
-    tracks.forEach((t) => downloadTrack(t, { lyrics, mv }));
-    if (tracks.length > 1)
-      showToast(vi ? `Đang tải ${tracks.length} bài…` : `Downloading ${tracks.length} songs…`);
+    offer.tracks.forEach((t) => downloadTrack(t, { lyrics, mv }));
     close();
   };
 
@@ -135,15 +160,16 @@ const Body: React.FC<{ tracks: Track[] }> = ({ tracks }) => {
 
   return (
     <View style={s.root}>
-      <Pressable style={s.scrim} onPress={close} accessibilityLabel={vi ? 'Huỷ' : 'Cancel'} />
+      <Pressable style={s.scrim} onPress={close} accessible={false} focusable={false}/>
       <View style={s.wrap} pointerEvents="box-none">
         <View style={[s.sheet, { paddingBottom: Math.max(insets.bottom, 14) }]}>
           <View style={s.handle} />
+          <ScrollView style={{flexShrink:1}} contentContainerStyle={{paddingBottom:8}}>
           <View style={s.head}>
             {one ? (
               <ArtworkImage
-                source={{ uri: one.artworkUrl }}
-                fallbackSeed={one.title}
+                source={{ uri: alwaysConfirm ? deviceArtwork(one) : one.artworkUrl }}
+                trackId={one.id} recording={one}
                 style={s.art}
               />
             ) : (
@@ -163,6 +189,10 @@ const Body: React.FC<{ tracks: Track[] }> = ({ tracks }) => {
             </View>
           </View>
 
+          {forPair&&<Text testID="offline-download-pair-scope" style={s.rowDesc}>
+            {vi?'Tải để ghép cặp. Lời và MV chỉ đi kèm nếu bạn bật ở đây; không đổi cài đặt tải mặc định.':
+              'Download for this pair. Add lyrics or video here if wanted; your defaults stay unchanged.'}
+          </Text>}
           <View style={s.card}>
             <View style={s.row}>
               <View style={[s.icon, { backgroundColor: '#34D39926' }]}>
@@ -171,7 +201,7 @@ const Body: React.FC<{ tracks: Track[] }> = ({ tracks }) => {
               <View style={{ flex: 1 }}>
                 <Text style={s.rowTitle}>{vi ? 'Bài hát' : 'Song'}</Text>
                 <Text style={s.rowDesc}>
-                  {vi ? 'Luôn tải · chất lượng tốt nhất có thể' : 'Always · best quality available'}
+                  {vi ? 'Chất lượng tốt nhất · lưu bìa và thông tin nếu có' : 'Best quality · saves artwork and details when available'}
                 </Text>
               </View>
               <Ionicons name="checkmark-circle" size={22} color={c.text3} />
@@ -183,9 +213,11 @@ const Body: React.FC<{ tracks: Track[] }> = ({ tracks }) => {
               <View style={{ flex: 1 }}>
                 <Text style={s.rowTitle}>{vi ? 'Kèm lời bài hát' : 'With lyrics'}</Text>
                 <Text style={s.rowDesc}>
-                  {vi
-                    ? 'Vài KB mỗi bài · có lời khi mất mạng'
-                    : 'A few KB per song · lyrics offline'}
+                  {!hasLyricsSource(prefs.lyricsSources)
+                    ? vi?'Chưa bật nguồn trong Cài đặt › Lời bài hát':'Enable a source in Settings › Lyrics'
+                    : vi
+                    ? 'Ưu tiên lời khớp thời gian nếu có'
+                    : 'Saves timed lyrics when available'}
                 </Text>
               </View>
               {sw(lyrics, setLyrics, vi ? 'Kèm lời bài hát' : 'With lyrics')}
@@ -198,8 +230,9 @@ const Body: React.FC<{ tracks: Track[] }> = ({ tracks }) => {
                 <Text style={s.rowTitle}>{vi ? 'Kèm MV' : 'With music video'}</Text>
                 <Text style={s.rowDesc}>
                   {vi
-                    ? `≈ ${perMv} MB mỗi bài (${q}p) · xem MV khi mất mạng`
-                    : `≈ ${perMv} MB per song (${q}p) · watch offline`}
+                    ? `≈ ${perMv} mỗi bài (4 phút, tối đa ${q}p)`
+                    : `≈ ${perMv} per song (4 min, up to ${q}p)`}
+                  {prefs.videoWifiOnly?' · Wi-Fi':''}
                   {!prefs.musicVideo
                     ? vi
                       ? ' · cần bật Video âm nhạc để xem'
@@ -216,7 +249,7 @@ const Body: React.FC<{ tracks: Track[] }> = ({ tracks }) => {
             </View>
           </View>
 
-          <Tap
+          {!alwaysConfirm && <Tap
             feedback="opacity"
             onPress={() => {
               haptic('selection');
@@ -241,18 +274,25 @@ const Body: React.FC<{ tracks: Track[] }> = ({ tracks }) => {
                   : 'Change it in Settings › Playback & Quality › Downloads'}
               </Text>
             </View>
-          </Tap>
+          </Tap>}
 
+          <Text style={[s.rowDesc,{marginVertical:6}]}>
+            {vi?'Theo dõi từng phần trong Thư viện › Đã tải. Cứ chuyển bài, nhưng hãy giữ ứng dụng mở.':
+              'Track each part in Library › Downloads. Switch songs freely; keep the app open.'}
+          </Text>
+          </ScrollView>
           <View style={s.btns}>
-            <Tap onPress={close} style={s.cancel} accessibilityRole="button">
+            <Tap ref={cancelRef} testID="offline-download-cancel" onPress={close} style={s.cancel} accessibilityRole="button">
               <Text style={s.cancelText}>{vi ? 'Huỷ' : 'Cancel'}</Text>
             </Tap>
             <Tap
+              testID="offline-download-confirm"
               onPress={start}
               style={[s.go, { backgroundColor: palette.accent }]}
               accessibilityRole="button"
+              accessibilityLabel={tracks.length>1?(vi?`Tải ${tracks.length} bài`:`Download ${tracks.length}`):vi?'Tải xuống':'Download'}
             >
-              <Ionicons name="arrow-down-circle" size={18} color={palette.onAccent} />
+              <Ionicons name="arrow-down-circle" size={18} color={palette.onAccent} accessible={false} />
               <Text style={[s.goText, { color: palette.onAccent }]}>
                 {tracks.length > 1
                   ? vi
@@ -282,6 +322,7 @@ const makeStyles = (c: UiColors) => ({
   },
   wrap: { flex: 1, justifyContent: 'flex-end' as const },
   sheet: {
+    maxHeight:'96%' as const,
     backgroundColor: c.sheet,
     borderTopLeftRadius: 26,
     borderTopRightRadius: 26,
@@ -337,7 +378,7 @@ const makeStyles = (c: UiColors) => ({
   btns: { flexDirection: 'row' as const, gap: 10, marginTop: 4 },
   cancel: {
     flex: 1,
-    height: 48,
+    minHeight: 48,
     borderRadius: 14,
     backgroundColor: c.field,
     alignItems: 'center' as const,
@@ -346,12 +387,12 @@ const makeStyles = (c: UiColors) => ({
   cancelText: { color: c.text, fontSize: 15, fontWeight: '700' as const },
   go: {
     flex: 2,
-    height: 48,
+    minHeight: 48,
     borderRadius: 14,
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
     gap: 8,
   },
-  goText: { fontSize: 15, fontWeight: '800' as const },
+  goText: { textAlign:'center' as const, flexShrink:1, fontSize: 15, fontWeight: '800' as const },
 });

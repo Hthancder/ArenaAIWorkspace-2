@@ -1,3 +1,7 @@
+import {videoEstimate} from '../download/transferLabel';
+import {ClearListening} from '../settings/ClearListening';
+import {watchErasure} from '../../services/storage/listeningAccess';
+import { MusicColorsEditor } from '../home/MusicColorsEditor';
 // Settings sections for the merged features:
 //   Look (Musike accent + OpenSpot capsule + Home sections) · Playback (Cog normalisation, Musike
 //   resume / autoplay / suggestions) · Scrobbling (Cog / Spotube) · Library backup (Musike) and
@@ -14,6 +18,7 @@ import { DataReport, useHolySic } from '../../context/HolySicContext';
 import { AutoBackupInfo, BackupPreview, LibraryBackup } from '../../services/library/libraryTools';
 import { Scrobbler } from '../../services/scrobble/scrobbler';
 import { T as UI, themedSheet } from '../../theme/ui';
+import { LiveJukeboxSettings } from '../audio/LiveJukeboxSettings';
 import { BitPerfectCard } from '../audio/BitPerfectCard';
 import { CrossfadeCurvePreview } from '../audio/CrossfadeCurvePreview';
 import { MidiSoundCard } from '../audio/MidiSoundCard';
@@ -47,6 +52,7 @@ export const MergedSettings: React.FC<{
     haptic,
   } = useHolySic();
   const vi = prefs.language === 'vi';
+  const savedQuality=prefs.mvSaveQuality||prefs.videoQuality||720;
   const fontFamily = resolveFontFamily(prefs.fontStyle);
 
   const [customHex, setCustomHex] = useState(
@@ -66,6 +72,7 @@ export const MergedSettings: React.FC<{
   const [report, setReport] = useState<DataReport | null>(null);
   const [logOpen, setLogOpen] = useState(false);
   const showLibrary = show('library');
+  useEffect(()=>{if(showLibrary)return watchErasure(()=>setPending(null));},[showLibrary]);
   useEffect(() => {
     if (!showLibrary) return;
     let alive = true;
@@ -122,12 +129,13 @@ export const MergedSettings: React.FC<{
         <>
           {/* ───────── Look ───────── */}
           <Text style={styles.sectionTitle}>{vi ? 'Màu sắc & Trang chủ' : 'Colours & Home'}</Text>
+          <MusicColorsEditor value={prefs} accent={prefs.accentColor} vi={vi} onChange={settings=>updatePrefs({...settings})} />
           <View style={styles.card}>
             <Text style={styles.rowTitle}>{vi ? 'Màu nhấn' : 'Accent colour'}</Text>
             <Text style={styles.rowDesc}>
               {vi
-                ? '"Theo bìa" là màu động của HolySic. Màu tự chọn được tự chỉnh độ sáng để chữ luôn dễ đọc.'
-                : '"From artwork" is HolySic’s dynamic colour. Custom colours are auto-adjusted for readability.'}
+                ? prefs.musicColorMode!=='legacy' ? 'Màu gốc dùng cho Kết hợp, Theo giao diện và Tùy chỉnh.' : '"Theo bìa" là màu động của HolySic. Màu tự chọn được tự chỉnh độ sáng để chữ luôn dễ đọc.'
+                : prefs.musicColorMode!=='legacy' ? 'Base accent for Blend, Theme and Custom.' : '"From artwork" is HolySic’s dynamic colour. Custom colours are auto-adjusted for readability.'}
             </Text>
             <View style={styles.swatches}>
               {ACCENT_PRESETS.map((a) => {
@@ -142,7 +150,7 @@ export const MergedSettings: React.FC<{
                     style={{ alignItems: 'center', width: 58 }}
                     accessibilityRole="radio"
                     accessibilityState={{ selected: active }}
-                    accessibilityLabel={vi ? a.vi : a.en}
+                    accessibilityLabel={a.color==='dynamic' && prefs.musicColorMode!=='legacy' ? (vi?'Mặc định':'Default') : vi ? a.vi : a.en}
                   >
                     <View
                       style={[
@@ -163,7 +171,7 @@ export const MergedSettings: React.FC<{
                       adjustsFontSizeToFit
                       minimumFontScale={0.8}
                     >
-                      {vi ? a.vi : a.en}
+                      {a.color==='dynamic' && prefs.musicColorMode!=='legacy' ? (vi?'Mặc định':'Default') : vi ? a.vi : a.en}
                     </Text>
                   </Tap>
                 );
@@ -349,6 +357,7 @@ export const MergedSettings: React.FC<{
                 </View>
               )}
             </View>
+            <LiveJukeboxSettings />
             {row(
               vi ? 'Tự phát bài tương tự' : 'Autoplay similar songs',
               vi
@@ -395,15 +404,15 @@ export const MergedSettings: React.FC<{
             {row(
               vi ? 'Kèm lời bài hát' : 'With lyrics',
               vi
-                ? 'Vài KB mỗi bài; có lời khi mất mạng'
-                : 'A few KB per song; lyrics without internet',
+                ? 'Ưu tiên lời khớp thời gian nếu có. Không ghi đè lời đã sửa.'
+                : 'Synced lyrics when available. Keeps your edits.',
               sw(prefs.downloadLyrics !== false, (v) => updatePrefs({ downloadLyrics: v }))
             )}
             {row(
               vi ? 'Kèm MV' : 'With music video',
               vi
-                ? `Lưu MV theo chất lượng video (${prefs.videoQuality || 720}p), khoảng 25–60 MB mỗi bài ở 720p; xoá bài tải về thì MV kèm theo cũng được xoá`
-                : `Saves the video at the video quality (${prefs.videoQuality || 720}p), about 25–60 MB per song at 720p; removing the download removes it too`,
+                ? `Lưu tối đa ${savedQuality}p, khoảng ${videoEstimate(savedQuality)} cho 4 phút. Xoá bài tải về cũng xoá MV kèm theo nếu không có bài khác dùng chung.`
+                : `Up to ${savedQuality}p, about ${videoEstimate(savedQuality)} for 4 minutes. Removing the song removes its bundled video unless another song uses it.`,
               sw(!!prefs.downloadMv, (v) => updatePrefs({ downloadMv: v }))
             )}
             <View style={{ paddingTop: 8 }}>
@@ -411,12 +420,12 @@ export const MergedSettings: React.FC<{
               <Text style={styles.rowDesc}>
                 {(prefs.downloadIndicator || 'island') === 'island'
                   ? vi
-                    ? 'Hiện ở đầu màn hình vài giây rồi thu thành viên nhỏ (vòng tiến trình) cho tới khi xong. Vuốt lên để ẩn.'
-                    : 'Shows at the top for a few seconds, then shrinks to a small pill (progress ring) until done. Swipe up to hide.'
+                    ? 'Chạm chỉ báo để xem từng phần mà không rời bài đang nghe. Vuốt lên để ẩn.'
+                    : 'Tap the progress indicator to inspect each part without leaving the current song. Swipe up to hide.'
                   : prefs.downloadIndicator === 'brief'
                     ? vi
-                      ? 'Chỉ hiện lúc bắt đầu và lúc tải xong; vẫn tải trong nền.'
-                      : 'Only when a download starts and when it ends; it keeps going in the background.'
+                      ? 'Chỉ hiện lúc bắt đầu và kết thúc. Giữ HolySic mở khi tải.'
+                      : 'Only at the start and finish. Keep HolySic open when downloading.'
                     : vi
                       ? 'Không hiện gì khi tải; báo một dòng nhỏ khi xong.'
                       : 'Nothing while downloading; a short note when done.'}
@@ -631,6 +640,7 @@ export const MergedSettings: React.FC<{
               </Tap>
             </View>
 
+            <ClearListening/>
             {pending && (
               <View style={styles.preview}>
                 <Text style={styles.rowTitle}>
@@ -653,6 +663,10 @@ export const MergedSettings: React.FC<{
                   ⟲ {pending.preview.history} {vi ? 'lượt nghe' : 'plays'} ·{' '}
                   {pending.preview.searchHistory} {vi ? 'tìm kiếm' : 'searches'}
                 </Text>
+                {pending.preview.history>0&&<Text style={styles.rowDesc}>
+                  {vi?'Gộp hoặc Thay thế sẽ nhập lại cả những lượt nghe đã xóa có trong tệp.':
+                    'Merge or Replace will bring back deleted plays from this file.'}
+                </Text>}
                 {pending.preview.tags > 0 && (
                   <Text style={styles.previewLine}>
                     # {pending.preview.tags}{' '}
@@ -868,11 +882,6 @@ export const MergedSettings: React.FC<{
                 {vi ? 'Chưa chặn gì.' : 'Nothing blocked.'}
               </Text>
             )}
-            <Tap onPress={() => updatePrefs({ onboarded: false })} style={{ marginTop: 14 }}>
-              <Text style={{ color: palette.accent, fontWeight: '700', fontSize: 12 }}>
-                {vi ? 'Xem lại màn hình chào mừng' : 'Show the welcome tour again'}
-              </Text>
-            </Tap>
           </View>
         </>
       )}

@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import type { Track } from '../../src/types/music';
+import {packRow} from '../../src/services/playback/playerLook';
+import { createQueueAppendOwner,reviewedQueueRows,provesReviewedAppend } from '../../src/services/playback/queueAppendReceipt';
+
+async function run() {
+  const repeated = {id:'same'} as Track;
+  const existing = [repeated,repeated];
+  const expected = {queue:existing,index:1,token:4};
+  const owner = createQueueAppendOwner();
+  assert.equal(owner.begin('new-play',expected,{...expected,token:5},[repeated]),undefined);
+  assert.equal(owner.read('new-play'),'not_applied');
+  assert.equal(owner.begin('new-index',expected,{...expected,index:0},[repeated]),undefined);
+  assert.equal(owner.begin('replacement',expected,{...expected,queue:[...existing]},[repeated]),undefined);
+
+  const next = owner.begin('confirmed',expected,expected,[repeated])!;
+  assert.equal(next.length,3);
+  assert.equal(next[1],repeated);
+  const awaiting = owner.wait('confirmed');
+  owner.observe([...existing,repeated]);
+  assert.equal(owner.read('confirmed'),'unknown','the same track ID is not proof');
+  owner.observe(next);
+  assert.equal(await awaiting,'applied');
+  assert.equal(owner.begin('confirmed',expected,expected,[repeated]),undefined);
+  owner.observe([]);
+  assert.equal(owner.read('confirmed'),'applied','the receipt records the succeeded action, not the current queue');
+  assert.equal(createQueueAppendOwner().read('confirmed'),'unknown','after restart the in-process owner cannot infer a receipt');
+  const id='fresh-transaction-34';
+  const a={...repeated,title:'A',artist:'X',album:'Studio',source:'itunes',durationSec:101} as Track;
+  const tracks=reviewedQueueRows(id,[a,a,{...a,album:'Live'}]);
+  const packed=tracks.map(packRow);
+  const disk=(queue:typeof packed)=>JSON.stringify({queue,index:0,cursor:queue[0]._playerRow?.key});
+  assert(!disk(packed).includes(id),'no raw chat/operation id in the playback receipt');
+  assert(provesReviewedAppend(disk(packed),id,3));
+  assert(!provesReviewedAppend(disk(packed),'unrelated',3));
+  assert(!provesReviewedAppend(disk(packed),id,2));
+  assert(!provesReviewedAppend(disk([packed[1],packed[0],packed[2]]),id,3));
+  assert(!provesReviewedAppend(disk([packed[0],packed[0],packed[2]]),id,3));
+  assert(!provesReviewedAppend(disk([packed[0],packed[1],{...packed[2],album:'Studio'}]),id,3));
+  const pending=owner.begin(id,expected,expected,tracks)!;
+  assert(owner.open(id)&&owner.needsCheckpoint(pending));
+  const wait=owner.wait(id);
+  owner.observe(pending,false);
+  assert.equal(await wait,'unknown');
+  assert(!owner.open(id)&&!owner.needsCheckpoint(pending));
+  owner.observe(pending);
+  assert.equal(owner.read(id),'unknown','a later React render is never disk evidence');
+  assert.equal(owner.read('confirmed',2),'unknown','do not confirm another count');
+  console.log('PASS exact append receipts, duplicate occurrences, changed snapshot and restart without evidence');
+}
+void run();

@@ -1,7 +1,7 @@
 /** Persistent Cache Storage for optional offline cover art. Object URLs are rebuilt on launch. */
 export const WEB_OFFLINE_ART_CACHE = 'holysic-offline-art-v1';
 const safeId = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, '_');
-export const webOfflineArtworkKey = (trackId: string) => `/__holysic_offline_art__/${safeId(trackId)}`;
+export const webOfflineArtworkKey = (trackId: string, copy?:string) => `/__holysic_offline_art__/${copy?'v2/'+copy:safeId(trackId)}`;
 
 export async function restoreWebOfflineArtwork(
   trackId: string,

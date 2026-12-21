@@ -1,0 +1,22 @@
+# Miu · Lần đầu, những lần sau, và khi muốn bắt đầu lại
+
+Miu là trợ lý nghe nhạc. Mục tiêu không phải đoán tính cách, mà là bớt bắt người nghe lặp lại những lựa chọn đã rõ. Màn hình chính vẫn dành cho nhạc; các lựa chọn chi tiết nằm trong Cài đặt và menu Chat.
+
+## Hành trình và ranh giới dữ liệu
+
+1. **Làm quen.** Từ phần AI khi thiết lập chi tiết hoặc sau khi cấu hình trong Cài đặt, thử một giọng Miu ngay trên máy. Một số lựa chọn có chủ đích như màn hình bắt đầu hay kiểu trình phát lời bài hát có thể đổi gợi ý đầu tiên. Đây không phải kết luận về con người. Có thể sửa, bỏ qua, dùng bản trên máy hoặc xem chính xác nội dung sẽ gửi và nơi nhận trước khi nhờ AI viết thử. Không thay vai trò chỉ vì đã xem. Nếu đã có kết quả thì dùng lại; nếu mất mạng hoặc thoát giữa chừng, không tự gọi lại. Thử lại có thể phát sinh phí mới.
+2. **Trò chuyện.** Vai trò đã chọn tạo nhịp cho cuộc trò chuyện mới; tên và ghi nhớ liên quan là các lớp khác, không đi theo lời mời làm quen. Không bật quyền chia sẻ thay người nghe. Cùng một bài có thể có nhiều bản thu: không gộp bằng tên. Thông tin số ngày có lượt nghe chỉ có khi nguồn cho phép và có bằng chứng; thiếu dữ liệu không có nghĩa là người mới hoặc chưa từng nghe.
+3. **Ghi nhớ.** Tách lúc sự việc xảy ra (nếu biết), lúc lưu/sửa/xác nhận và lúc chọn cho câu hỏi hiện tại. Có thể xem nguồn, giới hạn đến hôm nay, sửa hoặc quên. Lời nhờ nhớ không chỉ dành cho âm nhạc. Ngữ cảnh trực tuyến xét cả định danh trên máy, nơi nhận, model, giao thức và đợt cho phép. Đổi tên không đồng nghĩa với đổi người. Ghi chú nhập về không tự thành quyền chia sẻ. Quên không xóa đoạn chat để người dùng vẫn đọc được; tin nguồn và phản hồi có đánh dấu được giữ ngoài lịch sử gửi lại. Không thể nhận diện mọi bản sao rời, diễn giải cũ chưa gắn dấu hay xóa những gì bên ngoài đã nhận.
+4. **Lựa chọn lặp lại.** Học trên máy là tùy chọn. Chỉ ghi nhận các kết quả thật: đổi độ chi tiết rồi gửi, lưu một phần hay toàn bộ, chọn phát hoặc xếp tiếp. Mỗi nhóm có tối đa một mẫu mỗi ngày trong 30 ngày. Không kết luận từ một thao tác đơn lẻ. Một lựa chọn ngược có thể hủy gợi ý. Có thể xem, ngừng và xóa. Quyền dùng gợi ý độ dài với model là lựa chọn riêng, không gửi lịch sử thao tác. Chỉ khi có bằng chứng chọn lọc lặp lại và nguồn cũ còn khớp, trình sửa bản nháp mới cho chọn nhanh những bản thu trùng hoặc phần còn lại. Không tự phát, tự lưu hay thay bài đã ghim.
+5. **Lịch và lần chạy.** Lịch là ý định cho tương lai; lần chạy là kết quả riêng của một mốc, không chen vào Chat. Có thể xem lại, xử lý mốc lỡ, hoặc đưa nội dung sang thảo luận nếu ô soạn đang trống; không tự gửi tin thay người dùng. Giữ tối đa 14 lần gần đây trong 30 ngày mỗi lịch; đầu ra tạm có hạn ngắn hơn (24 giờ). Không hứa chạy khi hệ điều hành đóng ứng dụng.
+6. **Đổi máy.** Bản v2 chọn từng mục thuộc ghi nhớ, vai trò, hội thoại, mẫu lịch, công thức phối nhạc hoặc diện mạo Miu. Chọn nhiều nhóm để xuất, duyệt và nhập từng nhóm để không thay đổi ngoài ý muốn. V1 chỉ nhận phần ghi nhớ tương thích. Tệp JSON đọc được bằng văn bản, tự cất ở nơi riêng tư. Không chuyển khóa, quyền, hồ sơ nhận diện, nhật ký hành vi hay tác vụ đang chạy. Lịch nhập không tự bật. Hội thoại nhập không kích hoạt lại yêu cầu cũ. Dấu chống nhập lại cho bản ghi đã xóa không chứa nội dung.
+
+## Cổng nghiệm thu
+
+- **Không mạng / thiết bị dùng chung:** bỏ qua thiết lập, khách, tắt AI, mất quyền hoặc đổi nơi nhận giữa chừng không tạo yêu cầu ngoài ý muốn. Giữ kết quả đã ghi; khi không chắc không khẳng định đã lưu.
+- **Cùng cuộc trò chuyện và sau khởi động lại:** lưu rồi sửa sở thích, xem nguồn và quên. Câu hỏi không liên quan vẫn hiện trong dữ liệu gửi, nhưng câu nguồn và trả lời đã đánh dấu không quay lại. Kiểm cả Chat Completions và Responses với đầu nhận giả lập.
+- **Thao tác có thể sửa:** thử vai trò, hoàn tác, đổi lựa chọn, hủy khi nguồn đổi ở tab khác; tôn trọng giảm chuyển động và chế độ ẩn Miu. Không làm đổi hàng đợi khi chỉ xem.
+- **Tác vụ:** hai tab cùng tới giờ, lượt lỡ, bỏ qua, tạm dừng, tiếp tục, sửa lịch và xem lại kết quả cũ. Không ghi đè tin đang soạn.
+- **Sao lưu:** xem trước và chọn riêng từng nhóm, trùng tên, dữ liệu quá lớn hoặc sai định dạng, ghi lỗi rồi thử lại, không tự kích hoạt nội dung nhập.
+
+Các ca thực thi nằm trong scripts/tests: ai_dj_miu_intro_smoke.py, miu_rhythm28_smoke.py, dj_profile23_smoke.py, ai_dj_branch_browser_smoke.py, dj_music23_smoke.py, schedule_runs28_smoke.py và dj_portable28_smoke.py. Các ca Chromium dùng dữ liệu mẫu và chặn giao thức, không phải phép đo chất lượng suy luận của dịch vụ thật hoặc nghiệm thu iPhone.

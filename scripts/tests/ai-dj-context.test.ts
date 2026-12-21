@@ -2,12 +2,12 @@
 //   npx tsx scripts/tests/ai-dj-context.test.ts
 //
 // The interesting failures are all at the edges: a long conversation must degrade instead of being
-// rejected, memory must be a choice the person can see, and a session list must stay bounded.
+// rejected, memory must be a choice the person can see, and local history must outlive the model window.
 
 import assert from 'node:assert/strict';
 import {
   AI_CONTEXT_SIZE_PRESETS,
-  CONTEXT_WINDOW_CHOICES,
+  parseContextFields, parseAiInteger,
   DEFAULT_CONTEXT_BUDGET,
   contextSizeOf,
   describeContextPlan,
@@ -27,20 +27,15 @@ import {
 import { aiDjRetryMessage, aiDjTurnIsCurrent, openAiDjTurn } from '../../src/services/ai-dj/turnScope';
 import {
   adoptLegacyConversation,
-  AI_DJ_SESSION_MAX_COUNT,
   AI_DJ_SESSION_MAX_TITLE,
-  AI_DJ_SESSION_MAX_TURNS,
   appendTurn,
   createSession,
   deriveSessionTitle,
   listSessions,
   pruneSessions,
-  AI_DJ_SESSION_MAX_AGE_DAYS,
   normalizeSessions,
   renameSession,
-  reportPrunedSessions,
   sessionAgeDays,
-  takeSessionPruneReport,
 } from '../../src/services/ai-dj/sessions';
 
 
@@ -107,7 +102,7 @@ test('the budget cannot be configured into nonsense', () => {
   const greedy = normalizeContextBudget({ contextWindowTokens: 8_192, reserveForOutputTokens: 99_999, charsPerToken: 1, maxHistoryTurns: 12 });
   assert.ok(greedy.reserveForOutputTokens <= 8_192 / 2, 'the reserve can never eat the whole window');
   assert.equal(normalizeContextBudget({ charsPerToken: 100 }).charsPerToken, DEFAULT_CONTEXT_BUDGET.charsPerToken);
-  assert.ok(CONTEXT_WINDOW_CHOICES.length >= 4);
+
 });
 
 test('two presets cover the choice, and the escape hatch still bounds itself', () => {
@@ -123,9 +118,20 @@ test('two presets cover the choice, and the escape hatch still bounds itself', (
   // "Longer memory" must actually be longer, in both directions that matter.
   assert.ok(AI_CONTEXT_SIZE_PRESETS.big.maxHistoryTurns > AI_CONTEXT_SIZE_PRESETS.standard.maxHistoryTurns);
   assert.ok(AI_CONTEXT_SIZE_PRESETS.big.contextWindowTokens > AI_CONTEXT_SIZE_PRESETS.standard.contextWindowTokens);
-  // Anything hand-edited that is not the big window reads as standard, so the pill never lies.
-  assert.equal(contextSizeOf({ ...DEFAULT_CONTEXT_BUDGET, contextWindowTokens: 16_384 }), 'standard');
-  assert.equal(contextSizeOf({ ...DEFAULT_CONTEXT_BUDGET, contextWindowTokens: 999_999 }), 'standard');
+  // A hand-entered budget never masquerades as a preset.
+  assert.equal(contextSizeOf({ ...DEFAULT_CONTEXT_BUDGET, contextWindowTokens: 16_384 }), 'custom');
+  assert.equal(contextSizeOf({ ...DEFAULT_CONTEXT_BUDGET, contextWindowTokens: 999_999 }), 'custom');
+});
+
+test('exact custom budgets accept non-preset integers, reject malformed/ambiguous units, respect reserve and zero history', () => {
+  assert.deepEqual(parseContextFields('12500', '407', '0', 3).value,
+    {contextWindowTokens:12500,reserveForOutputTokens:407,maxHistoryTurns:0,charsPerToken:3});
+  for (const v of ['', '1023', '2000001', '11.25', '12k', '5e3', '-8192']) assert.equal(parseContextFields(v,'256','12',3).error,'window');
+  for (const v of ['15','5010','-20']) assert.equal(parseContextFields('10000',v,'12',3).error,'reserve');
+  for (const v of ['41','5.1','1e1','']) assert.equal(parseContextFields('8192','512',v,3).error,'turns');
+  assert.equal(contextSizeOf({...AI_CONTEXT_SIZE_PRESETS.big,maxHistoryTurns:0}), 'custom');
+  assert.equal(parseAiInteger(' 241 ', 1, 3600),241);
+  for (const v of ['0','5s','1.0','-2','3601']) assert.equal(parseAiInteger(v,1,3600),undefined);
 });
 
 test('the estimate is pessimistic on purpose, and the trim is explained to the person', () => {
@@ -158,7 +164,7 @@ test('notes are deduplicated, bounded and reject nonsense', () => {
   assert.equal(normalizeMemoryNotes([a, b]).length, 1, 'the same note twice is noise');
   assert.equal(createMemoryNote('   '), undefined);
   assert.equal(createMemoryNote('x'.repeat(AI_DJ_MEMORY_MAX_NOTE_LENGTH + 1)), undefined);
-  const many = Array.from({ length: 60 }, (_, i) => createMemoryNote(`note ${i}`, now + i)!);
+  const many = Array.from({ length: AI_DJ_MEMORY_MAX_NOTES + 40 }, (_, i) => createMemoryNote(`note ${i}`, now + i)!);
   assert.equal(normalizeMemoryNotes(many).length, AI_DJ_MEMORY_MAX_NOTES);
 });
 
@@ -191,16 +197,19 @@ test('turns append, the title follows the first user turn, and a rename sticks',
   assert.equal(session.updatedAt, 1_003);
 });
 
-test('a session cannot grow without limit', () => {
+test('the local transcript survives both former caps and a legacy round-trip', () => {
   let session = createSession(1);
-  for (let i = 0; i < AI_DJ_SESSION_MAX_TURNS + 20; i += 1) {
+  for (let i = 0; i < 1_502; i += 1) {
     session = appendTurn(session, { role: i % 2 ? 'assistant' : 'user', text: `lượt ${i}` }, { now: i });
   }
-  assert.equal(session.turns.length, AI_DJ_SESSION_MAX_TURNS);
-  assert.equal(session.turns[session.turns.length - 1].text, `lượt ${AI_DJ_SESSION_MAX_TURNS + 19}`);
+  assert.equal(session.turns.length, 1_502);
+  assert.equal(session.turns[0].text, 'lượt 0');
+  assert.equal(session.turns.at(-1)?.text, 'lượt 1501');
+  assert.deepEqual(adoptLegacyConversation(session.turns)?.turns,session.turns);
+  assert.deepEqual(normalizeSessions([{...session,localMessageCap:100}])[0].turns,session.turns);
 });
 
-test('the session list is newest first, bounded, and hides empty conversations', () => {
+test('the session list is newest first, does not evict old conversations and hides empty ones', () => {
   const sessions = [
     { ...createSession(1), id: 'a1', updatedAt: 100, title: 'cũ', turns: [{ role: 'user', text: 'x' }] },
     { ...createSession(2), id: 'b2', updatedAt: 300, title: 'mới', turns: [{ role: 'user', text: 'y' }] },
@@ -208,8 +217,11 @@ test('the session list is newest first, bounded, and hides empty conversations',
   ];
   const listed = listSessions(sessions as never);
   assert.deepEqual(listed.map((s) => s.id), ['b2', 'a1'], 'newest first, empty ones hidden');
-  const many = Array.from({ length: 50 }, (_, i) => ({ ...createSession(i + 1), id: `s${i}`, updatedAt: i, turns: [{ role: 'user', text: 'x' }] }));
-  assert.equal(normalizeSessions(many).length, AI_DJ_SESSION_MAX_COUNT);
+  const many = Array.from({ length: 1_200 }, (_, i) => ({ ...createSession(i + 1), id: `s${i}`, updatedAt: i, turns: [{ role: 'user', text: 'x' }] }));
+  const all=normalizeSessions(many);
+  assert.equal(all.length, many.length);
+  assert.equal(all.at(-1)?.id,'s0');
+  assert.equal(new Set(Array.from({length:1_000},()=>createSession(1_000).id)).size,1_000);
 });
 
 test('malformed stored sessions are dropped, not repaired', () => {
@@ -261,34 +273,14 @@ test('memory keeps the newest 20, which is why the UI must refuse a 21st instead
   assert.equal(normalizeMemoryNotes([appended[appended.length - 1], ...notes]).some((n) => n.text === 'cái thứ 21'), true);
 });
 
-test('old conversations are dropped by the store, and the boundary is a day, not a guess', () => {
-  const now = Date.UTC(2026, 11, 8);
-  const day = 24 * 60 * 60 * 1_000;
-  const make = (id: string, ageDays: number) => ({ ...createSession(now - ageDays * day), id, updatedAt: now - ageDays * day, title: id, turns: [{ role: 'user' as const, text: 'x' }] });
-  const { kept, dropped } = pruneSessions(
-    [make('fresh', 0), make('edge', AI_DJ_SESSION_MAX_AGE_DAYS - 1), make('old', AI_DJ_SESSION_MAX_AGE_DAYS + 1)],
-    now
-  );
-  assert.deepEqual(kept.map((session) => session.id), ['fresh', 'edge']);
-  assert.equal(dropped, 1);
-  // Exactly at the boundary is still kept: cutting a conversation the moment it is "N days old"
-  // makes the number feel arbitrary.
-  assert.equal(pruneSessions([make('exact', AI_DJ_SESSION_MAX_AGE_DAYS)], now).kept.length, 1);
-  // Nothing to drop means nothing is reported, so the UI never says "removed 0".
-  assert.equal(pruneSessions([make('fresh', 0)], now).dropped, 0);
-
-  // The store hands the count to the UI exactly once. Retention used to happen silently, so coming
-  // back after a month looked like the app had lost conversations; reporting it once says otherwise
-  // without turning into a permanent banner.
-  assert.equal(takeSessionPruneReport(), 0, 'a clean read reports nothing');
-  reportPrunedSessions(2);
-  assert.equal(takeSessionPruneReport(), 2);
-  assert.equal(takeSessionPruneReport(), 0, 'the report is consumed, not remembered');
+test('a cleanup cutoff must be requested explicitly, even years after the last visit', () => {
+  const then=Date.UTC(2016,1,1),now=Date.UTC(2026,1,1);
+  const old=appendTurn(createSession(then),{role:'user',text:'A remembered piece'},{now:then});
+  assert.deepEqual(pruneSessions([old],now).kept,[old]);
+  assert.equal(pruneSessions([old],now,30).dropped,1);
 });
 
-test('the settings screen can delete one age band without a second rule', () => {
-  // "Delete all conversations" is too much for someone who only wants the stale ones gone, so the
-  // screen passes a smaller age to the same function the store uses. One definition of "old".
+test('explicit age bands respect the date boundary', () => {
   const now = Date.now();
   const make = (id: string, daysOld: number) => normalizeSessions([
     { id, title: id, createdAt: now - daysOld * 86_400_000, updatedAt: now - daysOld * 86_400_000, turns: [{ role: 'user', text: 'x' }] },
@@ -302,7 +294,7 @@ test('the settings screen can delete one age band without a second rule', () => 
   // The screen never passes 0 — "delete all" is `clearAiDjSessions`, not an empty age band. What
   // matters is that a band wider than the policy is still just a filter, not a second rule.
   assert.equal(pruneSessions(all, now, 1).dropped, 2, 'exactly one day old is kept, as the policy does');
-  assert.equal(pruneSessions(all, now).dropped, 1, 'the policy itself drops only the 40-day-old one');
+  assert.equal(pruneSessions(all, now).dropped, 0, 'age alone is not a deletion request');
 });
 
 test('the memory block is charged to the context budget, not sent on top of it', () => {

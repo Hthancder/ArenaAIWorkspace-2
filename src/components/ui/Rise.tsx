@@ -1,52 +1,34 @@
-// A list row that arrives: fades in and rises a few points, staggered by its position, the first
-// time it mounts (a page of songs cascades in instead of popping). Native-driven; once settled the
-// row has no animated style left (no lingering transform layer). Skipped under Reduce Motion and for
-// rows far down the list.
+import React, {useEffect, useRef, useState} from 'react';
+import {Animated, Easing, Platform} from 'react-native';
+import type {HolySicPreferences} from '../../constants/preferences';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Animated } from 'react-native';
+type Level = NonNullable<HolySicPreferences['motionFx']>;
+const ENTRY = {
+  off: {rows:0, distance:0, time:0, stagger:0},
+  low: {rows:4, distance:3, time:140, stagger:18},
+  medium: {rows:6, distance:7, time:210, stagger:22},
+  high: {rows:8, distance:10, time:260, stagger:26},
+} satisfies Record<Level,{rows:number;distance:number;time:number;stagger:number}>;
 
-let reduceMotion = false;
-AccessibilityInfo.isReduceMotionEnabled?.()
-  .then((v) => (reduceMotion = v))
-  .catch(() => {});
-AccessibilityInfo.addEventListener?.('reduceMotionChanged', (v) => (reduceMotion = v));
-
-const MAX_STAGGERED = 12;
-
-export const Rise: React.FC<{ index: number; children: React.ReactNode }> = ({
-  index,
-  children,
-}) => {
-  const skip = reduceMotion || index >= MAX_STAGGERED;
-  const v = useRef(new Animated.Value(skip ? 1 : 0)).current;
-  const [done, setDone] = useState(skip);
-  useEffect(() => {
-    if (skip) return;
-    Animated.timing(v, {
-      toValue: 1,
-      duration: 340,
-      delay: index * 32,
-      useNativeDriver: true,
-    }).start(() => setDone(true));
-    // mount-only cascade
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  // same element type before / after (switching types would remount the row)
-  return (
-    <Animated.View
-      style={
-        done
-          ? undefined
-          : {
-              opacity: v,
-              transform: [
-                { translateY: v.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) },
-              ],
-            }
-      }
-    >
-      {children}
-    </Animated.View>
-  );
-};
+/** Animate only the leading edge as a list arrives. Keep the same row and
+ * focus during settling or when motion is turned off mid-flight. */
+export function Rise({index, level, children}:React.PropsWithChildren<{index:number;level:Level}>) {
+  const first = useRef({index, style:ENTRY[level]}).current;
+  const skip = level === 'off' || first.index >= first.style.rows;
+  const [progress] = useState(()=>new Animated.Value(skip?1:0));
+  const [settled,setSettled] = useState(skip);
+  useEffect(()=>{
+    if(skip){setSettled(true);return;}
+    if(settled)return;
+    const enter=Animated.timing(progress,{
+      toValue:1,duration:first.style.time,delay:first.index*first.style.stagger,
+      easing:Easing.out(Easing.cubic),useNativeDriver:Platform.OS!=='web',isInteraction:false,
+    });
+    enter.start(({finished})=>{if(finished)setSettled(true);});
+    return ()=>enter.stop();
+  },[skip,settled,progress,first]);
+  return <Animated.View style={skip||settled?undefined:{
+    opacity:progress,
+    transform:[{translateY:progress.interpolate({inputRange:[0,1],outputRange:[first.style.distance,0]})}],
+  }}>{children}</Animated.View>;
+}

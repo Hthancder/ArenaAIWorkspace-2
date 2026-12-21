@@ -533,6 +533,27 @@ const tests: Array<[string, () => void | Promise<void>]> = [
     },
   ],
   [
+    'tool timeline distinguishes rejected, started, failed and verified completion without rendering raw error text',
+    async () => {
+      const steps:any[]=[];
+      const tool:AiToolDefinition<string,string>={id:'safe-read',version:1,description:'Read from an approved source',permission:'read_local',
+        argsSchema:stringSchema,resultSchema:stringSchema,dataAccess:{localCategories:[],transfers:[]},timeoutMs:500,maxCallsPerRequest:3,
+        async execute(q){if(q==='missing')throw Error('PRIVATE SOURCE VALUE');return 'verified';}};
+      const feature=testFeature(async(_input,runtime)=>{
+        runtime.reportBlockedTool?.('safe-read');runtime.reportBlockedTool?.('private-unknown');
+        await assert.rejects(runtime.executeTool('safe-read','missing'));
+        const answer=await runtime.executeTool('safe-read','present') as string;
+        return {answer};
+      },{tools:['safe-read'],budget:{maxCallsPerTool:3}});
+      const {orchestrator}=makeOrchestrator(feature,undefined,undefined,new Map([[tool.id,tool]]));
+      const r=await orchestrator.run({featureId:'test-feature',input:{prompt:'hello'},onStreamEvent:e=>steps.push(e)});
+      assert.deepEqual(r.value,{answer:'verified'});assert.deepEqual(steps.map(e=>e.type),['tool_failed','tool_started','tool_failed','tool_started','tool_completed']);
+      assert.deepEqual(steps[0],{type:'tool_failed',toolId:'safe-read',code:'policy_rejected'});
+      assert.deepEqual(steps[2],{type:'tool_failed',toolId:'safe-read',code:'tool_error'});
+      assert.ok(!JSON.stringify(steps).includes('PRIVATE SOURCE VALUE')&&!JSON.stringify(steps).includes('private-unknown'));
+    }
+  ],
+  [
     'unlisted tools and invalid tool arguments cannot execute',
     async () => {
       let executions = 0;
@@ -722,6 +743,43 @@ const tests: Array<[string, () => void | Promise<void>]> = [
         orchestrator.run({ featureId: 'test-feature', input: { prompt: 'hello' }, deadlineMs: 1_001 }),
         (error: any) => error.code === 'policy_rejected'
       );
+    },
+  ],
+  [
+    'inactivity moves on real progress only; the registered wall-clock ceiling still wins',
+    async () => {
+      const provider = new FakeProvider();
+      let updates = 0;
+      let late: (()=>void) | undefined;
+      let mode = 'progress';
+      provider.generate = async (_req, options: Parameters<AiProviderAdapter['generate']>[1]) => {
+        const send = options.onStreamEvent!;
+        late = () => send({type:'text_delta',delta:'late'});
+        for (let i=0; i<6 && !options.signal.aborted; ++i) {
+          await new Promise(resolve=>setTimeout(resolve,55));
+          if (mode==='silent') send({type:'text_delta',delta:'  '});
+          else if (i<2) send({type:'tool_call_delta',index:0,argumentsDelta:'{}'});
+          else if (i<4) send({type:'public_summary_delta',delta:'progress'});
+          else send({type:'text_delta',delta:'text'});
+        }
+        return { status:'completed',output:{answer:'ok'} } as const;
+      };
+      const {orchestrator}=makeOrchestrator(testFeature(async (_input,runtime)=>{
+        await runtime.generate(generationRequest());
+        return {answer:'done'};
+      }),provider);
+      const opts={featureId:'test-feature',input:{prompt:'hello'}, idleTimeoutMs:165, onStreamEvent:()=>{++updates;}};
+      const result=await orchestrator.run(opts);
+      assert.deepEqual(result.value,{answer:'done'});
+      late?.();
+      assert.equal(updates,6);
+      await assert.rejects(orchestrator.run({...opts,deadlineMs:245}),(e:any)=>e.code==='timeout');
+      mode='silent';
+      await assert.rejects(orchestrator.run(opts),(e:any)=>e.code==='timeout');
+      for (const idleTimeoutMs of [0,0.1,2_001,Number.NaN]) {
+        await assert.rejects(orchestrator.run({...opts,idleTimeoutMs}),(e:any)=>e.code==='policy_rejected');
+      }
+      assert.equal(orchestrator.activeCount,0);
     },
   ],
   [

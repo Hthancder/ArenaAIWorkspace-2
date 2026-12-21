@@ -25,6 +25,9 @@ export interface NativeWidgetStatus {
   osVersion?: string;
   /** unix seconds of the last time iOS ran the widget extension (absent = never) */
   lastPing?: number;
+  simpleMode?: boolean;
+  timelineAt?: number;
+  timelineHasSong?: boolean;
   /** gallery | snapshot | timeline */
   pingFrom?: string;
   extensionBundleId?: string;

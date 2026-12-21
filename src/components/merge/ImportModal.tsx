@@ -7,7 +7,7 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -83,7 +83,11 @@ export const ImportModal: React.FC<Props> = ({
   const vi = prefs.language === 'vi';
   const fontFamily = resolveFontFamily(prefs.fontStyle);
   const [mode, setMode] = useState<ImportMode>(initialMode);
-  const [text, setText] = useState(initialText);
+  const [text, setTextValue] = useState(initialText);
+  const linkOwner=useRef<AbortController|null>(null);
+  const stopLink=()=>{if(linkOwner.current){linkOwner.current.abort();linkOwner.current=null;setBusy(false);setProgress(null);setMessage(null);}};
+  const setText=(value:string)=>{stopLink();setTextValue(value);};
+  useEffect(()=>{if(!visible||mode!=='link')stopLink();return ()=>{linkOwner.current?.abort();};},[visible,mode]);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -188,28 +192,16 @@ export const ImportModal: React.FC<Props> = ({
     }
   };
 
-  const runLink = async () => {
-    if (!text.trim()) return;
-    setBusy(true);
-    setMessage(null);
-    setProgress(null);
-    try {
-      const res = await openMusicLink(text.trim(), (done, total) => setProgress({ done, total }));
-      if (res.kind === 'played') {
-        onClose();
-      } else if (res.kind === 'playlist') {
-        showToast(vi ? `Đã tạo playlist "${res.playlist.name}"` : `Created "${res.playlist.name}"`);
-        onClose();
-        openCollection({ kind: 'playlist', playlistId: res.playlist.id });
-      } else {
-        setMessage(res.message);
-      }
-    } catch (e: any) {
-      setMessage(String(e?.message || 'Error'));
-    } finally {
-      setBusy(false);
-      setProgress(null);
-    }
+  const runLink=async()=>{
+    if(!text.trim()||linkOwner.current)return;
+    const owner=new AbortController();linkOwner.current=owner;setBusy(true);setMessage(null);setProgress(null);
+    try{
+      const res=await openMusicLink(text.trim(),(done,total)=>{if(!owner.signal.aborted)setProgress({done,total});},owner.signal);
+      if(owner.signal.aborted)return;
+      if(res.kind==='playlist'){showToast(vi?`Đã tạo playlist "${res.playlist.name}"`:`Created "${res.playlist.name}"`);onClose();openCollection({kind:'playlist',playlistId:res.playlist.id});}
+      else if(res.kind==='played')onClose();else setMessage(res.message);
+    }catch{if(!owner.signal.aborted)setMessage(vi?'Không mở được liên kết. Hãy thử lại.':'Could not open the link. Try again.');}
+    finally{if(linkOwner.current===owner){linkOwner.current=null;setBusy(false);setProgress(null);}}
   };
 
   const runList = async () => {
@@ -260,14 +252,14 @@ export const ImportModal: React.FC<Props> = ({
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
-      onRequestClose={onClose}
+      onRequestClose={()=>{stopLink();onClose();}}
     >
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.root}
       >
         <View style={styles.header}>
-          <Tap onPress={onClose} style={styles.iconBtn} accessibilityLabel={vi ? 'Đóng' : 'Close'}>
+          <Tap onPress={()=>{stopLink();onClose();}} style={styles.iconBtn} accessibilityLabel={vi ? 'Đóng' : 'Close'}>
             <Ionicons name="close" size={20} color={UI.text} />
           </Tap>
           <Text style={[styles.title, { fontFamily }]}>{vi ? 'Nhập nhạc' : 'Import music'}</Text>
@@ -279,7 +271,7 @@ export const ImportModal: React.FC<Props> = ({
             <Tap
               key={m}
               onPress={() => {
-                setMode(m);
+                stopLink();setMode(m);
                 setMessage(null);
                 if (fromFile) {
                   setFromFile(null);

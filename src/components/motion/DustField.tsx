@@ -16,7 +16,8 @@
 // specks anyway). The climb and the tilt stay one transform per layer.
 
 import React, { useEffect, useMemo, useRef } from 'react';
-import { Animated, Easing, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Animated, Easing, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useHolySic } from '../../context/HolySicContext';
 import { Tilt } from '../../services/motion/tilt';
 import { useOnScreen } from '../../services/appActivity';
 import { useMotionReach } from './TiltLayers';
@@ -55,7 +56,7 @@ function rng(seed: number) {
   };
 }
 
-const DustLayer: React.FC<{
+const DustLayer = React.memo(function DustLayer({ layer, index, w, h, colors, energy, running }: {
   layer: Layer;
   index: number;
   w: number;
@@ -63,7 +64,7 @@ const DustLayer: React.FC<{
   colors: string[];
   energy: Animated.Value;
   running: boolean;
-}> = ({ layer, index, w, h, colors, energy, running }) => {
+}) {
   const specks = useMemo(() => {
     const rand = rng(7919 * (index + 1));
     return Array.from({ length: layer.count }, () => ({
@@ -80,8 +81,25 @@ const DustLayer: React.FC<{
   // is while the app is in the background and carries on from there when you come back — the
   // native loop otherwise keeps being re-armed for a screen nobody sees.
   const climb = useRef(new Animated.Value(0)).current;
+  const sheet = useRef<View>(null);
+  const rise = useRef<Animation | null>(null);
+  useEffect(() => () => {
+    rise.current?.cancel();
+    rise.current = null;
+  }, []);
   useEffect(() => {
     if (!running) return;
+    // RN Web's native driver is a JS frame loop. Give the browser one transform
+    // per depth instead. A percentage follows the two-screen sheet on rotation.
+    // Parallax and the near layer's PCM glints live on separate elements.
+    const el = Platform.OS === 'web' ? sheet.current as unknown as HTMLElement | null : null;
+    if (el?.animate) {
+      const ms = layer.climb * 1000;
+      if (rise.current) rise.current.play();
+      else rise.current = el.animate([{ transform: 'translateY(0%)' }, { transform: 'translateY(-50%)' }],
+        { duration: ms, iterations: Infinity, easing: 'linear' });
+      return () => rise.current?.pause();
+    }
     let cancelled = false;
     let loop: Animated.CompositeAnimation | null = null;
     const full = layer.climb * 1000;
@@ -92,7 +110,7 @@ const DustLayer: React.FC<{
       loop = Animated.timing(climb, {
         toValue: 1,
         duration: Math.max(1, (1 - from) * full),
-        easing: Easing.linear,
+        easing: Easing.linear, isInteraction: false,
         useNativeDriver: true,
       });
       loop.start(({ finished }) => {
@@ -102,7 +120,7 @@ const DustLayer: React.FC<{
           Animated.timing(climb, {
             toValue: 1,
             duration: full,
-            easing: Easing.linear,
+            easing: Easing.linear, isInteraction: false,
             useNativeDriver: true,
           })
         );
@@ -159,7 +177,7 @@ const DustLayer: React.FC<{
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
       <Animated.View style={[StyleSheet.absoluteFill, styles3.parallax]}>
-        <Animated.View
+        <Animated.View ref={sheet} testID={'dust-sheet-'+index}
           style={[
             { position: 'absolute', left: -m, top: 0, width: w + 2 * m, height: 2 * h },
             styles3.climb,
@@ -201,7 +219,7 @@ const DustLayer: React.FC<{
       </Animated.View>
     </View>
   );
-};
+});
 
 /** Put it right above the player's backdrop and below its content. */
 const DustFieldImpl: React.FC<{
@@ -214,7 +232,8 @@ const DustFieldImpl: React.FC<{
   sparse?: boolean;
 }> = ({ on, colors, energy, sparse }) => {
   const { width, height } = useWindowDimensions();
-  const active = useOnScreen();
+  const { isPlaying, isBuffering } = useHolySic();
+  const active = useOnScreen() && isPlaying && !isBuffering;
   // a wide tilt range: the depths separate further
   const travel = useMotionReach();
   const layers = useMemo(
@@ -253,7 +272,7 @@ const DustFieldImpl: React.FC<{
 export const DustField = React.memo(
   DustFieldImpl,
   (a, b) =>
-    a.on === b.on &&
+    a.on === b.on && a.sparse === b.sparse &&
     a.energy === b.energy &&
     a.colors.slice(0, 4).join('|') === b.colors.slice(0, 4).join('|')
 );

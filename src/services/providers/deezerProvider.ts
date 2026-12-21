@@ -51,10 +51,11 @@ export function deezerTrack(t: any, album?: any): Track | null {
   };
 }
 
-export async function searchDeezerTracks(q: string, limit = 20): Promise<Track[]> {
+export async function searchDeezerTracks(q: string, limit = 20, signal?: AbortSignal): Promise<Track[]> {
   const query = q.trim();
   if (!query || !native) return [];
   const j = await getJson(`${API}/search?q=${encodeURIComponent(query)}&limit=${limit}`);
+  if (signal && !Array.isArray(j?.data)) throw new Error('Catalogue unavailable');
   return ((j?.data || []) as any[]).map((t) => deezerTrack(t)).filter((x): x is Track => !!x);
 }
 

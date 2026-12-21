@@ -36,6 +36,7 @@ import {
 } from '../../services/notify/trackBanner';
 import type { LyricLine, Track } from '../../types/music';
 import { trackBannerOptions } from '../system/TrackBanner';
+import { bannerNext } from '../../services/notify/bannerPlayback';
 import { useHolySic } from '../../context/HolySicContext';
 import { T as UI, themedSheet } from '../../theme/ui';
 import { Tap } from '../ui/Tap';
@@ -301,8 +302,8 @@ export const StandbyCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) =
 const BANNER_LOOP_MS = 4200;
 
 export const TrackBannerCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) => {
-  const { prefs, updatePrefs, palette, haptic, currentTrack, queue, queueIndex, showToast } =
-    useHolySic();
+  const state = useHolySic();
+  const { prefs, updatePrefs, palette, haptic, currentTrack, showToast, ambient } = state;
   const vi = prefs.language === 'vi';
   const supported = bannerSupported();
   const on = !!prefs.trackBanner;
@@ -324,7 +325,7 @@ export const TrackBannerCard: React.FC<{ fontFamily?: string }> = ({ fontFamily 
   }, [refresh]);
 
   // what the banner would say for the song playing now (a sample song when nothing plays)
-  const next = currentTrack ? queue[queueIndex + 1] : undefined;
+  const next = bannerNext(state);
   const sample: Track = {
     id: 'sample',
     title: vi ? 'Vết Mưa' : 'Rain Marks',
@@ -346,8 +347,9 @@ export const TrackBannerCard: React.FC<{ fontFamily?: string }> = ({ fontFamily 
   // the preview drops in, stays, and comes again
   const drop = useRef(new Animated.Value(1)).current;
   const seen = useTabSeen();
+  const demo = seen && !ambient.reduceMotion && !ambient.lowPower && prefs.motionFx !== 'off';
   useEffect(() => {
-    if (!seen) return;
+    if (!demo) { drop.stopAnimation(); drop.setValue(1); return; }
     const run = () => {
       drop.setValue(0);
       Animated.spring(drop, {
@@ -359,8 +361,8 @@ export const TrackBannerCard: React.FC<{ fontFamily?: string }> = ({ fontFamily 
     };
     run();
     const iv = setInterval(run, BANNER_LOOP_MS);
-    return () => clearInterval(iv);
-  }, [drop, opts.title, seen]);
+    return () => { clearInterval(iv); drop.stopAnimation(); };
+  }, [drop, opts.title, demo]);
 
   const allowed = access?.status === 'granted' || access?.status === 'provisional';
   const denied = access?.status === 'denied';
@@ -640,8 +642,8 @@ export const TrackBannerCard: React.FC<{ fontFamily?: string }> = ({ fontFamily 
         )}
         <Text style={styles.rowDesc}>
           {vi
-            ? 'Chỉ hiện khi HolySic không ở trên màn hình. Chuyển nhanh nhiều bài chỉ báo bài cuối cùng; banner mới thay banner cũ, không chất đống. Giữ (hoặc kéo xuống) banner để Chuyển bài hay Thích mà không cần mở app; chạm vào để mở trình phát. Không phát âm thanh.'
-            : 'Only while HolySic is not on screen. Skipping through songs announces only the last one; a new banner replaces the old one. Hold (or pull down) the banner to skip or like without opening the app; tap it for the player. Silent.'}
+            ? 'Chỉ hiện khi HolySic không ở trên màn hình. Chuyển nhanh nhiều bài chỉ báo bài cuối cùng; banner mới thay banner cũ, không chất đống. Giữ (hoặc kéo xuống) banner để Chuyển bài hay Thích mà không cần mở app; chạm vào để mở trình phát. Âm và rung khi đổi bài được đặt riêng ở trên.'
+            : 'Only while HolySic is not on screen. Skipping through songs announces only the last one; a new banner replaces the old one. Hold (or pull down) the banner to skip or like without opening the app; tap it for the player. Set sound and vibration separately above.'}
           {Platform.OS === 'web'
             ? vi
               ? ' Trên web: dùng thông báo của trình duyệt khi tab bị ẩn.'

@@ -29,25 +29,36 @@ export interface RadioStation {
   lastcheckok: number;
 }
 
-async function get(path: string): Promise<any> {
+async function get(path: string, signal?: AbortSignal): Promise<any> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   // Radio Browser asks apps to identify themselves (browsers don't allow setting User-Agent)
   if (Platform.OS !== 'web') headers['User-Agent'] = 'HolySic/1.0';
+  const deadline = Date.now() + 9_000;
   for (let i = 0; i < MIRRORS.length; i++) {
+    if (signal?.aborted) throw new Error('Search cancelled');
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
     const idx = (preferred + i) % MIRRORS.length;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 7000);
+    const cancel = () => ctrl.abort();
+    signal?.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(cancel, Math.min(3_200, remaining));
     try {
       const res = await fetch(`${MIRRORS[idx]}${path}`, { headers, signal: ctrl.signal });
       if (!res.ok) throw new Error(String(res.status));
+      const data: unknown = await res.json();
+      if (signal?.aborted || ctrl.signal.aborted) throw new Error('Search cancelled');
+      if (path.startsWith('/json/stations/') && !Array.isArray(data)) throw new Error('Invalid station list');
       preferred = idx;
-      return await res.json();
+      return data;
     } catch {
       /* next mirror */
     } finally {
+      signal?.removeEventListener('abort', cancel);
       clearTimeout(timer);
     }
   }
+  if (signal) throw new Error('Catalogue unavailable');
   return [];
 }
 
@@ -75,8 +86,8 @@ export function stationToTrack(s: RadioStation): Track {
 }
 
 function usable(s: RadioStation): boolean {
-  const url = s.url_resolved || s.url;
-  if (!url || !s.name?.trim()) return false;
+  const url = s?.url_resolved || s?.url;
+  if (!s || typeof s.name !== 'string' || !s.name.trim() || !s.stationuuid || typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false;
   // AVPlayer handles MP3 / AAC / HLS; skip formats iOS can't play
   const c = (s.codec || '').toUpperCase();
   return !['OGG', 'FLAC', 'WMA', 'OPUS'].includes(c);
@@ -87,7 +98,7 @@ export async function searchStations(opts: {
   countrycode?: string;
   tag?: string;
   limit?: number;
-}): Promise<Track[]> {
+}, signal?: AbortSignal): Promise<Track[]> {
   // (built by hand: React Native's URLSearchParams is incomplete)
   const q: [string, string][] = [];
   if (opts.name) q.push(['name', opts.name]);
@@ -96,7 +107,7 @@ export async function searchStations(opts: {
   q.push(['hidebroken', 'true'], ['order', 'clickcount'], ['reverse', 'true']);
   q.push(['limit', String((opts.limit || 40) + 10)]);
   const qs = q.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-  const list = (await get(`/json/stations/search?${qs}`)) as RadioStation[];
+  const list = (await get(`/json/stations/search?${qs}`, signal)) as RadioStation[];
   const seen = new Set<string>();
   return (Array.isArray(list) ? list : [])
     .filter(usable)

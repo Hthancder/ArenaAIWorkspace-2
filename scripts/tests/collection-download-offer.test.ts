@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {downloadOffer,downloadOfferLabel} from '../../src/services/download/downloadOffer';
+import type {Track} from '../../src/types/music';
+const song=(id:string):Track=>({id,source:'itunes',title:'Same title',artist:'Common Artist',durationSec:180,artworkUrl:''});
+const rows=Array.from({length:105},(_,n)=>song(String(n+1)));
+const prior=Object.fromEntries(rows.slice(0,50).map(t=>[t.id,true]));
+const tail=downloadOffer(rows.slice(0,51),prior,{});
+assert.deepEqual(tail.tracks.map(t=>t.id),['51']);
+assert.equal(downloadOfferLabel(tail,true,true),'Tải 1 bài khớp bộ lọc');
+const batch=downloadOffer([rows[0],...rows],{},{});
+assert.equal(batch.remaining,105);assert.equal(batch.tracks.length,50);assert.equal(downloadOfferLabel(batch,false),'Download 50 of 105 songs');
+const second=downloadOffer(rows,prior,{'51':true});
+assert.equal(second.remaining,54);assert.equal(second.tracks[0].id,'52');
+const input=[song('lf:import'),{...song('station'),isLive:true},rows[0],rows[1]];
+const mixed=downloadOffer(input,{'1':true},{'2':true});
+assert.equal(mixed.remaining,0);assert.equal(mixed.live,1);assert.equal(mixed.device,1);assert.equal(mixed.running,1);
+assert.equal(downloadOfferLabel(downloadOffer([input[1]],{},{}),false),'Live stations cannot be downloaded');
+console.log('PASS: eligible-before-cap, repeated batches, local/live/running/duplicate exclusion, distinct IDs, truthful VI+EN count.');

@@ -64,7 +64,7 @@ export const TurntableVinylStage: React.FC<{ motion?: boolean }> = ({ motion = f
 
               {/* Center Artwork Label */}
               <View style={[styles.centerLabel, { borderColor: palette.accent }]}>
-                <ArtworkImage
+                <ArtworkImage trackId={currentTrack.id}
                   source={{ uri: currentTrack.artworkUrl }}
                   fallbackSeed={currentTrack.title}
                   style={styles.labelArt}

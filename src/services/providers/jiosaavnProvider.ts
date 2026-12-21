@@ -41,6 +41,7 @@ async function fetchTimeout(
   init: RequestInit = {},
   timeoutMs = 4200
 ): Promise<Response> {
+  if (init.signal) return fetch(url, init); // The ordinary search broker already owns a hard deadline.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -76,20 +77,25 @@ function adjustDirectRendition(givenUrl: string, preferred: JioSaavnQuality): st
 export async function searchJioSaavnTracks(
   query: string,
   preferredQuality: JioSaavnQuality = '320',
-  limit = 15
+  limit = 15,
+  signal?: AbortSignal
 ): Promise<Track[]> {
   if (!query.trim()) return [];
   const encoded = encodeURIComponent(query.trim());
 
+  let answered = false;
   const viaMirrors = async (): Promise<Track[]> => {
     // 1. Try CORS-enabled Saavn API mirrors (work seamlessly on both Web Preview & iOS)
     for (const mirror of SAAVN_CORS_MIRRORS) {
       try {
+        if (signal?.aborted) throw new Error('Search cancelled');
         const sep = mirror.includes('?') ? '&' : '?';
-        const res = await fetchTimeout(`${mirror}${sep}query=${encoded}&limit=${limit}`, {}, 4000);
+        const res = await fetchTimeout(`${mirror}${sep}query=${encoded}&limit=${limit}`, { signal }, 4000);
         if (!res.ok) continue;
         const body = await res.json();
-        const rawResults: any[] = body?.data?.results || body?.results || [];
+        const rawResults: any[] = body?.data?.results || body?.results;
+        if (!Array.isArray(rawResults) || body?.success === false) continue;
+        answered = true;
         if (rawResults.length === 0) continue;
 
         const tracks: Track[] = [];
@@ -145,11 +151,13 @@ export async function searchJioSaavnTracks(
       try {
         const api = `https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=android&p=1&n=${limit}&q=${encoded}`;
         const res = await fetchTimeout(api, {
-          headers: SAAVN_API_HEADERS,
+          headers: SAAVN_API_HEADERS, signal,
         });
         if (res.ok) {
           const root = await res.json();
-          const results: any[] = root?.results || [];
+          const results: any[] = root?.results;
+          if (!Array.isArray(results)) return [];
+          answered = true;
           const tracks: Track[] = [];
           for (const song of results) {
             const more = song?.more_info;
@@ -196,12 +204,14 @@ export async function searchJioSaavnTracks(
   const strategies = Platform.OS === 'web' ? [viaMirrors] : [viaDirectApi, viaMirrors];
   for (const run of strategies) {
     try {
+      if (signal?.aborted) throw new Error('Search cancelled');
       const found = await run();
-      if (found.length > 0) return found;
+      if (found.length > 0 || (signal && answered)) return found;
     } catch {
       // next strategy
     }
   }
+  if (signal && !answered) throw new Error('Catalogue unavailable');
   return [];
 }
 

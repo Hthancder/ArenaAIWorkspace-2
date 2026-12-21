@@ -1,19 +1,8 @@
-// HolySic app icon skins — same artwork and layout as assets/icon-source.svg ("Halo Noir":
-// aura field, beamed eighth notes, floating halo); only the materials change.
-//
-//   NODE_PATH=/path/to/node_modules node scripts/icons/render-skins.js
-//   (needs @resvg/resvg-js and pngjs)
-//
-// Writes assets/app-icons/<id>.png (1024², opaque — iOS alternate icons),
-// assets/app-icons/preview/<id>.png (180², for the picker in Settings), and the brand assets
-// that follow the primary icon: assets/icon.png, favicon.png, and the transparent glyph-only
-// splash-icon.png, adaptive-icon.png and widget-mark.png.
-
+// Regenerate with node scripts/icons/render-skins.js (artist tool only, sharp 0.35.6).
+// App builds use the checked-in PNGs. iOS requires RGB, no alpha, including alternate icons.
 const fs = require('fs');
 const path = require('path');
-const { Resvg } = require('@resvg/resvg-js');
-const { PNG } = require('pngjs');
-
+const sharp = require('sharp');
 const ROOT = path.join(__dirname, '..', '..');
 const SRC = fs.readFileSync(path.join(ROOT, 'assets', 'icon-source.svg'), 'utf8');
 
@@ -27,8 +16,6 @@ const BASE = {
   hi: ['#FFF9E6', '#FFFBEE'],
 };
 
-const GOLD = BASE.gold;
-const HALO = BASE.halo;
 
 /** id → material overrides (anything left out keeps the original) */
 const SKINS = {
@@ -78,8 +65,7 @@ const SKINS = {
     bloom: ['#FFFFFF', '#FFF6DF', '#F3E6C6'],
     gold: ['#7B4FC6', '#55299A', '#33156E', '#1A0A3E'],
     shadow: '#5A4320',
-    vignette: 0.16,
-    shadowOpacity: 0.3,
+    halo: ['#562798', '#8755CD', '#55299A', '#1A0A3E'],
   },
   oled: {
     bg: ['#0B0B0C', '#050505', '#000000'],
@@ -89,68 +75,41 @@ const SKINS = {
 };
 
 function skinSvg(over) {
-  let s = SRC;
-  const swap = (from, to) => {
-    from.forEach((c, i) => {
-      if (to && to[i]) s = s.split(`"${c}"`).join(`"__${i}_${to[i]}"`);
-    });
+  const colors = new Map();
+  for (const [role, replacement] of Object.entries(over)) {
+    [BASE[role]].flat().forEach((color, i) => colors.set(color, [replacement].flat()[i]));
+  }
+  return SRC.replace(/#[0-9A-F]{6}/g, key => colors.get(key) || key);
+}
+
+async function write(name, svg, size, opaque = false) {
+  const render = sharp(Buffer.from(svg)).resize(size);
+  if (opaque) render.removeAlpha();
+  await render.png({ compressionLevel: 9 }).toFile(path.join(ROOT, 'assets', name + '.png'));
+}
+
+async function render() {
+  fs.mkdirSync(path.join(ROOT, 'assets/app-icons/preview'), { recursive: true });
+  for (const [id, over] of Object.entries({ default: {}, ...SKINS })) {
+    const svg = skinSvg(over);
+    await write(id === 'default' ? 'icon' : 'app-icons/' + id, svg, 1024, true);
+    await write('app-icons/preview/' + id, svg, 180, true);
+  }
+  await write('favicon', SRC, 48, true);
+  const omit = (svg, id) => {
+    const layer = new RegExp('<g id="' + id + '"[^>]*>[\\s\\S]*?</g>');
+    if (!layer.test(svg)) throw Error('Missing icon layer ' + id);
+    return svg.replace(layer, '');
   };
-  const roles = ['bg', 'bloom', 'gold', 'halo', 'hi'];
-  // gold and halo share no hex, but #FDE68A appears in both the halo gradient and the glow
-  // stroke — both belong to the halo, so a plain swap is right
-  for (const r of roles)
-    swap(BASE[r], over[r] || (r === 'gold' ? GOLD : r === 'halo' ? HALO : null));
-  s = s.replace(/"__\d+_(#[0-9A-Fa-f]{6})"/g, '"$1"');
-  if (over.shadow) s = s.split(`"${BASE.shadow}"`).join(`"${over.shadow}"`);
-  if (over.vignette != null)
-    s = s.replace(
-      '<stop offset="1" stop-color="#000" stop-opacity="0.45"/>',
-      `<stop offset="1" stop-color="#000" stop-opacity="${over.vignette}"/>`
-    );
-  if (over.shadowOpacity != null)
-    s = s.replace(
-      `fill="${over.shadow || BASE.shadow}" opacity="0.55"`,
-      `fill="${over.shadow || BASE.shadow}" opacity="${over.shadowOpacity}"`
-    );
-  return s;
+  const mark = omit(SRC, 'back');
+  const frame = (box) => mark.replace('0 0 1024 1024', box);
+  await write('widget-mark', frame('144 144 736 736'), 192);
+  await write('adaptive-icon', frame('-256 -256 1536 1536'), 1024);
+  // iOS legacy splash uses aspect-fit across the whole window. 31.25% of the short edge
+  // corresponds to the 1024 artboard below. The two motion planes share a common pivot.
+  await write('splash-icon', frame('-1126.4 -1126.4 3276.8 3276.8'), 1024);
+  await write('launch-letter', omit(mark, 'crown'), 640);
+  await write('launch-halo', omit(mark, 'letter'), 640);
 }
 
-/** RGBA → opaque RGB PNG (iOS rejects icons with an alpha channel) */
-function opaque(pngBuf) {
-  const src = PNG.sync.read(pngBuf);
-  const out = new PNG({ width: src.width, height: src.height, colorType: 2, inputHasAlpha: true });
-  src.data.copy(out.data);
-  for (let i = 3; i < out.data.length; i += 4) out.data[i] = 255;
-  return PNG.sync.write(out, { colorType: 2 });
-}
-
-const outDir = path.join(ROOT, 'assets', 'app-icons');
-fs.mkdirSync(path.join(outDir, 'preview'), { recursive: true });
-const all = { default: {}, ...SKINS };
-for (const [id, over] of Object.entries(all)) {
-  const svg = skinSvg(over);
-  const full = opaque(new Resvg(svg, { fitTo: { mode: 'width', value: 1024 } }).render().asPng());
-  const small = opaque(new Resvg(svg, { fitTo: { mode: 'width', value: 180 } }).render().asPng());
-  if (id !== 'default') fs.writeFileSync(path.join(outDir, `${id}.png`), full);
-  fs.writeFileSync(path.join(outDir, 'preview', `${id}.png`), small);
-  console.log(id, full.length, small.length);
-}
-
-// ── brand assets that follow the primary icon ──
-const A = (f) => path.join(ROOT, 'assets', f);
-const png = (svg, w) => new Resvg(svg, { fitTo: { mode: 'width', value: w } }).render().asPng();
-fs.writeFileSync(A('icon.png'), opaque(png(SRC, 1024)));
-fs.writeFileSync(A('favicon.png'), opaque(png(SRC, 48)));
-
-// glyph only (note + halo, no field) on transparent, re-framed into a viewBox
-const glyph = SRC.split('\n')
-  .filter((l) => !/url\(#(bg|bloom|vig|grain)\)|filter="url\(#haze\)"/.test(l))
-  .join('\n');
-const framed = (vb) => glyph.replace('viewBox="0 0 1024 1024"', `viewBox="${vb}"`);
-// splash + in-app launch screen: glyph ~40% of the canvas, centred on the artwork
-fs.writeFileSync(A('splash-icon.png'), png(framed('-70 -60 1164 1164'), 1024));
-// Android adaptive foreground: keep inside the 66% safe zone
-fs.writeFileSync(A('adaptive-icon.png'), png(framed('-200 -200 1424 1424'), 1024));
-// widget mark: tight crop
-fs.writeFileSync(A('widget-mark.png'), png(framed('262 218 500 600'), 192));
-console.log('brand assets written');
+render().catch(error => { console.error(error); process.exitCode = 1; });

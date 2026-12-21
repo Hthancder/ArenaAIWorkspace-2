@@ -13,8 +13,16 @@ Pod::Spec.new do |s|
 
   s.dependency 'ExpoModulesCore'
 
+  # The standard CI script patches Expo's lock-screen mapping before Pods.
+  # A developer using stock Expo Audio still builds; live Jukebox stays off.
+  expo_audio = File.expand_path('../../../node_modules/expo-audio/ios', __dir__)
+  marker = '// HOLYSIC-JUKEBOX-CLOCK v1'
+  patched = %w[MediaController.swift AudioRecords.swift].all? do |file|
+    File.file?(File.join(expo_audio, file)) && File.read(File.join(expo_audio, file)).include?(marker)
+  end
   s.pod_target_xcconfig = {
-    'DEFINES_MODULE' => 'YES'
+    'DEFINES_MODULE' => 'YES',
+    'SWIFT_ACTIVE_COMPILATION_CONDITIONS' => patched ? '$(inherited) HOLYSIC_JUKEBOX_CLOCK' : '$(inherited)'
   }
 
   s.source_files = '**/*.{h,m,mm,swift}'

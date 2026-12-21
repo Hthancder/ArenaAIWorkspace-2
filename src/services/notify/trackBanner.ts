@@ -139,6 +139,7 @@ export function showPlaybackSkipNotification(
       : (vi ? 'Không còn bài tiếp theo phát được trong hàng chờ.' : 'No playable track remains in the queue.'),
     artwork: failedTrack.artworkUrl || '',
     test: false,
+    actionable: false,
     clearAfter: prefs.trackBannerKeep ? 0 : 8,
     unlockedOnly: !prefs.trackBannerLocked,
     nextLabel: vi ? 'Bài tiếp' : 'Next',

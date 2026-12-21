@@ -20,3 +20,7 @@ local.properties
 .env*.local
 *.tsbuildinfo
 *.hsb
+
+# Local Python test-runner caches
+__pycache__/
+*.py[cod]

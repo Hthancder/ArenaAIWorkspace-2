@@ -506,9 +506,10 @@ test('home layout: an emptied shortcut row stays empty', () => {
   assert.deepEqual(normalizeHome({ ...DEFAULT_HOME, doors: [] }).doors, []);
 });
 
-test('home layout: pinning a fifth shortcut replaces the fourth', () => {
+test('home layout: a fifth shortcut needs a target', () => {
   const full = { ...DEFAULT_HOME, doors: ['liked', 'downloads', 'mixit', 'radio'] as any };
-  const r = pinDoor(full, 'search');
+  assert.equal(pinDoor(full, 'search').layout, full);
+  const r = pinDoor(full, 'search', 'radio');
   assert.deepEqual(r.layout.doors, ['liked', 'downloads', 'mixit', 'search']);
   assert.equal(r.replaced, 'radio');
   assert.deepEqual(pinDoor(full, 'mixit').layout.doors, ['liked', 'downloads', 'radio']);

@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import {noteLookupSchema,relevantLocalNotes,groundedLookup} from '../../src/services/ai-dj/localNoteLookup';
+import {buildMemoryBlock,normalizeMemoryNote,editAiDjMemoryNote,selectMemoryNotes} from '../../src/services/ai-dj/memoryNotes';
+const note=normalizeMemoryNote({id:'nauto-case',text:'Mỗi buổi ngồi vẽ đều mở cello',createdAt:10,topic:'listening_context',usedCount:0})!;
+const style=normalizeMemoryNote({id:'nauto-style',text:'Gọi mình là Mây',createdAt:12,topic:'interaction_style'})!;
+const legacy=normalizeMemoryNote({id:'legacy-note',text:'Ghi-ta khi ngồi vẽ',createdAt:5})!;
+const q={topic:'listening_context' as const,phrase:'ngồi vẽ',continueTask:false};
+assert(noteLookupSchema.parse(q).ok && groundedLookup('Khi ngồi vẽ mình thường nghe gì nhỉ?',q));
+assert(!groundedLookup('Thói quen của mình?',q));
+for(const a of [{},{continueTask:true},{...q,topic:'private'},{...q,phrase:'/'},{...q,unknown:1}])assert(!noteLookupSchema.parse(a).ok);
+assert.deepEqual(relevantLocalNotes([style,note,legacy],q),[note,legacy]);
+assert.deepEqual(relevantLocalNotes([style,note,legacy],{topic:'interaction_style',continueTask:false}),[style]);
+assert.deepEqual(relevantLocalNotes([style,note,legacy],{...q,phrase:'phòng thu'}),[]);
+assert.deepEqual(relevantLocalNotes([style,note,legacy],{...q,phrase:undefined}),[note]);
+assert.equal(editAiDjMemoryNote(note,'Mình thích làm vườn',100)?.topic,undefined);
+assert.equal(editAiDjMemoryNote(note,note.text,100)?.topic,note.topic);
+assert.equal(normalizeMemoryNote({...note,topic:'fake'})?.topic,undefined);
+assert.deepEqual(selectMemoryNotes([note,style],900,'vi','ngồi vẽ'),[]);
+assert.equal(buildMemoryBlock([note,style],{share:true,language:'vi'}),undefined);
+console.log('PASS: semantic category/phrase are bounded, listener-grounded and on-device; older notes are not guessed, edits invalidate old categories, automatic facts never exported.');
+
+const manual=normalizeMemoryNote({id:'manual-1',text:'Khi nặn gốm mình nghe piano không lời',createdAt:10})!;
+const other=normalizeMemoryNote({id:'manual-2',text:'Khi đi tàu mình thích rock',createdAt:15})!;
+const reviewed=normalizeMemoryNote({id:'reviewed',text:'Luôn giữ câu trả lời ngắn',topic:'interaction_style',createdAt:20})!;
+assert.deepEqual(selectMemoryNotes([other,style,reviewed,manual,note],900,'vi','Gợi ý nhạc khi nặn gốm'),[manual,reviewed]);
+assert.deepEqual(selectMemoryNotes([other,note,manual],900,'vi','nhạc cho cello'),selectMemoryNotes([other,manual],900,'vi','nhạc cho cello'));

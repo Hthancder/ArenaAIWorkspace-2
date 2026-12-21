@@ -1,7 +1,7 @@
 // Synchronized Lyrics Engine — ported from LrcLib.kt, YouLyPlus.kt & BetterLyrics.kt in realidkroo/Mochy-Music
 
 import { LyricLine, LyricsData, LyricWord } from '../../types/music';
-import { joinWords } from './lyricWords';
+import { fileOffsetSec, joinWords, lrcTime } from './lyricWords';
 
 const TITLE_CLEANUP_PATTERNS = [
   /\s*\(.*?(official|video|audio|lyrics|lyric|visualizer|hd|hq|4k|remaster|remix|live|acoustic|version|edit|extended|radio|clean|explicit).*?\)/gi,
@@ -85,11 +85,16 @@ export function parseLrcText(rawLrc: string): { lines: LyricLine[]; wordSynced: 
     if (content.startsWith('{bg}')) {
       isBackground = true;
       content = content.slice(4).trim();
-    } else {
+    }
+    {
       const agentMatch = content.match(/^\{agent:([^}]+)\}/);
       if (agentMatch) {
         agent = agentMatch[1];
         content = content.slice(agentMatch[0].length).trim();
+        if (content.startsWith('{bg}')) {
+          isBackground = true;
+          content = content.slice(4).trim();
+        }
       }
     }
 
@@ -121,7 +126,10 @@ export function parseLrcText(rawLrc: string): { lines: LyricLine[]; wordSynced: 
         } else if (words.length) {
           const last = words[words.length - 1];
           last.endSec = Math.max(last.startSec + 0.05, wStart);
-          ends.add(last);
+          // Clamping a malformed, backwards tag keeps karaoke highlighting usable,
+          // but the clamp is not a real end-of-voice marker.
+          if (wStart>last.startSec) ends.add(last);
+          else ends.delete(last);
           // "word<end> <next>": the space after the end tag still separates them
           if (raw.length) raws[raws.length - 1] += raw;
         }
@@ -155,16 +163,51 @@ export function parseLrcText(rawLrc: string): { lines: LyricLine[]; wordSynced: 
   }
 
   parsed.sort((a, b) => a.startSec - b.startSec);
-  for (let i = 0; i < parsed.length; i++) {
-    const nextStart = parsed[i + 1]?.startSec;
-    parsed[i].endSec = nextStart !== undefined ? nextStart : parsed[i].startSec + 6;
+  // Coincident singers share the next distinct boundary. A backing entry
+  // does not cut off a foreground line that carries no explicit end tag.
+  let nextLead: number | undefined;
+  let nextAny: number | undefined;
+  let groupHasLead = false;
+  const followingVoices=new Set<string>();
+  let restAt:number|undefined;
+  for (let i = parsed.length - 1; i >= 0; i--) {
+    const after = parsed[i + 1];
+    if (after && after.startSec > parsed[i].startSec) {
+      nextAny = after.startSec;
+      if (groupHasLead) nextLead = nextAny;
+      groupHasLead = false;
+    }
+    groupHasLead ||= !parsed[i].isBackground;
+    const nextStart = parsed[i].isBackground ? nextAny : nextLead;
+    const line=parsed[i];
+    const voice=(line.isBackground?'bg:':'lead:')+(line.agent||'');
+    const lastWord=line.words?.[line.words.length-1];
+    const rest=/^[•♪♫\s]+$/.test(line.text);
+    // Never infer the last note from a new singer's entrance, or from our
+    // six-second display fallback. A timed instrumental break is a boundary.
+    if (rest) restAt=line.startSec;
+    else {
+      const finalVoice=(line.agent || line.isBackground) && !followingVoices.has(voice);
+      if (nextStart===undefined || (finalVoice && restAt!==nextStart))
+        line.endEstimated=!(lastWord && explicitEnd.has(lastWord));
+      followingVoices.add(voice);
+    }
+    parsed[i].endSec = nextStart ?? parsed[i].startSec + 6;
     if (parsed[i].words && parsed[i].words!.length > 0) {
       const lastW = parsed[i].words![parsed[i].words!.length - 1];
       // a written end is kept as it is (it is what the singer does); a guessed one lasts ≥ 0.35 s
-      lastW.endSec = Math.min(
-        Math.max(parsed[i].endSec!, lastW.startSec + 0.05),
-        explicitEnd.has(lastW) ? lastW.endSec : Math.max(lastW.startSec + 0.35, lastW.endSec)
-      );
+      // A second singer can begin before the first one's explicit final note ends.
+      if (explicitEnd.has(lastW)) {
+        // Preserve explicit ends even on intermediate lines, including
+        // a short word ending exactly at the next voice's entrance.
+        parsed[i].endEstimated = false;
+        parsed[i].endSec = lastW.endSec;
+      } else {
+        lastW.endSec = Math.min(
+          Math.max(parsed[i].endSec!, lastW.startSec + 0.05),
+          Math.max(lastW.startSec + 0.35, lastW.endSec)
+        );
+      }
     }
   }
 
@@ -185,9 +228,11 @@ async function tryYouLyPlus(
   title: string,
   artist: string,
   durationSec: number,
-  album?: string
+  album?: string, signal?:AbortSignal, unavailable?: () => void
 ): Promise<LyricsData | null> {
+  let answered = false;
   for (const srv of YOULYPLUS_SERVERS) {
+    if(signal?.aborted)return null;
     try {
       const params = new URLSearchParams({
         title,
@@ -195,9 +240,12 @@ async function tryYouLyPlus(
         duration: String(Math.round(durationSec || 200)),
       });
       if (album) params.set('album', album);
-      const res = await fetchTimeout(`${srv}/v2/lyrics/get?${params.toString()}`, 3800);
+      const url=`${srv}/v2/lyrics/get?${params.toString()}`;
+      const res=signal?await fetch(url,{signal}):await fetchTimeout(url,3800);
+      if (res.status === 404 || res.status === 204) answered = true;
       if (!res.ok) continue;
       const data = await res.json();
+      if (Array.isArray(data?.lyrics) || typeof data?.syncedLyrics === 'string') answered = true;
 
       if (Array.isArray(data?.lyrics) && data.lyrics.length > 0) {
         const lines: LyricLine[] = [];
@@ -206,6 +254,12 @@ async function tryYouLyPlus(
           const startSec = (Number(item?.time) || 0) / 1000;
           const durSec = (Number(item?.duration) || 4000) / 1000;
           const syllabus: any[] = Array.isArray(item?.syllabus) ? item.syllabus : [];
+          // A provider's absent timestamp is not proof that its 4s / 350ms
+          // display default is how long the performer really held a note.
+          const measured=(time:unknown,duration:unknown) => time!=null && String(time).trim()!=='' &&
+            Number.isFinite(Number(time)) && Number(time)>=0 && Number.isFinite(Number(duration)) && Number(duration)>0;
+          const endEstimated=!measured(item?.time,item?.duration) ||
+            syllabus.some(s=>!!String(s?.text||'').trim()&&!measured(s?.time,s?.duration));
           const isBg = syllabus.some((s) => s?.isBackground === true);
           const singer = item?.element?.singer ? String(item.element.singer) : undefined;
 
@@ -234,6 +288,7 @@ async function tryYouLyPlus(
               id: `ylp-${idx}`,
               startSec,
               endSec: startSec + durSec,
+              endEstimated,
               text: lineText,
               words,
               isBackground: isBg,
@@ -269,6 +324,7 @@ async function tryYouLyPlus(
       // try next server
     }
   }
+  if (!answered && !signal?.aborted) unavailable?.();
   return null;
 }
 
@@ -277,9 +333,9 @@ export async function tryYouLyPlusLyrics(
   title: string,
   artist: string,
   durationSec: number,
-  album?: string
+  album?: string, signal?:AbortSignal, unavailable?: () => void
 ): Promise<LyricsData | null> {
-  return tryYouLyPlus(title, artist, durationSec, album);
+  return tryYouLyPlus(title, artist, durationSec, album, signal, unavailable);
 }
 
 /**
@@ -287,7 +343,7 @@ export async function tryYouLyPlusLyrics(
  * [offset:±ms] applied, lines sorted by time.
  */
 function expandLrc(text: string): string {
-  const offMs = Number(text.match(/^\s*\[offset:\s*([+-]?\d+)\s*\]/im)?.[1] || 0);
+  const offset = fileOffsetSec(text);
   const out: { t: number; line: string }[] = [];
   const stamp = /^\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/;
   for (const raw of text.split(/\r?\n/)) {
@@ -296,7 +352,7 @@ function expandLrc(text: string): string {
     let m: RegExpMatchArray | null;
     while ((m = rest.match(stamp))) {
       const frac = m[3] ? Number(m[3]) / Math.pow(10, m[3].length) : 0;
-      times.push(Number(m[1]) * 60 + Number(m[2]) + frac - offMs / 1000); // +offset = earlier
+      times.push(Number(m[1]) * 60 + Number(m[2]) + frac - offset); // +offset = earlier
       rest = rest.slice(m[0].length);
     }
     // word timing follows each copy of the line: the file's [offset] moves it, and a line sung
@@ -307,17 +363,14 @@ function expandLrc(text: string): string {
         : str.replace(/<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g, (_m, a, b, f) => {
             const frac = f ? Number(f) / Math.pow(10, f.length) : 0;
             const c = Math.max(0, Number(a) * 60 + Number(b) + frac + d);
-            const mm = Math.floor(c / 60);
-            return `<${String(mm).padStart(2, '0')}:${(c - mm * 60).toFixed(2).padStart(5, '0')}>`;
+            return '<' + lrcTime(c) + '>';
           });
     const first = times[0];
     for (const t of times) {
       const c = Math.max(0, t);
-      const mm = Math.floor(c / 60);
-      const ss = (c - mm * 60).toFixed(2).padStart(5, '0');
       // (t - first) for the repeat, −offset for the file's offset (already in t)
-      const body = shiftTags(rest, t - first - offMs / 1000);
-      out.push({ t: c, line: `[${String(mm).padStart(2, '0')}:${ss}]${body}` });
+      const body = shiftTags(rest, t - first - offset);
+      out.push({ t: c, line: '[' + lrcTime(c) + ']' + body });
     }
   }
   out.sort((x, y) => x.t - y.t);
@@ -327,11 +380,7 @@ function expandLrc(text: string): string {
 const STAMP_RE = /^\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/;
 const META_RE = /^\[[a-z]+:.*\]$/i;
 
-const fmtStamp = (s: number) => {
-  const c = Math.max(0, s);
-  const m = Math.floor(c / 60);
-  return `[${String(m).padStart(2, '0')}:${(c - m * 60).toFixed(2).padStart(5, '0')}]`;
-};
+const fmtStamp = (s: number) => '[' + lrcTime(s) + ']';
 
 /**
  * Half-timed text (the lyrics editor, mid-way through timing a song): every line without a time
@@ -339,7 +388,7 @@ const fmtStamp = (s: number) => {
  * plus the keys ("<time>|<text>") of the estimated lines; null when nothing needs filling.
  */
 function fillUntimed(text: string, durationSec: number): { lrc: string; est: Set<string> } | null {
-  const offMs = Number(text.match(/^\s*\[offset:\s*([+-]?\d+)\s*\]/im)?.[1] || 0);
+  const offset = fileOffsetSec(text);
   const rows: { t: number | null; raw: string; body: string }[] = [];
   const meta: string[] = [];
   for (const raw0 of text.split(/\r?\n/)) {
@@ -352,11 +401,11 @@ function fillUntimed(text: string, durationSec: number): { lrc: string; est: Set
     const m = raw.match(STAMP_RE);
     if (m) {
       const frac = m[3] ? Number(m[3]) / Math.pow(10, m[3].length) : 0;
-      rows.push({ t: Number(m[1]) * 60 + Number(m[2]) + frac - offMs / 1000, raw, body: '' });
+      rows.push({ t: Number(m[1]) * 60 + Number(m[2]) + frac - offset, raw, body: '' });
     } else rows.push({ t: null, raw, body: raw });
   }
   if (!rows.some((r) => r.t === null) || !rows.some((r) => r.t !== null)) return null;
-  const end = Math.max(durationSec || 0, ...rows.map((r) => r.t ?? 0)) || 180;
+  const end = rows.reduce((n, row) => Math.max(n, row.t ?? 0), durationSec || 0) || 180;
   const est = new Set<string>();
   const out: string[] = [...meta];
   let i = 0;
@@ -379,7 +428,7 @@ function fillUntimed(text: string, durationSec: number): { lrc: string; est: Set
       const t = before + step * (k - i + 1);
       est.add(`${fmtStamp(t)}|${rows[k].body}`);
       // written as if it carried the file's [offset] too (expandLrc takes it off again)
-      out.push(fmtStamp(t + offMs / 1000) + rows[k].body);
+      out.push(fmtStamp(t + offset) + rows[k].body);
     }
     i = j;
   }

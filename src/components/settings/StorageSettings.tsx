@@ -12,6 +12,7 @@ import { DISPLAY_SERIF } from '../../constants/theme';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, LayoutAnimation, Platform, Text, View } from 'react-native';
+import { downloadBytes,downloadStorageMix } from '../../services/download/downloadLibrary';
 import { useHolySic } from '../../context/HolySicContext';
 import { INSTRUMENTS, Instruments, useInstruments } from '../../services/audio/sf/instruments';
 import { MvCache, useMvCache } from '../../services/video/mvCache';
@@ -29,6 +30,9 @@ import { T as UI, themedSheet } from '../../theme/ui';
 import { InstrumentManager } from '../audio/InstrumentManager';
 import { useLocalLibrary } from '../local/LocalLibraryScreen';
 import { Tap } from '../ui/Tap';
+import { MvReviewPanel } from './MvReviewPanel';
+import { hasMvOptimize } from '../../../modules/holysic-mv-optimize';
+import {DownloadStorageMix} from './DownloadStorageMix';
 import { StorageItem, StorageItemsSheet } from './StorageItemsSheet';
 
 type IconName = React.ComponentProps<typeof Ionicons>['name'];
@@ -179,22 +183,24 @@ const FIXED: StorageCat[] = ['app', 'personal', 'web'];
 
 export const StorageSettings: React.FC<{
   fontFamily?: string;
+  startDownloads?:boolean;
   /** open another settings page (where a fixed part is managed) */
   onOpenPage?: (id: 'backdrop') => void;
-}> = ({ fontFamily, onOpenPage }) => {
+}> = ({ fontFamily, onOpenPage,startDownloads }) => {
   const { prefs, palette, haptic, showToast, downloads, removeDownloads, setActiveTab } =
     useHolySic();
   const vi = prefs.language === 'vi';
   const [report, setReport] = useState<StorageReport | null>(StorageUsage.last);
   const [busy, setBusy] = useState(false);
   const [armed, setArmed] = useState<string | null>(null);
-  const [sheet, setSheet] = useState<'offline' | 'mv' | 'music' | 'instruments' | null>(null);
+  const [sheet, setSheet] = useState<'offline' | 'mv' | 'music' | 'instruments' | null>(startDownloads?'offline':null);
   const armTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const alive = useRef(true);
   const local = useLocalLibrary();
   const inst = useInstruments();
   const mvVersion = useMvCache();
   const downloadList = useMemo(() => Object.values(downloads || {}), [downloads]);
+  const mix=useMemo(()=>sheet==='offline'?downloadStorageMix(downloadList):null,[downloadList,sheet]);
   const downloadsRef = useRef(downloadList);
   downloadsRef.current = downloadList;
 
@@ -259,7 +265,9 @@ export const StorageSettings: React.FC<{
       showToast(vi ? `Đã giải phóng ${formatBytes(n, vi)}` : `Freed ${formatBytes(n, vi)}`);
   };
 
-  const uris = () => downloadsRef.current.map((d) => d.localUri);
+  const uris = () => downloadsRef.current.flatMap(d =>
+    [d.localUri, d.artworkLocalUri].filter((uri): uri is string => !!uri)
+  );
   const clearCat = (c: StorageCat) => freeing(() => StorageUsage.clear(c, uris()));
   const clearCaches = () =>
     freeing(() => {
@@ -294,7 +302,7 @@ export const StorageSettings: React.FC<{
         id: d.track.id,
         title: d.track.title,
         subtitle: [d.track.artist, d.qualityLabel].filter(Boolean).join(' · '),
-        bytes: d.sizeBytes || 0,
+        bytes: downloadBytes(d),
         date: d.downloadedAt,
         artworkUrl: d.artworkLocalUri || d.track.artworkUrl || '',
       })),
@@ -307,7 +315,7 @@ export const StorageSettings: React.FC<{
             id: m.videoId,
             title: m.title,
             subtitle: [m.artist, m.label].filter(Boolean).join(' · '),
-            bytes: m.bytes || 0,
+            bytes: (m.bytes || 0)+(m.review?.bytes||0),
             date: m.savedAt,
             artworkUrl: m.artworkUrl,
           }))
@@ -600,6 +608,7 @@ export const StorageSettings: React.FC<{
           fontFamily={fontFamily}
           title={vi ? 'Bài đã tải' : 'Downloads'}
           items={downloadItems}
+          listHeader={mix?<DownloadStorageMix mix={mix} vi={vi}/>:undefined}
           onDelete={(ids) => freeing(() => removeDownloads(ids), false)}
           deleteNote={
             vi
@@ -621,6 +630,7 @@ export const StorageSettings: React.FC<{
           fontFamily={fontFamily}
           title={vi ? 'MV đã lưu' : 'Saved music videos'}
           items={mvItems}
+          listHeader={hasMvOptimize()&&(prefs.mvOptimize!=='off'||MvCache.list().some(m=>!!m.review))?<MvReviewPanel/>:undefined}
           onDelete={(ids) => freeing(() => MvCache.remove(ids))}
           deleteNote={
             vi

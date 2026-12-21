@@ -53,15 +53,38 @@ export const AI_CONTEXT_SIZE_PRESETS: Record<AiContextSize, AiContextBudget> = O
   }),
 });
 
-/** Which preset a stored budget corresponds to — so the UI can show the current choice. */
-export function contextSizeOf(budget: AiContextBudget): AiContextSize {
-  const normalized = normalizeContextBudget(budget);
-  if (normalized.contextWindowTokens === AI_CONTEXT_SIZE_PRESETS.big.contextWindowTokens) return 'big';
-  return 'standard';
+/** Recognize the *whole* persisted preset; custom history/output limits must not look standard. */
+export function contextSizeOf(budget: AiContextBudget): AiContextSize | 'custom' {
+  const b = normalizeContextBudget(budget);
+  for (const size of ['standard', 'big'] as const) {
+    const p = AI_CONTEXT_SIZE_PRESETS[size];
+    if (b.contextWindowTokens === p.contextWindowTokens && b.reserveForOutputTokens === p.reserveForOutputTokens
+        && b.maxHistoryTurns === p.maxHistoryTurns && b.charsPerToken === p.charsPerToken) return size;
+  }
+  return 'custom';
 }
 
-/** Windows accepted by the advanced field. Kept for existing installs and for power users. */
-export const CONTEXT_WINDOW_CHOICES = Object.freeze([4_096, 8_192, 16_384, 32_768, 65_536, 128_000]);
+export const CONTEXT_WINDOW_MIN = 1_024;
+export const CONTEXT_WINDOW_MAX = 2_000_000;
+
+/** Draft fields reject invalid input as typed; never silently turn "-1"/"1.5" into 1/15. */
+export function parseAiInteger(text: string, min: number, max: number): number | undefined {
+  const raw = text.trim();
+  if (!/^[0-9]{1,9}$/.test(raw)) return undefined;
+  const value = Number(raw);
+  return value >= min && value <= max ? value : undefined;
+}
+
+export function parseContextFields(window: string, reserve: string, turns: string, charsPerToken: number):
+    { value: AiContextBudget; error?: undefined } | { error: 'window' | 'reserve' | 'turns'; value?: undefined } {
+  const contextWindowTokens = parseAiInteger(window, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX);
+  if (contextWindowTokens === undefined) return { error: 'window' };
+  const reserveForOutputTokens = parseAiInteger(reserve, 16, Math.floor(contextWindowTokens / 2));
+  if (reserveForOutputTokens === undefined) return { error: 'reserve' };
+  const maxHistoryTurns = parseAiInteger(turns, 0, 40);
+  if (maxHistoryTurns === undefined) return { error: 'turns' };
+  return { value: { contextWindowTokens, reserveForOutputTokens, maxHistoryTurns, charsPerToken } };
+}
 
 export function normalizeContextBudget(value: unknown): AiContextBudget {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return DEFAULT_CONTEXT_BUDGET;
@@ -72,7 +95,7 @@ export function normalizeContextBudget(value: unknown): AiContextBudget {
   const turns = Number(raw.maxHistoryTurns);
   const bounded = (n: number, min: number, max: number, fallback: number) =>
     Number.isFinite(n) && Number.isInteger(n) && n >= min && n <= max ? n : fallback;
-  const contextWindowTokens = bounded(window, 1_024, 2_000_000, DEFAULT_CONTEXT_BUDGET.contextWindowTokens);
+  const contextWindowTokens = bounded(window, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX, DEFAULT_CONTEXT_BUDGET.contextWindowTokens);
   return Object.freeze({
     contextWindowTokens,
     // The reserve can never eat the whole window: at least a quarter stays for the prompt.
@@ -131,7 +154,7 @@ export function planContext<M extends AiBudgetedMessage>(
   const headTokens = input.head.reduce((sum, m) => sum + estimateTokens(m.content, budget.charsPerToken), 0);
   const tailTokens = input.tail.reduce((sum, m) => sum + estimateTokens(m.content, budget.charsPerToken), 0);
 
-  const candidates = input.history.slice(-Math.max(0, budget.maxHistoryTurns));
+  const candidates = budget.maxHistoryTurns ? input.history.slice(-budget.maxHistoryTurns) : [];
   const kept: M[] = [];
   let used = headTokens + tailTokens + 1; // +1 for the message-list overhead
   let dropped = input.history.length - candidates.length;
@@ -163,6 +186,6 @@ export function describeContextPlan(plan: Pick<AiContextPlan<AiBudgetedMessage>,
   // No mention of tokens, windows, ratios or budgets: the person's question was "why did it forget
   // the beginning of my conversation", and the useful half of the answer is how much was left out.
   return vi
-    ? `DJ chỉ nhớ ${plan.droppedTurns} lượt gần nhất trong cuộc này — phần đầu đã được lược bớt.`
-    : `The DJ only remembers the last few turns here — ${plan.droppedTurns} older on${plan.droppedTurns === 1 ? 'e was' : 'es were'} left out.`;
+    ? `DJ đã lược bỏ ${plan.droppedTurns} lượt cũ khỏi yêu cầu này.`
+    : `${plan.droppedTurns} older message${plan.droppedTurns === 1 ? ' was' : 's were'} left out of this request.`;
 }

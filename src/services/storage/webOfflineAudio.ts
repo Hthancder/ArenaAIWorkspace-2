@@ -4,8 +4,8 @@ export const WEB_OFFLINE_AUDIO_CACHE = 'holysic-offline-audio-v1';
 
 const safeId = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, '_');
 
-export const webOfflineAudioKey = (trackId: string) =>
-  `/__holysic_offline__/${safeId(trackId)}`;
+export const webOfflineAudioKey = (trackId: string, copy?:string) =>
+  `/__holysic_offline__/${copy?'v2/'+copy:safeId(trackId)}`;
 
 /** Make a fresh, playable object URL from the persistent cache entry for this track. */
 export async function restoreWebOfflineAudio(

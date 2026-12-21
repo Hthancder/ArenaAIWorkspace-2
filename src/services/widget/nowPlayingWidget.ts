@@ -139,7 +139,16 @@ function reloadSoon(urgent = false) {
   reloadTimer = setTimeout(reloadNow, 350);
 }
 
-let lastJson = '';
+export function setWidgetSimple(enabled:boolean){
+  if(!widgetLinked())return false;
+  try{
+    setKey('widgetSimple',enabled?'1':null);
+    reloadNow();
+    return true;
+  }catch{return false;}
+}
+
+let lastJson:string|undefined;
 let lastPlaying: boolean | null = null;
 
 /** Publish the playing state (null = nothing loaded). Cheap to call: identical snapshots are skipped. */
@@ -147,28 +156,28 @@ export function publishNowPlaying(np: WidgetNowPlaying | null) {
   if (!mod()) return;
   const json = np ? JSON.stringify(np) : '';
   if (json === lastJson) return;
-  lastJson = json;
   const playing = np ? np.isPlaying : null;
   const urgent = playing !== lastPlaying;
-  lastPlaying = playing;
   try {
     setKey('nowPlaying', np ? json : null);
+    lastJson=json;
+    lastPlaying=playing;
     reloadSoon(urgent);
   } catch {
     // ignore
   }
 }
 
-let lastLyrics = '';
+let lastLyrics:string|undefined;
 
 /** Publish the current song's lyrics (null = none). Identical packs are skipped. */
 export function publishLyrics(pack: WidgetLyrics | null) {
   if (!mod()) return;
   const json = pack ? JSON.stringify(pack) : '';
   if (json === lastLyrics) return;
-  lastLyrics = json;
   try {
     setKey('lyrics', pack ? json : null);
+    lastLyrics=json;
     reloadSoon();
   } catch {
     // ignore
@@ -218,20 +227,13 @@ export async function publishArtwork(uri: string | undefined | null) {
   artKey = key;
   const job = ++artJob;
   // svg / generated covers can't be rasterised here: the widget draws its own gradient
-  if (!uri || /^data:image\/svg|\.svg($|\?)/i.test(uri)) {
-    setKey('art', '');
-    reloadSoon();
-    return;
-  }
+  const raster=uri && !/^data:image\/svg|\.svg($|\?)/i.test(uri);
+  const b64=raster ? await encodeCover(uri).catch(()=>null) : null;
+  if(job!==artJob)return;
   try {
-    const b64 = await encodeCover(uri);
-    if (job !== artJob) return;
-    setKey('art', b64 || '');
-  } catch {
-    if (job !== artJob) return;
-    setKey('art', '');
-  }
-  reloadSoon();
+    setKey('art',b64 || '');
+    reloadSoon();
+  } catch { artKey=null; }
 }
 
 export type WidgetAction = 'toggle' | 'next' | 'prev' | 'like' | 'open' | 'lyrics';

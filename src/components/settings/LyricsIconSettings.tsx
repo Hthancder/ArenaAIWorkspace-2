@@ -3,24 +3,27 @@
 import { DISPLAY_SERIF } from '../../constants/theme';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect } from 'react';
-import { ActivityIndicator, Image, Platform, StyleSheet, Switch, Text, View } from 'react-native';
+import { Image, Platform, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { APP_ICON_SKINS, nativeIconName, skinIdFromNative } from '../../constants/appIcons';
-import { LyricsEffect, LyricsPosition, LyricsSize, PipStyle } from '../../constants/preferences';
+import { PipStyle } from '../../constants/preferences';
 import { useHolySic } from '../../context/HolySicContext';
-import { LocalLibrary } from '../../services/local/localLibrary';
+import { OfflineSheet } from '../download/OfflineSheet';
+import { useOfflineTasks } from '../download/useOfflinePlan';
+import { OfflineQueue, inFlight } from '../../services/download/offlinePlan';
+import type { DownloadedTrackMeta } from '../../types/music';
 import { LYRICS_SOURCES } from '../../services/lyrics/lyricsSources';
 import {
-  cancelLyricsJob,
-  clearSavedLyrics,
-  startLyricsJob,
+  clearReviewedLyrics,
+  reviewSavedLyrics,
+  type SavedLyricsReview,
   storedLyricsCount,
-  useLyricsJob,
   useStoredLyrics,
 } from '../../services/lyrics/lyricsStore';
 import { T as UI, themedSheet } from '../../theme/ui';
-import { effectOf, LYRICS_EFFECTS } from '../player/LyricsView';
-import { luminance, spectrumColor } from '../../theme/colorMath';
+import { effectOf, LYRICS_EFFECTS, LyricsPicker } from '../player/LyricsView';
+import { isWordMotion, lyricType, transitions } from '../../services/lyrics/lyricStyle';
 import { Tap } from '../ui/Tap';
+import { SheetModal } from '../ui/SheetModal';
 import { Pip, usePipState } from '../../services/pip/pip';
 import type { HolySicShortcutsNative } from '../../../modules/holysic-shortcuts';
 
@@ -33,282 +36,16 @@ function iconModule(): HolySicShortcutsNative | null {
   }
 }
 
-/** A tiny sample of each lyrics effect, drawn on a dark chip like the player */
-const EffectSample: React.FC<{ id: LyricsEffect; accent: string }> = ({ id, accent }) => {
-  const base = { fontSize: 15, fontWeight: '800' as const };
-  const dim = 'rgba(255,255,255,0.4)';
-  switch (id) {
-    case 'wave':
-      return (
-        <View style={{ flexDirection: 'row', alignItems: 'flex-end' }}>
-          <Text style={[base, { color: '#FFF' }]}>Hát </Text>
-          <Text style={[base, { color: '#FFF', transform: [{ translateY: -4 }] }]}>lên </Text>
-          <Text style={[base, { color: dim }]}>nào</Text>
-        </View>
-      );
-    case 'depth':
-      return (
-        <View>
-          <Text style={[base, { color: '#FFF', fontSize: 12, opacity: 0.32 }]}>Câu trước</Text>
-          <Text style={[base, { color: '#FFF' }]}>Hát lên nào</Text>
-          <Text style={[base, { color: '#FFF', fontSize: 12, opacity: 0.5 }]}>Câu sau</Text>
-        </View>
-      );
-    case 'minimal':
-      return <Text style={[base, { color: '#FFF', fontWeight: '700' }]}>Hát lên nào</Text>;
-    case 'focus':
-      return (
-        <Text style={base}>
-          <Text style={{ color: '#FFF' }}>Hát lên </Text>
-          <Text
-            style={{
-              color: 'rgba(255,255,255,0.3)',
-              textShadowColor: 'rgba(255,255,255,0.8)',
-              textShadowRadius: 6,
-            }}
-          >
-            nào
-          </Text>
-        </Text>
-      );
-    case 'typewriter':
-      return (
-        <Text style={base}>
-          <Text style={{ color: '#FFF' }}>Hát lê</Text>
-          <Text
-            style={{
-              color: luminance(accent) > 0.55 ? '#111116' : '#FFF',
-              backgroundColor: accent,
-            }}
-          >
-            n
-          </Text>
-          <Text style={{ color: 'rgba(255,255,255,0.16)' }}> nào</Text>
-        </Text>
-      );
-    case 'marker':
-      return (
-        <View style={{ flexDirection: 'row' }}>
-          <View>
-            <View
-              style={{
-                position: 'absolute',
-                left: -2,
-                right: 0,
-                top: '26%',
-                bottom: '8%',
-                borderRadius: 4,
-                backgroundColor: accent,
-              }}
-            />
-            <Text style={[base, { color: luminance(accent) > 0.55 ? '#111116' : '#FFF' }]}>
-              Hát lên{' '}
-            </Text>
-          </View>
-          <Text style={[base, { color: dim }]}>nào</Text>
-        </View>
-      );
-    case 'glitch':
-      return (
-        <View style={{ flexDirection: 'row' }}>
-          <Text style={[base, { color: '#FFF' }]}>Hát lên </Text>
-          <View>
-            <Text
-              style={[base, { color: '#FF2D55', opacity: 0.6, position: 'absolute', left: -2 }]}
-            >
-              nào
-            </Text>
-            <Text style={[base, { color: '#22E4FF', opacity: 0.6, position: 'absolute', left: 2 }]}>
-              nào
-            </Text>
-            <Text style={[base, { color: dim }]}>nào</Text>
-          </View>
-        </View>
-      );
-    case 'bloom':
-      return (
-        <View style={{ flexDirection: 'row' }}>
-          <Text style={[base, { color: '#FFF' }]}>Hát </Text>
-          <View>
-            <Text
-              style={[
-                base,
-                {
-                  color: accent,
-                  opacity: 0.45,
-                  position: 'absolute',
-                  textShadowColor: accent,
-                  textShadowRadius: 10,
-                  transform: [{ scale: 1.35 }],
-                },
-              ]}
-            >
-              lên
-            </Text>
-            <Text style={[base, { color: '#FFF', textShadowColor: accent, textShadowRadius: 8 }]}>
-              lên{' '}
-            </Text>
-          </View>
-          <Text style={[base, { color: dim }]}>nào</Text>
-        </View>
-      );
-    case 'spectrum':
-      return (
-        <Text style={base}>
-          {['Hát', 'lên', 'nào'].map((w, i) => (
-            <Text
-              key={w}
-              style={
-                i < 2
-                  ? {
-                      color: spectrumColor(accent, i),
-                      textShadowColor: spectrumColor(accent, i) + '99',
-                      textShadowRadius: 8,
-                    }
-                  : { color: dim }
-              }
-            >
-              {w}
-              {i < 2 ? ' ' : ''}
-            </Text>
-          ))}
-        </Text>
-      );
-    case 'rain':
-      return (
-        <View style={{ flexDirection: 'row', alignItems: 'flex-end' }}>
-          <Text style={[base, { color: '#FFF' }]}>Hát lên </Text>
-          <Text
-            style={[base, { color: 'rgba(255,255,255,0.55)', transform: [{ translateY: -7 }] }]}
-          >
-            nào
-          </Text>
-        </View>
-      );
-    case 'lift':
-      return (
-        <View style={{ flexDirection: 'row', alignItems: 'flex-end' }}>
-          <Text
-            style={[
-              base,
-              {
-                color: '#FFF',
-                textShadowColor: 'rgba(255,255,255,0.5)',
-                textShadowRadius: 8,
-                transform: [{ translateY: -2 }],
-              },
-            ]}
-          >
-            Hát lên{' '}
-          </Text>
-          <Text style={[base, { color: 'rgba(255,255,255,0.38)' }]}>nào</Text>
-        </View>
-      );
-    case 'scramble':
-      return (
-        <Text style={base}>
-          <Text style={{ color: '#FFF' }}>Hát l</Text>
-          <Text style={{ color: accent, textShadowColor: accent, textShadowRadius: 6 }}>x#n</Text>
-          <Text style={{ color: 'rgba(255,255,255,0.2)' }}>ào</Text>
-        </Text>
-      );
-    case 'ball':
-      return (
-        <View style={{ flexDirection: 'row', alignItems: 'flex-end', paddingTop: 6 }}>
-          <Text
-            style={[base, { color: '#FFF', textShadowColor: accent + '99', textShadowRadius: 6 }]}
-          >
-            Hát{' '}
-          </Text>
-          <View>
-            <View
-              style={{
-                position: 'absolute',
-                top: -6,
-                left: '42%',
-                width: 7,
-                height: 7,
-                borderRadius: 4,
-                backgroundColor: accent,
-              }}
-            />
-            <Text style={[base, { color: '#FFF' }]}>lên </Text>
-          </View>
-          <Text style={[base, { color: dim }]}>nào</Text>
-        </View>
-      );
-    case 'pen':
-      return (
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Text style={[base, { color: '#FFF', fontStyle: 'italic' }]}>Hát lê</Text>
-          <View
-            style={{
-              width: 6,
-              height: 6,
-              borderRadius: 3,
-              marginTop: 8,
-              backgroundColor: accent,
-              shadowColor: accent,
-              shadowOpacity: 1,
-              shadowRadius: 4,
-              shadowOffset: { width: 0, height: 0 },
-            }}
-          />
-          <Text style={[base, { color: 'rgba(255,255,255,0.2)', fontStyle: 'italic' }]}>n nào</Text>
-        </View>
-      );
-    case 'bubble':
-      return (
-        <View style={{ gap: 3, alignSelf: 'stretch', paddingHorizontal: 4 }}>
-          <View
-            style={{
-              alignSelf: 'flex-start',
-              paddingHorizontal: 8,
-              paddingVertical: 2,
-              borderRadius: 10,
-              borderBottomLeftRadius: 3,
-              backgroundColor: 'rgba(255,255,255,0.14)',
-            }}
-          >
-            <Text style={[base, { fontSize: 10, color: 'rgba(255,255,255,0.8)' }]}>Câu trước</Text>
-          </View>
-          <View
-            style={{
-              alignSelf: 'flex-end',
-              paddingHorizontal: 8,
-              paddingVertical: 2,
-              borderRadius: 10,
-              borderBottomRightRadius: 3,
-              backgroundColor: accent,
-            }}
-          >
-            <Text
-              style={[base, { fontSize: 12, color: luminance(accent) > 0.55 ? '#111116' : '#FFF' }]}
-            >
-              Hát lên nào
-            </Text>
-          </View>
-        </View>
-      );
-    default:
-      return (
-        <Text
-          style={[base, { color: '#FFF', textShadowColor: accent + 'AA', textShadowRadius: 8 }]}
-        >
-          Hát lên nào
-        </Text>
-      );
-  }
-};
-
-export const LyricsIconSettings: React.FC<{ fontFamily?: string; part?: 'lyrics' | 'icon' }> = ({
+export const LyricsIconSettings: React.FC<{ fontFamily?: string; initiallyOpenStyle?:boolean; initiallyOpenDisplay?:boolean; initiallyOpenSources?:boolean; pipEntry?:'window'|'effects'; part?: 'lyrics' | 'icon' }> = ({
   fontFamily,
-  part,
+  part,initiallyOpenStyle,initiallyOpenDisplay,initiallyOpenSources,pipEntry,
 }) => {
   const show = (k: string) => !part || part === k;
   const { prefs, updatePrefs, palette, haptic, showToast } = useHolySic();
   const vi = prefs.language === 'vi';
-  const effect = effectOf(prefs.lyricsEffect);
+  const [styleOpen,setStyleOpen]=React.useState(!!initiallyOpenStyle);
+  const effect = LYRICS_EFFECTS.find(item => item.id === effectOf(prefs.lyricsEffect))!;
+  const transition = transitions.find(([id]) => id === prefs.lyricTransition) ?? transitions[0];
 
   // the real Home Screen icon wins (it can change outside the app, e.g. after a reinstall)
   useEffect(() => {
@@ -343,117 +80,33 @@ export const LyricsIconSettings: React.FC<{ fontFamily?: string; part?: 'lyrics'
     }
   };
 
-  function segments<T extends string>(
-    value: T,
-    options: readonly (readonly [T, string])[],
-    on: (v: T) => void
-  ) {
-    return (
-      <View style={styles.segments} accessibilityRole="radiogroup">
-        {options.map(([id, label]) => {
-          const sel = value === id;
-          return (
-            <Tap
-              key={id}
-              onPress={() => {
-                haptic('selection');
-                on(id);
-              }}
-              style={[styles.segment, sel && { backgroundColor: palette.accent }]}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: sel }}
-            >
-              <Text style={[styles.segmentText, { color: sel ? palette.onAccent : UI.fg(0.9) }]}>
-                {label}
-              </Text>
-            </Tap>
-          );
-        })}
-      </View>
-    );
-  }
-
   return (
     <>
       {show('lyrics') && (
-        <>
+        <View style={{gap:8}}>
           {/* ───────── Lyrics ───────── */}
-          <Text style={styles.sectionTitle}>{vi ? 'Lời bài hát' : 'Lyrics'}</Text>
-          <View style={styles.card}>
-            <Text style={styles.rowTitle}>{vi ? 'Hiệu ứng lời' : 'Lyrics effect'}</Text>
-            <Text style={styles.rowDesc}>
-              {vi
-                ? 'Cũng đổi nhanh được bằng nút đũa phép trong màn hình Lời.'
-                : 'Also switchable with the wand button on the Lyrics screen.'}
-            </Text>
-            <View style={styles.effectGrid}>
-              {LYRICS_EFFECTS.map((e) => {
-                const sel = effect === e.id;
-                return (
-                  <Tap
-                    key={e.id}
-                    onPress={() => {
-                      haptic('selection');
-                      updatePrefs({ lyricsEffect: e.id });
-                    }}
-                    style={[
-                      styles.effectCard,
-                      { borderColor: sel ? palette.accent : UI.fg(0.1) },
-                      sel && { borderWidth: 2 },
-                    ]}
-                    accessibilityRole="radio"
-                    accessibilityState={{ selected: sel }}
-                    accessibilityLabel={vi ? e.vi : e.en}
-                  >
-                    <View style={styles.effectStage}>
-                      <EffectSample id={e.id} accent={palette.accent} />
-                    </View>
-                    <View style={styles.effectMeta}>
-                      <Text
-                        style={[styles.effectName, sel && { color: palette.accent }]}
-                        numberOfLines={1}
-                      >
-                        {vi ? e.vi : e.en}
-                      </Text>
-                      {sel && <Ionicons name="checkmark-circle" size={16} color={palette.accent} />}
-                    </View>
-                    <Text style={styles.effectDesc} numberOfLines={2}>
-                      {vi ? e.descVi : e.descEn}
-                    </Text>
-                  </Tap>
-                );
-              })}
+          {!part && <Text style={styles.sectionTitle}>{vi ? 'Lời bài hát' : 'Lyrics'}</Text>}
+          {initiallyOpenDisplay&&<LyricDisplayCard initiallyOpen />}
+          <Tap style={[styles.card, {flexDirection:'row',alignItems:'center',gap:10}]}
+            testID="settings-lyrics-style" accessibilityRole="button" onPress={() => setStyleOpen(true)}>
+            <Ionicons name="color-wand-outline" color={palette.accent} size={22}/>
+            <View style={{flex:1}}>
+              <Text style={styles.rowTitle}>{vi ? 'Hiệu ứng và kiểu chữ' : 'Effects and typography'}</Text>
+              <Text style={styles.rowDesc}>{vi ? effect.vi : effect.en} · {transition[vi ? 1 : 2]} · {lyricType(prefs).size} pt</Text>
             </View>
-            <Text style={[styles.subLabel, { marginTop: 14 }]}>{vi ? 'Cỡ chữ' : 'Text size'}</Text>
-            {segments<LyricsSize>(
-              prefs.lyricsSize || 'M',
-              [
-                ['S', vi ? 'Nhỏ' : 'Small'],
-                ['M', vi ? 'Vừa' : 'Medium'],
-                ['L', vi ? 'Lớn' : 'Large'],
-              ] as const,
-              (v) => updatePrefs({ lyricsSize: v })
-            )}
-            <Text style={[styles.subLabel, { marginTop: 14 }]}>{vi ? 'Căn lề' : 'Alignment'}</Text>
-            {segments<LyricsPosition>(
-              prefs.lyricsPosition || 'LEFT',
-              [
-                ['LEFT', vi ? 'Trái' : 'Left'],
-                ['CENTER', vi ? 'Giữa' : 'Centre'],
-                ['RIGHT', vi ? 'Phải' : 'Right'],
-              ] as const,
-              (v) => updatePrefs({ lyricsPosition: v })
-            )}
-          </View>
+            <Ionicons name="chevron-forward" color={UI.text2} size={17}/>
+          </Tap>
+          {styleOpen && <LyricsPicker settings initialClassic={initiallyOpenStyle} onClose={() => setStyleOpen(false)}/>}
 
-          <PipCard fontFamily={fontFamily} />
-          <LyricsSourcesCard fontFamily={fontFamily} />
-        </>
+          {!initiallyOpenDisplay&&<LyricDisplayCard />}
+          <LyricsStorageCards fontFamily={fontFamily} expandSources={initiallyOpenSources} />
+          <PipCard entry={pipEntry} />
+        </View>
       )}
       {show('icon') && (
         <>
           {/* ───────── App icon ───────── */}
-          <Text style={styles.sectionTitle}>{vi ? 'Biểu tượng ứng dụng' : 'App icon'}</Text>
+          {!part && <Text style={styles.sectionTitle}>{vi ? 'Biểu tượng ứng dụng' : 'App icon'}</Text>}
           <View style={styles.card}>
             <Text style={styles.rowDesc}>
               {vi
@@ -653,20 +306,27 @@ const PIP_STYLES: { id: PipStyle; vi: string; en: string; dVi: string; dEn: stri
 ];
 
 /** Picture in Picture: the sung line floating over other apps */
-const PipCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) => {
-  const { prefs, updatePrefs, palette, haptic, showToast, currentTrack } = useHolySic();
+const PipCard: React.FC<{entry?:'window'|'effects'}> = ({entry}) => {
+  const { prefs, updatePrefs, palette, haptic, showToast, currentTrack,activeTab } = useHolySic();
   const { supported, active } = usePipState();
   const vi = prefs.language === 'vi';
   const style = prefs.pipStyle || 'lyrics';
   const hasTrack = !!currentTrack;
+  const videoAvailable = supported && Pip.supportsVideo();
+  const movie = videoAvailable && prefs.pipVideo;
+  const captions = prefs.pipLyrics !== false;
+  const [open,setOpen]=React.useState(!!entry);
+  const [effectsOpen, setEffectsOpen] = React.useState(entry==='effects');
+  const [cardOpen, setCardOpen] = React.useState(false);
+  const selectedCard = PIP_STYLES.find(o => o.id === style) || PIP_STYLES[0];
+  const title = vi ? 'Cửa sổ nổi (PiP)' : 'Picture in Picture';
   useEffect(() => {
-    if (supported && hasTrack) Pip.prepare();
-  }, [supported, hasTrack]);
+    if(open&&supported&&hasTrack&&activeTab==='settings')return Pip.prepare();
+  },[open,supported,hasTrack,activeTab]);
   const ios = Platform.OS === 'ios';
   const sw = (value: boolean, onChange: (v: boolean) => void, label: string) => (
     <Switch
       value={value}
-      disabled={!supported}
       onValueChange={(v) => {
         haptic('selection');
         onChange(v);
@@ -695,24 +355,115 @@ const PipCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) => {
       );
     }
   };
+  const status=active?(vi?'Đang mở':'Open'):
+    !supported?(vi?'Thiết bị này chưa hỗ trợ':'Unsupported on this device'):
+    (movie?(vi?'Ưu tiên MV':'Prefer music video'):vi?selectedCard.vi:selectedCard.en)+
+      (captions?(vi?' · Có lời':' · Lyrics on'):(vi?' · Ẩn lời':' · Lyrics off'));
   return (
-    <>
-      <Text style={styles.sectionTitle}>{vi ? 'Cửa sổ nổi (PiP)' : 'Picture in Picture'}</Text>
-      <View style={styles.card}>
+    <View style={styles.card} testID="settings-pip-section">
+      <Tap testID="settings-pip-open" onPress={()=>{haptic('selection');setOpen(v=>!v);}}
+        feedback="opacity" accessibilityRole="button" accessibilityLabel={title} accessibilityHint={status}
+        aria-expanded={open} accessibilityState={{expanded:open}} style={styles.pipDoor}>
+        <Ionicons name="scan-outline" size={20} color={palette.accent} accessible={false}/>
+        <View style={{flex:1,minWidth:0}}>
+          <Text style={styles.rowTitle}>{title}</Text>
+          <Text style={styles.rowDesc}>{status}</Text>
+        </View>
+        <Ionicons name={open?'chevron-up':'chevron-down'} size={17} color={UI.text2} accessible={false}/>
+      </Tap>
+      {open&&!supported&&<Text style={styles.rowDesc}>{vi?'Thiết bị hoặc trình duyệt này chưa hỗ trợ PiP.':
+        'Picture in Picture isn’t available on this device or browser.'}</Text>}
+      {open&&supported&&<View testID="settings-pip-controls" style={styles.pipBody}>
         <Text style={styles.rowDesc}>
-          {supported
-            ? vi
-              ? 'Lời đang hát nổi trên mọi ứng dụng — vừa nhắn tin, lướt web vẫn hát theo được. Cửa sổ có nút phát/dừng, tua ±15 giây, thanh tiến độ; chạm "quay lại" để mở ngay màn hình Lời. Mở bằng nút PiP cạnh thanh âm lượng hoặc trong màn hình Lời.'
-              : 'The sung line floats over every app — sing along while you chat or browse. The window has play/pause, ±15 s skip and progress; tap "back" to land on the Lyrics screen. Open it with the PiP button by the volume bar or on the Lyrics screen.'
-            : vi
-              ? 'Máy hoặc trình duyệt này chưa hỗ trợ PiP. Có trong bản cài trên iPhone/iPad và Chrome, Edge, Safari.'
-              : 'PiP isn’t available here. It works in the installed iPhone/iPad app and in Chrome, Edge and Safari.'}
+          {videoAvailable
+            ? (vi ? 'Mở từ trình phát; cửa sổ theo bài đang nghe.' : 'Open from the player; the window follows the current song.')
+            : (vi ? 'Thẻ nhạc & lời' : 'Song card & lyrics')}
         </Text>
-
-        <Text style={[styles.subLabel, { marginTop: 14 }]}>
-          {vi ? 'Kiểu cửa sổ' : 'Window style'}
-        </Text>
-        <View style={styles.effectGrid}>
+        {videoAvailable && (
+          <View style={styles.switchRow}>
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={styles.rowTitle}>{vi ? 'Ưu tiên MV' : 'Prefer music video'}</Text>
+              <Text style={styles.rowDesc}>{vi
+                ? 'Chỉ hiện MV bạn đang xem. Khi ẩn hoặc chưa mở MV, cửa sổ về thẻ nhạc.'
+                : 'Shows only the video you’re watching. When it’s hidden or not open, the window shows the song card.'}</Text>
+            </View>
+            {sw(!!prefs.pipVideo, v => updatePrefs({ pipVideo: v }), vi ? 'Ưu tiên MV' : 'Prefer music video')}
+          </View>
+        )}
+        <View style={[styles.switchRow, { borderBottomWidth: 0 }]}>
+          <View style={{ flex: 1, paddingRight: 10 }}>
+            <Text style={styles.rowTitle}>{vi ? 'Hiện lời trong PiP' : 'Lyrics in PiP'}</Text>
+            {movie && <Text style={styles.rowDesc}>{vi ? 'Nút CC đổi vị trí hoặc ẩn lời trên MV.'
+              : 'Use CC to reposition or hide lyrics on the video.'}</Text>}
+          </View>
+          {sw(captions, v => updatePrefs({ pipLyrics: v }), vi ? 'Hiện lời' : 'Lyrics')}
+        </View>
+        {movie && captions && (
+          <View accessibilityRole="radiogroup" accessibilityLabel={vi ? 'Vị trí lời' : 'Lyrics position'}
+            style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {(['overlay','below'] as const).map(value => {
+              const over = value === 'overlay';
+              const title = over ? (vi ? 'Trên hình' : 'Overlay') : (vi ? 'Dưới MV' : 'Below video');
+              const selected = (prefs.pipCaptionPosition || 'overlay') === value;
+              const color = selected ? palette.onAccent : UI.text;
+              return (
+                <Tap key={value} accessibilityLabel={title} testID={'pip-caption-' + value}
+                  accessibilityRole="radio" accessibilityState={{ selected, checked: selected }}
+                  onPress={() => { haptic('selection'); updatePrefs({ pipCaptionPosition: value }); }}
+                  style={{ flexGrow: 1, flexBasis: 106, gap: 6, paddingHorizontal: 8, borderRadius: 14,
+                    minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+                    backgroundColor: selected ? palette.accent : UI.fg(0.07) }}>
+                  <View style={{ width: 19, height: 14 }}>
+                    <View style={{ width: 19, height: over ? 14 : 10, borderRadius: 3, borderWidth: 1.5, borderColor: color }} />
+                    <View style={{ position: 'absolute', height: 2, bottom: over ? 3 : 0,
+                      left: 4, right: 4, borderRadius: 1, backgroundColor: color }} />
+                  </View>
+                  <Text style={[styles.chipText, { color, flexShrink: 1 }]}>{title}</Text>
+                </Tap>
+              );
+            })}
+          </View>
+        )}
+        <Tap
+          testID="pip-try"
+          onPress={tryNow}
+          disabled={!hasTrack && !active}
+          accessibilityState={{ disabled: !hasTrack && !active }}
+          style={[styles.bigBtn, { minHeight: 44, backgroundColor: !hasTrack || active ? UI.fg(0.08) : palette.accent }]}
+          accessibilityRole="button"
+        >
+          <Ionicons
+              name={active ? 'close-circle-outline' : 'albums-outline'}
+              size={17}
+              color={!hasTrack || active ? UI.text : palette.onAccent}
+          />
+          <Text style={[styles.bigBtnText, { color: !hasTrack || active ? UI.text : palette.onAccent }]}>
+              {active
+                ? vi
+                  ? 'Đóng cửa sổ nổi'
+                  : 'Close the floating window'
+                : vi
+                  ? 'Mở thử cửa sổ nổi'
+                  : 'Try the floating window'}
+          </Text>
+        </Tap>
+        {!hasTrack && (
+          <Text style={styles.rowDesc}>
+            {vi ? 'Chọn một bài để mở thử.' : 'Choose a song to try the window.'}
+          </Text>
+        )}
+        <Tap testID="pip-card-settings" accessibilityRole="button" aria-expanded={cardOpen}
+          accessibilityState={{ expanded: cardOpen }} onPress={() => setCardOpen(v => !v)}
+          style={[styles.switchRow, { borderBottomWidth: 0, minHeight: 44, marginTop: 6 }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowTitle}>{movie ? (vi ? 'Thẻ khi không có MV' : 'Card without video') :
+              vi ? 'Kiểu cửa sổ' : 'Window style'}</Text>
+            <Text style={styles.rowDesc}>{vi ? selectedCard.vi : selectedCard.en}</Text>
+          </View>
+          <Ionicons name={cardOpen ? 'chevron-up' : 'chevron-down'} size={17} color={UI.text2} accessible={false}/>
+        </Tap>
+        {cardOpen && <View testID="pip-card-styles" style={styles.effectGrid}
+          accessibilityRole="radiogroup" accessibilityLabel={vi?'Kiểu cửa sổ':'Window style'}>
           {PIP_STYLES.map((o) => {
             const sel = style === o.id;
             return (
@@ -724,19 +475,16 @@ const PipCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) => {
                 }}
                 style={[
                   styles.effectCard,
-                  { width: '31.6%', borderColor: sel ? palette.accent : UI.fg(0.1) },
+                  { flexGrow: 1, flexBasis: '29%', minWidth: 96, borderColor: sel ? palette.accent : UI.fg(0.1) },
                   sel && { borderWidth: 2 },
                 ]}
                 accessibilityRole="radio"
-                accessibilityState={{ selected: sel }}
+                accessibilityState={{ checked: sel }} aria-checked={sel}
                 accessibilityLabel={vi ? o.vi : o.en}
               >
                 <PipSample id={o.id} accent={palette.accent} />
                 <View style={styles.effectMeta}>
-                  <Text
-                    style={[styles.effectName, sel && { color: palette.accent }]}
-                    numberOfLines={1}
-                  >
+                  <Text style={[styles.effectName, sel && { color: palette.accent }]}>
                     {vi ? o.vi : o.en}
                   </Text>
                   {sel && <Ionicons name="checkmark-circle" size={15} color={palette.accent} />}
@@ -744,82 +492,66 @@ const PipCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) => {
               </Tap>
             );
           })}
-        </View>
-        {(() => {
-          const cur = PIP_STYLES.find((o) => o.id === style) || PIP_STYLES[0];
-          return (
-            <Text style={[styles.rowDesc, { marginTop: 8 }]}>
-              {vi ? cur.dVi : cur.dEn}
-              {active
-                ? vi
-                  ? ' · cửa sổ đang mở đổi ngay'
-                  : ' · the open window changes right away'
-                : ''}
-            </Text>
-          );
-        })()}
+        </View>}
+        {cardOpen && (
+          <Text style={[styles.rowDesc, { marginTop: 8 }]}>
+            {vi ? selectedCard.dVi : selectedCard.dEn}
+          </Text>
+        )}
 
-        <Text style={[styles.subLabel, { marginTop: 16 }]}>
-          {vi ? 'Hiệu ứng lời trong PiP' : 'PiP lyrics effect'}
-        </Text>
-        <View style={styles.chipWrap} accessibilityRole="radiogroup">
-          {[
-            {
-              id: 'app' as const,
-              vi: 'Như màn hình Lời',
-              en: 'Same as Lyrics screen',
-            },
-            ...LYRICS_EFFECTS,
-          ].map((o) => {
-            const sel = (prefs.pipEffect || 'app') === o.id;
-            return (
-              <Tap
-                key={o.id}
-                onPress={() => {
-                  haptic('selection');
-                  updatePrefs({ pipEffect: o.id });
-                }}
-                style={[
-                  styles.chip,
-                  { borderColor: sel ? palette.accent : UI.fg(0.12) },
-                  sel && { backgroundColor: palette.accent },
-                ]}
-                accessibilityRole="radio"
-                accessibilityState={{ selected: sel }}
-                accessibilityLabel={(vi ? 'Hiệu ứng PiP: ' : 'PiP effect: ') + (vi ? o.vi : o.en)}
-              >
-                <Text
-                  style={[styles.chipText, { color: sel ? palette.onAccent : UI.fg(0.85) }]}
-                  numberOfLines={1}
+          <Tap testID="settings-pip-effects" accessibilityRole="button" aria-expanded={effectsOpen}
+            accessibilityState={{ expanded: effectsOpen }}
+            onPress={() => setEffectsOpen(v => !v)}
+            style={[styles.switchRow, { borderBottomWidth: 0, gap: 8, minHeight: 44 }]}>
+            <Text style={[styles.rowTitle, { flex: 1 }]}>
+              {movie ? (vi ? 'Hiệu ứng lời trên thẻ' : 'Card lyrics effect') : (vi ? 'Hiệu ứng lời trong PiP' : 'PiP lyrics effect')}
+            </Text>
+            <Ionicons name={effectsOpen ? 'chevron-up' : 'chevron-down'} size={17} color={UI.text2}/>
+          </Tap>
+        {effectsOpen && <>
+          {!captions&&<Text style={styles.rowDesc}>{vi?'Lời đang ẩn. Lựa chọn này áp dụng khi bật lại lời.':
+            'Lyrics are hidden. This choice applies when you show them again.'}</Text>}
+          {prefs.pipEffect!=='app'&&prefs.hiddenLyricEffects.includes(prefs.pipEffect)&&
+            <Text style={styles.rowDesc}>{vi?'Kiểu đang dùng trong PiP vẫn giữ riêng dù đã ẩn ở màn Lời.':
+              'PiP keeps its own selected effect even when it is hidden in Lyrics.'}</Text>}
+          <View testID="settings-pip-effect-choices" style={styles.chipWrap} accessibilityRole="radiogroup"
+            accessibilityLabel={vi?'Hiệu ứng lời trong cửa sổ nổi':'Floating window lyric effects'}>
+            {[
+              {
+                id: 'app' as const,
+                vi: isWordMotion(prefs.lyricsEffect) ? 'Nâng chữ (PiP)' : 'Như màn hình Lời',
+                en: isWordMotion(prefs.lyricsEffect) ? 'Lift (PiP)' : 'Same as Lyrics screen',
+              },
+              ...LYRICS_EFFECTS.filter(e => !isWordMotion(e.id) && (e.id===prefs.pipEffect||!prefs.hiddenLyricEffects.includes(e.id))),
+            ].map((o) => {
+              const sel = (prefs.pipEffect || 'app') === o.id;
+              return (
+                <Tap
+                  key={o.id}
+                  onPress={() => {
+                    haptic('selection');
+                    updatePrefs({ pipEffect: o.id });
+                  }}
+                  style={[
+                    styles.chip,
+                    { borderColor: sel ? palette.accent : UI.fg(0.12) },
+                    sel && { backgroundColor: palette.accent },
+                  ]}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: sel }} aria-checked={sel}
+                  accessibilityLabel={(vi ? 'Hiệu ứng PiP: ' : 'PiP effect: ') + (vi ? o.vi : o.en)}
                 >
-                  {vi ? o.vi : o.en}
-                </Text>
-              </Tap>
-            );
-          })}
-        </View>
-        <Text style={[styles.rowDesc, { marginTop: 8 }]}>
-          {vi
-            ? 'Nền PiP dùng cùng ánh sáng môi trường với trình phát (theo mức trong Cài đặt › Video). Có thanh tua; trên Chrome/Edge cửa sổ có nút điều khiển thật.'
-            : 'The PiP background uses the player’s ambient light (level from Settings › Video). It has a seek bar; in Chrome/Edge the window gets real controls.'}
-        </Text>
-
-        <View style={styles.divider} />
-        <View style={styles.switchRow}>
-          <View style={{ flex: 1, paddingRight: 10 }}>
-            <Text style={styles.rowTitle}>{vi ? 'Hiện lời trong PiP' : 'Lyrics in PiP'}</Text>
-            <Text style={styles.rowDesc}>
-              {vi
-                ? 'Dòng đang hát tô màu theo nhịp, kèm dòng kế tiếp. Tắt để chỉ hiện bài hát và bài tiếp theo.'
-                : 'The sung line fills in time, with the next line below. Off: just the song and what plays next.'}
-            </Text>
+                  <Text
+                    style={[styles.chipText, { color: sel ? palette.onAccent : UI.fg(0.85) }]}
+                    numberOfLines={1}
+                  >
+                    {vi ? o.vi : o.en}
+                  </Text>
+                </Tap>
+              );
+            })}
           </View>
-          {sw(
-            prefs.pipLyrics !== false,
-            (v) => updatePrefs({ pipLyrics: v }),
-            vi ? 'Hiện lời' : 'Lyrics'
-          )}
-        </View>
+        </>}
         {ios && (
           <View style={[styles.switchRow, { borderBottomWidth: 0 }]}>
             <View style={{ flex: 1, paddingRight: 10 }}>
@@ -835,186 +567,225 @@ const PipCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) => {
             {sw(!!prefs.pipAuto, (v) => updatePrefs({ pipAuto: v }), vi ? 'Tự mở' : 'Auto open')}
           </View>
         )}
-        {supported && (
-          <Tap
-            onPress={tryNow}
-            style={[styles.bigBtn, { backgroundColor: active ? UI.fg(0.08) : palette.accent }]}
-            accessibilityRole="button"
-          >
-            <Ionicons
-              name={active ? 'close-circle-outline' : 'albums-outline'}
-              size={17}
-              color={active ? UI.text : palette.onAccent}
-            />
-            <Text style={[styles.bigBtnText, { color: active ? UI.text : palette.onAccent }]}>
-              {active
-                ? vi
-                  ? 'Đóng cửa sổ nổi'
-                  : 'Close the floating window'
-                : vi
-                  ? 'Mở thử cửa sổ nổi'
-                  : 'Try the floating window'}
-            </Text>
-          </Tap>
-        )}
-      </View>
-    </>
+
+      </View>}
+    </View>
   );
 };
 
-/** Where lyrics come from, and lyrics kept on the device for offline listening */
-const LyricsSourcesCard: React.FC<{ fontFamily?: string }> = ({ fontFamily }) => {
-  const { prefs, updatePrefs, palette, haptic, showToast, downloads } = useHolySic();
-  const vi = prefs.language === 'vi';
-  useStoredLyrics();
-  const job = useLyricsJob();
-  const counts = storedLyricsCount();
-  const sources = prefs.lyricsSources || {};
-  const keep = prefs.lyricsKeepOffline !== false;
-  const offlineTracks = () => {
-    const seen = new Set<string>();
-    const out = [
-      ...Object.values(downloads).map((m) => m.track),
-      ...LocalLibrary.getState().files.map((f) => f.track),
-    ].filter((t) => t && !seen.has(t.id) && (seen.add(t.id), true));
-    return out;
-  };
-  const offlineCount = Object.keys(downloads).length + LocalLibrary.getState().files.length;
-  const sw = (value: boolean, onChange: (v: boolean) => void, label: string) => (
-    <Switch
-      value={value}
-      onValueChange={(v) => {
-        haptic('selection');
-        onChange(v);
-      }}
-      trackColor={{ false: UI.surface('#2A2A36'), true: palette.accent }}
-      accessibilityLabel={label}
-    />
+/** One shared home for display options that still apply without an MV.
+ * "Lyrics under the video" is a different layout and stays with video playback. */
+function LyricDisplayCard({initiallyOpen}: {initiallyOpen?:boolean}) {
+  const {prefs,palette,updatePrefs,haptic}=useHolySic();
+  const vi=prefs.language==='vi';
+  const [open,setOpen]=React.useState(!!initiallyOpen);
+  const title=vi?'Hiển thị lời':'Lyrics display';
+  const fullscreen=prefs.mvFullLyrics!==false;
+  const awake=!!prefs.keepAwakeLyrics;
+  const ticker=!!prefs.showMiniLyricsTicker;
+  const toggle=(label:string,detail:string,value:boolean,set:(v:boolean)=>void) => (
+    <View style={{minHeight:56,flexDirection:'row',alignItems:'center',gap:12,paddingVertical:8}}>
+      <View style={{flex:1,minWidth:0}}>
+        <Text style={styles.rowTitle}>{label}</Text>
+        <Text style={styles.rowDesc}>{detail}</Text>
+      </View>
+      <Switch accessibilityLabel={label} accessibilityState={{checked:value}} aria-checked={value}
+        trackColor={{true:palette.accent,false:UI.fg(.16)}} value={value}
+        onValueChange={v=>{haptic('selection');set(v);}}/>
+    </View>
   );
-  const startAll = async () => {
-    haptic('light');
-    const list = offlineTracks();
-    if (!list.length) {
-      showToast(
-        vi ? 'Chưa có bài nào tải về hoặc trên máy' : 'No downloaded or on-device songs yet'
-      );
-      return;
-    }
-    const r = await startLyricsJob(list, sources);
-    showToast(
-      vi
-        ? `Đã lưu lời cho ${r.saved} bài${r.missing ? ` · ${r.missing} bài không tìm thấy` : ''}`
-        : `Saved lyrics for ${r.saved} songs${r.missing ? ` · ${r.missing} not found` : ''}`
-    );
-  };
-  return (
-    <>
-      <Text style={styles.sectionTitle}>
-        {vi ? 'Nguồn lời & lời offline' : 'Lyrics sources & offline'}
-      </Text>
-      <View style={styles.card}>
+  return <View style={styles.card} testID="settings-lyric-display">
+    <Tap accessibilityRole="button" accessibilityLabel={title} accessibilityState={{expanded:open}} aria-expanded={open}
+      feedback="opacity" onPress={()=>setOpen(x=>!x)}
+      style={{minHeight:44,flexDirection:'row',alignItems:'center',gap:10}}>
+      <Ionicons name="scan-outline" size={22} color={palette.accent}/>
+      <View style={{flex:1,minWidth:0}}>
+        <Text style={styles.rowTitle}>{title}</Text>
         <Text style={styles.rowDesc}>
-          {vi
-            ? 'Lời được so khớp tên bài, nghệ sĩ và độ dài để tránh nhầm bài. Lời sai? Chạm nhãn nguồn trong màn hình Lời để chọn lời khác hoặc tự nhập — lựa chọn được nhớ cho lần sau.'
-            : 'Lyrics are matched on title, artist and length to avoid the wrong song. Wrong lyrics? Tap the source label on the Lyrics screen to pick others or write your own — it is remembered.'}
+          {vi?'Toàn màn hình, thanh thu nhỏ và giữ sáng':'Full screen, MiniPlayer and keep awake'}
         </Text>
-        {LYRICS_SOURCES.map((src, i) => (
-          <View
-            key={src.id}
-            style={[styles.switchRow, i === LYRICS_SOURCES.length - 1 && { borderBottomWidth: 0 }]}
-          >
-            <View style={{ flex: 1, paddingRight: 10 }}>
-              <Text style={styles.rowTitle}>{src.name}</Text>
-              <Text style={styles.rowDesc}>{vi ? src.vi : src.en}</Text>
-            </View>
-            {sw(
-              sources[src.id] !== false,
-              (v) => updatePrefs({ lyricsSources: { ...sources, [src.id]: v } }),
-              src.name
-            )}
-          </View>
-        ))}
-        <View style={styles.divider} />
-        <View style={[styles.switchRow, { borderBottomWidth: 0, paddingTop: 0 }]}>
-          <View style={{ flex: 1, paddingRight: 10 }}>
-            <Text style={styles.rowTitle}>
-              {vi ? 'Tự lưu lời cho bài offline' : 'Keep lyrics for offline songs'}
-            </Text>
-            <Text style={styles.rowDesc}>
-              {vi
-                ? 'Bài đã tải về và bài trên máy giữ lời ngay trên iPhone, nghe không mạng vẫn có lời.'
-                : 'Downloaded and on-device songs keep their lyrics on the iPhone, so they work without internet.'}
-            </Text>
-          </View>
-          {sw(
-            keep,
-            (v) => updatePrefs({ lyricsKeepOffline: v }),
-            vi ? 'Tự lưu lời' : 'Keep lyrics'
-          )}
+      </View>
+      <Ionicons name={open?'chevron-up':'chevron-down'} size={17} color={UI.text2}/>
+    </Tap>
+    {open&&<View style={{marginTop:8,borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:UI.fg(.15)}}>
+      {toggle(vi?'Phụ đề toàn màn hình':'Full-screen lyrics',vi?'Hiện trên bìa lẫn MV. Nút Aa toàn màn hình đổi cùng lựa chọn này.':
+        'Shows over both the cover and music video. The full-screen Aa button changes this same setting.',fullscreen,
+        value=>updatePrefs({mvFullLyrics:value}))}
+      {toggle(vi?'Lời trên MiniPlayer':'Lyrics on MiniPlayer',vi?'Hiện câu đang hát trên thanh phát thu nhỏ khi có lời đồng bộ.':
+        'Show the current line on the compact player when synced lyrics are available.',ticker,
+        value=>updatePrefs({showMiniLyricsTicker:value}))}
+      {toggle(vi?'Giữ màn hình sáng khi xem lời':'Keep the screen on for lyrics',vi?'Dành cho màn lời trong trình phát, khi thiết bị hỗ trợ.':
+        'Applies in the player’s lyrics view when supported by the device.',awake,
+        value=>updatePrefs({keepAwakeLyrics:value}))}
+    </View>}
+  </View>;
+}
+
+function webFocus(ref:View|null){
+  if(Platform.OS==='web')(ref as unknown as HTMLElement|null)?.focus({preventScroll:true});
+}
+
+const LyricsStorageCards: React.FC<{fontFamily?:string;expandSources?:boolean}> = ({fontFamily,expandSources}) => {
+  const {prefs,updatePrefs,palette,haptic,showToast,downloads,ambient}=useHolySic();
+  const vi=prefs.language==='vi';
+  const say=(v:string,e:string)=>vi?v:e;
+  useStoredLyrics();
+  const lyricJobs=useOfflineTasks().filter(row=>inFlight(row.parts.lyrics)).length;
+  const [sourceOpen,setSourceOpen]=React.useState(!!expandSources);
+  const [sheet,setSheet]=React.useState<{copies:DownloadedTrackMeta[];history:boolean}|null>(null);
+  const [reviewOpen,setReviewOpen]=React.useState(false);
+  const trigger=React.useRef<View>(null), offlineHeading=React.useRef<View>(null);
+  const {saved,overrides}=storedLyricsCount();
+  const sources=prefs.lyricsSources||{};
+  const keep=prefs.lyricsKeepOffline!==false;
+  const offlineCount=Object.keys(downloads).length;
+  const sourcesOn=LYRICS_SOURCES.filter(src=>sources[src.id]!==false).length;
+  React.useEffect(()=>{if(expandSources)setSourceOpen(true);},[expandSources]);
+
+  const sw=(value:boolean,onChange:(v:boolean)=>void,label:string)=>(
+    <Switch value={value} onValueChange={v=>{haptic('selection');onChange(v);}}
+      trackColor={{false:UI.surface('#2A2A36'),true:palette.accent}} accessibilityLabel={label}/>
+  );
+
+  return <>
+    <View style={styles.card}>
+      <Tap testID="settings-lyrics-sources" accessibilityRole="button" aria-expanded={sourceOpen}
+        accessibilityLabel={say('Nguồn lời','Lyrics sources')} accessibilityState={{expanded:sourceOpen}}
+        onPress={()=>setSourceOpen(v=>!v)} style={styles.pipDoor}>
+        <Ionicons name="list-outline" color={palette.accent} size={22}/>
+        <View style={{flex:1}}>
+          <Text style={styles.rowTitle}>{say('Nguồn lời','Lyrics sources')}</Text>
+          <Text style={styles.rowDesc}>{say(
+            sourcesOn+'/'+LYRICS_SOURCES.length+' nguồn được bật',
+            sourcesOn+' of '+LYRICS_SOURCES.length+' sources enabled')}</Text>
         </View>
-        <Tap
-          onPress={job.running ? cancelLyricsJob : startAll}
-          style={[styles.bigBtn, { backgroundColor: job.running ? UI.fg(0.08) : palette.accent }]}
-          accessibilityRole="button"
-        >
-          {job.running ? (
-            <ActivityIndicator size="small" color={palette.accent} />
-          ) : (
-            <Ionicons name="cloud-download-outline" size={17} color={palette.onAccent} />
-          )}
-          <Text style={[styles.bigBtnText, { color: job.running ? UI.text : palette.onAccent }]}>
-            {job.running
-              ? vi
-                ? `Đang tải lời ${job.done}/${job.total || '…'} · chạm để dừng`
-                : `Getting lyrics ${job.done}/${job.total || '…'} · tap to stop`
-              : vi
-                ? `Tải lời cho bài offline (${offlineCount})`
-                : `Download lyrics for offline songs (${offlineCount})`}
-          </Text>
-        </Tap>
-        {job.running && job.total > 0 && (
-          <View style={styles.progressTrack}>
-            <View
-              style={[
-                styles.progressFill,
-                {
-                  width: `${Math.round((job.done / job.total) * 100)}%`,
-                  backgroundColor: palette.accent,
-                },
-              ]}
-            />
-          </View>
-        )}
-        <View style={styles.statRow}>
-          <Text style={styles.statText}>
-            {vi
-              ? `${counts.saved} bài có lời offline · ${counts.overrides} bài bạn đã chọn/sửa lời`
-              : `${counts.saved} songs with offline lyrics · ${counts.overrides} you chose or edited`}
-          </Text>
-          {counts.saved > 0 && !job.running && (
-            <Tap
-              feedback="opacity"
-              hitSlop={8}
-              onPress={async () => {
-                const n = await clearSavedLyrics();
-                haptic('light');
-                showToast(
-                  vi ? `Đã xoá lời offline của ${n} bài` : `Removed offline lyrics of ${n} songs`
-                );
-              }}
-            >
-              <Text style={[styles.statText, { color: palette.accent, fontWeight: '800' }]}>
-                {vi ? 'Xoá' : 'Clear'}
-              </Text>
-            </Tap>
-          )}
+        <Ionicons name={sourceOpen?'chevron-up':'chevron-down'} size={17} color={UI.text2}/>
+      </Tap>
+      {sourceOpen&&<View style={styles.sourceDetails}>
+        <Text style={styles.rowDesc}>{say(
+          'HolySic so khớp tên, nghệ sĩ và độ dài. Nếu lời chưa đúng, chạm nhãn nguồn trong màn Lời để chọn hoặc tự nhập.',
+          'HolySic matches title, artist and length. Use the source label in Lyrics to pick a different match or enter your own.')}</Text>
+        {LYRICS_SOURCES.map((src,i)=>{
+          const supported=src.id!=='zing'||Platform.OS!=='web';
+          return <View key={src.id} style={[styles.switchRow,i===LYRICS_SOURCES.length-1&&{borderBottomWidth:0,paddingBottom:0}]}>
+            <View style={{flex:1,paddingRight:10}}>
+              <Text style={styles.rowTitle}>{src.name}</Text>
+              <Text style={styles.rowDesc}>{supported?(vi?src.vi:src.en):say('Chỉ chạy trong bản cài. Lựa chọn này vẫn được lưu.',
+                'Runs in the installed app only. Your choice is still saved.')}</Text>
+            </View>
+            {sw(sources[src.id]!==false,v=>updatePrefs({lyricsSources:{...sources,[src.id]:v}}),src.name)}
+          </View>;
+        })}
+      </View>}
+    </View>
+
+    <View style={styles.card}>
+      <View ref={offlineHeading} testID="settings-offline-lyrics-card" tabIndex={-1} accessible accessibilityRole="header"
+        accessibilityLabel={say('Lời ngoại tuyến','Offline lyrics')} style={styles.offlineLyricsHeader}>
+        <Ionicons name="cloud-download-outline" color={palette.accent} size={19}/>
+        <View style={{flex:1}}>
+          <Text style={styles.rowTitle}>{say('Lời ngoại tuyến','Offline lyrics')}</Text>
+          <Text style={styles.rowDesc}>{say(
+            saved+' bản tự lưu · '+overrides+' lựa chọn của bạn',
+            saved+' cached · '+overrides+' personal choices')}</Text>
         </View>
       </View>
-    </>
-  );
+      <View style={[styles.switchRow,{borderBottomWidth:0}]}>
+        <View style={{flex:1,paddingRight:10}}>
+          <Text style={styles.rowTitle}>{say('Tự lưu lời','Keep lyrics offline')}</Text>
+          <Text style={styles.rowDesc}>{say('Giữ lời tìm được cho bài trên máy và bài tải kèm lời. Ưu tiên lời nhúng hoặc .lrc.',
+            'Keep matching lyrics for local songs and downloads with lyrics enabled. Embedded lyrics and .lrc take priority.')}</Text>
+        </View>
+        {sw(keep,v=>updatePrefs({lyricsKeepOffline:v}),say('Tự lưu lời','Keep lyrics'))}
+      </View>
+      {!!(offlineCount||lyricJobs)&&<Tap testID="offline-lyrics-settings"
+        onPress={()=>{haptic('selection');setSheet({copies:Object.values(downloads),history:!!lyricJobs});}}
+        style={[styles.bigBtn,{minHeight:44,backgroundColor:palette.accent,marginTop:3}]}
+        accessibilityRole="button">
+        <Ionicons name={lyricJobs?'time-outline':'add'} size={18} color={palette.onAccent}/>
+        <Text style={[styles.bigBtnText,{color:palette.onAccent}]}>
+          {lyricJobs?say('Xem '+lyricJobs+' bài đang tải lời','View lyric transfers · '+lyricJobs):
+            say('Bổ sung lời cho bài đã tải','Add lyrics to downloads')}
+        </Text>
+        <Ionicons name="chevron-forward" size={16} color={palette.onAccent}/>
+      </Tap>}
+      {saved>0&&!lyricJobs&&<Tap ref={trigger} testID="settings-lyrics-clear-review" accessibilityRole="button" feedback="opacity"
+        onPress={()=>setReviewOpen(true)} style={styles.lyricCacheDoor}>
+        <Ionicons name="trash-outline" size={19} color={UI.text2}/>
+        <Text style={[styles.rowTitle,{color:UI.text2,flex:1}]}>{say('Dọn lời tự lưu','Clear cached lyrics')}</Text>
+        <Ionicons name="chevron-forward" size={16} color={UI.text2}/>
+      </Tap>}
+    </View>
+    {sheet&&<OfflineSheet copies={sheet.copies} history={sheet.history} preset="lyrics" onClose={()=>setSheet(null)}/>}
+    {reviewOpen&&<OfflineLyricReview vi={vi} fontFamily={fontFamily}
+      still={ambient.reduceMotion||ambient.lowPower||prefs.motionFx==='off'} showToast={showToast}
+      close={cleared=>{setReviewOpen(false);requestAnimationFrame(()=>webFocus((cleared?offlineHeading:trigger).current??offlineHeading.current));}}/>}
+  </>;
 };
+
+function OfflineLyricReview({vi,fontFamily,still,showToast,close}:{vi:boolean;fontFamily?:string;still:boolean;showToast:(s:string)=>void;close:(cleared:boolean)=>void}){
+  const say=(v:string,e:string)=>vi?v:e;
+  const [review,setReview]=React.useState<SavedLyricsReview>();
+  const [busy,setBusy]=React.useState(false);
+  const [problem,setProblem]=React.useState('');
+  const saving=React.useRef(false), cancel=React.useRef<View>(null);
+  const loadError=say('Không đọc được lời tự lưu. Chưa xóa gì.','Could not read cached lyrics. Nothing deleted.');
+  React.useEffect(()=>{
+    let live=true;
+    const focus=requestAnimationFrame(()=>webFocus(cancel.current));
+    void reviewSavedLyrics().then(r=>{if(live)setReview(r);},()=>{if(live)setProblem(loadError);});
+    return ()=>{live=false;cancelAnimationFrame(focus);};
+  },[loadError]);
+  const exit=()=>{if(!saving.current)close(false);};
+  const confirm=async()=>{
+    if(!review?.count||saving.current)return;
+    saving.current=true;setBusy(true);setProblem('');
+    try{
+      const result=await clearReviewedLyrics(review,()=>!OfflineQueue.list().some(row=>inFlight(row.parts.lyrics)));
+      if(result.status==='changed'){
+        setReview(result.review);
+        setProblem(say('Lời tự lưu vừa thay đổi. Hãy xem lại số bản.','The cache changed. Review the new count.'));
+      }else if(result.status==='busy'){
+        setProblem(say('Đang tải lời. Đợi tải xong rồi xem lại.','Lyrics are downloading. Wait for the download to finish.'));
+      }else{
+        OfflineQueue.forgetSavedLyrics(result.ids);
+        const n=result.ids.length;
+        showToast(result.cleanupPending?say('Đã gỡ '+n+' bản tự lưu. Chưa dọn xong dữ liệu trên máy.',
+          'Removed '+n+' cached entries. Device cleanup was incomplete.'):
+          say('Đã dọn '+n+' bản lời tự lưu','Removed '+n+' cached lyric copies'));
+        close(true);
+      }
+    }catch{setProblem(say('Chưa dọn được lời tự lưu. Hãy thử lại.','Could not clear the cache. Try again.'));}
+    finally{saving.current=false;setBusy(false);}
+  };
+
+  const title=say('Dọn lời tự lưu','Clear cached lyrics');
+  const subtitle=review?.count?say('Dọn '+review.count+' bản lời tự lưu?',
+    'Clear '+review.count+' cached '+(review.count===1?'copy?':'copies?')):
+    review?say('Không còn bản lời tự lưu.','No cached lyrics remain.'):problem?'':say('Đang kiểm tra lời đã lưu…','Checking cached lyrics…');
+  return <SheetModal visible peek="contents" still={still} closeLabel={say('Đóng','Close')} title={title}
+    wrapTitle onClose={exit} canGestureClose={()=>!saving.current} fontFamily={fontFamily}>
+    <ScrollView style={{flexShrink:1}} contentContainerStyle={styles.lyricReviewBody}>
+      {!!subtitle&&<Text accessibilityRole="header" style={styles.rowTitle}>{subtitle}</Text>}
+      <Text style={styles.rowDesc}>{say('Giữ nguyên bài đã tải, lời bạn đã chọn hoặc sửa, bản nháp và tệp .lrc. Các bản tự lưu có thể được tìm lại khi có mạng.',
+        'Downloaded songs, your chosen or edited lyrics, drafts and .lrc files stay. Cached lyrics can be found again online.')}</Text>
+      {!!problem&&<Text accessibilityRole="alert" style={[styles.rowDesc,{color:UI.danger}]}>{problem}</Text>}
+      <View style={styles.lyricReviewActions}>
+        <Tap ref={cancel} onPress={exit} disabled={busy} accessibilityRole="button" style={styles.lyricReviewButton}>
+          <Text style={styles.rowTitle}>{say('Hủy','Cancel')}</Text>
+        </Tap>
+        {!!review?.count&&<Tap testID="settings-lyrics-clear-confirm" accessibilityRole="button" disabled={busy}
+          onPress={confirm} style={[styles.lyricReviewButton,{borderColor:UI.danger,opacity:busy?.55:1}]}>
+          <Text style={[styles.rowTitle,{color:UI.danger}]}>{busy?say('Đang dọn…','Clearing…'):say('Dọn bản tự lưu','Clear cached copies')}</Text>
+        </Tap>}
+      </View>
+    </ScrollView>
+  </SheetModal>;
+}
 
 const styles = themedSheet(() => ({
+  pipDoor:{flexDirection:'row',alignItems:'center',gap:10,minHeight:44},
+  pipBody:{marginTop:9},
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
   chip: {
     paddingHorizontal: 12,
@@ -1031,7 +802,14 @@ const styles = themedSheet(() => ({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: UI.fg(0.08),
   },
-  divider: { height: StyleSheet.hairlineWidth, backgroundColor: UI.fg(0.1), marginVertical: 12 },
+  sourceDetails:{marginTop:7,paddingTop:9,borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:UI.fg(.15)},
+  offlineLyricsHeader:{minHeight:38,alignItems:'center',flexDirection:'row',gap:10},
+  lyricCacheDoor:{borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:UI.fg(.14),minHeight:45,
+    flexDirection:'row',alignItems:'center',gap:10,marginTop:3,paddingVertical:6},
+  lyricReviewBody:{width:'100%',maxWidth:500,alignSelf:'center',paddingHorizontal:18,paddingBottom:14,gap:7},
+  lyricReviewActions:{flexDirection:'row',justifyContent:'flex-end',flexWrap:'wrap',gap:8,marginTop:6},
+  lyricReviewButton:{minHeight:44,borderWidth:1,borderColor:UI.fg(.2),borderRadius:12,paddingHorizontal:13,
+    paddingVertical:8,justifyContent:'center',alignItems:'center'},
   bigBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1043,22 +821,6 @@ const styles = themedSheet(() => ({
     marginTop: 12,
   },
   bigBtnText: { fontSize: 14, fontWeight: '800', flexShrink: 1 },
-  progressTrack: {
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: UI.fg(0.08),
-    marginTop: 10,
-    overflow: 'hidden',
-  },
-  progressFill: { height: 4, borderRadius: 2 },
-  statRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    marginTop: 10,
-  },
-  statText: { color: UI.text3, fontSize: 12, flexShrink: 1 },
   // Halo Noir: page sections in the display serif (follows Settings › Look › Big titles)
   sectionTitle: {
     color: UI.text,
@@ -1080,16 +842,6 @@ const styles = themedSheet(() => ({
   rowTitle: { color: UI.text, fontSize: 14.5, fontWeight: '700' },
   rowDesc: { color: UI.text2, fontSize: 12, lineHeight: 17, marginTop: 2 },
   subLabel: { color: UI.fg(0.88), fontSize: 13, fontWeight: '700' },
-  segments: {
-    flexDirection: 'row',
-    gap: 4,
-    padding: 3,
-    borderRadius: 13,
-    backgroundColor: UI.fg(0.06),
-    marginTop: 8,
-  },
-  segment: { flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center' },
-  segmentText: { fontSize: 12.5, fontWeight: '700' },
   effectGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   effectCard: {
     width: '48.5%',

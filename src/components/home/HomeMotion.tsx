@@ -55,7 +55,7 @@ export const HomeAura: React.FC<{
   /** reach up under the status bar */
   top?: number;
 }> = ({ colors, scrollY, still, strength, top = 0 }) => {
-  const layers = useCrossfade(colors.join('|'), colors, 1600);
+  const layers = useCrossfade(colors.join('|'), colors, still ? 100 : 1000);
   // laid out for a 390-pt phone; a wider column (iPad, landscape) spreads and grows the blobs.
   // The column's own width — on iPad the app may be a centred column narrower than the window.
   const [colW, setColW] = useState(390);
@@ -88,10 +88,10 @@ export const HomeAura: React.FC<{
     loops.forEach((l) => l.start());
     return () => loops.forEach((l) => l.stop());
   }, [still, drift]);
-  // parallax: a third of the scroll; pulling down to refresh leaves it in place
+  // Keep the tint anchored to the header, not the full length of the feed.
   const lift = scrollY.interpolate({
-    inputRange: [0, 2400],
-    outputRange: [0, -840],
+    inputRange: [0, 320],
+    outputRange: [0, -3],
     extrapolate: 'clamp',
   });
   return (
@@ -101,7 +101,7 @@ export const HomeAura: React.FC<{
         const w = Math.round(e.nativeEvent.layout.width);
         if (w > 0 && Math.abs(w - colW) > 8) setColW(w);
       }}
-      style={[styles.aura, { top: -top, transform: [{ translateY: lift }] }]}
+      style={[styles.aura, { top: -top, transform: [{ translateY: still ? 0 : lift }] }]}
     >
       {layers.map((layer) => (
         <Animated.View key={layer.key} style={[StyleSheet.absoluteFill, { opacity: layer.op }]}>
@@ -118,16 +118,16 @@ export const HomeAura: React.FC<{
                   {
                     translateX: drift[i].interpolate({
                       inputRange: [0, 1],
-                      outputRange: [0, b.dx],
+                      outputRange: [0, Math.sign(b.dx)*3],
                     }),
                   },
                   {
                     translateY: drift[i].interpolate({
                       inputRange: [0, 1],
-                      outputRange: [0, b.dy],
+                      outputRange: [0, Math.sign(b.dy)*2],
                     }),
                   },
-                  { scale: drift[i].interpolate({ inputRange: [0, 1], outputRange: [1, b.k] }) },
+
                 ],
               }}
             >

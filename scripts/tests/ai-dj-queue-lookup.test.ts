@@ -1,0 +1,25 @@
+import {aiDjQueueGoal} from '../../src/services/ai-dj/queueGoal';
+import assert from 'node:assert/strict';
+import {findUpcomingOccurrences} from '../../src/services/ai-dj/queueLookup';
+import type {Track} from '../../src/types/music';
+const t=(title:string,album='',id=title,artist='Singer'):Track=>({title,album,id,artist,source:'itunes',artworkUrl:'',durationSec:120,streamUrl:'https://private.invalid/sound'});
+const needle='Bên hiên vắng', req='Trong hàng chờ còn mấy bản Bên hiên vắng?', current=t(needle,'Must not disclose current'), blocked=t(needle,'Blocked'), remote=t('offline-skip');
+const rows=[current,...Array.from({length:8},(_,i)=>t('Nonmatch '+i)), t(needle,'Studio','a'),blocked,t('After Studio'),remote,t('Other'),t(needle,'Live','b'),t('After Live')];
+const eligible=(x:Track)=>x!==blocked&&x!==remote;
+const r=findUpcomingOccurrences('ben hien vang',req,rows,0,eligible,true);assert.ok('matches' in r);
+assert.deepEqual(r.matches.map(m=>[m.position,m.track.album,m.next?.title]),[[9,'Studio','After Studio'],[12,'Live','After Live']]);assert.equal(r.matchCount,2);assert.equal(r.variableOrder,true);
+assert.ok(!JSON.stringify(r).includes('private.invalid'));assert.ok(!JSON.stringify(r).includes('Blocked'));assert.ok(!JSON.stringify(r).includes('Must not disclose'));
+assert.deepEqual(findUpcomingOccurrences('unasked',req,rows,0,eligible,false),{status:'query_required'});
+assert.deepEqual(findUpcomingOccurrences(needle,req,[],4,eligible,false),{status:'unavailable'});
+const n=findUpcomingOccurrences(needle,req,[], -1,eligible,false);assert.ok('matches' in n&&n.status==='empty'&&n.complete&&n.matchCount===0);
+const duplicate=findUpcomingOccurrences(needle,req,Array(6).fill(t(needle)),-1,()=>true,false);
+assert.ok('matches' in duplicate&&duplicate.matches.length===3&&duplicate.matchCount===6&&duplicate.matches[1].position===2);
+const many=findUpcomingOccurrences(needle,req,[...Array(4096).fill(t('not asked')),t(needle)],-1,()=>true,false);
+assert.ok('matches' in many&&!many.complete&&many.status==='partial'&&many.matchCount===0);
+const unknown=findUpcomingOccurrences(needle,req,[current,t(needle),t('file:///secret/Song.mp3'),t('Not next')],0,()=>true,false);
+assert.ok('matches' in unknown&&unknown.matches[0].next===null);
+console.log('PASS exact occurrence ordering, eligibility, neighbour, limited search, redaction, duplicates, grounded query.');
+
+for(const prompt of ['What comes after Midnight in my queue?', 'Find Bên hiên vắng in my queue.', 'Tìm Bên hiên vắng trong hàng chờ.'])assert.equal(aiDjQueueGoal(prompt),undefined,prompt);
+assert.equal(aiDjQueueGoal('Check my queue then prepare 5 jazz songs')?.target,5);
+assert.equal(aiDjQueueGoal('Queue five songs')?.target,5);

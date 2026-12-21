@@ -4,10 +4,11 @@
 // Settings › Music video (changed here, they apply everywhere). Its first row, "Wrong video?",
 // opens the chooser page (MvPicker): another video, a search or a link, or none at all.
 
+import type {VideoTimingEdit} from '../../services/video/mvFit';
+import {matchTitle} from '../../services/video/mvDiscovery';
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ActivityIndicator,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -15,19 +16,27 @@ import {
   ScrollView,
   Switch,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { HolySicPreferences } from '../../constants/preferences';
 import { useHolySic } from '../../context/HolySicContext';
-import { MvCache, useMvCache } from '../../services/video/mvCache';
-import { isVideoSong, mvChoiceOf } from '../../services/video/videoService';
+import { MvCache, useMvCache, useMvTransfer, idleVideoLabel } from '../../services/video/mvCache';
+import { OfflineQueue, inFlight, ownsCopy, retryable } from '../../services/download/offlinePlan';
+import { matchingDownload } from '../../services/download/downloadRecord';
+import { transferLabel } from '../download/transferLabel';
+import { useOfflineTask } from '../download/useOfflinePlan';
+import { privateDeviceTrack } from '../../services/audio/devicePlayback';
+import { confirmAsk } from '../library/confirmAsk';
+import { isVideoSong, mvChoiceOf, peekMusicVideo } from '../../services/video/videoService';
 import { useVideoState } from '../../services/video/videoStore';
 import { MvPicker } from './MvPicker';
 import { ToastStore } from '../../services/ui/toastStore';
 import { UiColors, useThemedStyles, useUi } from '../../theme/ui';
 import { Track } from '../../types/music';
 import { Tap } from '../ui/Tap';
+import {useCheckedKeys} from '../ui/useCheckedKeys';
 import { ANY_ORIENTATION } from '../../services/ui/orientations';
 import { ToastHere } from '../overlay/ToastPill';
 
@@ -35,13 +44,20 @@ let target: Track | null = null;
 let startPage: 'main' | 'pick' = 'main';
 let opens = 0; // each opening starts fresh (on the page it was asked for)
 const subs = new Set<() => void>();
+let returnFocus: (()=>void)|undefined;
+let ownerValid: (()=>boolean)|undefined;
+let returning: {issue:number;focus:()=>void}|undefined;
 /** `page: 'pick'` opens straight on "choose another video" */
-export function openMvOptions(t: Track | null, page: 'main' | 'pick' = 'main') {
+export function openMvOptions(t: Track | null, page: 'main' | 'pick' = 'main', restore?:()=>void, guard?:()=>boolean) {
+  const onCloseFocus=target&&!t?returnFocus:undefined;
   target = t;
+  returnFocus=t?restore:undefined;
+  ownerValid=t?guard:undefined;
   if (t) {
     startPage = page;
     opens++;
-  }
+    returning=undefined;
+  }else if(onCloseFocus)returning={issue:opens,focus:onCloseFocus};
   subs.forEach((f) => f());
 }
 const subscribe = (cb: () => void) => {
@@ -67,6 +83,33 @@ const fmtMB = (b: number) =>
 export const MvOptionsSheet: React.FC = () => {
   const tg = useMvOptionsTarget();
   const [last, setLast] = useState(tg);
+  const back=useRef<(()=>boolean)|null>(null);
+  const doneButton=useRef<View>(null);
+  const {ambient,currentTrack}=useHolySic();
+  useEffect(()=>{if(tg&&ownerValid&&!ownerValid())openMvOptions(null);},[tg,currentTrack]);
+  const onShown=()=>{
+    if(Platform.OS!=='web'||!returnFocus)return;
+    const issue=opens;
+    let frames=12;
+    const focusWhenTop=()=>{
+      if(!target||issue!==opens)return;
+      const node=doneButton.current as unknown as HTMLElement|null;
+      // The underlying Player still owns the web focus trap until this
+      // dialog has been promoted. A focus before then lands on the scrim.
+      if(node?.isConnected&&node.closest('[role="dialog"]')?.getAttribute('aria-modal')==='true'){
+        node.focus({preventScroll:true});
+        if(document.activeElement===node)return;
+      }
+      if(--frames>0)requestAnimationFrame(focusWhenTop);
+    };
+    requestAnimationFrame(focusWhenTop);
+  };
+  const onDismissed=()=>{
+    const next=returning;
+    returning=undefined;
+    if(!next)return;
+    requestAnimationFrame(()=>{if(!target&&next.issue===opens)next.focus()});
+  };
   useEffect(() => {
     if (tg) setLast(tg);
   }, [tg]);
@@ -77,50 +120,126 @@ export const MvOptionsSheet: React.FC = () => {
       supportedOrientations={ANY_ORIENTATION}
       visible={!!tg}
       transparent
-      animationType="slide"
-      onRequestClose={() => openMvOptions(null)}
+      animationType={ambient.reduceMotion||ambient.lowPower?'none':'slide'}
+      onRequestClose={()=>{if(!back.current?.())openMvOptions(null);}}
+      onShow={onShown} onDismiss={onDismissed}
     >
-      <Body key={`${shown.id}:${opens}`} track={shown} />
+      <Body key={`${shown.id}:${opens}`} track={shown} back={back} doneButton={doneButton} />
       <ToastHere visible={!!tg} />
     </Modal>
   );
 };
 
-const Body: React.FC<{ track: Track }> = ({ track }) => {
+const Body: React.FC<{track:Track;back:React.RefObject<(()=>boolean)|null>;doneButton:React.RefObject<View|null>}> =
+({track,back,doneButton}) => {
   const c = useUi();
   const s = useThemedStyles(makeStyles);
+  const checkedKeys=useCheckedKeys();
   const insets = useSafeAreaInsets();
-  const { prefs, updatePrefs, palette, haptic } = useHolySic();
+  const {height,width,fontScale}=useWindowDimensions();
+  const { prefs, updatePrefs, palette, haptic, isOnline, downloads, ambient,changeVideoTiming } = useHolySic();
   const vi = prefs.language === 'vi';
   useMvCache();
+  const inventory=MvCache.savedChoices(track.id);
+  const savedAlternates=inventory.length>0;
   const video = useVideoState();
-  const quality = prefs.videoQuality || 720;
-  const autoPlay = prefs.videoAutoPlay !== false;
-  const saved =
-    MvCache.byTrack(track.id) ||
-    (video.trackId === track.id ? MvCache.byVideo(video.videoId) : undefined);
-  const saving = MvCache.isSaving(track.id);
-  const close = () => openMvOptions(null);
   const isThis = video.trackId === track.id;
+  const pick = mvChoiceOf(track);
+  // A person's selected or running video beats the order of the disk index.
+  // If nothing is selected and there are alternatives, never pick a delete target.
+  const selectedVideo=pick?pick.id:(isThis?video.videoId:null)??peekMusicVideo(track);
+  const quality = prefs.videoQuality || 720;
+  const saveQuality=prefs.mvSaveQuality||quality;
+  const autoPlay = prefs.videoAutoPlay !== false;
+  const saved=selectedVideo?MvCache.byVideo(selectedVideo):
+    !pick&&inventory.length===1?inventory[0]:undefined;
+  const chooseSavedFirst=!selectedVideo&&!saved&&savedAlternates;
+  const savedTitle=saved&&(saved.videoTitle||((pick?.id===saved.videoId&&pick.title)||''));
+  const savedIdentity=savedTitle||(saved&&(vi?'Bản lưu '+saved.height+'p':'Saved '+saved.height+'p copy'));
+  const task=useOfflineTask(track.id);
+  const transfer=useMvTransfer(track.id);
+  const copy=matchingDownload(track,downloads);
+  const hasAudio=!!copy||privateDeviceTrack(track);
+  const stage=task?.parts.mv;
+  const resumePlan=!!task&&ownsCopy(task,copy)&&(retryable(stage)||stage==='waiting');
+  const changeCap=resumePlan&&stage==='quality'&&task?.quality!==saveQuality;
+  const retryCap=stage==='picked'||changeCap?saveQuality:undefined;
+  const saving=inFlight(stage)||MvCache.isSaving(track.id);
+  const savingText=stage==='queued'?(vi?'Chờ lượt':'Queued'):stage==='stopping'?(vi?'Đang dừng…':'Stopping…'):
+    transfer&&MvCache.isSaving(track.id)?transferLabel(transfer,vi):vi?'Đang tìm nguồn…':'Finding source…';
+  const saveNotice=stage==='paused'?(vi?'Tải dở. Tiếp tục từ đầu phần MV ở '+task?.quality+'p.':'Unfinished. Resume restarts the video at '+task?.quality+'p.'):
+    stage==='offline'?(vi?'Mất mạng. Kết nối lại rồi lưu lại MV.':'Disconnected. Reconnect to retry.'):
+    stage==='wifi'?(vi?'Chưa xác nhận được Wi-Fi. Kiểm tra mạng hoặc Cài đặt MV.':'Wi-Fi not confirmed. Check your connection or video settings.'):
+    stage==='cancelled'?(vi?'Đã dừng. Chưa lưu MV.':'Stopped. Video not saved.'):
+    stage==='quality'?(vi?'Không có bản ≤'+task?.quality+'p.':'No copy up to '+task?.quality+'p.'):
+    stage==='none'?(vi?'Chọn MV trước khi lưu.':'Choose a video first.'):
+    stage==='hls'?(vi?'Nguồn này chỉ phát trực tuyến. Chọn MV khác.':'Streaming only. Choose another video.'):
+    stage==='failed'?(vi?'Chưa lưu được MV. Nhạc vẫn còn nguyên.':'Video not saved. Audio unchanged.'):'';
+  const attention=!saved&&!saving&&!!saveNotice&&stage!=='cancelled';
+  const issue = opens;
+  const close = () => { if(opens===issue) openMvOptions(null) };
   const canPick = !isVideoSong(track);
   const [page, setPage] = useState<'main' | 'pick'>(canPick ? startPage : 'main');
-  const pick = mvChoiceOf(track);
+  const [timingOpen,setTimingOpen]=useState(false);
+  const optionsScroll=useRef<ScrollView>(null), timingTop=useRef(0);
+  useLayoutEffect(()=>{
+    if(!timingOpen||page!=='main')return;
+    // The controls were often below the fold when this disclosure opened.
+    // Bring the related group into view without a new modal or a focus jump.
+    const frame=requestAnimationFrame(()=>optionsScroll.current?.scrollTo({
+      y:Math.max(0,timingTop.current-6),animated:!ambient.reduceMotion&&!ambient.lowPower,
+    }));
+    return ()=>cancelAnimationFrame(frame);
+  },[timingOpen,page,ambient.reduceMotion,ambient.lowPower]);
+  const pickTrigger=useRef<View>(null),timingTrigger=useRef<View>(null),returnToPick=useRef(false);
+  const backToOptions=useCallback(()=>{
+    if(opens!==issue)return false;
+    if(page==='main'&&timingOpen){
+      setTimingOpen(false);
+      if(Platform.OS==='web')requestAnimationFrame(()=>timingTrigger.current?.focus());
+      return true;
+    }
+    if(page!=='pick')return false;
+    returnToPick.current=true;
+    setPage('main');
+    return true;
+  },[page,issue,timingOpen]);
+  useLayoutEffect(()=>{
+    back.current=backToOptions;
+    return ()=>{if(back.current===backToOptions)back.current=null;};
+  },[back,backToOptions]);
+  useLayoutEffect(()=>{
+    if(page!=='main'||!returnToPick.current)return;
+    returnToPick.current=false;
+    if(Platform.OS!=='web')return;
+    const frame=requestAnimationFrame(()=>{
+      const node=pickTrigger.current as unknown as HTMLElement|null;
+      if(opens===issue&&node?.isConnected)node.focus({preventScroll:true});
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[page,issue]);
+  const compactMain=page==='main'&&height<445;
+  const wideMain=compactMain&&width-insets.left-insets.right>=500&&fontScale<=1.2;
+  const compactPicker=page==='pick'&&height<440;
+  // A short local list should reveal the player behind it instead of
+  // borrowing the tall, streaming search layout. Long lists still scroll.
+  const fittedPicker=page==='pick'&&!isOnline&&!compactPicker;
   const songMs = prefs.mvOffsets?.[track.id] ?? 0;
   const allMs = prefs.mvOffsetAll ?? 0;
-  const clampMs = (v: number) => Math.max(-10000, Math.min(10000, Math.round(v / 50) * 50));
-  const setSong = (v: number) => {
+  const timingSummary=[
+    songMs?(vi?'Bài này ':'This song ')+formatShift(songMs,vi):'',
+    allMs?(vi?'Mọi MV ':'Every video ')+formatShift(allMs,vi):'',
+  ].filter(Boolean).join(' · ')||(vi?'Chưa bù độ lệch':'No offset');
+  const liveOwner=()=>opens===issue&&!!target&&(ownerValid?.()??true);
+  const setSong=(edit:VideoTimingEdit)=>{
+    if(!liveOwner())return;
     haptic('selection');
-    const map = { ...(prefs.mvOffsets || {}) };
-    delete map[track.id];
-    const next = clampMs(v);
-    if (next !== 0) map[track.id] = next;
-    const keys = Object.keys(map);
-    if (keys.length > 300) for (const k of keys.slice(0, keys.length - 300)) delete map[k];
-    updatePrefs({ mvOffsets: map });
+    changeVideoTiming(track.id,edit,liveOwner);
   };
-  const setAll = (v: number) => {
+  const setAll=(edit:VideoTimingEdit)=>{
+    if(!liveOwner())return;
     haptic('selection');
-    updatePrefs({ mvOffsetAll: clampMs(v) });
+    changeVideoTiming(null,edit,liveOwner);
   };
 
   const status =
@@ -141,17 +260,9 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
                 ? 'Đang tải video…'
                 : 'Loading the video…'
               : video.status === 'idle'
-                ? vi
-                  ? 'Chưa tải — bấm nút máy quay để phát MV'
-                  : 'Not loaded — tap the camera button to play it'
+                ? idleVideoLabel(track,vi)
                 : video.status === 'none'
-                  ? pick && !pick.id
-                    ? vi
-                      ? 'Bạn đã đặt bài này không có MV'
-                      : 'You set this song to have no video'
-                    : vi
-                      ? 'Không tìm thấy MV — chọn tay ở trên'
-                      : 'No video found — pick one above'
+                  ? matchTitle(video.issue,vi)
                   : video.status === 'offline'
                     ? vi
                       ? 'Ngoại tuyến và chưa lưu MV này'
@@ -168,46 +279,64 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
 
   const save = () => {
     haptic('light');
-    MvCache.save(track, quality).then((r) => {
-      const name = `“${track.title}”`;
-      if (r === 'saved') ToastStore.show(vi ? `Đã lưu MV ${name}` : `Saved the video ${name}`);
-      else if (r === 'none')
-        ToastStore.show(vi ? `Không tìm thấy MV cho ${name}` : `No music video for ${name}`);
-      else if (r === 'hls')
-        ToastStore.show(
-          vi
-            ? 'Nguồn video này chỉ phát trực tuyến, không lưu được'
-            : 'This video can only stream, it can’t be saved'
-        );
-      else if (r === 'failed')
-        ToastStore.show(vi ? `Không lưu được MV ${name}` : `Couldn’t save the video ${name}`);
-    });
+    if(!isOnline){
+      ToastStore.show(vi?'Chưa lưu được MV. Hãy kết nối mạng.':'Could not save the video. Reconnect to retry.');return;
+    }
+    if(resumePlan){
+      if(!OfflineQueue.retry(track.id,retryCap,false,'mv'))
+        ToastStore.show(vi?'Tiếp tục phần nhạc trước trong Lượt tải.':'Resume audio first in Transfers.');
+      return;
+    }
+    if(!OfflineQueue.add(track,['mv'],saveQuality,copy,true))
+      ToastStore.show(vi?'Bài này đang có trong hàng tải.':'This track is already in the queue.');
   };
   const remove = () => {
-    if (!saved) return;
+    if (!saved || !liveOwner()) return;
     haptic('medium');
-    MvCache.remove([saved.videoId]);
-    ToastStore.show(vi ? 'Đã xoá MV đã lưu' : 'Removed the saved video');
+    const erase=async()=>{
+      if(!liveOwner()||MvCache.byVideo(saved.videoId)!==saved)return;
+      await MvCache.remove([saved.videoId]);
+      if(MvCache.byVideo(saved.videoId)){
+        ToastStore.show(vi?'Chưa xoá được MV. Thử lại sau.':'Could not remove the video. Try again later.');
+        return;
+      }
+      OfflineQueue.forgetPart(track.id,'mv');
+      ToastStore.show(vi?'Đã xoá MV đã lưu':'Removed the saved video');
+    };
+    const shared=!!saved.linkedTracks?.length||saved.trackId!==track.id;
+    confirmAsk(vi?'Xóa “'+savedIdentity+'”?':'Delete “'+savedIdentity+'”?',
+        shared?(vi?'Các bài dùng chung mất bản MV này. Nhạc vẫn còn.':'Songs using this video lose this copy. Audio stays.'):
+          (vi?'Chỉ xóa bản MV này. Các MV khác và phần nhạc vẫn còn.':'Only this video copy is removed. Other videos and the audio stay.'),
+      vi?'Xoá MV':'Delete video',vi?'Huỷ':'Cancel',()=>void erase());
   };
 
   return (
     <View style={s.root}>
-      <Pressable style={s.scrim} onPress={close} accessibilityLabel={vi ? 'Đóng' : 'Close'} />
+      <Pressable style={s.scrim} onPress={close} accessible={false} focusable={false} />
       <KeyboardAvoidingView
         style={s.wrap}
         pointerEvents="box-none"
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View
+        <View testID={page==='pick'?'mv-picker-sheet':'mv-options-panel'}
           style={[
             s.sheet,
-            { paddingBottom: Math.max(insets.bottom, 14) },
-            page === 'pick' && s.sheetTall,
+            compactMain&&s.shortSheet,
+            { paddingBottom:Math.max(insets.bottom,14),paddingLeft:Math.max(16,insets.left+8),paddingRight:Math.max(16,insets.right+8) },
+            page === 'pick' && !fittedPicker && s.sheetTall,
+            fittedPicker&&s.pickerFitted,
+            compactPicker&&[s.pickerFull,{
+              paddingTop:Math.max(6,insets.top+4),
+              paddingLeft:Math.max(18,insets.left+8),
+              paddingRight:Math.max(18,insets.right+8),
+            }],
           ]}
         >
-          <View style={s.handle} />
+          {!compactPicker&&!compactMain&&<View style={s.handle} />}
           {page === 'pick' ? (
-            <MvPicker track={track} onBack={() => setPage('main')} onClose={close} />
+            <MvPicker track={track} fitContents={fittedPicker}
+              isCurrent={()=>!!target&&opens===issue&&(ownerValid?.()??true)}
+              onBack={backToOptions} onClose={close} />
           ) : (
             <>
               <View style={s.head}>
@@ -215,29 +344,33 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
                   <Ionicons name="videocam" size={20} color={palette.accent} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={s.title}>{vi ? 'Video âm nhạc' : 'Music video'}</Text>
-                  <Text style={s.sub} numberOfLines={1}>
+                  <Text accessibilityRole="header" style={s.title}>{vi ? 'Video âm nhạc' : 'Music video'}</Text>
+                  <Text style={s.sub} numberOfLines={compactMain?1:2}>
                     {track.title} · {track.artist}
                   </Text>
                 </View>
-                <Tap feedback="opacity" hitSlop={10} onPress={close} accessibilityRole="button">
+                <Tap ref={doneButton} feedback="opacity" style={s.doneButton} onPress={close} accessibilityRole="button">
                   <Text style={[s.done, { color: palette.accent }]}>{vi ? 'Xong' : 'Done'}</Text>
                 </Tap>
               </View>
               <ScrollView
+                ref={optionsScroll} testID="mv-options-scroll"
                 style={s.scroll}
                 bounces={false}
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
               >
+                <View style={[s.mediaIntro,wideMain&&s.mediaIntroWide]}>
+                <View style={wideMain&&s.mediaLead}>
                 {canPick && (
                   <Tap
+                    ref={pickTrigger} testID="mv-open-picker"
                     feedback="opacity"
                     onPress={() => {
                       haptic('selection');
                       setPage('pick');
                     }}
-                    style={[s.pickRow, { borderColor: palette.accent + '55' }]}
+                    style={[s.pickRow,compactMain&&s.shortPick, { borderColor: palette.accent + '55' }]}
                     accessibilityRole="button"
                     accessibilityHint={
                       vi ? 'Mở danh sách video để chọn' : 'Opens a list of videos to choose from'
@@ -248,16 +381,18 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
                     </View>
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={s.rowTitle}>
-                        {vi ? 'Sai MV? Chọn MV khác' : 'Wrong video? Pick another'}
+                        {savedAlternates?(vi?'Chọn MV · '+inventory.length+' bản đã tải':'Choose a video · '+inventory.length+' downloads'):
+                          isThis && video.status==='ready' ? (vi ? 'Chọn MV khác' : 'Pick another video') : (vi ? 'Chọn MV' : 'Choose a video')}
                       </Text>
                       <Text style={s.rowDesc} numberOfLines={2}>
-                        {pick
-                          ? pick.id
+                        {savedAlternates?(vi?(isOnline?'Dùng bản trên máy hoặc tìm MV khác.':'Chọn bản có trên máy khi ngoại tuyến.'):
+                            (isOnline?'Use a local copy or search for another video.':'Pick a copy on this device while offline.')):
+                         pick ? pick.id
                             ? (vi ? 'Bạn đã chọn: ' : 'Your pick: ') +
                               (pick.title || (vi ? 'video từ link' : 'a linked video'))
                             : vi
-                              ? 'Bạn đã đặt: bài này không có MV'
-                              : 'You set: no video for this song'
+                              ? 'Chọn một video để bật lại'
+                              : 'Choose a video to re-enable it'
                           : vi
                             ? 'Tìm, dán link YouTube, hoặc tắt MV bài này'
                             : 'Search, paste a YouTube link, or turn it off'}
@@ -267,7 +402,7 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
                   </Tap>
                 )}
                 {!!status && (
-                  <View style={s.statusRow}>
+                  <View style={[s.statusRow,compactMain&&s.shortStatus]} accessibilityLiveRegion="polite">
                     <View
                       style={[
                         s.statusDot,
@@ -283,35 +418,104 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
                   </View>
                 )}
 
-                <Text style={s.label}>{vi ? 'Chất lượng tối đa' : 'Max quality'}</Text>
-                <View style={s.segments} accessibilityRole="radiogroup">
-                  {QUALITIES.map((q) => {
-                    const sel = q === quality;
-                    return (
-                      <Tap
-                        key={q}
-                        onPress={() => {
-                          haptic('selection');
-                          updatePrefs({ videoQuality: q });
-                        }}
-                        style={[s.segment, sel && { backgroundColor: palette.accent }]}
-                        accessibilityRole="radio"
-                        accessibilityState={{ selected: sel }}
+                </View>
+                <View style={[s.card,wideMain&&s.mediaCache]} testID={saved?'mv-saved-current':'mv-save-current'}>
+                  <View style={s.row}>
+                    <View style={[s.icon, { backgroundColor: attention?'#FBBF2426':'#A3E63526' }]}>
+                      <Ionicons name={attention?'alert-circle':'arrow-down-circle'} size={17} color={attention?'#FBBF24':'#A3E635'} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.rowTitle}>
+                        {saved
+                          ? vi
+                            ? 'Đã lưu để xem offline'
+                            : 'Saved for offline'
+                          : saving ? (vi?'Đang lưu MV':'Saving video')+' · '+(task?.quality||saveQuality)+'p'
+                          : chooseSavedFirst?(vi?'MV trên máy':'Videos on device')
+                          : vi
+                            ? 'Lưu để xem offline'
+                            : 'Save for offline'}
+                      </Text>
+                      {!!savedTitle&&<Text style={s.rowDesc} numberOfLines={2}>{savedTitle}</Text>}
+                      <Text style={s.rowDesc}>
+                        {saved
+                          ? `${saved.label.split(' · ')[0] || `${saved.height}p`} · ${fmtMB(saved.bytes)}${
+                              pick?.preferSaved&&pick.id===saved.videoId
+                                ? (vi?' · giữ bản tải khi có mạng':' · keep using this download when connected')
+                                : saved.height < quality
+                                ? vi
+                                  ? ' · thấp hơn mức đang chọn: khi có mạng sẽ phát trực tuyến'
+                                  : ' · below the chosen quality: streams when online'
+                                : ''
+                            }`
+                          : saving
+                            ? <Text testID="mv-save-progress">{savingText}</Text>
+                            : chooseSavedFirst?(vi?'Chọn bản đã tải để phát hoặc quản lý.':'Choose a downloaded copy to play or manage it.')
+                            : saveNotice ? saveNotice+(resumePlan&&stage&&['offline','wifi','failed'].includes(stage)?' · '+task?.quality+'p':'')
+                            : vi
+                              ? `Lưu tối đa ${saveQuality}p để xem khi mất mạng`
+                              : `Save up to ${saveQuality}p for offline playback`}
+                        {Platform.OS === 'web' && !saved && !saving && !saveNotice && !chooseSavedFirst
+                          ? vi
+                            ? ' · trên web chỉ lưu được khi nguồn video cho phép'
+                            : ' · on the web only when the video host allows it'
+                          : ''}
+                      </Text>
+                      {saving&&transfer?.phase==='loading'&&transfer.total>0&&
+                        <View style={{height:3,marginTop:6,borderRadius:2,overflow:'hidden',backgroundColor:c.borderStrong}}>
+                          <View style={{height:3,backgroundColor:palette.accent,width:`${Math.min(100,100*transfer.received/transfer.total)}%`}}/>
+                        </View>}
+                      {!hasAudio&&<Text style={s.rowDesc}>{vi?'Tải cả bài hát để có tiếng khi ngoại tuyến.':
+                        'Download the song too for offline audio.'}</Text>}
+                    </View>
+                    {saved ? (
+                      <Tap testID="mv-delete-saved-current"
+                        onPress={remove}
+                        style={[s.smallBtn, { backgroundColor: c.danger + '22' }]}
+                        accessibilityRole="button"
+                        accessibilityLabel={vi ? 'Xoá MV đã lưu' : 'Delete the saved video'}
                       >
-                        <Text style={[s.segText, { color: sel ? palette.onAccent : c.text }]}>
-                          {q}p
+                        <Text style={[s.smallBtnText, { color: c.danger }]}>
+                          {vi ? 'Xoá' : 'Delete'}
                         </Text>
                       </Tap>
-                    );
-                  })}
+                    ) : saving ? (
+                      <Tap testID="mv-save-cancel" accessibilityRole="button"
+                        accessibilityLabel={vi?'Dừng tải MV':'Stop saving video'}
+                        disabled={stage==='committing'||stage==='stopping'||transfer?.phase==='saving'}
+                        onPress={()=>OfflineQueue.stop(track.id,'mv')}
+                        style={[s.smallBtn,{backgroundColor:c.field}]}>
+                        <Ionicons name="stop-circle-outline" size={22} color={c.text}/>
+                      </Tap>
+                    ) : !chooseSavedFirst ? (
+                      <Tap
+                        testID="mv-save-button" onPress={save}
+                        style={[s.smallBtn, { backgroundColor: palette.accent }]}
+                        accessibilityRole="button"
+                      >
+                        <Text style={[s.smallBtnText, { color: palette.onAccent }]}>
+                          {stage==='paused'?(vi?'Tiếp tục':'Resume'):changeCap?(vi?'Thử ':'Try ')+saveQuality+'p':
+                            resumePlan&&stage!=='picked'?(vi?'Thử lại':'Retry'):(vi?'Lưu':'Save')}
+                        </Text>
+                      </Tap>
+                    ) : null}
+                  </View>
                 </View>
-                <Text style={s.hint}>
-                  {vi
-                    ? 'Cao hơn nét hơn nhưng tốn dữ liệu, pin hơn. Áp dụng ngay cho video đang phát.'
-                    : 'Higher is sharper but uses more data and battery. Applies to the playing video now.'}
-                </Text>
-
-                <Text style={s.label}>{vi ? 'Khớp MV với nhạc' : 'Video timing'}</Text>
+                </View>
+                <View style={s.card} onLayout={event=>{timingTop.current=event.nativeEvent.layout.y;}}>
+                  <Tap ref={timingTrigger} testID="mv-timing-disclosure" style={s.timingDisclosure} accessibilityRole="button"
+                    accessibilityLabel={vi?'Khớp MV với nhạc':'Video timing'} accessibilityHint={timingSummary}
+                    aria-expanded={timingOpen} accessibilityState={{expanded:timingOpen}} onPress={()=>{haptic('selection');setTimingOpen(v=>!v);}}>
+                    <View style={[s.icon,{backgroundColor:palette.accent+'22'}]}>
+                      <Ionicons name="timer-outline" size={17} color={palette.accent}/>
+                    </View>
+                    <View style={{flex:1,minWidth:0}}>
+                      <Text style={s.rowTitle}>{vi?'Khớp MV với nhạc':'Video timing'}</Text>
+                      <Text style={s.rowDesc}>{timingSummary}</Text>
+                    </View>
+                    <Ionicons name={timingOpen?'chevron-up':'chevron-down'} size={16} color={c.text3}/>
+                  </Tap>
+                  {timingOpen&&<View testID="mv-timing-controls" style={s.timingGroup}>
                 <TimingRow
                   label={vi ? 'Bài này' : 'This song'}
                   value={songMs}
@@ -334,74 +538,44 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
                       ? 'Bài này đang phát tiếng từ chính MV nên đã khớp sẵn; chỉ chỉnh nếu vẫn thấy lệch.'
                       : 'This song plays the video’s own audio, so it is already in step — adjust only if it still looks off.'
                     : vi
-                      ? 'Hình chạy trước tiếng (môi mấp máy sớm): bấm “Trễ”. Hình chạy sau: bấm “Sớm”. “Mọi MV” hợp để bù độ trễ tai nghe Bluetooth.'
-                      : 'Picture ahead of the sound: tap “Later”. Behind it: tap “Earlier”. “Every video” suits a Bluetooth headset’s delay.'}
+                      ? 'Nếu hình đi trước tiếng, chọn mức trễ (−); hình đến sau thì chọn sớm (+).'
+                      : 'If the picture leads the sound, choose later (−); if it lags, choose earlier (+).'}
+                </Text>
+
+                  </View>}
+                </View>
+                <Text accessibilityRole="header" style={s.label}>{vi ? 'Độ nét khi xem online'  : 'Streaming quality'}</Text>
+                <View style={s.segments} accessibilityRole="radiogroup" {...checkedKeys}>
+                  {QUALITIES.map((q) => {
+                    const sel = q === quality;
+                    return (
+                      <Tap
+                        key={q}
+                        onPress={() => {
+                          haptic('selection');
+                          updatePrefs({ videoQuality: q });
+                        }}
+                        style={[s.segment, sel && { backgroundColor: palette.accent }]}
+                        accessibilityRole="radio"
+                        accessibilityLabel={q+'p'}
+                        accessibilityState={{ checked: sel }}
+                        aria-checked={sel}
+                      >
+                        <Text style={[s.segText, { color: sel ? palette.onAccent : c.text }]}>
+                          {q}p
+                        </Text>
+                      </Tap>
+                    );
+                  })}
+                </View>
+                <Text style={s.hint}>
+                  {vi
+                    ? 'Không đổi chất lượng của tệp đã tải.'
+                    : 'Does not change saved files.'}
                 </Text>
 
                 <View style={s.card}>
                   <View style={s.row}>
-                    <View style={[s.icon, { backgroundColor: '#A3E63526' }]}>
-                      <Ionicons name="arrow-down-circle" size={17} color="#A3E635" />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={s.rowTitle}>
-                        {saved
-                          ? vi
-                            ? 'Đã lưu để xem offline'
-                            : 'Saved for offline'
-                          : vi
-                            ? 'Lưu để xem offline'
-                            : 'Save for offline'}
-                      </Text>
-                      <Text style={s.rowDesc}>
-                        {saved
-                          ? `${saved.label.split(' · ')[0] || `${saved.height}p`} · ${fmtMB(saved.bytes)}${
-                              saved.height < quality
-                                ? vi
-                                  ? ' · thấp hơn mức đang chọn: khi có mạng sẽ phát trực tuyến'
-                                  : ' · below the chosen quality: streams when online'
-                                : ''
-                            }`
-                          : saving
-                            ? vi
-                              ? 'Đang lưu… (một video mỗi lần, nhạc vẫn phát bình thường)'
-                              : 'Saving… (one video at a time, the music keeps playing)'
-                            : vi
-                              ? `Tải MV ${quality}p về máy: xem khi mất mạng, mở tức thì`
-                              : `Keep the ${quality}p video on this device: plays offline, opens at once`}
-                        {Platform.OS === 'web' && !saved
-                          ? vi
-                            ? ' · trên web chỉ lưu được khi nguồn video cho phép'
-                            : ' · on the web only when the video host allows it'
-                          : ''}
-                      </Text>
-                    </View>
-                    {saved ? (
-                      <Tap
-                        onPress={remove}
-                        style={[s.smallBtn, { backgroundColor: c.danger + '22' }]}
-                        accessibilityRole="button"
-                        accessibilityLabel={vi ? 'Xoá MV đã lưu' : 'Delete the saved video'}
-                      >
-                        <Text style={[s.smallBtnText, { color: c.danger }]}>
-                          {vi ? 'Xoá' : 'Delete'}
-                        </Text>
-                      </Tap>
-                    ) : saving ? (
-                      <ActivityIndicator color={palette.accent} />
-                    ) : (
-                      <Tap
-                        onPress={save}
-                        style={[s.smallBtn, { backgroundColor: palette.accent }]}
-                        accessibilityRole="button"
-                      >
-                        <Text style={[s.smallBtnText, { color: palette.onAccent }]}>
-                          {vi ? 'Lưu' : 'Save'}
-                        </Text>
-                      </Tap>
-                    )}
-                  </View>
-                  <View style={[s.row, s.divider]}>
                     <View style={[s.icon, { backgroundColor: palette.accent + '22' }]}>
                       <Ionicons name="play-circle" size={17} color={palette.accent} />
                     </View>
@@ -412,8 +586,8 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
                       <Text style={s.rowDesc}>
                         {autoPlay
                           ? vi
-                            ? 'MV của mỗi bài tự tải và phát'
-                            : 'Each song’s video loads and plays by itself'
+                            ? 'Tự mở khi xem hoặc khi cần nền / tiếng MV'
+                            : 'Opens when watching or using video sound or backdrop'
                           : vi
                             ? 'MV chỉ tải khi bạn bấm nút máy quay'
                             : 'A video loads only when you tap the camera button'}
@@ -500,89 +674,51 @@ const Body: React.FC<{ track: Track }> = ({ track }) => {
   );
 };
 
-/** − / + steps for the video's timing; the value in the middle resets it when tapped */
+function formatShift(ms:number,vi:boolean) {
+  const seconds=(Math.abs(ms)/1000).toFixed(2).replace(/\.?0+$/,'');
+  return (ms<0?'−':ms>0?'+':'')+(vi?seconds.replace('.',','):seconds)+' s';
+}
+
+/** Keep the two scopes and their targets distinct, including at large text sizes. */
 const TimingRow: React.FC<{
-  label: string;
-  value: number;
-  onChange: (ms: number) => void;
-  vi: boolean;
-  accent: string;
-  onAccent: string;
-}> = ({ label, value, onChange, vi, accent, onAccent }) => {
-  const c = useUi();
-  const s = useThemedStyles(makeStyles);
-  const sec = value / 1000;
-  const text =
-    value === 0
-      ? vi
-        ? 'Khớp nhạc'
-        : 'In step'
-      : `${sec > 0 ? '+' : '−'}${Math.abs(sec).toFixed(2).replace(/0$/, '')} s · ${
-          sec > 0 ? (vi ? 'sớm hơn' : 'earlier') : vi ? 'trễ hơn' : 'later'
-        }`;
-  const step = (d: number, t: string, a11y: string) => (
-    <Tap
-      onPress={() => onChange(value + d)}
-      style={[s.stepBtn, { backgroundColor: c.field }]}
-      accessibilityRole="button"
-      accessibilityLabel={a11y}
-    >
-      <Text style={[s.stepText, { color: c.text }]}>{t}</Text>
-    </Tap>
-  );
-  return (
-    <View style={s.timingRow}>
+  label:string;value:number;onChange:(edit:VideoTimingEdit)=>void;vi:boolean;accent:string;onAccent:string;
+}> = ({label,value,onChange,vi,accent,onAccent}) => {
+  const c=useUi(),s=useThemedStyles(makeStyles);
+  const current=formatShift(value,vi);
+  const step=(d:number)=>{
+    const labelStep=formatShift(d,vi);
+    const direction=d>0?(vi?'Sớm':'Earlier'):(vi?'Trễ':'Later');
+    return <Tap key={d} onPress={()=>onChange(d)} style={s.stepBtn}
+      accessibilityRole="button" accessibilityLabel={label+' · '+direction+' '+formatShift(Math.abs(d),vi).replace(/^\+/,'')}>
+      <Text style={s.stepText}>{labelStep}</Text>
+    </Tap>;
+  };
+  return <View style={s.timingRow}>
+    <View style={s.timingHead}>
       <Text style={s.timingLabel}>{label}</Text>
-      {step(-500, '«', vi ? 'Trễ 0,5 giây' : 'Later by 0.5 s')}
-      {step(-50, vi ? 'Trễ' : 'Later', vi ? 'Trễ 0,05 giây' : 'Later by 0.05 s')}
-      <Tap
-        onPress={() => value !== 0 && onChange(0)}
-        style={[s.timingValue, value !== 0 && { backgroundColor: accent }]}
-        accessibilityRole="button"
-        accessibilityLabel={(vi ? 'Đặt lại, hiện tại ' : 'Reset, now ') + text}
-      >
-        <Text
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          style={[s.timingValueText, { color: value !== 0 ? onAccent : c.text2 }]}
-        >
-          {text}
-        </Text>
+      <Tap onPress={()=>{if(value)onChange('reset');}} style={[s.timingValue,value!==0&&{backgroundColor:accent}]}
+        accessibilityRole="button" accessibilityLabel={(vi?'Đặt lại: ':'Reset: ')+label+' · '+current}>
+        <Text style={[s.timingValueText,{color:value!==0?onAccent:c.text2}]}>{current}</Text>
+        <Ionicons name="reload" size={14} color={value!==0?onAccent:c.text3}/>
       </Tap>
-      {step(50, vi ? 'Sớm' : 'Earlier', vi ? 'Sớm 0,05 giây' : 'Earlier by 0.05 s')}
-      {step(500, '»', vi ? 'Sớm 0,5 giây' : 'Earlier by 0.5 s')}
     </View>
-  );
+    <View style={s.steps}>{[-500,-50,50,500].map(step)}</View>
+  </View>;
 };
 
 const makeStyles = (c: UiColors) => ({
-  timingRow: {
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    gap: 5,
-    marginTop: 8,
-  },
-  timingLabel: { color: c.text2, fontSize: 12.5, fontWeight: '700' as const, width: 58 },
-  stepBtn: {
-    minWidth: 34,
-    height: 34,
-    paddingHorizontal: 8,
-    borderRadius: 10,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-  },
-  stepText: { fontSize: 13, fontWeight: '800' as const },
-  timingValue: {
-    flex: 1,
-    height: 34,
-    borderRadius: 10,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    paddingHorizontal: 6,
-    borderWidth: 1,
-    borderColor: c.border,
-  },
-  timingValueText: { fontSize: 12.5, fontWeight: '800' as const },
+  timingDisclosure:{minHeight:50,paddingVertical:7,flexDirection:'row' as const,alignItems:'center' as const,gap:10},
+  timingGroup:{borderTopWidth:1,borderColor:c.border,marginTop:3,paddingTop:5,paddingBottom:9},
+  timingRow:{marginBottom:7},
+  timingHead:{flexDirection:'row' as const,alignItems:'center' as const,gap:10,marginBottom:5},
+  timingLabel:{flex:1,minWidth:0,color:c.text2,fontSize:13,fontWeight:'700' as const},
+  steps:{flexDirection:'row' as const,gap:5},
+  stepBtn:{flex:1,minWidth:44,minHeight:44,paddingVertical:4,paddingHorizontal:2,
+    backgroundColor:c.field,borderRadius:9,alignItems:'center' as const,justifyContent:'center' as const},
+  stepText:{fontSize:13,fontWeight:'700' as const,color:c.text,textAlign:'center' as const},
+  timingValue:{minHeight:44,minWidth:72,paddingHorizontal:8,paddingVertical:4,borderWidth:1,borderColor:c.border,
+    borderRadius:9,flexDirection:'row' as const,alignItems:'center' as const,justifyContent:'center' as const,gap:5},
+  timingValueText:{fontSize:13,fontWeight:'800' as const,flexShrink:1},
   root: { flex: 1 },
   scrim: {
     position: 'absolute' as const,
@@ -593,8 +729,17 @@ const makeStyles = (c: UiColors) => ({
     backgroundColor: c.scrim,
   },
   wrap: { flex: 1, justifyContent: 'flex-end' as const },
-  scroll: { flexGrow: 0 },
+  scroll: { flexGrow: 0,minHeight:0,flexShrink:1 },
   sheetTall: { height: '86%' as const },
+  pickerFitted:{width:'100%' as const,maxWidth:560,alignSelf:'center' as const},
+  pickerFull:{height:'100%' as const,maxHeight:'100%' as const,borderTopLeftRadius:0,borderTopRightRadius:0},
+  mediaIntro:{minWidth:0},
+  mediaIntroWide:{flexDirection:'row' as const,gap:10,alignItems:'stretch' as const,marginTop:6},
+  mediaLead:{flex:1.05,minWidth:0},
+  mediaCache:{flex:1,minWidth:0,marginTop:0},
+  shortPick:{marginTop:0,paddingHorizontal:8,paddingVertical:7,gap:8},
+  shortStatus:{marginTop:5,paddingHorizontal:2},
+  shortSheet:{paddingTop:6,maxHeight:'96%' as const,borderTopLeftRadius:19,borderTopRightRadius:19},
   pickRow: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
@@ -634,6 +779,7 @@ const makeStyles = (c: UiColors) => ({
   },
   title: { color: c.text, fontSize: 17, fontWeight: '800' as const },
   sub: { color: c.text2, fontSize: 13, marginTop: 2 },
+  doneButton:{minWidth:44,minHeight:44,alignItems:'center' as const,justifyContent:'center' as const},
   done: { fontSize: 16, fontWeight: '700' as const },
   statusRow: {
     flexDirection: 'row' as const,
@@ -654,12 +800,15 @@ const makeStyles = (c: UiColors) => ({
   },
   segment: {
     flex: 1,
-    height: 34,
+    minWidth:44,
+    minHeight:44,
+    paddingVertical:4,
+    paddingHorizontal:2,
     borderRadius: 10,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
   },
-  segText: { fontSize: 13.5, fontWeight: '700' as const },
+  segText: { fontSize: 13.5, fontWeight: '700' as const, textAlign:'center' as const },
   hint: { color: c.text3, fontSize: 12, marginTop: 6, lineHeight: 16 },
   card: {
     backgroundColor: c.card,
@@ -687,7 +836,8 @@ const makeStyles = (c: UiColors) => ({
   rowDesc: { color: c.text2, fontSize: 12, marginTop: 2, lineHeight: 16 },
   smallBtn: {
     paddingHorizontal: 14,
-    height: 32,
+    minHeight: 44,
+    minWidth: 44,
     borderRadius: 16,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,

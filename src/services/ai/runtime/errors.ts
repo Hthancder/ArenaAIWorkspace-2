@@ -21,15 +21,32 @@ export class AiServiceError extends Error implements AiErrorInfo {
     this.providerStatus = Number.isInteger(info.providerStatus) && info.providerStatus! >= 100 && info.providerStatus! <= 599
       ? info.providerStatus
       : undefined;
-    this.validationPath = info.code === 'invalid_output' && SAFE_VALIDATION_PATHS.has(info.validationPath || '')
+    this.validationPath = (info.code === 'invalid_output' && SAFE_VALIDATION_PATHS.has(info.validationPath || '')) ||
+      (info.code==='provider_request_rejected' && GENERATION_FIELDS.has(info.validationPath || ''))
       ? info.validationPath
       : undefined;
     this.requestId = info.requestId;
   }
 }
 
+/** A transport contract was explicitly rejected before generation, not a
+ * failure to execute an action. No remote message or field path is retained. */
+export class ToolEnvelopeRejected extends AiServiceError {
+  constructor(readonly alternative:'compact'|'prompt_only', requestId:AiRequestId, status:400|422) {
+    super({code:'provider_request_rejected', retryable:false, providerStatus:status, requestId,
+      validationPath:alternative==='prompt_only'?'tools':'tools.format'});
+  }
+}
+
 const SAFE_VALIDATION_PATHS = new Set([
   'intent', 'summary', 'searchTerms', 'proposedExclusions', 'uncertainties', 'needsClarification', 'clarificationQuestion',
+]);
+
+const GENERATION_FIELDS=new Set([
+  'tools','tools.format',
+  'temperature','top_p','max_tokens','max_completion_tokens','max_output_tokens',
+  'seed','frequency_penalty','presence_penalty','reasoning_effort','reasoning.effort',
+  'verbosity','text.verbosity','reasoning.summary',
 ]);
 
 const NON_RETRYABLE = new Set<AiErrorCode>([
@@ -38,6 +55,7 @@ const NON_RETRYABLE = new Set<AiErrorCode>([
   'unsupported',
   'unauthorized',
   'provider_request_rejected',
+  'provider_format_mismatch',
   // `invalid_response` is deliberately NOT here: a dropped stream, a proxy that answered JSON
   // instead of SSE, or a truncated tool-call delta are transient transport problems. The
   // orchestrator retries once (bounded by `providerRetryUsed`), which is what turns an intermittent
@@ -45,6 +63,7 @@ const NON_RETRYABLE = new Set<AiErrorCode>([
   'invalid_output',
   'incomplete_response',
   'provider_refused',
+  'context_too_small',
   'policy_rejected',
   'cancelled',
 ]);
@@ -77,7 +96,9 @@ export function toAiServiceError(
  * a timeout and a cancelled run. Each of those needs a different next step, and only the error code
  * knows which.
  */
-export function describeAiDjFailure(code: AiErrorCode | undefined, vi: boolean): string {
+export function describeAiDjFailure(code: AiErrorCode | undefined, vi: boolean, providerStatus?: number, rejectedField?: string): string {
+  const status = Number.isInteger(providerStatus) && providerStatus! >= 400 && providerStatus! <= 599
+    ? ' (HTTP ' + providerStatus + ')' : '';
   switch (code) {
     case 'timeout':
       return vi
@@ -102,10 +123,39 @@ export function describeAiDjFailure(code: AiErrorCode | undefined, vi: boolean):
       return vi ? 'Endpoint từ chối API key.' : 'The endpoint rejected the API key.';
     case 'rate_limited':
       return vi ? 'Bị giới hạn tần suất. Chờ một lát rồi thử lại.' : 'Rate limited. Wait a moment and retry.';
+    case 'transport_error':
+      return vi ? 'Chưa nhận được phản hồi HTTP. Kiểm tra kết nối tới API và chứng chỉ HTTPS. Nếu chỉ Chat lỗi, thử Chế độ tương thích trong Kết nối AI.'
+        : 'No HTTP response. Check network access and HTTPS. If only Chat fails, try Compatibility mode in AI connection.';
+    case 'provider_error':
+      return vi ? 'Máy chủ AI không phản hồi đúng cách' + status + '. Hãy thử lại sau.'
+        : 'The provider did not respond correctly' + status + '. Try again later.';
+    case 'provider_format_mismatch':
+      return vi ? 'Phản hồi không khớp định dạng API đã chọn. Kiểm tra Chat Completions hoặc Responses trong Kết nối.'
+        : 'Reply format does not match the selected API. Check Chat Completions or Responses in Connection.';
+    case 'provider_request_rejected':
+      if (rejectedField==='tools') return vi
+        ? 'Mô hình này không nhận công cụ. Chọn mô hình hỗ trợ gọi công cụ để thực hiện yêu cầu.'
+        : 'This model rejected tools. Choose a model with tool calling to perform this request.';
+      if (rejectedField==='tools.format') return vi
+        ? 'Mô hình từ chối định dạng công cụ. Kiểm tra “Gửi công cụ dạng gọn” trong Kết nối & mô hình.'
+        : 'The model rejected the tool format. Check “Compact tool requests” in Connection & model.';
+      if (rejectedField && GENERATION_FIELDS.has(rejectedField)) {
+        const hint = rejectedField==='reasoning.summary' ?
+          (vi?'Tắt tóm tắt trong Tùy chọn Responses.':'Turn off summaries in Responses options.') :
+          (vi?'Kiểm tra mục Thông số nâng cao trong Kết nối & mô hình.':'Check Advanced parameters in Connection & model.');
+        return (vi?'Máy chủ từ chối tham số ':'The provider rejected ')+rejectedField+status+'. '+hint;
+      }
+      return vi ? 'Máy chủ từ chối yêu cầu' + status + '. Kiểm tra model, định dạng API, hỗ trợ công cụ và Thông số nâng cao.'
+        : 'The provider rejected the request' + status + '. Check model, API format, tool support and Advanced parameters.';
+    case 'storage_error':
+      return vi?'Không đọc hoặc lưu được dữ liệu trên máy. Kiểm tra dung lượng rồi thử lại.':'Device storage could not be read or written. Check available space, then try again.';
     case 'offline':
       return vi ? 'Không có kết nối mạng.' : 'No network connection.';
     case 'tool_error':
       return vi ? 'Một bước tra cứu thất bại. Thử lại.' : 'A lookup step failed. Try again.';
+    case 'context_too_small':
+      return vi ? 'Yêu cầu hoặc kết quả tra cứu không vừa giới hạn hội thoại. Hãy rút ngắn tin nhắn hoặc tăng giới hạn ngữ cảnh và số token dành cho câu trả lời.'
+        : 'The request or lookup is too large for this context window. Shorten the message or increase the context size and answer reserve.';
     case 'policy_rejected':
       // Two very different causes share this code, and only one is about data policy. Saying
       // "blocked by the data policy" when the agent simply used up its tool rounds sends the person
@@ -135,7 +185,9 @@ export function isSettingsFixableFailure(code: AiErrorCode | undefined): boolean
     case 'unauthorized':
     case 'unsupported':
     case 'invalid_output':
+    case 'transport_error':
     case 'provider_request_rejected':
+    case 'provider_format_mismatch':
       return true;
     default:
       return false;
@@ -157,4 +209,10 @@ export function makeAiServiceError(
     providerStatus,
     validationPath,
   });
+}
+
+/** Only repeatable transport/output failures offer a direct replay; consent, refusal, Stop
+ * and retention changes require a new, reviewed send. */
+export function retryableAiDjFailure(code:AiErrorCode|undefined):boolean {
+ return ['offline','timeout','rate_limited','transport_error','provider_error','tool_error','incomplete_response','invalid_response','invalid_output'].includes(code??'');
 }

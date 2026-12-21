@@ -84,6 +84,9 @@ public class HolySicWidgetModule: Module {
       ]
       // the widget stamps the App Group every time iOS runs it (gallery preview, timeline)
       if let d = UserDefaults(suiteName: g) {
+        info["simpleMode"] = d.string(forKey: "widgetSimple") == "1"
+        info["timelineAt"] = d.double(forKey: "timelineAt")
+        info["timelineHasSong"] = d.bool(forKey: "timelineHasSong")
         let ping = d.double(forKey: "widgetPing")
         if ping > 0 {
           info["lastPing"] = ping

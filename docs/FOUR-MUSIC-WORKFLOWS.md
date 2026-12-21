@@ -1,0 +1,16 @@
+# Four hands-on music workflows
+Baseline: the audited morning release, tree `0cad1179bda0f89d0c145acf845f8c01556e5c28`. Build one cumulative patch against the original 047c01d; no changes to the earlier release.
+- **DJ conversation styles:** pick how this conversation should respond (not a mix recipe or a new provider). Fixed app-owned instructions, visible current choice, explicit apply/default, checked session persistence and isolation. No extra private content or change to sharing.
+- **Studio A/B:** retain multiple favorite rows in their exact slots. Build B locally from eligible reserves, replacing unlocked rows with a preference for different artists; retain A. Inspect actual replacements and artist counts; applying a version changes the preview only. No inferred genre/energy, new search, automatic playback or cloud upload. On an empty reserve, explain rather than manufacture B. Commit still needs the ordinary explicit Play/Add/Save and live authorization checks.
+- **Verse timing:** mark a contiguous range of timed lyrics and preview a signed adjustment, including the first and last changed times. Apply once to this draft and Undo; adjacent lines, metadata, source file and current playback stay intact. A changed/invalid range cannot be blindly applied.
+- **Upcoming queue group:** select noncontiguous upcoming occurrences, then move them together to play next in their existing relative order. Keeps the playing occurrence and history, distinguishes repeated tracks, and rejects stale selection after queue drift. No automatic skip or playback restart.
+
+One owner per lane. The ordinary 320px/keyboard-accessible UI, cancel/revoke/error handling and real mocked-browser journey for each feature are release gates. No blanket permissions, raw personal system prompts, persistent A/B version collections, background jobs, external live accounts or native hardware verification claims.
+
+## Thử ngay
+1. Vào **Hỏi DJ**, mở lựa chọn phong cách trả lời, chọn một kiểu rồi áp dụng. Hỏi hai lần, mở cuộc chat khác rồi quay lại để thấy mỗi cuộc giữ lựa chọn riêng. Đây không phải câu lệnh tự nhập hay quyền gửi thêm dữ liệu.
+2. Từ AI DJ, mô tả một mix, mở **So sánh hai bản mix A/B** trong bản xem trước. Giữ vài vị trí → tạo B → chuyển xem A/B. **Dùng bản B trong xem trước** không phát nhạc. Chỉ nút Phát, Thêm hoặc Lưu mới thực hiện hành động đó. B cần có bài dự phòng phù hợp; nếu không còn thì ứng dụng giải thích thay vì tìm ngầm.
+3. Trong trình soạn lời có mốc thời gian, chọn công cụ dịch một đoạn, nhập số dòng có thời gian bắt đầu/kết thúc và số giây cần dịch. Xem trước → áp dụng vào bản nháp → hoàn tác hoặc Lưu. Metadata và các dòng ngoài phạm vi không bị viết lại.
+4. Trong Hàng chờ, khi phát xáo trộn đang tắt, chọn nhiều lượt phát tiếp theo, rồi đưa nhóm lên chơi kế tiếp. Chạm nhiều lần xuất hiện của cùng tên bài không gộp chúng lại. Bài đang nghe không bị khởi động lại.
+
+Run the four focused Chromium tests against an Expo web export: `ai_dj_conversation_profiles_smoke.py`, `ai_dj_mix_comparison_smoke.py`, `lyric_range_preview_smoke.py`, and `queue_bulk_next_smoke.py`. Fixtures intercept external services. Browser timestamps are not a physical-device performance certificate.

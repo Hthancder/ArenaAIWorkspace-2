@@ -1,3 +1,7 @@
+import {audioEngine} from '../../services/audio/audioEngine';
+import {samePlaybackRecording} from '../../services/playback/recordingIdentity';
+import {bannerNext, createBannerReceipt} from '../../services/notify/bannerPlayback';
+import {playCue,stopCue} from '../../services/audio/trackCue';
 // Settings › Controls & Extras › Song banner: a new song while another app is in front → a small
 // notification with the cover. Headless. Waits a moment after a change, so skipping through
 // three songs shows one banner (the song you landed on), and takes the banner away again when
@@ -55,45 +59,61 @@ export function trackBannerOptions(
 
 export const TrackBanner: React.FC = () => {
   const x = useHolySic();
-  const { prefs, currentTrack } = x;
+  const { prefs } = x;
   const on = !!prefs.trackBanner;
   const ref = useRef(x);
   ref.current = x;
 
-  // the song after this one: the next in the queue (from the top again on "repeat all")
-  const nextOf = (s: typeof x): Track | null => {
-    const q = s.queue;
-    if (!q.length) return null;
-    let i = s.queueIndex + 1;
-    if (i >= q.length) {
-      if (s.repeatMode !== 'ALL') return null;
-      i = 0;
-    }
-    const n = q[i];
-    return n && n.id !== s.currentTrack?.id ? n : null;
-  };
-
-  // the song that was there when the app started (restored) is not a change
-  const seen = useRef<string | null | undefined>(undefined);
-  const id = currentTrack?.id ?? null;
+  // The same audible signal drives sound and the live card, but their
+  // settings/time windows are independent. Resolving a URL or restoring
+  // a paused row is not evidence that the song ever started.
+  const receipt = useRef(createBannerReceipt());
+  const cancelCue = useRef(() => {});
   useEffect(() => {
-    if (seen.current === undefined || seen.current === id) {
-      seen.current = id;
-      return;
+    let heard: Track | null = null;
+    let cue: ReturnType<typeof setTimeout> | undefined;
+    let banner: ReturnType<typeof setTimeout> | undefined;
+    cancelCue.current = () => clearTimeout(cue);
+    const off = audioEngine.onAudibleChange(track => {
+      const previous = heard;
+      heard = track;
+      clearTimeout(cue);
+      clearTimeout(banner);
+      const owner = receipt.current.advance();
+      if (!track || (previous && samePlaybackRecording(previous, track))) return;
+      const state = () => {
+        const s = ref.current;
+        return s.isPlaying && s.currentTrack && samePlaybackRecording(s.currentTrack, track) ? s : undefined;
+      };
+      // No synthetic announcement or vibration when the first song starts.
+      if (previous) {
+        stopCue();
+        if (ref.current.prefs.songCueVibrate || (ref.current.prefs.songCue && ref.current.prefs.songCue !== 'off')) {
+          cue = setTimeout(() => {
+            const s = state();
+            if (s) void playCue(s.prefs, false, audioEngine.sampleVolume()).catch(() => {});
+          }, 450);
+        }
+      }
+      if (AppState.currentState !== 'background' || !ref.current.prefs.trackBanner) return;
+      banner = setTimeout(() => {
+        const s = state(), current = s?.currentTrack;
+        if (!s || !current || !s.prefs.trackBanner || AppState.currentState !== 'background') return;
+        const actionKey = receipt.current.bind(owner, current);
+        if (actionKey) void showTrackBanner({
+          ...trackBannerOptions(current, bannerNext(s), s.prefs),
+          trackId: actionKey,
+        }).catch(() => {});
+      }, SETTLE_MS);
+    });
+    return () => { off(); clearTimeout(cue); clearTimeout(banner); stopCue(); receipt.current.advance(); };
+  }, []);
+  useEffect(() => {
+    if (!x.isPlaying || (!prefs.songCueVibrate && (!prefs.songCue || prefs.songCue === 'off'))) {
+      cancelCue.current();
+      stopCue('automatic');
     }
-    seen.current = id;
-    if (!on || !id) return;
-    // only with another app in front ('inactive' = Control Center / the switcher over HolySic)
-    if (AppState.currentState !== 'background') return;
-    const t = setTimeout(() => {
-      const s = ref.current;
-      const tr = s.currentTrack;
-      if (!tr || tr.id !== id || AppState.currentState !== 'background') return;
-      showTrackBanner(trackBannerOptions(tr, nextOf(s), s.prefs)).catch(() => {});
-    }, SETTLE_MS);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, on]);
+  }, [x.isPlaying, prefs.songCue, prefs.songCueVibrate]);
 
   // back in HolySic: the banner has done its job
   useEffect(() => {
@@ -103,7 +123,10 @@ export const TrackBanner: React.FC = () => {
     return () => sub.remove();
   }, []);
   useEffect(() => {
-    if (!on) clearTrackBanner();
+    if (!on) {
+      receipt.current.advance();
+      clearTrackBanner();
+    }
   }, [on]);
 
   // the banner's buttons (they work without opening HolySic) and its tap
@@ -111,11 +134,12 @@ export const TrackBanner: React.FC = () => {
     const off = subscribeBannerActions((e) => {
       const s = ref.current;
       if (e.action === 'open') s.setIsPlayerOpen(true);
-      else if (e.action === 'next') s.playNext();
-      else if (e.action === 'like') {
-        const tr = s.queue.find((t) => t.id === e.trackId) ?? s.currentTrack;
-        // "Like" never un-likes a song that already was
-        if (tr && !s.isLiked(tr.id)) s.toggleLike(tr);
+      else {
+        if (!s.prefs.trackBanner || s.isBuffering) return;
+        const tr = receipt.current.take(e.trackId, s.currentTrack, e.action);
+        if (!tr) return;
+        if (e.action === 'next') s.playNext();
+        else if (e.action === 'like' && !s.isLiked(tr.id, tr)) s.toggleLike(tr);
       }
     });
     onWebBannerTap(() => ref.current.setIsPlayerOpen(true));

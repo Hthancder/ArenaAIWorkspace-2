@@ -12,6 +12,7 @@ import { T as UI, themedSheet } from '../../theme/ui';
 import { ArtworkImage } from '../ArtworkImage';
 import { SheetModal } from '../ui/SheetModal';
 import { Tap } from '../ui/Tap';
+import {useCheckedKeys} from '../ui/useCheckedKeys';
 
 export interface StorageItem {
   id: string;
@@ -40,6 +41,7 @@ export const StorageItemsSheet: React.FC<{
   manageLabel?: string;
   onManage?: () => void;
   fontFamily?: string;
+  listHeader?:React.ReactElement;
 }> = ({
   visible,
   onClose,
@@ -51,9 +53,11 @@ export const StorageItemsSheet: React.FC<{
   manageLabel,
   onManage,
   fontFamily,
+  listHeader,
 }) => {
   const { prefs, palette, haptic } = useHolySic();
   const vi = prefs.language === 'vi';
+  const sortKeys=useCheckedKeys();
   const [sort, setSort] = useState<Sort>('size');
   const [sel, setSel] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
@@ -141,30 +145,29 @@ export const StorageItemsSheet: React.FC<{
       }
     >
       <View style={styles.sorts}>
-        {sorts.map((s) => {
-          const on = sort === s.id;
-          return (
-            <Tap
-              key={s.id}
-              onPress={() => setSort(s.id)}
-              style={[styles.sort, on && { backgroundColor: palette.accent }]}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: on }}
-            >
-              <Text style={[styles.sortText, on && { color: palette.onAccent }]}>
-                {vi ? s.vi : s.en}
-              </Text>
-            </Tap>
-          );
-        })}
-        <View style={{ flex: 1 }} />
+        <View style={styles.sortGroup} {...sortKeys} accessibilityRole="radiogroup"
+          accessibilityLabel={vi?'Sắp xếp theo':'Sort by'}>
+          {sorts.map((s) => {
+            const on = sort === s.id;
+            return (
+              <Tap key={s.id} onPress={() => setSort(s.id)} style={styles.sortTarget}
+                accessibilityRole="radio" accessibilityState={{checked:on}} aria-checked={on}>
+                <View style={[styles.sort, on && { backgroundColor: palette.accent }]}>
+                  <Text style={[styles.sortText, on && { color: palette.onAccent }]}>
+                    {vi ? s.vi : s.en}
+                  </Text>
+                </View>
+              </Tap>
+            );
+          })}
+        </View>
         {onManage && manageLabel ? (
           <Tap
             onPress={() => {
               onClose();
               onManage();
             }}
-            hitSlop={8}
+            style={styles.manageTarget}
             accessibilityRole="link"
           >
             <Text style={[styles.manage, { color: palette.accent }]}>{manageLabel}</Text>
@@ -177,6 +180,7 @@ export const StorageItemsSheet: React.FC<{
         initialNumToRender={14}
         windowSize={9}
         contentContainerStyle={{ paddingBottom: chosen.length ? 110 : 40 }}
+        ListHeaderComponent={listHeader}
         ListEmptyComponent={<Text style={styles.empty}>{emptyText}</Text>}
         renderItem={({ item: it }) => {
           const on = sel.has(it.id);
@@ -242,13 +246,11 @@ export const StorageItemsSheet: React.FC<{
 
 const styles = themedSheet(() => ({
   headerBtn: { fontSize: 15, fontWeight: '700' },
-  sorts: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 16,
-    paddingBottom: 10,
-  },
+  sorts:{flexDirection:'row',flexWrap:'wrap',columnGap:8,alignItems:'center',
+    justifyContent:'space-between',paddingHorizontal:16,paddingBottom:5},
+  sortGroup:{flexDirection:'row',flexWrap:'wrap',columnGap:7,maxWidth:'100%'},
+  sortTarget:{justifyContent:'center',alignItems:'center',minHeight:44,minWidth:44,maxWidth:'100%'},
+  manageTarget:{marginLeft:'auto',minHeight:44,justifyContent:'center',maxWidth:'100%'},
   sort: {
     paddingHorizontal: 12,
     paddingVertical: 6,

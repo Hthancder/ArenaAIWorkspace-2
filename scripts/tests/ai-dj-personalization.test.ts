@@ -35,3 +35,7 @@ for (const list of [profile.favoriteTracks, profile.recentlyPlayed, profile.like
 assert.ok(!serialized.includes('event-1'));
 assert.ok(!serialized.includes('event-old'));
 console.log('✓ AI DJ shares a concise, on-device taste snapshot without IDs, timestamps, artwork, or stream URLs');
+
+const hidden=buildAiDjTasteSnapshot([{id:'b',track:{...liked[0],title:'hidden-title',artist:'hidden-artist',genre:'hidden-genre'},playedAt:Date.now(),listenedSec:50}],
+ [{...liked[0],title:'hidden-title',artist:'hidden-artist'}],Date.now(),t=>t.artist==='hidden-artist');
+assert.equal(hidden.playCount,0);assert.ok(!JSON.stringify(hidden).includes('hidden-'));

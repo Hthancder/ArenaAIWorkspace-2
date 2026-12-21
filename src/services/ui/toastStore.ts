@@ -9,33 +9,42 @@ export interface ToastAction {
   onPress: () => void;
 }
 
-let msg: string | null = null;
-let action: ToastAction | null = null;
+// Identity, not text: two rapid removals have the same label but different
+// receipts. The previous callback must never outlive its own notification.
+export type ToastNotice = Readonly<{text:string; action?:ToastAction}>;
+let current: ToastNotice | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 const subs = new Set<() => void>();
 const emit = () => subs.forEach((f) => f());
 
 export const ToastStore = {
-  get: () => msg,
-  /** the button of the toast on screen (e.g. "Undo") */
-  action: () => action,
+  get: () => current,
   /** `ms` defaults to a reading-time estimate: short confirmations go fast, long errors linger.
    *  With an action (e.g. "Undo") the toast stays a little longer so there is time to tap it. */
   show(text: string, ms?: number, act?: ToastAction) {
-    msg = text;
-    action = act ?? null;
+    const notice = current = {text, action:act};
     emit();
     // VoiceOver doesn't read live regions on iOS; announce explicitly
     if (Platform.OS === 'ios') AccessibilityInfo.announceForAccessibility?.(text);
     if (timer) clearTimeout(timer);
     const dur = ms ?? (act ? 5000 : Math.min(5000, Math.max(2200, 1400 + text.length * 45)));
-    timer = setTimeout(ToastStore.hide, dur);
+    timer = setTimeout(() => ToastStore.dismiss(notice), dur);
+  },
+  dismiss(notice:ToastNotice) {
+    if (current!==notice) return;
+    ToastStore.hide();
+  },
+  perform(notice:ToastNotice) {
+    if (current!==notice || !notice.action) return;
+    // Consume before dispatch. A synchronous follow-up may own a new notice.
+    ToastStore.hide();
+    notice.action.onPress();
   },
   hide() {
     if (timer) clearTimeout(timer);
     timer = null;
-    if (msg === null) return;
-    msg = null;
+    if (current === null) return;
+    current = null;
     emit();
   },
   subscribe(f: () => void) {
@@ -46,7 +55,7 @@ export const ToastStore = {
   },
 };
 
-export function useToastMessage(): string | null {
+export function useToastNotice(): ToastNotice | null {
   return useSyncExternalStore(ToastStore.subscribe, ToastStore.get, ToastStore.get);
 }
 

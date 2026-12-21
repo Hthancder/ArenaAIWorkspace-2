@@ -24,7 +24,7 @@ export class CustomProviderConfigRepository implements CustomProviderConfigStore
     return result;
   }
 
-  async load(): Promise<CustomProviderConfig | undefined> {
+  async load(strict=false): Promise<CustomProviderConfig | undefined> {
     await this.queue;
     try {
       const result = await appDurable.read(STORAGE_KEY, {
@@ -32,12 +32,14 @@ export class CustomProviderConfigRepository implements CustomProviderConfigStore
         validate: (value) => !!normalizeCustomProviderConfig(value),
         backup: true,
       });
+      if(strict && (result.source==='unreadable'||result.source==='fallback'))throw makeAiServiceError('storage_error');
       this.cachedConfig = normalizeCustomProviderConfig(result.value);
       this.hasLoaded = true;
       return this.cachedConfig;
     } catch {
       this.cachedConfig = undefined;
       this.hasLoaded = true;
+      if(strict)throw makeAiServiceError('storage_error');
       return undefined;
     }
   }

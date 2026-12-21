@@ -1,3 +1,5 @@
+import { cipherChar } from '../lyrics/lyricInk';
+export { cipherChar } from '../lyrics/lyricInk';
 // Drawing for the web Picture in Picture canvas: the player's ambient light behind the card, the
 // sung line with every lyrics effect of the Lyrics screen, and a seek bar. The iOS module
 // (HolySicPiPModule.swift) draws the same things with Core Graphics — keep the two in step.
@@ -68,22 +70,7 @@ export function hopS(words: PipWord[], i: number): number {
   return Math.max(0.14, Math.min(0.45, span * 0.85));
 }
 
-// Decode: look-alike glyphs of the same kind (same sets as the app's cipherChar)
-const CIPHER_LOWER = 'aceimnorsuvxz';
-const CIPHER_UPPER = 'ABCDEGHKMNOPRSUVXZ';
-const CIPHER_DIGIT = '0123456789';
-export function cipherChar(c: string, seed: number): string {
-  const set = /[0-9]/.test(c)
-    ? CIPHER_DIGIT
-    : c !== c.toLowerCase()
-      ? CIPHER_UPPER
-      : c !== c.toUpperCase()
-        ? CIPHER_LOWER
-        : null;
-  if (!set) return c;
-  const h = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
-  return set.charAt(Math.floor((h - Math.floor(h)) * set.length) % set.length);
-}
+
 
 /**
  * Is anything on the sung line moving at lyrics time `t`? The render loop only draws a new frame

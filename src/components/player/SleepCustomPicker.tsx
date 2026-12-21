@@ -4,7 +4,8 @@
 
 import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useOnScreen } from '../../services/appActivity';
 import { formatSleepLength } from '../../services/audio/sleepClock';
 
 export { formatSleepLength };
@@ -19,20 +20,44 @@ const Stepper: React.FC<{
   accent: string;
   minusLabel: string;
   plusLabel: string;
-}> = ({ label, value, unit, onStep, accent, minusLabel, plusLabel }) => {
+  canAdd?: boolean;
+  canRemove?: boolean;
+  hint: string;
+  onNudge: () => void;
+}> = ({ label, value, unit, onStep, accent, minusLabel, plusLabel, canAdd=true, canRemove=true, hint, onNudge }) => {
+  const visible = useOnScreen();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const repeated = useRef(false);
+  const direction = useRef(0);
   const stop = () => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
   };
-  useEffect(() => stop, []);
+  const interrupt = () => {
+    if (timer.current==null) return;
+    // A Space release after the button loses focus isn't a fresh tap.
+    repeated.current = true;
+    stop();
+  };
+  useEffect(() => {
+    if (!visible || (direction.current>0 ? !canAdd : !canRemove)) interrupt();
+  }, [visible,canAdd,canRemove]);
+  useEffect(() => {
+    if (Platform.OS==='web') window.addEventListener('blur',interrupt);
+    return () => {
+      if (Platform.OS==='web') window.removeEventListener('blur',interrupt);
+      stop();
+    };
+  }, []);
   // tap = one step (onPress); hold = repeat after a moment, getting faster
   const hold = (d: number) => {
     repeated.current = false;
+    direction.current = d;
     stop();
     let delay = 420;
     const tick = () => {
+      // One response per press, not a buzz on every hold-repeat.
+      if (!repeated.current) onNudge();
       repeated.current = true;
       onStep(d);
       delay = Math.max(55, delay * 0.8);
@@ -40,17 +65,21 @@ const Stepper: React.FC<{
     };
     timer.current = setTimeout(tick, delay);
   };
-  const btn = (d: number, a11y: string) => (
+  const btn = (d: number, a11y: string, enabled: boolean) => (
     <Pressable
+      disabled={!enabled || !visible}
+      accessibilityState={{disabled:!enabled || !visible}}
+      accessibilityHint={hint}
       onPressIn={() => hold(d)}
+      onBlur={() => { if (direction.current===d) interrupt(); }}
       onPressOut={stop}
       onPress={() => {
-        if (!repeated.current) onStep(d);
+        if (!repeated.current) { onNudge(); onStep(d); }
+        repeated.current = false;
       }}
-      hitSlop={6}
       accessibilityRole="button"
       accessibilityLabel={a11y}
-      style={({ pressed }) => [styles.stepBtn, pressed && { backgroundColor: accent + '55' }]}
+      style={({ pressed }) => [styles.stepBtn, !enabled && {opacity:.38}, pressed && { backgroundColor: accent + '55' }]}
     >
       <Ionicons name={d < 0 ? 'remove' : 'add'} size={20} color="#FFFFFF" />
     </Pressable>
@@ -59,11 +88,11 @@ const Stepper: React.FC<{
     <View style={styles.col}>
       <Text style={styles.colLabel}>{label}</Text>
       <View style={styles.stepRow}>
-        {btn(-1, minusLabel)}
+        {btn(-1, minusLabel, canRemove)}
         <View style={styles.valueBox} accessible accessibilityLabel={`${value} ${unit}`}>
           <Text style={styles.value}>{String(value).padStart(2, '0')}</Text>
         </View>
-        {btn(1, plusLabel)}
+        {btn(1, plusLabel, canAdd)}
       </View>
     </View>
   );
@@ -76,12 +105,17 @@ export const SleepCustomPicker: React.FC<{
   initialMin: number;
   onStart: (minutes: number) => void;
   onBack: () => void;
-}> = ({ vi, accent, onAccent, initialMin, onStart, onBack }) => {
+  onNudge: () => void;
+}> = ({ vi, accent, onAccent, initialMin, onStart, onBack, onNudge }) => {
   const [total, setTotal] = useState(() => Math.min(MAX_MIN, Math.max(1, initialMin || 90)));
   const h = Math.floor(total / 60);
   const m = total % 60;
   // functional updates so a held button keeps stepping from the latest value
-  const stepH = (d: number) => setTotal((t) => Math.min(MAX_MIN, t + d * 60 < 1 ? t : t + d * 60));
+  const hint = vi ? 'Giữ để chỉnh nhanh' : 'Hold to adjust faster';
+  const stepH = (d: number) => setTotal(t => {
+    const next = t + d*60;
+    return next < 1 || next > MAX_MIN ? t : next;
+  });
   const stepM = (d: number) =>
     setTotal((t) => {
       const hh = Math.floor(t / 60);
@@ -91,17 +125,36 @@ export const SleepCustomPicker: React.FC<{
       return Math.max(1, hh * 60 + wrapped);
     });
 
-  const end = new Date(Date.now() + total * 60000);
+  // Only this short-lived custom view needs to refresh its proposed
+  // stopping time when the wall clock crosses a minute boundary.
+  const [now, setNow] = useState(Date.now);
+  const visible = useOnScreen();
+  useEffect(() => {
+    if (!visible) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = () => {
+      const time = Date.now();
+      setNow(time);
+      timer = setTimeout(refresh, 60_010 - time%60_000);
+    };
+    refresh();
+    return () => clearTimeout(timer);
+  }, [visible]);
+  const end = new Date(now + total * 60000);
   const endText = `${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`;
-  const nextDay = end.getDate() !== new Date().getDate();
+  const nextDay = end.getDate() !== new Date(now).getDate();
 
   return (
-    <View style={{ marginTop: 14 }}>
+    <View>
       <View style={styles.cols}>
         <Stepper
           label={vi ? 'Giờ' : 'Hours'}
           unit={vi ? 'giờ' : 'hours'}
           value={h}
+          canRemove={total>60}
+          canAdd={h<23}
+          hint={hint}
+          onNudge={onNudge}
           onStep={stepH}
           accent={accent}
           minusLabel={vi ? 'Bớt 1 giờ' : 'One hour less'}
@@ -111,6 +164,9 @@ export const SleepCustomPicker: React.FC<{
           label={vi ? 'Phút' : 'Minutes'}
           unit={vi ? 'phút' : 'minutes'}
           value={m}
+          canRemove={total>1}
+          hint={hint}
+          onNudge={onNudge}
           onStep={stepM}
           accent={accent}
           minusLabel={vi ? 'Bớt 1 phút' : 'One minute less'}
@@ -119,8 +175,8 @@ export const SleepCustomPicker: React.FC<{
       </View>
       <Text style={styles.endText}>
         {vi
-          ? `Dừng lúc ${endText}${nextDay ? ' ngày mai' : ''} · giữ nút để chỉnh nhanh`
-          : `Stops at ${endText}${nextDay ? ' tomorrow' : ''} · hold a button to go faster`}
+          ? `Dừng lúc ${endText}${nextDay ? ' ngày mai' : ''}`
+          : `Stops at ${endText}${nextDay ? ' tomorrow' : ''}`}
       </Text>
       <View style={styles.actions}>
         <Pressable
@@ -137,10 +193,9 @@ export const SleepCustomPicker: React.FC<{
           accessibilityRole="button"
         >
           <Ionicons name="moon" size={15} color={onAccent} />
-          <Text style={[styles.startText, { color: onAccent }]}>
-            {vi
-              ? `Bắt đầu · ${formatSleepLength(total, vi)}`
-              : `Start · ${formatSleepLength(total, vi)}`}
+          <Text lineBreakStrategyIOS="push-out" textBreakStrategy="balanced"
+            style={[styles.startText, { color: onAccent }, Platform.OS==='web' && ({textWrap:'balance'} as object)]}>
+            {(vi ? 'Bắt đầu · ' : 'Start · ')+formatSleepLength(total, vi).replace(/(\d) /g,'$1\u00a0')}
           </Text>
         </Pressable>
       </View>
@@ -149,40 +204,42 @@ export const SleepCustomPicker: React.FC<{
 };
 
 const styles = StyleSheet.create({
-  cols: { flexDirection: 'row', gap: 10 },
+  cols: { gap: 6 },
   col: {
-    flex: 1,
-    borderRadius: 16,
-    paddingVertical: 10,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    justifyContent: 'space-between',
+    borderRadius: 15,
+    paddingVertical: 5,
     paddingHorizontal: 8,
     backgroundColor: 'rgba(255,255,255,0.06)',
     alignItems: 'center',
   },
   colLabel: {
-    color: 'rgba(255,255,255,0.6)',
-    fontSize: 11.5,
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    color: 'rgba(255,255,255,0.86)',
+    fontSize: 15,
+    fontWeight: '600',
+    marginLeft: 4,
   },
-  stepRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 },
+  stepRow: { flexDirection: 'row', alignItems: 'center' },
   stepBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: 'rgba(255,255,255,0.1)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  valueBox: { minWidth: 52, alignItems: 'center' },
+  valueBox: { minWidth: 48, paddingHorizontal: 4, alignItems: 'center' },
   value: {
     color: '#FFFFFF',
-    fontSize: 30,
-    fontWeight: '800',
+    fontSize: 25,
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
-  endText: { color: 'rgba(255,255,255,0.6)', fontSize: 12.5, marginTop: 10, textAlign: 'center' },
-  actions: { flexDirection: 'row', gap: 8, marginTop: 12 },
+  endText: { color: 'rgba(255,255,255,0.78)', fontSize: 14, marginTop: 9, textAlign: 'center' },
+  actions: { flexDirection: 'row', alignItems:'center', gap: 8, marginTop: 9 },
   backBtn: {
     width: 46,
     height: 46,
@@ -193,12 +250,14 @@ const styles = StyleSheet.create({
   },
   startBtn: {
     flex: 1,
-    height: 46,
+    minHeight: 46,
+    paddingHorizontal: 6,
+    paddingVertical: 7,
     borderRadius: 14,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
   },
-  startText: { fontSize: 15, fontWeight: '800' },
+  startText: { fontSize: 15, fontWeight: '700', flexShrink: 1, textAlign: 'center' },
 });

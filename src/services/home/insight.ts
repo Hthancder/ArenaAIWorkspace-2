@@ -60,7 +60,8 @@ const EN_MONTHS = [
   'DEC',
 ];
 
-export function dateLine(vi: boolean, d = new Date()): string {
+export function dateLine(vi: boolean, d = new Date(), compact = false): string {
+  if (compact && vi) return `${VI_DAYS[d.getDay()]} · ${d.getDate()}/${d.getMonth() + 1}`;
   return vi
     ? `${VI_DAYS[d.getDay()]} · ${d.getDate()} THÁNG ${d.getMonth() + 1}`
     : `${EN_DAYS[d.getDay()]} · ${EN_MONTHS[d.getMonth()]} ${d.getDate()}`;

@@ -7,6 +7,7 @@
 import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 import type { HolySicPiPNative, PipCommandEvent, PipMeta } from '../../../modules/holysic-pip';
+import type { WindowOptions } from './pipMovie';
 import { webPip } from './pipWeb';
 
 export interface PipState {
@@ -122,10 +123,10 @@ export const Pip = {
   },
   /** iOS: get the window ready (first frame drawn) so a tap opens it at once — iOS only
    *  starts PiP right inside the tap, so the work must be done before */
-  prepare(): void {
+  prepare(): (()=>void)|undefined {
     if (!state.supported) return;
     if (native) native.prepare().catch(() => undefined);
-    else if (isWeb) webPip.prepare();
+    else if (isWeb) return webPip.prepare();
   },
   /** iOS: float by itself when the app goes to the background while music plays */
   setAutoStart(on: boolean): void {
@@ -135,9 +136,10 @@ export const Pip = {
     if (!native) return;
     safe(() => (p ? native.setPlayer(p) : native.clearPlayer()));
   },
-  setMeta(m: PipMeta): void {
+  supportsVideo: () => isWeb && webPip.supportsVideo(),
+  setMeta(m: PipMeta, options: WindowOptions): void {
     if (native) safe(() => native.setMeta(m));
-    else if (isWeb) webPip.setMeta(m);
+    else if (isWeb) webPip.setMeta(m, options);
   },
   setLyrics(starts: number[], texts: string[], offsetSec: number, synced: boolean): void {
     if (native) safe(() => native.setLyrics(starts, texts, offsetSec, synced));

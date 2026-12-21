@@ -5,7 +5,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import React from 'react';
 import { Platform, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 import { useHolySic } from '../context/HolySicContext';
-import { getUi } from '../theme/ui';
+import { getUi, T as UI } from '../theme/ui';
 
 /** Is a colour light? (decides the blur material under a tinted glass) */
 const isLightColor = (c?: string) => {
@@ -34,7 +34,7 @@ export const GlassSurface: React.FC<GlassSurfaceProps> = ({
   intensity = 55,
   tintColor,
 }) => {
-  const { prefs } = useHolySic();
+  const { prefs, rawPrefs } = useHolySic();
   const ui = getUi();
   // light glass only when the tint is light (screens that stay dark, like the player, pass dark tints)
   const light = tintColor ? isLightColor(tintColor) : ui.scheme === 'light';
@@ -60,7 +60,7 @@ export const GlassSurface: React.FC<GlassSurfaceProps> = ({
         style={[
           styles.solidFallback,
           {
-            backgroundColor: light
+            backgroundColor: (prefs.signatureVisual||rawPrefs.signatureVisual) ? (light ? ui.sheet : ui.scheme==='dark'?ui.sheet:'#15161A') : light
               ? tintColor || ui.sheet
               : prefs.pureBlack
                 ? '#09090D'
@@ -98,7 +98,7 @@ export const GlassSurface: React.FC<GlassSurfaceProps> = ({
 
   return (
     <BlurView
-      intensity={intensity}
+      intensity={UI.glassMode==='clear'?Math.min(intensity,30):intensity}
       // the system's own materials (what Music, Control Centre and the tab bars sit on)
       tint={light ? 'systemThinMaterialLight' : 'systemThinMaterialDark'}
       style={[styles.nativeBlur, { borderColor: border, borderTopColor: rimTop }, style]}

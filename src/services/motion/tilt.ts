@@ -15,7 +15,7 @@
 //    screen's normal, y > 0 = the eye is below it. Layers in front move against it, layers
 //    behind move with it, a surface turns to face it.
 //  • expo-sensors' iOS module reports rotationRate.beta = Y axis and .gamma = X axis (the W3C
-//    event used on web has them the other way round). Both are mapped here.
+//    event uses different axes). The installed Android module emits X, Y, Z as alpha, beta, gamma.
 //
 //  • Only real movement crosses to the UI thread. Every tilt-bound layer (cover, light,
 //    backdrop, glow, dust) is re-composited when the values change — and under a music video's
@@ -108,7 +108,7 @@ const EPS = 0.0015;
 /** seconds of smoothing on what is sent: irons out sensor jitter and uneven sample timing (a
  *  busy JS frame delivers two samples at once) — layers glide instead of stepping. Short
  *  enough (≈ 3 frames) not to feel late. */
-const OUT_TAU = 0.05;
+const OUT_TAU = 0.055;
 
 function makeValue() {
   return new Animated.Value(0, NATIVE ? { useNativeDriver: true } : undefined);
@@ -143,6 +143,7 @@ let appActive = isFront(AppState.currentState);
 let angX = 0; // eye-right, degrees
 let angY = 0; // eye-down, degrees
 let lastT = 0;
+let lastSample: number | undefined;
 /** last values sent to the UI side */
 let sentX = 0;
 let sentY = 0;
@@ -188,13 +189,21 @@ function push(x: number, y: number) {
 
 function onMotion(m: any) {
   const t = now();
-  const dt = lastT ? Math.min(0.1, Math.max(0, (t - lastT) / 1000)) : 0;
-  lastT = t;
   const rr = m?.rotationRate;
-  if (rr && dt > 0) {
+  // CoreMotion and SensorEvent both report seconds. Use the capture interval even
+  // when a busy JS thread receives several callbacks in one burst.
+  const stamp = Number.isFinite(rr?.timestamp) ? rr.timestamp : undefined;
+  const elapsed = stamp !== undefined && lastSample !== undefined
+    ? stamp - lastSample
+    : lastT ? (t - lastT) / 1000 : 0;
+  if (elapsed < 0) return;
+  lastSample = stamp;
+  lastT = t;
+  const dt = Math.min(0.1, elapsed);
+  if (rr && visualRefs > 0 && dt > 0) {
     // degrees / second around the device's X (pitch) and Y (left/right) axes
-    let rateX = Platform.OS === 'ios' ? Number(rr.gamma) : Number(rr.beta);
-    let rateY = Platform.OS === 'ios' ? Number(rr.beta) : Number(rr.gamma);
+    let rateX = Platform.OS === 'ios' ? Number(rr.gamma) : Number(rr.alpha);
+    let rateY = Number(rr.beta);
     if (Number.isFinite(rateX) && Number.isFinite(rateY)) {
       // a still phone: noise, not motion (keeps the angle from wandering). A soft threshold
       // (the noise floor is taken off every rate) instead of a hard cut: a slow, steady turn no
@@ -218,15 +227,21 @@ function onMotion(m: any) {
       }
       // right-hand rule: turning about "up" swings the right edge away → the eye moves left of
       // the normal; turning about "right" brings the top edge toward you → the eye moves below
-      angX -= up * dt;
-      angY += right * dt;
-      const k = Math.exp(-dt / LEAK_TAU);
-      angX = Math.max(-MAX_DEG, Math.min(MAX_DEG, angX * k));
-      angY = Math.max(-MAX_DEG, Math.min(MAX_DEG, angY * k));
-      if (visualRefs > 0) {
-        const a = 1 - Math.exp(-dt / OUT_TAU);
-        smX += (shape(angX) - smX) * a;
-        smY += (shape(angY) - smY) * a;
+      if (up || right || angX || angY || smX || smY) {
+        const decay = Math.exp(-dt / LEAK_TAU);
+        const travel = LEAK_TAU * (1 - decay);
+        angX = Math.max(-MAX_DEG, Math.min(MAX_DEG, angX * decay - up * travel));
+        angY = Math.max(-MAX_DEG, Math.min(MAX_DEG, angY * decay + right * travel));
+        // Quick turns catch up sooner. Slow changes keep their fine control.
+        const speed = Math.max(Math.abs(up), Math.abs(right));
+        const tau = OUT_TAU - 0.032 * speed / (speed + 24);
+        const a = 1 - Math.exp(-dt / tau);
+        const tx = shape(angX);
+        const ty = shape(angY);
+        smX += (tx - smX) * a;
+        smY += (ty - smY) * a;
+        if (!up && Math.abs(tx) < EPS && Math.abs(smX) < EPS) angX = smX = 0;
+        if (!right && Math.abs(ty) < EPS && Math.abs(smY) < EPS) angY = smY = 0;
         push(smX, smY);
       }
     }
@@ -262,6 +277,7 @@ function settle() {
   curX = curY = 0;
   sentX = sentY = 0;
   lastT = 0;
+  lastSample = undefined;
   if (NATIVE) {
     [X, Y].forEach((v) =>
       Animated.spring(v, {
@@ -303,33 +319,43 @@ function stopSensor() {
 // ---------------------------------------------------------------- web pointer stand-in
 
 function startPointer() {
-  if (typeof window === 'undefined' || rafId != null) return;
+  if (typeof window === 'undefined' || detachPointer || !visualRefs) return;
+  let previous = 0;
+  const tick = (time: number) => {
+    rafId = null;
+    if (!visualRefs || !appActive) return;
+    const elapsed = previous ? Math.min(80, time - previous) : 16;
+    previous = time;
+    const a = 1 - Math.exp(-elapsed / 78);
+    curX += (pointerX - curX) * a;
+    curY += (pointerY - curY) * a;
+    if (Math.abs(pointerX - curX) < EPS) curX = pointerX;
+    if (Math.abs(pointerY - curY) < EPS) curY = pointerY;
+    push(curX * gain, curY * gain);
+    if (curX !== pointerX || curY !== pointerY) rafId = requestAnimationFrame(tick);
+    else previous = 0;
+  };
+  const wake = () => {
+    if (rafId === null) rafId = requestAnimationFrame(tick);
+  };
   const move = (e: PointerEvent) => {
-    const w = window.innerWidth || 1;
-    const h = window.innerHeight || 1;
-    pointerX = Math.max(-1, Math.min(1, (e.clientX / w) * 2 - 1));
-    pointerY = Math.max(-1, Math.min(1, (e.clientY / h) * 2 - 1));
+    if (e.pointerType === 'touch' || e.buttons) return;
+    pointerX = Math.max(-1, Math.min(1, (e.clientX / (window.innerWidth || 1)) * 2 - 1));
+    pointerY = Math.max(-1, Math.min(1, (e.clientY / (window.innerHeight || 1)) * 2 - 1));
+    wake();
   };
   const leave = () => {
     pointerX = pointerY = 0;
+    wake();
   };
   window.addEventListener('pointermove', move, { passive: true });
   document.addEventListener('pointerleave', leave);
+  window.addEventListener('blur', leave);
   detachPointer = () => {
     window.removeEventListener('pointermove', move);
     document.removeEventListener('pointerleave', leave);
+    window.removeEventListener('blur', leave);
   };
-  const tick = () => {
-    if (visualRefs === 0) {
-      rafId = requestAnimationFrame(tick);
-      return;
-    }
-    curX += (pointerX - curX) * 0.12;
-    curY += (pointerY - curY) * 0.12;
-    push(curX * gain, curY * gain);
-    rafId = requestAnimationFrame(tick);
-  };
-  rafId = requestAnimationFrame(tick);
 }
 
 function stopPointer() {
@@ -337,6 +363,7 @@ function stopPointer() {
   rafId = null;
   detachPointer?.();
   detachPointer = null;
+  pointerX = pointerY = 0;
 }
 
 // ---------------------------------------------------------------- lifecycle
@@ -387,6 +414,7 @@ export const Tilt = {
       visualRefs += 1;
     }
     retain();
+    if (!NATIVE && appActive && visual) startPointer();
     let done = false;
     return () => {
       if (done) return;
@@ -394,7 +422,10 @@ export const Tilt = {
       if (visual) {
         visualRefs = Math.max(0, visualRefs - 1);
         // the last effect left but the sensor keeps running (shake): ease back to centre
-        if (visualRefs === 0 && refs > 1) settle();
+        if (visualRefs === 0 && refs > 1) {
+          stopPointer();
+          settle();
+        }
       }
       release();
     };
@@ -415,6 +446,7 @@ export const Tilt = {
   /** strength multiplier from Settings (0.6 subtle · 1 medium · 1.45 strong) */
   setGain(g: number) {
     gain = Math.max(0, Math.min(2, g));
+    if (!NATIVE && visualRefs) push(curX * gain, curY * gain);
   },
   /** how wide a turn the effects follow (Settings › Motion effects › Tilt range) */
   setReach(r: TiltReach | undefined) {
@@ -438,7 +470,7 @@ export const Tilt = {
   },
   /** tests / diagnostics */
   get running() {
-    return !!sensorSub || rafId != null;
+    return !!sensorSub || !!detachPointer;
   },
 };
 

@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Text, View } from 'react-native';
 import { T as UI, themedSheet } from '../../theme/ui';
 import {
-  reloadWidgets,
+  reloadWidgets,setWidgetSimple,
   widgetStatus,
   widgetSupported,
 } from '../../services/widget/nowPlayingWidget';
@@ -12,6 +12,7 @@ import { Tap } from '../ui/Tap';
 
 export const WidgetDiagnostics: React.FC<{ vi: boolean }> = ({ vi }) => {
   const [status, setStatus] = useState<WidgetStatus | null>(null);
+  const [modeError,setModeError]=useState(false);
   const [loading, setLoading] = useState(true);
 
   const check = useCallback(async (refresh = false) => {
@@ -93,8 +94,8 @@ export const WidgetDiagnostics: React.FC<{ vi: boolean }> = ({ vi }) => {
               : 'The App Group is unavailable, so the widget cannot receive playback.'
             : pinged
               ? vi
-                ? `Lần chạy gần nhất: ${new Date(status.lastPing! * 1000).toLocaleString(vi ? 'vi-VN' : 'en-US')} · ${status.pingFrom || 'WidgetKit'}. Nếu ô vẫn đen, hãy xoá widget khỏi màn hình rồi thêm lại.`
-                : `Last run: ${new Date(status.lastPing! * 1000).toLocaleString('en-US')} · ${status.pingFrom || 'WidgetKit'}. If the tile is still black, remove it and add it again.`
+                ? `Lần chạy gần nhất: ${new Date(status.lastPing! * 1000).toLocaleString(vi ? 'vi-VN' : 'en-US')} · ${status.pingFrom || 'WidgetKit'}. Nếu ô đen, hãy thử chế độ nhẹ.`
+                : `Last run: ${new Date(status.lastPing! * 1000).toLocaleString('en-US')} · ${status.pingFrom || 'WidgetKit'}. Try lightweight mode for a blank tile.`
               : vi
                 ? 'Thêm widget vào Màn hình chính trước. Nếu đã có mà vẫn đen, hãy xoá rồi thêm lại để iOS tạo ảnh xem trước mới.'
                 : 'Add a widget to the Home Screen first. If one is already there and still black, remove and add it again to refresh its snapshot.';
@@ -123,6 +124,24 @@ export const WidgetDiagnostics: React.FC<{ vi: boolean }> = ({ vi }) => {
           {status.osVersion ? `  ·  iOS ${status.osVersion}` : ''}
         </Text>
       )}
+      {extensionReady && groupReady && status && <>
+        <Text style={styles.detail}>{status.timelineAt
+          ? (vi?'Lần đọc dữ liệu gần nhất · ':'Last data read · ')+new Date(status.timelineAt*1000).toLocaleString(vi?'vi-VN':'en-US')+
+            (status.timelineHasSong?(vi?' · Có bài':' · Track received'):(vi?' · Chưa có bài':' · No track'))
+          : (vi?'Chưa xác nhận widget đã đọc dữ liệu.':'Widget data read not confirmed.')}</Text>
+        <Tap accessibilityRole="switch" accessibilityState={{checked:!!status.simpleMode,disabled:loading}}
+          disabled={loading} style={[styles.refresh,{minHeight:44}]} onPress={()=>{
+            const next=!status.simpleMode;
+            setModeError(false);
+            if(!setWidgetSimple(next)){setModeError(true);return;}
+            void check();
+          }}>
+          <Ionicons name={status.simpleMode?'checkmark-circle':'ellipse-outline'} size={18} color={UI.text}/>
+          <Text style={styles.refreshText}>{vi?'Chế độ nhẹ cho widget':'Lightweight widgets'}</Text>
+        </Tap>
+        <Text style={styles.description}>{vi?'Giữ tên bài và lời trên màn hình chính, tạm ẩn ảnh bìa và điều khiển. Tắt để trở về giao diện đầy đủ.':'Keep titles and lyrics on Home Screen without art or controls. Turn off for the full layout.'}</Text>
+        {modeError && <Text accessibilityRole="alert" style={styles.detail}>{vi?'Không ghi được cài đặt widget.':'Could not update widgets.'}</Text>}
+      </>}
       <Tap
         onPress={() => void check(true)}
         disabled={loading}
