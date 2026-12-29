@@ -67,6 +67,7 @@ import {
   TapLive,
   TapLiveStore,
 } from '../../services/lyrics/tapBatch';
+import { discardWordEditDraft } from '../../services/lyrics/wordEditDraft';
 
 /** when a run of taps is written into the text */
 type TapCommitMode = 'rest' | 'pause' | 'line';
@@ -155,7 +156,7 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
   // ── the tapping engine ──
   //  A tap writes a checkpoint and moves the live store on — nothing else (see tapBatch.ts).
   //  The checkpoints are written into the text in one go when the tapping rests.
-  const live = useMemo(createTapLive, []);
+  const live = useMemo(() => createTapLive(fn => requestAnimationFrame(fn)), []);
   const queue = useRef<TapEvent[]>([]);
   /** where the taps go: the row, its text line, how many words, the next word */
   const eng = useRef({ ri: -1, line: -1, n: 0, i: 0, words: [] as string[] });
@@ -942,7 +943,14 @@ export const LyricsWordPane = React.memo<WordPaneProps>(function LyricsWordPane(
                   onSubmitEditing={saveWordEdit}
                   accessibilityLabel={vi ? 'Sửa chữ' : 'Edit word'}
                 />
-                <Tap feedback="opacity" onPress={() => setEditing(null)} hitSlop={8}>
+                <Tap
+                  feedback="opacity"
+                  onPress={() => {
+                    discardWordEditDraft(wordDraft);
+                    setEditing(null);
+                  }}
+                  hitSlop={8}
+                >
                   <Text style={[s.linkText, { color: c.text2 }]}>{vi ? 'Huỷ' : 'Cancel'}</Text>
                 </Tap>
                 <Tap
@@ -1237,14 +1245,16 @@ const WordStage = React.memo<{
   const chipX = useRef<number[]>([]);
   const chipW = useRef<number[]>([]);
   const chipViewW = useRef(0);
+  const chipOffset = useRef(0);
   const scrollToChip = (i: number) => {
     const x = chipX.current[i];
     if (x === undefined) return;
     const cw = chipW.current[i] ?? 0;
+    if (x >= chipOffset.current && x + cw <= chipOffset.current + chipViewW.current) return;
     // keep a word of the past on the left, so you see where you came from
     chipScroll.current?.scrollTo({
       x: Math.max(0, x - Math.max(12, (chipViewW.current - cw) * 0.3)),
-      animated: true,
+      animated: sel !== null,
     });
   };
   const follow = useRef({ hasPreview, sel, line, next: -1, scrollToChip });
@@ -1441,6 +1451,8 @@ const WordStage = React.memo<{
           length, same height), or the whole line wrapped when the preview is hidden */}
       <ScrollView
         ref={chipScroll}
+        onScroll={e => { chipOffset.current = e.nativeEvent.contentOffset.x; }}
+        scrollEventThrottle={32}
         horizontal={hasPreview}
         showsHorizontalScrollIndicator={false}
         style={hasPreview ? s.chipRow : s.stage}

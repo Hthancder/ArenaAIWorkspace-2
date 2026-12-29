@@ -227,7 +227,7 @@ export const TrackActionSheet: React.FC = () => {
   const quality = sheetTrack.qualityBadge || (sheetTrack.source === 'itunes' ? 'iTunes' : sheetTrack.source.toUpperCase());
   const facts=[recordingYear(sheetTrack),sheetTrack.isLive?'LIVE':recordingLength(sheetTrack),quality].filter(Boolean).join(' · ');
   const detail = [sheetTrack.artist, sheetTrack.album].filter(Boolean).join(' · ');
-  const discoverHint = [vi?'Nghệ sĩ':'Artist',sheetTrack.albumId?'album':'','radio',djEntries?'DJ':''].filter(Boolean).join(' · ');
+  const discoverHint = [vi?'Nghệ sĩ':'Artist',exact?(vi?'hẹn phát':'schedule'):'',sheetTrack.albumId?'album':'','radio',djEntries?'DJ':''].filter(Boolean).join(' · ');
   const manageHint = isOffline?(vi?'Bản tải, thẻ và danh sách chặn':'Download, tags and block list'):
     (vi?'Thẻ, thông tin và danh sách chặn':'Tags, details and block list');
   const toggleDetails = () => {
@@ -415,6 +415,9 @@ export const TrackActionSheet: React.FC = () => {
                         <SheetRow icon="arrow-down-circle-outline" label={vi?'Tải xuống để nghe offline':'Download for offline'}
                           onPress={()=>{const tr=sheetTrack;closeThen(()=>requestDownload([tr]));}}/>
                       </View>}
+                      <SheetRow icon="share-outline" label={vi?'Chia sẻ bài hát':'Share song'} onPress={()=>{
+                        const tr=sheetTrack;closeThen(()=>shareTrack(tr));
+                      }}/>
                     </View>
                     <View style={[styles.areas,foldout&&styles.areasColumn]}>
                       <SheetRow focusRef={discoverRef} testID="track-discover" icon="compass-outline"
@@ -444,9 +447,6 @@ export const TrackActionSheet: React.FC = () => {
                         <SheetRow icon="radio-outline" label={vi?'Radio từ bài này':'Start song radio'} onPress={()=>{
                           const seed=`${sheetTrack.artist} ${sheetTrack.genre||''}`.trim();
                           closeThen(()=>startInstantMix(seed));
-                        }}/>
-                        <SheetRow icon="share-outline" label={vi?'Chia sẻ bài hát':'Share song'} onPress={()=>{
-                          const tr=sheetTrack;closeThen(()=>shareTrack(tr));
                         }}/>
                       </View>}
                       <View style={styles.areaRule}/>

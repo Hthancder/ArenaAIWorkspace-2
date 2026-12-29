@@ -208,7 +208,7 @@ const Hub: React.FC<{
   vi: boolean;
 }> = ({ home, globalCode, recent, onClose, onChart, onHome, onPicker, accent, vi }) => {
   const insets = useSafeAreaInsets();
-  const { prefs, playlists } = useHolySic();
+  const { prefs, playlists, isBlocked } = useHolySic();
   const fontFamily = resolveFontFamily(prefs.fontStyle);
   const genres = CHART_GENRES.filter((g) => g.id !== null);
   // the charts you follow (Save › Follow): one tap back into each
@@ -225,7 +225,7 @@ const Hub: React.FC<{
     [home.code, globalCode]
   );
   const data = useCharts(keys, true);
-  const top = (cc: string, g: number | null) => data[chartKey(cc, g)];
+  const top = (cc: string, g: number | null) => data[chartKey(cc, g)]?.filter(t => !isBlocked(t));
   const medals = [
     home.code,
     ...recent.filter((c) => c !== home.code),
@@ -364,7 +364,7 @@ const Hub: React.FC<{
         <View style={styles.twin}>
           {[
             { cc: home.code, label: vi ? home.vi : home.en, tint: '#5B1A33', key: home.code },
-            { cc: globalCode, label: vi ? 'Toàn cầu' : 'Global', tint: '#24366E', key: GLOBAL },
+            { cc: globalCode, label: CHART_COUNTRIES.find(c => c.code === globalCode)![vi ? 'vi' : 'en'], tint: '#24366E', key: globalCode },
           ].map((f) => {
             const t = top(f.cc, null)?.[0];
             return (
@@ -507,6 +507,7 @@ const OneChart: React.FC<{
     prefs,
     palette,
     fetchChart,
+    isBlocked,
     playTrack,
     savePlaylistFromTracks,
     queueTracks,
@@ -530,9 +531,10 @@ const OneChart: React.FC<{
   const { width } = useWindowDimensions();
   const country = CHART_COUNTRIES.find((c) => c.code === cc) || CHART_COUNTRIES[0];
   const g = CHART_GENRES.find((x) => x.id === genre) || CHART_GENRES[0];
-  const where = global ? (vi ? 'Toàn cầu' : 'Global') : vi ? country.vi : country.en;
+  const where = vi ? country.vi : country.en;
   const title = genre ? `${vi ? g.vi : g.en} · ${where}` : `Top 50 · ${where}`;
-  const [tracks, setTracks] = useState<Track[]>([]);
+  const [loadedTracks, setTracks] = useState<Track[]>([]);
+  const tracks = useMemo(() => loadedTracks.filter(t => !isBlocked(t)), [loadedTracks, isBlocked]);
   const [loading, setLoading] = useState(true);
   const [moves, setMoves] = useState<Map<string, ChartMove> | null>(null);
   const [tryN, setTryN] = useState(0);
@@ -619,14 +621,17 @@ const OneChart: React.FC<{
       ? 'Đang tải…'
       : 'Loading…'
     : tracks.length
-      ? `${vi ? 'Cập nhật hôm nay' : 'Updated today'} · ${tracks.length} ${vi ? 'bài' : 'songs'}${global ? (vi ? ` · theo bảng ${country.vi}` : ` · from ${country.en}`) : ''}`
+      ? `${vi ? 'Cập nhật hôm nay' : 'Updated today'} · ${tracks.length} ${vi ? 'bài' : 'songs'}`
       : vi
         ? 'Không tải được bảng này'
         : 'Couldn’t load this chart';
   const p1W = Math.min(140, width * 0.34);
+  const genreStrip = useRef<ScrollView>(null);
   const tabs = (
     <View style={styles.stick}>
       <ScrollView
+        ref={genreStrip}
+        accessibilityRole="tablist"
         horizontal
         showsHorizontalScrollIndicator={false}
         style={styles.hScroll}
@@ -638,6 +643,10 @@ const OneChart: React.FC<{
             <Tap
               key={String(x.id)}
               onPress={() => onGenre(x.id)}
+              onLayout={on ? e => {
+                const { x, width: tabWidth } = e.nativeEvent.layout;
+                genreStrip.current?.scrollTo({ x: Math.max(0, x - (width - tabWidth) / 2), animated: false });
+              } : undefined}
               style={[styles.tab, on && { backgroundColor: UI.fg(0.92), borderColor: UI.fg(0.92) }]}
               accessibilityRole="tab"
               accessibilityState={{ selected: on }}
@@ -734,11 +743,11 @@ const OneChart: React.FC<{
           </Text>
         </View>
 
-        <View style={styles.acts}>
+        <View style={[styles.acts, width < 340 && { gap: 0, paddingHorizontal: 10 }]}>
           <Tap
             onPress={() => play(tracks)}
             disabled={!tracks.length}
-            style={[styles.playRing, { backgroundColor: palette.accent }]}
+            style={[styles.playRing, { backgroundColor: palette.accent, opacity: tracks.length ? 1 : 0.35 }]}
             accessibilityLabel={vi ? 'Phát tất cả' : 'Play all'}
           >
             <Ionicons name="play" size={24} color={palette.onAccent} style={{ marginLeft: 3 }} />
@@ -969,7 +978,7 @@ const TopBar: React.FC<{
       <Animated.Text numberOfLines={1} style={[styles.barTitle, { opacity: solid }]}>
         {title}
       </Animated.Text>
-      {right || <View style={{ width: 36 }} />}
+      {right || <View style={{ width: 44 }} />}
     </View>
   );
 };
@@ -1250,9 +1259,9 @@ const styles = themedSheet(() => ({
     fontFamily: DISPLAY_SERIF,
   },
   ring: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: UI.fg(0.1),
@@ -1380,13 +1389,13 @@ const styles = themedSheet(() => ({
     justifyContent: 'center',
     marginRight: 4,
   },
-  ib: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  stick: { backgroundColor: UI.surface('#0A0A0F'), paddingTop: 12, paddingBottom: 10 },
+  ib: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  stick: { backgroundColor: UI.surface('#0A0A0F'), paddingVertical: 5 },
   tabs: { paddingHorizontal: 16, gap: 7 },
   tab: {
-    height: 32,
+    minHeight: 44,
     paddingHorizontal: 13,
-    borderRadius: 16,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: UI.fg(0.12),
     justifyContent: 'center',

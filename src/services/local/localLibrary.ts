@@ -872,7 +872,10 @@ class LocalLibraryStore {
   scan(): Promise<void> {
     if (this.scanPromise) {
       this.rescanQueued = true;
-      return this.scanPromise;
+      const current = this.scanPromise;
+      // A caller that explicitly requested a rescan must not continue against
+      // the previous tree while the queued walk is still being published.
+      return current.then(() => this.scanPromise || Promise.resolve());
     }
     this.scanPromise = this.doScan()
       .catch((e) => this.set({ scanning:false, error: String(e?.message || e) }))
@@ -1256,31 +1259,35 @@ class LocalLibraryStore {
     const midis: string[] = [];
     let n = 0;
     const batch=newIdentity(), at=Date.now();
-    for (const a of res.assets) {
-      // lyrics picked together with their song, or playlists
-      const isLrc = /\.(lrc|m3u8?)$/i.test(a.name);
-      const mime = a.mimeType || '';
-      const isAudio =
-        PLAYABLE_EXT.test(a.name) ||
-        UNPLAYABLE_EXT.test(a.name) ||
-        mime.startsWith('audio/') ||
-        !!extForMime(mime);
-      if (!isAudio && !isLrc) continue;
-      let name = isLrc
-        ? sanitizeName(a.name) || `lyrics-${Date.now()}.lrc`
-        : this.importName(a.name, mime);
-      if (!isLrc && UNPLAYABLE_EXT.test(name)) {
-        const ext = name.slice(name.lastIndexOf('.') + 1).toUpperCase();
-        this.lastSkipped.push({ name: a.name, reason: ext });
-        continue;
+    try {
+      for (const a of res.assets) {
+        // lyrics picked together with their song, or playlists
+        const isLrc = /\.(lrc|m3u8?)$/i.test(a.name);
+        const mime = a.mimeType || '';
+        const isAudio =
+          PLAYABLE_EXT.test(a.name) ||
+          UNPLAYABLE_EXT.test(a.name) ||
+          mime.startsWith('audio/') ||
+          !!extForMime(mime);
+        if (!isAudio && !isLrc) continue;
+        let name = isLrc
+          ? sanitizeName(a.name) || `lyrics-${Date.now()}.lrc`
+          : this.importName(a.name, mime);
+        if (!isLrc && UNPLAYABLE_EXT.test(name)) {
+          const ext = name.slice(name.lastIndexOf('.') + 1).toUpperCase();
+          this.lastSkipped.push({ name: a.name, reason: ext });
+          continue;
+        }
+        name = this.uniqueName(toDir, name, taken);
+        taken.add(name.toLowerCase());
+        await this.backend.importAsset(a, join(toDir, name));
+        if (!isLrc) this.arriving.set(join(toDir,name),{id:batch,at,ordinal:n++});
+        if (MIDI_EXT.test(name)) midis.push(join(toDir, name));
       }
-      name = this.uniqueName(toDir, name, taken);
-      taken.add(name.toLowerCase());
-      await this.backend.importAsset(a, join(toDir, name));
-      if (!isLrc) this.arriving.set(join(toDir,name),{id:batch,at,ordinal:n++});
-      if (MIDI_EXT.test(name)) midis.push(join(toDir, name));
+    } finally {
+      // Publish any files copied before a later picker item failed.
+      await this.scan();
     }
-    await this.scan();
     // MIDI: synthesize in the background now so the first play starts instantly
     if (midis.length)
       MidiRender.prewarm(

@@ -11,6 +11,7 @@
 
 import { Track } from '../../types/music';
 import { trackShareUrl } from '../share/shareTools';
+import { m3uLocationForTrack } from './m3uLiveStation';
 
 export interface M3UEntry {
   /** the location line as written (path or URL) */
@@ -66,7 +67,7 @@ export function buildM3U(
       lines.push(local);
     } else {
       lines.push(`#EXTHOLYSIC:${JSON.stringify(compactTrack(t))}`);
-      lines.push(trackShareUrl(t));
+      lines.push(m3uLocationForTrack(t, trackShareUrl(t)));
     }
   }
   return lines.join('\n') + '\n';

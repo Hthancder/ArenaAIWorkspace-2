@@ -131,6 +131,9 @@ const SettingsScreenInner: React.FC = () => {
   const [studio, setStudio] = useState<StudioEntry | null>(null);
   const studioEntry = useRef<SettingsPlace | undefined>(undefined);
   const [newServerUrl, setNewServerUrl] = useState('');
+  const serverBusy = useRef(false);
+  const [addingServer, setAddingServer] = useState(false);
+  const [serverError, setServerError] = useState('');
   const [invDraft, setInvDraft] = useState<string | null>(null);
   const [newServerKind, setNewServerKind] = useState<'streamer' | 'relay'>('relay');
   const [verifying, setVerifying] = useState(false);
@@ -138,6 +141,27 @@ const SettingsScreenInner: React.FC = () => {
   const [memoryCount, setMemoryCount] = useState(() => SourceMemory.stats().tracks);
 
   const vi = prefs.language === 'vi';
+  const submitServer = async () => {
+    if (serverBusy.current || !newServerUrl.trim()) return;
+    const url = newServerUrl.trim();
+    if (!/^https?:\/\/[^/\s?#]+(?:[/?#]\S*)?$/.test(url)) {
+      setServerError(vi ? 'Nhập địa chỉ đầy đủ bắt đầu bằng http:// hoặc https://.' : 'Enter a full address starting with http:// or https://.');
+      return;
+    }
+    serverBusy.current = true;
+    setAddingServer(true);
+    setServerError('');
+    try {
+      // The service keeps unreachable servers in the list with their last status.
+      if (await addMonochromeServer(url, newServerKind)) setNewServerUrl('');
+      else setServerError(vi ? 'Đã thêm nhưng chưa kết nối được. Kiểm tra địa chỉ và thử lại.' : 'Added, but unreachable. Check the address and try again.');
+    } catch {
+      setServerError(vi ? 'Không kiểm tra được máy chủ. Thử lại.' : 'Could not check the server. Try again.');
+    } finally {
+      serverBusy.current = false;
+      setAddingServer(false);
+    }
+  };
   const showOffline = !isOnline&&prefs.offlinePill!==false;
   const offlineHeader=showOffline?<InlineOfflineStatus testID="settings-network-header" vi={vi}
     compact={width<500||fontScale>1.2}/>:undefined;
@@ -624,6 +648,8 @@ const SettingsScreenInner: React.FC = () => {
                     <View key={modId} style={styles.moduleRow}>
                       <Tap
                         disabled={idx === 0}
+                        accessibilityRole="button"
+                        accessibilityLabel={vi ? `Đưa ${modId} lên một vị trí` : `Move ${modId} up one position`}
                         onPress={() => moveModuleUp(idx)}
                         style={[styles.upBtn, idx === 0 && { opacity: 0.25 }]}
                       >
@@ -634,6 +660,7 @@ const SettingsScreenInner: React.FC = () => {
                       </Text>
                       <Switch
                         value={enabled}
+                        accessibilityLabel={labelMap[modId]}
                         onValueChange={(v) =>
                           updatePrefs({
                             enabledModules: { ...prefs.enabledModules, [modId]: v },
@@ -832,17 +859,28 @@ const SettingsScreenInner: React.FC = () => {
                     {/* Monochrome Relay Server List */}
                     <View style={styles.relaySection}>
                       <View style={styles.relayTopRow}>
-                        <Text style={styles.inlineSubLabel}>Monochrome FLAC Servers</Text>
+                        <Text style={styles.inlineSubLabel}>{vi ? 'Máy chủ Monochrome FLAC' : 'Monochrome FLAC Servers'}</Text>
                         <Tap
-                          disabled={verifying}
+                          disabled={verifying || addingServer}
+                          accessibilityRole="button" accessibilityState={{ busy: verifying }}
+                          style={{ minHeight: 44, justifyContent: 'center' }}
                           onPress={async () => {
+                            if (serverBusy.current) return;
+                            serverBusy.current = true;
                             setVerifying(true);
-                            await verifyAllServers();
-                            setVerifying(false);
+                            setServerError('');
+                            try {
+                              await verifyAllServers();
+                            } catch {
+                              setServerError(vi ? 'Không kiểm tra được các máy chủ. Thử lại.' : 'Could not check the servers. Try again.');
+                            } finally {
+                              serverBusy.current = false;
+                              setVerifying(false);
+                            }
                           }}
                         >
                           <Text style={{ color: palette.accent, fontSize: 12, fontWeight: '700' }}>
-                            {verifying ? 'Checking…' : t(prefs.language, 'verifyServers')}
+                            {verifying ? (vi ? 'Đang kiểm tra…' : 'Checking…') : t(prefs.language, 'verifyServers')}
                           </Text>
                         </Tap>
                       </View>
@@ -877,7 +915,8 @@ const SettingsScreenInner: React.FC = () => {
                             )}
                           </View>
                           {!srv.builtIn && (
-                            <Tap onPress={() => removeMonochromeServer(srv.url)}>
+                            <Tap disabled={verifying || addingServer} onPress={() => removeMonochromeServer(srv.url)} style={styles.addSrvBtn}
+                              accessibilityRole="button" accessibilityLabel={vi ? `Xoá máy chủ ${srv.name}` : `Remove server ${srv.name}`}>
                               <Ionicons name="trash-outline" size={17} color="#F87171" />
                             </Tap>
                           )}
@@ -887,16 +926,22 @@ const SettingsScreenInner: React.FC = () => {
                       <View style={styles.addSrvRow}>
                         <TextInput
                           value={newServerUrl}
-                          onChangeText={setNewServerUrl}
+                          onChangeText={text => { setNewServerUrl(text); setServerError(''); }}
+                          accessibilityLabel={vi ? 'Địa chỉ máy chủ' : 'Server address'}
+                          autoCorrect={false} keyboardType="url" returnKeyType="done" editable={!addingServer}
+                          onSubmitEditing={submitServer}
                           placeholder="https://your-relay.example.dev"
                           placeholderTextColor={UI.text3}
                           autoCapitalize="none"
-                          style={styles.srvInput}
+                          style={[styles.srvInput, { flex: 0, width: '100%', minHeight: 44 }]}
                         />
                         <Tap
-                          onPress={() =>
-                            setNewServerKind((k) => (k === 'relay' ? 'streamer' : 'relay'))
-                          }
+                          disabled={addingServer} accessibilityRole="button"
+                          accessibilityLabel={vi ? `Đổi loại máy chủ, hiện là ${newServerKind}` : `Change server type, currently ${newServerKind}`}
+                          onPress={() => {
+                            setServerError('');
+                            setNewServerKind((k) => (k === 'relay' ? 'streamer' : 'relay'));
+                          }}
                           style={styles.kindToggle}
                         >
                           <Text style={{ color: UI.text, fontSize: 11, fontWeight: '700' }}>
@@ -904,16 +949,15 @@ const SettingsScreenInner: React.FC = () => {
                           </Text>
                         </Tap>
                         <Tap
-                          onPress={async () => {
-                            if (!newServerUrl.trim()) return;
-                            await addMonochromeServer(newServerUrl, newServerKind);
-                            setNewServerUrl('');
-                          }}
-                          style={[styles.addSrvBtn, { backgroundColor: palette.accent }]}
+                          onPress={submitServer} disabled={addingServer || verifying || !newServerUrl.trim()}
+                          accessibilityRole="button" accessibilityState={{ busy: addingServer }}
+                          accessibilityLabel={vi ? 'Thêm máy chủ' : 'Add server'}
+                          style={[styles.addSrvBtn, { backgroundColor: palette.accent, opacity: addingServer || verifying || !newServerUrl.trim() ? 0.45 : 1 }]}
                         >
-                          <Ionicons name="add" size={18} color={palette.onAccent} />
+                          <Ionicons name={addingServer ? 'time-outline' : 'add'} size={18} color={palette.onAccent} />
                         </Tap>
                       </View>
+                      {!!serverError && <Text accessibilityRole="alert" style={styles.rowDesc}>{serverError}</Text>}
                     </View>
                   </>
                 )}
@@ -1187,9 +1231,9 @@ const styles = themedSheet(() => ({
     borderBottomColor: UI.fg(0.08),
   },
   upBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: UI.fg(0.09),
     alignItems: 'center',
     justifyContent: 'center',
@@ -1208,6 +1252,8 @@ const styles = themedSheet(() => ({
   },
   relayTopRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: 10,
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 8,
@@ -1220,6 +1266,7 @@ const styles = themedSheet(() => ({
   },
   addSrvRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 6,
     marginTop: 10,
   },
@@ -1233,13 +1280,14 @@ const styles = themedSheet(() => ({
     fontSize: 12.5,
   },
   kindToggle: {
+    flex: 1, minHeight: 44, alignItems: 'center',
     paddingHorizontal: 10,
     borderRadius: 12,
     backgroundColor: UI.fg(0.1),
     justifyContent: 'center',
   },
   addSrvBtn: {
-    width: 38,
+    width: 44, minHeight: 44,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',

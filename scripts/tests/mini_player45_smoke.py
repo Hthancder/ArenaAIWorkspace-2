@@ -19,7 +19,7 @@ async def lyric_route(b,a,mode):
     style='card' if mode in ('wide','card') else 'capsule'
     reduce=mode=='quiet'
     p,errors=await fixture.open_player(b,a.root.resolve(),a.out,width,'reduce' if reduce else 'day',sidecar=LYRICS,
-        preferences={'miniPlayerStyle':style,'showMiniLyricsTicker':True},has_touch=True)
+        preferences={'miniPlayerStyle':style,'miniPlayerAction':'lyrics','showMiniLyricsTicker':True},has_touch=True)
     p.set_default_timeout(13000)
     mini=p.get_by_test_id('mini-player')
     label=lambda x:p.get_by_label(x,exact=True).last

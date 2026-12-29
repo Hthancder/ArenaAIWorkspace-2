@@ -643,6 +643,7 @@ export const AiPrivacySettings: React.FC<{
     try {
       await revokeAiDjPromptConsent();
       setSettings((current) => ({ ...current, consented: false, chatConsented: false, shareRequestedMemory:false, shareListenerProfile: false, shareChatTime: false, shareLocalTime: false, sharePlayback: false, shareLibrary:false, shareMusic:false, shareRecall:false, shareListeningTaste: false }));
+      setMemorySharing(false);
       setConsentDialog(false);
     } catch (error: any) { setErrorCode(error?.code || 'storage_error'); }
     finally { setBusy(false); }

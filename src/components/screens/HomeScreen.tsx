@@ -188,6 +188,30 @@ function useHour(): number {
   return h;
 }
 
+function useHomeChart(code: string, live: boolean, fetchChart: (cc: string, genre: null) => Promise<Track[]>, retry: number) {
+  const [result, setResult] = useState<{
+    code: string; list: Track[]; moves: Map<string, ChartMove> | null;
+  }>();
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    if (!live) return;
+    let cancelled = false;
+    setLoading(true);
+    fetchChart(code, null).catch((): Track[] => []).then(async list => {
+      if (cancelled) return;
+      setResult({ code, list, moves: null });
+      setLoading(false);
+      if (!list.length) return;
+      const moves = await chartMovesFor(chartKey(code, null), list.map(t => t.id)).catch(() => null);
+      if (!cancelled) setResult({ code, list, moves });
+    });
+    return () => { cancelled = true; };
+  }, [code, live, fetchChart, retry]);
+  // A country change renders before the previous request's effect is cleaned up.
+  return result?.code === code ? { ...result, loading: live && loading }
+    : { list: [], moves: null, loading: live };
+}
+
 export const HomeScreen: React.FC<{
   pickedItem?:AiDjPickedItem;clearPickedItem:()=>void;onDjRunning?:(running:boolean)=>void;
   alertDraft?:{id:string;at:number;anchor:number};clearAlertDraft?:()=>void;
@@ -203,7 +227,6 @@ export const HomeScreen: React.FC<{
     globalTrending,
     featuredAlbums,
     history,
-    isLoadingHome,
     refreshHomeFeeds,
     haptic,
     playTrack,
@@ -627,51 +650,18 @@ export const HomeScreen: React.FC<{
   // ── charts (only while the block is open) ──
   const country = CHART_COUNTRIES.find((c) => c.code === prefs.chartCountry) || CHART_COUNTRIES[0];
   const globalCode = country.code === 'us' ? 'gb' : 'us';
-  const [localChart, setLocalChart] = useState<Track[]>([]);
-  const [globalChart, setGlobalChart] = useState<Track[]>([]);
+  const otherCountry = CHART_COUNTRIES.find(c => c.code === globalCode)!;
   const chartsLive = networkReady && isOnline && live('charts');
-  const [chartsPending, setChartsPending] = useState(0);
-  useEffect(() => {
-    if (!chartsLive) return;
-    let cancelled = false;
-    const done = () => !cancelled && setChartsPending((n) => Math.max(0, n - 1));
-    setChartsPending(2);
-    fetchChart(country.code, null)
-      .then((l) => !cancelled && setLocalChart(l))
-      .catch(() => {})
-      .finally(done);
-    fetchChart(globalCode, null)
-      .then((l) => !cancelled && setGlobalChart(l))
-      .catch(() => {})
-      .finally(done);
-    return () => {
-      cancelled = true;
-    };
-  }, [country.code, globalCode, fetchChart, chartsLive]);
-  // up / down arrows (compared on the device with the order seen last time)
-  const [moves, setMoves] = useState<{
-    local: Map<string, ChartMove> | null;
-    global: Map<string, ChartMove> | null;
-  }>({ local: null, global: null });
-  useEffect(() => {
-    let cancelled = false;
-    const ids = (l: Track[]) => l.map((t) => t.id);
-    Promise.all([
-      localChart.length ? chartMovesFor(chartKey(country.code, null), ids(localChart)) : null,
-      globalChart.length ? chartMovesFor(chartKey(globalCode, null), ids(globalChart)) : null,
-    ])
-      .then(([local, global]) => !cancelled && setMoves({ local, global }))
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [localChart, globalChart, country.code, globalCode]);
-  const chartLocal = localChart.length > 0 ? localChart : vnTrending;
-  const chartGlobal = globalChart.length > 0 ? globalChart : globalTrending;
+  const [chartRetry, retryCharts] = useState(0);
+  const local = useHomeChart(country.code, chartsLive, fetchChart, chartRetry);
+  const secondary = useHomeChart(globalCode, chartsLive, fetchChart, chartRetry);
+  const chartLocal = useMemo(() => local.list.filter(t => !isBlocked(t)), [local.list, isBlocked]);
+  const chartGlobal = useMemo(() => secondary.list.filter(t => !isBlocked(t)), [secondary.list, isBlocked]);
 
   // ── radio (loads when the block is first shown) ──
   const radioLive = networkReady && isOnline && live('radio');
-  const [stations, setStations] = useState<Track[]>([]);
+  const [stationResult, setStations] = useState<{code:string; list:Track[]}>();
+  const stations = stationResult?.code === country.code ? stationResult.list : [];
   const [stationsTry, setStationsTry] = useState(0);
   const [stationsLoading, setStationsLoading] = useState(false);
   useEffect(() => {
@@ -679,7 +669,7 @@ export const HomeScreen: React.FC<{
     let cancelled = false;
     setStationsLoading(true);
     searchStations({ countrycode: country.code, limit: 14 })
-      .then((l) => !cancelled && setStations(l))
+      .then((list) => !cancelled && setStations({code: country.code, list}))
       .catch(() => {})
       .finally(() => !cancelled && setStationsLoading(false));
     return () => {
@@ -689,13 +679,14 @@ export const HomeScreen: React.FC<{
   const radioShelf = [
     ...(prefs.favoriteStations || []),
     ...stations.filter((x) => !(prefs.favoriteStations || []).some((f) => f.id === x.id)),
-  ].slice(0, 16);
+  ].filter(t => !isBlocked(t)).slice(0, 16);
 
   // ── explore: indie (Audius) opens in place; genres ──
   const [indieOpen, setIndieOpen] = useState(false);
   const [allGenres, setAllGenres] = useState(false);
   const [audiusGenre, setAudiusGenre] = useState('');
-  const [audius, setAudius] = useState<Track[]>([]);
+  const [indieResult, setAudius] = useState<{genre:string; list:Track[]}>();
+  const audius = indieResult?.genre === audiusGenre ? indieResult.list.filter(t => !isBlocked(t)) : [];
   const [audiusLoading, setAudiusLoading] = useState(false);
   const [audiusTry, setAudiusTry] = useState(0);
   const indieLive = networkReady && isOnline && live('explore') && indieOpen;
@@ -704,7 +695,7 @@ export const HomeScreen: React.FC<{
     let cancelled = false;
     setAudiusLoading(true);
     fetchAudiusTrending(audiusGenre, 'week', 20)
-      .then((l) => !cancelled && setAudius(l))
+      .then((list) => !cancelled && setAudius({genre: audiusGenre, list}))
       .catch(() => {})
       .finally(() => !cancelled && setAudiusLoading(false));
     return () => {
@@ -830,6 +821,7 @@ export const HomeScreen: React.FC<{
     if (pulling) return;
     haptic('light');
     if (L.habits) bumpQuick(n=>n+1);
+    if (chartsLive) retryCharts(n => n + 1);
     setPulling(true);
     refreshHomeFeeds()
       .catch(() => {})
@@ -1398,23 +1390,24 @@ export const HomeScreen: React.FC<{
                     id: 'local',
                     label: vi ? country.vi : country.en,
                     list: chartLocal,
-                    moves: localChart.length ? moves.local : null,
+                    moves: local.moves,
+                    loading: local.loading,
                   },
                   {
                     id: 'global',
-                    label: vi ? 'Toàn cầu' : 'Global',
+                    label: vi ? otherCountry.vi : otherCountry.en,
                     list: chartGlobal,
-                    moves: globalChart.length ? moves.global : null,
+                    moves: secondary.moves,
+                    loading: secondary.loading,
                   },
                 ]}
                 chips={CHART_GENRES.filter((g) => g.id === 18 || g.id === 51 || g.id === 20).map(
-                  (g) => ({ label: vi ? g.vi : g.en, onPress: () => openCharts(g.id) })
+                  (g) => ({ label: vi ? g.vi : g.en, onPress: (seg) => openCharts(g.id, seg === 'global' ? globalCode : country.code) })
                 )}
                 accent={palette.accent}
                 playingId={currentTrack?.id}
                 onPlay={(t, list) => playTrack(t, list)}
-                onAll={(seg) => openCharts(null, seg === 'global' ? 'global' : undefined)}
-                loading={chartsPending > 0 || isLoadingHome}
+                onAll={(seg) => openCharts(null, seg === 'global' ? globalCode : country.code)}
                 vi={vi}
               />
             )}
@@ -1522,6 +1515,7 @@ export const HomeScreen: React.FC<{
                       horizontal
                       showsHorizontalScrollIndicator={false}
                       contentContainerStyle={styles.indieChips}
+                      accessibilityRole="tablist"
                     >
                       {AUDIUS_GENRES.map((g) => {
                         const on = audiusGenre === g.id;
@@ -1529,6 +1523,7 @@ export const HomeScreen: React.FC<{
                           <Tap
                             key={g.id || 'all'}
                             onPress={() => setAudiusGenre(g.id)}
+                            accessibilityRole="tab"
                             style={[
                               homeStyles.chip,
                               on && { backgroundColor: UI.text, borderColor: 'transparent' },
@@ -1735,6 +1730,7 @@ export const HomeScreen: React.FC<{
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={[styles.moodRow,low&&{paddingTop:0}]}
+              accessibilityRole="tablist"
             >
               {[{ id: null as string | null, vi: 'Dành cho bạn', en: 'For you' }]
                 .concat(MOOD_CATEGORIES.map((m) => ({ id: m.id, vi: m.labelVi, en: m.labelEn })))

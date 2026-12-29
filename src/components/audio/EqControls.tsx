@@ -153,6 +153,7 @@ export const EqFader: React.FC<{
   accessibilityLabel,
 }) => {
   const [held, setHeld] = useState(false);
+  const grabbed = useRef(false);
   const live = useRef({ value, start: value, last: value, lastTap: 0 });
   live.current.value = value;
   const cb = useRef({ onPreview, onCommit, onGrab, haptic, height });
@@ -167,6 +168,7 @@ export const EqFader: React.FC<{
       onShouldBlockNativeResponder: () => true,
       onPanResponderGrant: () => {
         ScrollLock.hold();
+        grabbed.current = false;
         const now = Date.now();
         // double-tap a fader: back to 0 dB
         if (now - live.current.lastTap < 300) {
@@ -181,12 +183,15 @@ export const EqFader: React.FC<{
         live.current.start = live.current.value;
         live.current.last = live.current.value;
         setHeld(true);
-        cb.current.onGrab?.();
       },
       onPanResponderMove: (_e, g) => {
         const usable = cb.current.height - 28;
         const v = snap(live.current.start - (g.dy / usable) * RANGE * 2);
         if (v === live.current.last) return;
+        if (!grabbed.current) {
+          grabbed.current = true;
+          cb.current.onGrab?.();
+        }
         // a tick when crossing 0 dB or hitting either end, like a detented fader
         if (
           (live.current.last !== 0 && v === 0) ||

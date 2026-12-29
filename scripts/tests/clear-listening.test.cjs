@@ -42,6 +42,9 @@ test('E4: stale saves, quarantined bytes, abandoned generations and legacy snaps
   await S.boot();
   S.openLibraryWrites();
   const snapshot=await S.loadHistory();
+  failSet=H;
+  A.equal(await S.saveHistory(plays,snapshot.epoch),false);
+  failSet='';
   const review=await previewErasure('today');
   A.equal(review.plays,1);
   const orphan=recoverySlot('old');

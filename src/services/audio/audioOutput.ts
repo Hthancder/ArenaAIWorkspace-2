@@ -94,10 +94,19 @@ async function flushVolume() {
   const v = pendingVolume;
   pendingVolume = null;
   volumeInFlight = true;
+  let applied = false;
   try {
-    await m.setSystemVolume(v);
+    applied = await m.setSystemVolume(v);
   } catch {
-    // ignore
+    // A failed write is reconciled from hardware below when no newer drag value exists.
+  }
+  if (!applied && pendingVolume == null) {
+    try {
+      const actual = m.getSystemVolume();
+      if (pendingVolume == null) set({ systemVolume: actual });
+    } catch {
+      // Keep the optimistic value when hardware cannot be read.
+    }
   }
   volumeInFlight = false;
   if (pendingVolume != null) flushVolume();

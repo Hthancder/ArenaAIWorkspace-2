@@ -319,6 +319,14 @@ export const LocalLibraryScreen: React.FC = () => {
   }
 
   const currentDir = nav.kind === 'folder' && folder ? folder.path : '';
+  const inFolder = nav.kind === 'folder' && (!atRoot || view === 'folders');
+  const searchLabel = inFolder ? (vi ? 'Tìm trong thư mục và thư mục con' : 'Search folder & subfolders')
+    : groups ? (view === 'albums' ? (vi ? 'Tìm album' : 'Search albums') : (vi ? 'Tìm nghệ sĩ' : 'Search artists'))
+    : (vi ? 'Tìm bài hát' : 'Search songs');
+  const enterFolder = (path: string) => {
+    setQuery('');
+    setStack(s => [...s, { kind: 'folder', path }]);
+  };
 
   const back = () => {
     if (selecting) {
@@ -685,7 +693,7 @@ export const LocalLibraryScreen: React.FC = () => {
       <Pressable
         key={'d:' + f.path}
         onPress={() =>
-          selecting ? toggleSel(f.path) : setStack((s) => [...s, { kind: 'folder', path: f.path }])
+          selecting ? toggleSel(f.path) : enterFolder(f.path)
         }
         onLongPress={() => (selecting ? toggleSel(f.path) : subFolderMenu(f))}
         style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
@@ -736,6 +744,8 @@ export const LocalLibraryScreen: React.FC = () => {
   };
 
   const listTracks = files.map((f) => f.track);
+  const matches = q && groups ? groups.flatMap(g => g.files.map(f => f.track)) : listTracks;
+  const playTracks = q || listTracks.length ? matches : scopeTracks;
   const renderFile = (f: LocalFile) => {
     const sel = selected.has(f.path);
     const playing = currentTrack?.id === f.track.id;
@@ -798,7 +808,8 @@ export const LocalLibraryScreen: React.FC = () => {
   const renderGroup = (g: Group) => (
     <Pressable
       key={'g:' + g.key}
-      onPress={() =>
+      onPress={() => {
+        setQuery('');
         setStack((s) => [
           ...s,
           {
@@ -807,8 +818,8 @@ export const LocalLibraryScreen: React.FC = () => {
             key: g.key,
             title: g.title,
           },
-        ])
-      }
+        ]);
+      }}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >
       <ArtworkImage
@@ -833,7 +844,7 @@ export const LocalLibraryScreen: React.FC = () => {
   // breadcrumb for folders
   const crumbs = nav.kind === 'folder' && nav.path ? nav.path.split('/') : [];
 
-  const isEmptyLibrary = st.ready && st.files.length === 0 && st.root.folders.length === 0;
+  const isEmptyLibrary = st.ready && !st.files.length && !st.root.folders.length && !st.root.playlists.length;
   type Item = {
     k: string;
     node?: FolderNode;
@@ -844,7 +855,7 @@ export const LocalLibraryScreen: React.FC = () => {
   };
   const playlistFiles =
     nav.kind === 'folder' && folder && !selecting
-      ? folder.playlists.filter((p) => !query.trim() || fold(baseName(p)).includes(fold(query)))
+      ? folder.playlists.filter((p) => !q || fold(baseName(p)).includes(q))
       : [];
   const items: Item[] = groups
     ? groups.map((g) => ({ k: 'g' + g.key, group: g }))
@@ -1004,12 +1015,10 @@ export const LocalLibraryScreen: React.FC = () => {
         </View>
       </View>}
 
-      {scopeTracks.length > 0 && !selecting && (
+      {playTracks.length > 0 && !selecting && (
         <View style={styles.playRow}>
           <Tap
-            onPress={() =>
-              playList(groups ? scopeTracks : listTracks.length ? listTracks : scopeTracks)
-            }
+            onPress={() => playList(playTracks)}
             style={[styles.playBtn, { backgroundColor: palette.accent }]}
           >
             <Ionicons name="play" size={18} color={palette.onAccent} />
@@ -1018,7 +1027,7 @@ export const LocalLibraryScreen: React.FC = () => {
             </Text>
           </Tap>
           <Tap
-            onPress={() => playList(scopeTracks, undefined, true)}
+            onPress={() => playList(q ? matches : scopeTracks, undefined, true)}
             style={[styles.playBtn, styles.ghostBtn]}
           >
             <Ionicons name="shuffle" size={18} color={UI.text} />
@@ -1050,6 +1059,7 @@ export const LocalLibraryScreen: React.FC = () => {
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.segRow}
+          accessibilityRole="tablist"
         >
           {(
             [
@@ -1064,6 +1074,8 @@ export const LocalLibraryScreen: React.FC = () => {
               <Tap
                 key={id}
                 onPress={() => setView(id)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: on }}
                 style={[
                   styles.seg,
                   on && { backgroundColor: palette.accent, borderColor: palette.accent },
@@ -1083,7 +1095,8 @@ export const LocalLibraryScreen: React.FC = () => {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.crumbs}
         >
-          <Tap onPress={() => setStack([{ kind: 'folder', path: '' }])}>
+          <Tap onPress={() => { setQuery(''); setStack([{ kind: 'folder', path: '' }]); }}
+            accessibilityRole="button" accessibilityLabel={vi ? 'Thư mục gốc' : 'Root folder'} style={styles.crumbButton}>
             <Ionicons name="phone-portrait-outline" size={14} color={UI.fg(0.6)} />
           </Tap>
           {crumbs.map((c, i) => {
@@ -1094,15 +1107,17 @@ export const LocalLibraryScreen: React.FC = () => {
                 <Ionicons name="chevron-forward" size={12} color={UI.fg(0.35)} />
                 <Tap
                   disabled={last}
-                  onPress={() =>
+                  style={styles.crumbButton}
+                  onPress={() => {
+                    setQuery('');
                     setStack([
                       { kind: 'folder', path: '' },
                       ...crumbs.slice(0, i + 1).map((_, j) => ({
                         kind: 'folder' as const,
                         path: crumbs.slice(0, j + 1).join('/'),
                       })),
-                    ])
-                  }
+                    ]);
+                  }}
                 >
                   <Text style={[styles.crumbText, last && { color: UI.text }]}>{c}</Text>
                 </Tap>
@@ -1118,21 +1133,15 @@ export const LocalLibraryScreen: React.FC = () => {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder={
-              nav.kind === 'folder'
-                ? vi
-                  ? 'Tìm trong thư mục này (cả thư mục con)'
-                  : 'Search this folder & subfolders'
-                : vi
-                  ? 'Tìm bài hát'
-                  : 'Search songs'
-            }
+            placeholder={searchLabel}
+            accessibilityLabel={searchLabel}
             placeholderTextColor={UI.fg(0.4)}
             style={styles.searchInput}
             autoCorrect={false}
           />
           {!!query && (
-            <Tap feedback="opacity" onPress={() => setQuery('')} hitSlop={8}>
+            <Tap feedback="opacity" onPress={() => setQuery('')} hitSlop={8}
+              accessibilityRole="button" accessibilityLabel={vi ? 'Xoá tìm kiếm' : 'Clear search'}>
               <Ionicons name="close-circle" size={17} color={UI.fg(0.5)} />
             </Tap>
           )}
@@ -1158,11 +1167,11 @@ export const LocalLibraryScreen: React.FC = () => {
               ? vi
                 ? 'Không có kết quả'
                 : 'No results'
-              : vi
+              : !inFolder ? (vi ? 'Chưa có bài hát' : 'No songs yet') : vi
                 ? 'Thư mục trống — thêm bài từ ứng dụng Tệp, hoặc chuyển bài từ thư mục khác vào đây.'
                 : 'Empty folder — add songs from Files, or move songs here from another folder.'}
           </Text>
-          {!q && nav.kind === 'folder' && (
+          {!q && inFolder && (
             <Tap
               onPress={() => importHere(currentDir)}
               style={[styles.smallBtn, { borderColor: palette.accent }]}
@@ -1813,8 +1822,28 @@ const MovePicker: React.FC<{
     o.paths.map((p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : ''))
   );
   const allHere = sources.size === 1 && sources.has(path);
+  const working = React.useRef(false);
+  const [folderError, setFolderError] = useState('');
+  const createDestination = async () => {
+    if (working.current || busy || !name.trim()) return;
+    working.current = true;
+    setBusy(true);
+    setFolderError('');
+    try {
+      const rel = await LocalLibrary.createFolder(path, name.trim());
+      setPath(rel);
+      setNaming(false);
+      setName('');
+    } catch {
+      setFolderError(vi ? 'Không tạo được thư mục. Kiểm tra tên và thử lại.' : 'Could not create the folder. Check the name and try again.');
+    } finally {
+      working.current = false;
+      setBusy(false);
+    }
+  };
   const doMove = async () => {
-    if (busy) return;
+    if (working.current || busy || naming || allHere) return;
+    working.current = true;
     setBusy(true);
     try {
       const n = await LocalLibrary.move(o.paths, path);
@@ -1826,6 +1855,7 @@ const MovePicker: React.FC<{
       o.onDone?.();
       showToast(fileMoveMessage(error, vi));
     } finally {
+      working.current = false;
       setBusy(false);
     }
   };
@@ -1836,6 +1866,8 @@ const MovePicker: React.FC<{
           <Tap
             feedback="opacity"
             hitSlop={10}
+            disabled={busy || naming}
+            accessibilityLabel={vi ? 'Thư mục cha' : 'Parent folder'}
             onPress={() => setPath(path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')}
           >
             <Ionicons name="chevron-back" size={22} color={UI.text} />
@@ -1854,12 +1886,13 @@ const MovePicker: React.FC<{
           </Text>
         </View>
       </View>
-      <ScrollView style={{ maxHeight: 300 }}>
+      {!naming && <ScrollView style={{ maxHeight: 300 }}>
         {node.folders
           .filter((f) => !moving.has(f.path))
           .map((f) => (
             <Pressable
               key={f.path}
+              disabled={busy}
               onPress={() => setPath(f.path)}
               style={({ pressed }) => [styles.sheetItem, pressed && styles.rowPressed]}
             >
@@ -1876,41 +1909,38 @@ const MovePicker: React.FC<{
             {vi ? 'Không có thư mục con.' : 'No subfolders.'}
           </Text>
         )}
-      </ScrollView>
+      </ScrollView>}
       {naming ? (
         <View style={styles.inlineNew}>
           <TextInput
             value={name}
-            onChangeText={setName}
+            onChangeText={text => { setName(text); setFolderError(''); }}
+            editable={!busy}
+            accessibilityLabel={vi ? 'Tên thư mục mới' : 'New folder name'}
             autoFocus
             placeholder={vi ? 'Tên thư mục mới' : 'New folder name'}
             placeholderTextColor={UI.fg(0.35)}
             style={[styles.promptInput, { flex: 1, marginTop: 0 }]}
-            onSubmitEditing={async () => {
-              if (!name.trim()) return;
-              const rel = await LocalLibrary.createFolder(path, name);
-              setName('');
-              setNaming(false);
-              setPath(rel);
-            }}
+            onSubmitEditing={createDestination}
           />
         </View>
       ) : (
-        <Tap onPress={() => setNaming(true)} style={[styles.sheetItem]}>
+        <Tap disabled={busy} onPress={() => setNaming(true)} style={[styles.sheetItem]}>
           <Ionicons name="add-circle-outline" size={20} color={UI.text} />
           <Text style={styles.sheetLabel}>{vi ? 'Thư mục mới ở đây' : 'New folder here'}</Text>
         </Tap>
       )}
+      {!!folderError && <Text accessibilityRole="alert" style={styles.confirmMsg}>{folderError}</Text>}
       <View style={styles.dialogBtns}>
-        <Tap onPress={close} style={[styles.dialogBtn, styles.ghostBtn]}>
+        <Tap disabled={busy} onPress={naming ? () => { setNaming(false); setName(''); setFolderError(''); } : close} style={[styles.dialogBtn, styles.ghostBtn]}>
           <Text style={styles.playText}>{vi ? 'Huỷ' : 'Cancel'}</Text>
         </Tap>
         <Tap
-          onPress={doMove} disabled={busy || allHere}
-          style={[styles.dialogBtn, { backgroundColor: accent, opacity: allHere ? 0.4 : 1 }]}
+          onPress={naming ? createDestination : doMove} disabled={busy || (naming ? !name.trim() : allHere)}
+          style={[styles.dialogBtn, { backgroundColor: accent, opacity: busy || (naming ? !name.trim() : allHere) ? 0.4 : 1 }]}
         >
           <Text style={[styles.playText, { color: onAccent }]}>
-            {vi ? 'Chuyển vào đây' : 'Move here'}
+            {naming ? (vi ? 'Tạo thư mục' : 'Create folder') : (vi ? 'Chuyển vào đây' : 'Move here')}
           </Text>
         </Tap>
       </View>
@@ -2003,6 +2033,7 @@ const styles = themedSheet(() => ({
   scanText: { color: UI.fg(0.6), fontSize: 12 },
   playRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
     paddingHorizontal: 18,
     marginTop: 16,
@@ -2010,14 +2041,16 @@ const styles = themedSheet(() => ({
   },
   playBtn: {
     flexDirection: 'row',
+    justifyContent: 'center',
+    flexGrow: 1,
     alignItems: 'center',
     gap: 7,
-    paddingHorizontal: 18,
-    height: 42,
+    paddingHorizontal: 10,
+    minHeight: 44,
     borderRadius: 21,
   },
   ghostBtn: { backgroundColor: UI.fg(0.1) },
-  playText: { color: UI.text, fontWeight: '800', fontSize: 14 },
+  playText: { color: UI.text, fontWeight: '800', fontSize: 14, flexShrink: 1, textAlign: 'center' },
   roundBtn: {
     width: 42,
     height: 42,
@@ -2032,8 +2065,8 @@ const styles = themedSheet(() => ({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 14,
-    height: 34,
-    borderRadius: 17,
+    minHeight: 44,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: UI.fg(0.14),
     backgroundColor: UI.fg(0.05),
@@ -2041,6 +2074,7 @@ const styles = themedSheet(() => ({
   segText: { color: UI.fg(0.88), fontWeight: '700', fontSize: 13 },
   crumbs: { alignItems: 'center', gap: 4, paddingHorizontal: 18, paddingTop: 14 },
   crumbItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  crumbButton: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' },
   crumbText: { color: UI.fg(0.6), fontSize: 12.5, fontWeight: '700' },
   searchBox: {
     flexDirection: 'row',
@@ -2050,7 +2084,7 @@ const styles = themedSheet(() => ({
     marginTop: 14,
     marginBottom: 6,
     paddingHorizontal: 12,
-    height: 40,
+    minHeight: 44,
     borderRadius: 12,
     backgroundColor: UI.fg(0.07),
   },
@@ -2166,7 +2200,7 @@ const styles = themedSheet(() => ({
   dialogBtns: { flexDirection: 'row', gap: 10, marginTop: 16 },
   dialogBtn: {
     flex: 1,
-    height: 46,
+    minHeight: 46,
     borderRadius: 23,
     alignItems: 'center',
     justifyContent: 'center',

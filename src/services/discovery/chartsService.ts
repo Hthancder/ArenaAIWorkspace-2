@@ -160,7 +160,7 @@ export async function fetchTopSongs(
         qualityBadge: `#${idx + 1}`,
       });
     });
-    cache.set(key, { at: Date.now(), tracks });
+    if (tracks.length) cache.set(key, { at: Date.now(), tracks });
     return tracks;
   } catch {
     return [];

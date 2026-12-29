@@ -127,6 +127,7 @@ export const TextTabs: React.FC<{
     horizontal
     showsHorizontalScrollIndicator={false}
     contentContainerStyle={styles.ttabs}
+    accessibilityRole="tablist"
   >
     {tabs.map((t) => {
       const on = t.id === sel;
@@ -790,16 +791,14 @@ const OutlinedNumeral: React.FC<{ n: string; size: number; color: string }> = ({
 );
 
 export const ChartBlock: React.FC<{
-  segs: { id: string; label: string; list: Track[]; moves?: Map<string, number | 'new'> | null }[];
-  chips: { label: string; onPress: () => void }[];
+  segs: { id: string; label: string; list: Track[]; loading: boolean; moves?: Map<string, number | 'new'> | null }[];
+  chips: { label: string; onPress: (segId: string) => void }[];
   accent: string;
   playingId?: string;
   onPlay: (t: Track, list: Track[]) => void;
   onAll: (segId: string) => void;
-  /** still fetching (spinner) — otherwise an empty chart says so */
-  loading?: boolean;
   vi: boolean;
-}> = ({ segs, chips, accent, playingId, onPlay, onAll, loading, vi }) => {
+}> = ({ segs, chips, accent, playingId, onPlay, onAll, vi }) => {
   const [sel, setSel] = useState(segs[0]?.id);
   const narrow = useWindowDimensions().width < 360;
   const seg = segs.find((s) => s.id === sel) || segs[0];
@@ -809,7 +808,7 @@ export const ChartBlock: React.FC<{
   return (
     <View>
       <TextTabs tabs={segs} sel={seg?.id} onSel={setSel} />
-      {!lead && loading ? (
+      {!lead && seg?.loading ? (
         <ActivityIndicator style={{ marginVertical: 30 }} color={accent} />
       ) : !lead ? (
         <Tap onPress={() => onAll(seg?.id)} style={styles.seeAll}>
@@ -872,13 +871,13 @@ export const ChartBlock: React.FC<{
         </>
       )}
       <View style={styles.chips}>
-        <Tap onPress={() => onAll(seg?.id)} style={[styles.chip, styles.chipHi]}>
+        {!!lead && <Tap onPress={() => onAll(seg.id)} style={[styles.chip, styles.chipHi]}>
           <Text style={[styles.chipText, { color: UI.inv }]}>
-            {vi ? 'Xem đủ 50 bài' : 'See all 50'}
+            {vi ? 'Xem toàn bộ' : 'See all'}
           </Text>
-        </Tap>
+        </Tap>}
         {chips.map((c) => (
-          <Tap key={c.label} onPress={c.onPress} style={styles.chip}>
+          <Tap key={c.label} onPress={() => c.onPress(seg.id)} style={styles.chip}>
             <Text style={styles.chipText}>{c.label}</Text>
           </Tap>
         ))}
@@ -1073,9 +1072,9 @@ export const homeStyles = themedSheet(() => ({
     overflow: 'hidden',
   },
   chip: {
-    height: 34,
+    minHeight: 44,
     paddingHorizontal: 14,
-    borderRadius: 17,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: UI.fg(0.1),
     backgroundColor: UI.fg(0.05),
@@ -1364,9 +1363,9 @@ const styles = themedSheet(() => ({
   rankList: { marginHorizontal: 4 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: PAD, paddingTop: 14 },
   chip: {
-    height: 34,
+    minHeight: 44,
     paddingHorizontal: 14,
-    borderRadius: 17,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: UI.fg(0.1),
     backgroundColor: UI.fg(0.05),

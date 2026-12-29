@@ -348,7 +348,15 @@ class HolySicAudioEngine {
       });
       this.commandSub=sub;
       void sessionCommands.setTrackCommands(true).catch(()=>{
-        if(this.commandSub===sub){sub.remove();this.commandSub=undefined}
+        if(this.commandSub===sub){
+          sub.remove();this.commandSub=undefined;
+          const track=this.lockTrack;
+          if(track&&this.nativePlayer)try{
+            this.nativePlayer.setActiveForLockScreen(true,this.lockMetadata(track),{
+              showSeekForward:!track.isLive,showSeekBackward:!track.isLive,
+            });
+          }catch{}
+        }
       });
     }else if(!active&&this.commandSub){
       this.commandSub.remove();this.commandSub=undefined;

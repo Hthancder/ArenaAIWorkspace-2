@@ -50,6 +50,7 @@ import {WEB_OFFLINE_AUDIO_CACHE, webOfflineAudioKey} from './webOfflineAudio';
 import {newCopy} from '../download/downloadRecord';
 import {sniffBytes,SNIFF_BYTES} from '../audio/formatSniff';
 import {restoreDownloads, downloadingFile} from '../download/downloadFiles';
+import {forgetPlaybackSession} from './forgetPlaybackSession';
 
 const KEYS = {
   PREFS: '@holysic/preferences_v1',
@@ -382,10 +383,11 @@ export const StorageService = {
       return {epoch,events:sanitizeHistory(raw.value).value};
     }).catch(()=>({epoch:'!unavailable',events:[]}));
   },
-  saveHistory: (events:ListeningEvent[],epoch:string) => listeningLock(async()=>{
-    if(await historyEpoch()!==epoch){refreshHistory();return;}
+  saveHistory: (events:ListeningEvent[],epoch:string):Promise<boolean|undefined> => listeningLock(async()=>{
+    if(await historyEpoch()!==epoch){refreshHistory();return undefined;}
     await writeJson(HISTORY,events.slice(0,HISTORY_CAP));
-  }).catch(()=>undefined),
+    return true;
+  }).catch(()=>false),
 
   loadAudioLab: async (): Promise<AudioLabSettings> => {
     await StorageService.boot();
@@ -478,11 +480,9 @@ export const StorageService = {
     catch{return false}
   },
   saveSession: (s: PlaybackSession) => writeJson(KEYS.SESSION,packSession(s)),
-  forgetSession: async () => {
-    const cleared=await durable.writeChecked(KEYS.SESSION,null);
-    try{await forgetReceipt()}catch{return false}
-    return cleared;
-  },
+  forgetSession: () => forgetPlaybackSession(
+    ()=>durable.writeChecked(KEYS.SESSION,null),forgetReceipt,
+  ),
 
   // Both phases use the same legacy key and projection. A newer coalesced
   // write is not proof of ownership, so check the bytes before publishing.

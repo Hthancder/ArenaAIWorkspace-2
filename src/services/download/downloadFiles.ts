@@ -227,9 +227,9 @@ export async function restoreDownload(m:DownloadedTrackMeta,previous?:Downloaded
     row.localUri=rebaseDocumentUri(row.localUri);
     if(!validUri(row.localUri,row.audioCopy,m.track.id,false))return;
     const f=new File(row.localUri);
-    if(!f.exists)return;
+    if(!f.exists){damaged?.(m);return;}
     if(wrongAudioLength(m,f.size)){damaged?.(m);return;}
-    if(!f.size)return;
+    if(!f.size){damaged?.(m);return;}
     row.sizeBytes=f.size;
   }
   try{

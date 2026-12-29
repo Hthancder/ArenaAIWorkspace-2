@@ -5,12 +5,14 @@ export interface OfflineQueueRecovery<T> {
 }
 
 /** Only occurrences crossed during an actual forward advance are recoverable. */
-export function recordOfflineAdvance<T>(previous:OfflineQueueRecovery<T>|undefined,queue:readonly T[],
+export function recordOfflineAdvance<T>(previous:OfflineQueueRecovery<T>|undefined,queue:readonly (T & {savedAlbumAt?:number})[],
   from:number,to:number,waitingForNetwork:(row:T)=>boolean):OfflineQueueRecovery<T>|undefined {
   const carried=previous?.queue===queue && previous.arrivedAt<=from ? previous.skipped : [];
   const skipped=[...carried];
   for(let index=from+1;index<to;index++){
-    if(waitingForNetwork(queue[index]))skipped.push(index);
+    const row=queue[index];
+    // A pinned download requires the exact local copy even when online.
+    if(row.savedAlbumAt===undefined && waitingForNetwork(row))skipped.push(index);
   }
   return skipped.length ? {queue,arrivedAt:to,skipped} : undefined;
 }

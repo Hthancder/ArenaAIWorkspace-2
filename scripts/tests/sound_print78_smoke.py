@@ -5,6 +5,7 @@ from playwright.async_api import async_playwright,expect
 import player_reviews71_smoke as f
 
 base=f.BASE.replace('lines:2,fp','lines:24,fp')
+base=base.replace("put('preferences',prefs);", "prefs.miniPlayerAction='lyrics';put('preferences',prefs);")
 base=base[:base.index("lines:[{id:'line-open'")]+"""lines:Array.from({length:24},(_,i)=>({
  id:'verse-'+i,text:['Cơn gió qua thềm','Mang theo mùa nắng cũ','Có con thuyền giấy','Ngủ quên ở bên hồ','Em cười nghiêng phố','Đèn chiều cũng lên theo'][i%6],
  startSec:i*5,endSec:i*5+4.6,endEstimated:false})).filter((_,i)=>![4,5,10,17,18].includes(i))}));

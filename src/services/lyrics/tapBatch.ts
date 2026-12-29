@@ -163,7 +163,7 @@ export interface TapLiveStore {
   subscribe: (fn: () => void) => () => void;
 }
 
-export function createTapLive(): TapLiveStore {
+export function createTapLive(schedule?: (paint: () => void) => void): TapLiveStore {
   let state: TapLive = {
     line: -1,
     row: -1,
@@ -175,11 +175,20 @@ export function createTapLive(): TapLiveStore {
     last: false,
   };
   const subs = new Set<() => void>();
+  let queued = false;
+  const notify = () => {
+    queued = false;
+    subs.forEach((f) => f());
+  };
   return {
     get: () => state,
     set: (patch) => {
+      // Input must see every checkpoint immediately, even between two frames.
       state = { ...state, ...patch };
-      subs.forEach((f) => f());
+      if (!schedule) return notify();
+      if (queued || !subs.size) return;
+      queued = true;
+      schedule(notify);
     },
     subscribe: (fn) => {
       subs.add(fn);

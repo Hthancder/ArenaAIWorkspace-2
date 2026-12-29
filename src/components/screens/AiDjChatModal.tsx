@@ -4386,7 +4386,7 @@ export const AiDjChatModal: React.FC<{
             </View>}
           {error && (!savedReplyNotice||errorFix||canRecoverReply) ? (
             <View style={styles.errorRow}>
-              {!savedReplyNotice&&<Text style={styles.error}>{error}</Text>}
+              {!savedReplyNotice&&<Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>}
               {canRecoverReply&&unsaved&&<Tap accessibilityRole="button" testID="dj-save-answer" disabled={savingReply}
                 onPress={()=>void saveLocalReply(unsaved)} style={styles.continueText}>
                 <Ionicons name="save-outline" size={15} color={UI.gold}/>

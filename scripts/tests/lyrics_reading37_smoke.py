@@ -20,6 +20,8 @@ def lyrics(plain=False):
 async def exercise(browser, root, out, width, style, mode):
     plain = mode == 'plain'
     prefs = dict(playerStyle=style, miniPlayerStyle='card' if width > 320 else 'capsule')
+    if not plain and mode != 'hidden':
+        prefs['miniPlayerAction'] = 'lyrics'
     if mode == 'hidden':
         prefs.update(showMiniLyricsTicker=False,playerMinimal=True)
     p, errors = await open_player(browser,root,out,width,'day' if width > 320 else 'reduce',

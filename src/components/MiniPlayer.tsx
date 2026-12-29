@@ -62,11 +62,14 @@ export const MiniPlayer: React.FC<{inline?:boolean;visible?:boolean}> = ({inline
   const interactive = !!currentTrack && !blocked;
   const edition=useMemo(()=>interactive&&currentTrack?nowPlayingEdition(currentTrack,queue):'',
     [interactive,currentTrack,queue]);
-  const showLyrics = prefs.showMiniLyricsTicker && !!lyrics?.synced && !!lyrics.lines.length &&
+  const hasTicker = prefs.showMiniLyricsTicker && !!lyrics?.synced && !!lyrics.lines.length &&
     lyrics.trackId === currentTrack?.id && !currentTrack?.isLive;
   // Keep the route reachable even when the next lyric hasn't started. The
   // caption is paint only; it must not replace a fragment of the Player hit target.
-  const ticker = showLyrics && !isLoadingLyrics ? lyrics?.lines : undefined;
+  const ticker = hasTicker && !isLoadingLyrics ? lyrics?.lines : undefined;
+  const showLyrics = prefs.miniPlayerAction === 'lyrics' && !currentTrack?.isLive;
+  const previous = !showLyrics && prefs.miniPlayerAction !== 'like';
+  const rw = useHoldSeek(seekBy, -1, queuePlaybackToken, interactive && previous);
   const token = queuePlaybackToken();
   const ff = useHoldSeek(seekBy, 1, queuePlaybackToken, interactive);
   const trackTap=usePlaybackTap(queuePlaybackToken,interactive);
@@ -75,9 +78,7 @@ export const MiniPlayer: React.FC<{inline?:boolean;visible?:boolean}> = ({inline
   const insets = useSafeAreaInsets();
   const usableWidth = (Platform.OS==='web'?Math.min(520,viewportWidth):viewportWidth)-insets.left-insets.right;
   const small = inline || usableWidth < 352 || fontScale >= 1.45;
-  // Keep transports and the title wide. The existing song menu still holds
-  // Like when the 44-point lyric shortcut occupies the utility slot.
-  const keepLike = !showLyrics || (!inline && usableWidth >= 444 && fontScale < 1.35);
+  const keepLike = prefs.miniPlayerAction === 'like' || (showLyrics && !inline && usableWidth >= 444 && fontScale < 1.35);
 
   // Swipe gestures, like the iOS Music mini player: ← next song · → previous · ↑ open the player
   const [nudge, setNudge] = useState(0);
@@ -313,6 +314,13 @@ export const MiniPlayer: React.FC<{inline?:boolean;visible?:boolean}> = ({inline
                 </Tap>
               </Meta>
               </NativeMenu>
+              {previous&&<Tap testID="mini-previous" accessibilityRole="button" feedback="opacity"
+                accessibilityLabel={vi?'Bài trước':'Previous'} style={styles.ctrlBtn}
+                accessibilityHint={currentTrack.isLive?undefined:vi?'Giữ để tua lùi':'Hold to rewind'}
+                onPressIn={rw.onPressIn} onLongPress={rw.onLongPress} onPressOut={rw.onPressOut}
+                delayLongPress={rw.delayLongPress} onPress={rw.guard(()=>{if(tapOk())playPrevious('skip')})}>
+                <Ionicons name="play-skip-back" size={20} color={UI.text}/>
+              </Tap>}
               {showLyrics&&<Tap {...trackTap.press} testID="mini-lyrics" accessibilityRole="button"
                 accessibilityLabel={vi?'Đọc lời':'Read lyrics'} feedback="opacity"
                 onPress={trackTap.guard(()=>{
@@ -354,7 +362,7 @@ export const MiniPlayer: React.FC<{inline?:boolean;visible?:boolean}> = ({inline
                   }}
                 onPressIn={ff.onPressIn} onLongPress={ff.onLongPress} onPressOut={ff.onPressOut} delayLongPress={ff.delayLongPress}
                 style={styles.ctrlBtn} feedback="opacity" accessibilityRole="button"
-                accessibilityLabel={vi?'Bài tiếp':'Next'} accessibilityHint={vi?'Giữ để tua nhanh':'Hold to fast-forward'}>
+                accessibilityLabel={vi?'Bài tiếp':'Next'} accessibilityHint={currentTrack.isLive?undefined:vi?'Giữ để tua nhanh':'Hold to fast-forward'}>
                 {motionOff?<Ionicons name="play-skip-forward" size={20} color={UI.text}/> :
                   <NudgeIcon name="play-skip-forward" size={20} color={UI.text} dir={1} pulse={nudge}/>}
               </Tap>

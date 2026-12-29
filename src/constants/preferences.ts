@@ -232,6 +232,7 @@ export interface HolySicPreferences {
   setupProgress: string;
   /** Mini player look: HolySic card or OpenSpot-style floating capsule */
   miniPlayerStyle: 'card' | 'capsule';
+  miniPlayerAction: 'previous' | 'lyrics' | 'like';
   language: AppLanguage;
   /** App appearance: dark, light, or follow the system (Auto) */
   themeMode: 'dark' | 'light' | 'auto';
@@ -549,6 +550,7 @@ export const DEFAULT_PREFERENCES: HolySicPreferences = {
   onboarded: false,
   setupProgress: '',
   miniPlayerStyle: 'card',
+  miniPlayerAction: 'previous',
   language: 'vi',
   themeMode: 'dark',
   pureBlack: false,
@@ -726,6 +728,7 @@ export const PREF_ENUMS: {
 } = {
   ambientLight: ['off', 'low', 'medium', 'high'],
   miniPlayerStyle: ['card', 'capsule'],
+  miniPlayerAction: ['previous', 'lyrics', 'like'],
   language: ['vi', 'en'],
   themeMode: ['dark', 'light', 'auto'],
   fontStyle: ['inter', 'system', 'rounded', 'mono', 'serif'],

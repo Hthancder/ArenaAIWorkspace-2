@@ -28,6 +28,7 @@ import { ArtworkImage } from '../ArtworkImage';
 import { SheetSlot, useModalLayer } from '../overlay/ModalLayers';
 import { LocalLibrary } from '../../services/local/localLibrary';
 import { parseM3U } from '../../services/import/m3u';
+import { createImportListRunOwner } from '../../services/import/importListRunOwner';
 import { resolveM3U, ResolvedHow } from '../../services/import/playlistFiles';
 import * as DocumentPicker from 'expo-document-picker';
 import { File as FsFile } from 'expo-file-system';
@@ -85,9 +86,10 @@ export const ImportModal: React.FC<Props> = ({
   const [mode, setMode] = useState<ImportMode>(initialMode);
   const [text, setTextValue] = useState(initialText);
   const linkOwner=useRef<AbortController|null>(null);
+  const listOwner=useRef(createImportListRunOwner());
   const stopLink=()=>{if(linkOwner.current){linkOwner.current.abort();linkOwner.current=null;setBusy(false);setProgress(null);setMessage(null);}};
-  const setText=(value:string)=>{stopLink();setTextValue(value);};
-  useEffect(()=>{if(!visible||mode!=='link')stopLink();return ()=>{linkOwner.current?.abort();};},[visible,mode]);
+  const stopList=()=>{listOwner.current.cancel();setBusy(false);setProgress(null);};
+  const setText=(value:string)=>{stopLink();stopList();setRows([]);setSwapIdx(null);setTextValue(value);};
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -95,6 +97,13 @@ export const ImportModal: React.FC<Props> = ({
   const [swapIdx, setSwapIdx] = useState<number | null>(null);
   const [playlistName, setPlaylistName] = useState('');
   const [fromFile, setFromFile] = useState<string | null>(null);
+
+  // Manual tab changes cancel in their handler. Importing an M3U switches to List
+  // without ending the current matching run.
+  useEffect(() => {
+    if (!visible) { stopLink(); stopList(); }
+    return () => { linkOwner.current?.abort(); listOwner.current.cancel(); };
+  }, [visible]);
 
   useEffect(() => {
     if (visible) {
@@ -108,17 +117,19 @@ export const ImportModal: React.FC<Props> = ({
       if (pendingM3U) {
         const p = pendingM3U;
         pendingM3U = null;
-        runM3U(p);
+        runM3U(p, listOwner.current.begin());
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, initialMode, initialText]);
 
-  const runM3U = async (p: PendingM3U) => {
+  const runM3U = async (p: PendingM3U, run=listOwner.current.begin()) => {
+    if (!visible || !listOwner.current.isCurrent(run)) return;
     const pl = parseM3U(p.text);
+    stopLink();
     setFromFile(p.name);
     setMode('list');
-    setText('');
+    setTextValue('');
     if (!pl.entries.length) {
       setMessage(
         vi ? 'Tệp playlist trống hoặc không đúng định dạng M3U.' : 'Empty or invalid M3U file.'
@@ -134,8 +145,9 @@ export const ImportModal: React.FC<Props> = ({
         pl,
         p.baseDir,
         async (q) => (await searchTracks(q, 'all')).tracks,
-        (done, total) => setProgress({ done, total })
+        (done, total) => { if (listOwner.current.isCurrent(run)) setProgress({ done, total }); }
       );
+      if (!listOwner.current.isCurrent(run)) return;
       setRows(
         res.map((r) => ({
           item: {
@@ -148,38 +160,44 @@ export const ImportModal: React.FC<Props> = ({
         }))
       );
       setPlaylistName(pl.name || stripPlaylistExt(p.name));
+    } catch {
+      if (listOwner.current.isCurrent(run)) setMessage(vi ? 'Không thể ghép bài trong tệp playlist. Hãy thử lại.' : 'Could not match songs in this playlist file. Try again.');
     } finally {
-      setBusy(false);
-      setProgress(null);
+      if (listOwner.current.isCurrent(run)) { setBusy(false); setProgress(null); }
     }
   };
 
   const pickM3U = async () => {
-    const res = await DocumentPicker.getDocumentAsync({
-      type:
-        Platform.OS === 'web'
-          ? ['.m3u', '.m3u8', 'audio/x-mpegurl', 'application/vnd.apple.mpegurl']
-          : [
-              'public.m3u-playlist',
-              'public.m3u8-playlist',
-              'audio/x-mpegurl',
-              'public.plain-text',
-              'public.data',
-            ],
-      copyToCacheDirectory: true,
-    });
-    const a = res.canceled ? undefined : res.assets?.[0];
-    if (!a) return;
+    const run=listOwner.current.begin();
     try {
-      const body =
-        Platform.OS === 'web'
-          ? a.file
-            ? await a.file.text()
-            : await (await fetch(a.uri)).text()
-          : await new FsFile(a.uri).text();
-      runM3U({ text: body, name: a.name || 'Playlist' });
+      const res = await DocumentPicker.getDocumentAsync({
+        type:
+          Platform.OS === 'web'
+            ? ['.m3u', '.m3u8', 'audio/x-mpegurl', 'application/vnd.apple.mpegurl']
+            : [
+                'public.m3u-playlist',
+                'public.m3u8-playlist',
+                'audio/x-mpegurl',
+                'public.plain-text',
+                'public.data',
+              ],
+        copyToCacheDirectory: true,
+      });
+      const a = res.canceled ? undefined : res.assets?.[0];
+      if (!a || !visible || !listOwner.current.isCurrent(run)) return;
+      try {
+        const body =
+          Platform.OS === 'web'
+            ? a.file
+              ? await a.file.text()
+              : await (await fetch(a.uri)).text()
+            : await new FsFile(a.uri).text();
+        if (visible && listOwner.current.isCurrent(run)) runM3U({ text: body, name: a.name || 'Playlist' }, run);
+      } catch (e: any) {
+        if (visible && listOwner.current.isCurrent(run)) setMessage((vi ? 'Không đọc được tệp: ' : 'Could not read the file: ') + (e?.message || e));
+      }
     } catch (e: any) {
-      setMessage((vi ? 'Không đọc được tệp: ' : 'Could not read the file: ') + (e?.message || e));
+      if (visible && listOwner.current.isCurrent(run)) setMessage((vi ? 'Không mở được trình chọn tệp: ' : 'Could not open the file picker: ') + (e?.message || e));
     }
   };
 
@@ -207,6 +225,7 @@ export const ImportModal: React.FC<Props> = ({
   const runList = async () => {
     const items = parseTextList(text);
     if (items.length === 0) return;
+    const run=listOwner.current.begin();
     setBusy(true);
     setRows([]);
     setProgress({ done: 0, total: items.length });
@@ -231,18 +250,21 @@ export const ImportModal: React.FC<Props> = ({
           // keep empty
         }
         done += 1;
-        setProgress({ done, total: items.length });
+        if(listOwner.current.isCurrent(run))setProgress({ done, total: items.length });
       }
     };
-    await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker));
-    setRows(out);
-    setBusy(false);
-    setProgress(null);
-    setPlaylistName(
-      vi
-        ? `Danh sách ${new Date().toLocaleDateString()}`
-        : `List ${new Date().toLocaleDateString()}`
-    );
+    try{
+      await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker));
+      if(!listOwner.current.isCurrent(run))return;
+      setRows(out);
+      setPlaylistName(
+        vi
+          ? `Danh sách ${new Date().toLocaleDateString()}`
+          : `List ${new Date().toLocaleDateString()}`
+      );
+    }finally{
+      if(listOwner.current.isCurrent(run)){setBusy(false);setProgress(null);}
+    }
   };
 
   const chosenTracks = rows.filter((r) => r.chosen >= 0).map((r) => r.options[r.chosen]);
@@ -252,14 +274,14 @@ export const ImportModal: React.FC<Props> = ({
       visible={visible}
       animationType="slide"
       presentationStyle="pageSheet"
-      onRequestClose={()=>{stopLink();onClose();}}
+      onRequestClose={()=>{stopLink();stopList();onClose();}}
     >
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.root}
       >
         <View style={styles.header}>
-          <Tap onPress={()=>{stopLink();onClose();}} style={styles.iconBtn} accessibilityLabel={vi ? 'Đóng' : 'Close'}>
+          <Tap onPress={()=>{stopLink();stopList();onClose();}} style={styles.iconBtn} accessibilityLabel={vi ? 'Đóng' : 'Close'}>
             <Ionicons name="close" size={20} color={UI.text} />
           </Tap>
           <Text style={[styles.title, { fontFamily }]}>{vi ? 'Nhập nhạc' : 'Import music'}</Text>
@@ -271,7 +293,7 @@ export const ImportModal: React.FC<Props> = ({
             <Tap
               key={m}
               onPress={() => {
-                stopLink();setMode(m);
+                stopLink();stopList();setMode(m);
                 setMessage(null);
                 if (fromFile) {
                   setFromFile(null);

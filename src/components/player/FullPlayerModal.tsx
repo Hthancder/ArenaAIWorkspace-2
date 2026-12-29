@@ -1608,7 +1608,9 @@ export const FullPlayerModal: React.FC = () => {
           </Tap>
           {contentW >= 340 && fontScale <= 1.3 &&
             <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Bài trước' : 'Previous'}
-              style={styles.sideCtrl} onPress={() => playPrevious()}>
+              accessibilityHint={currentTrack.isLive?undefined:vi?'Giữ để tua lùi':'Hold to rewind'}
+              onPressIn={rw.onPressIn} onLongPress={rw.onLongPress} onPressOut={rw.onPressOut}
+              delayLongPress={rw.delayLongPress} style={styles.sideCtrl} onPress={rw.guard(()=>playPrevious())}>
               <Ionicons name="play-skip-back" size={20} color="#fff" />
             </Tap>}
           <Tap accessibilityRole="button" accessibilityLabel={isPlaying ? (vi ? 'Tạm dừng' : 'Pause') : (vi ? 'Phát' : 'Play')}
@@ -1619,7 +1621,9 @@ export const FullPlayerModal: React.FC = () => {
               <MorphIcon on={isPlaying} onIcon="pause" offIcon="play" size={29} color={transportColor} offShiftX={2}/>}
           </Tap>
           <Tap accessibilityRole="button" accessibilityLabel={vi ? 'Bài tiếp' : 'Next'}
-            style={styles.sideCtrl} onPress={() => playNext()}>
+            accessibilityHint={currentTrack.isLive?undefined:vi?'Giữ để tua nhanh':'Hold to fast-forward'}
+            onPressIn={ff.onPressIn} onLongPress={ff.onLongPress} onPressOut={ff.onPressOut}
+            delayLongPress={ff.delayLongPress} style={styles.sideCtrl} onPress={ff.guard(()=>playNext())}>
             <Ionicons name="play-skip-forward" size={20} color="#fff" />
           </Tap>
         </View>

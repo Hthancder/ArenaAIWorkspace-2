@@ -116,8 +116,14 @@ export function TabBar<Id extends string>({ tabs, active, onSelect, fontFamily, 
           <Animated.View
             pointerEvents="none"
             style={[
-              styles.index,
-              {left:(slot-18)/2,backgroundColor:activeInk,transform:[{translateX:x}]},
+              styles.activePill,
+              {
+                left: 4,
+                width: Math.max(0, slot - 8),
+                backgroundColor: withAlpha(activeInk, UI.scheme === 'light' ? .12 : .16),
+                borderColor: withAlpha(activeInk, UI.scheme === 'light' ? .24 : .28),
+                transform: [{ translateX: x }],
+              },
 
             ]}
           />
@@ -271,9 +277,12 @@ const styles = themedSheet(() => ({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
+    position: 'relative',
   },
   standaloneBackdrop:{borderRadius:24},
-  index:{position:'absolute',bottom:0,width:18,height:2,borderRadius:1},
+  activePill:{position:'absolute',top:2,bottom:2,borderWidth:StyleSheet.hairlineWidth,
+    borderRadius:20,shadowColor:'#000',shadowOpacity:.12,shadowRadius:8,shadowOffset:{width:0,height:3},
+    elevation:2},
   joined:{paddingVertical:3,borderWidth:StyleSheet.hairlineWidth,borderTopWidth:0,
     borderTopLeftRadius:0,borderTopRightRadius:0,borderBottomLeftRadius:20,borderBottomRightRadius:20,
     overflow:'hidden'},

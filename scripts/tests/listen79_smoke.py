@@ -9,6 +9,7 @@ import player_reviews71_smoke as f
 from library_download_continuity_smoke import SCALE
 
 base=f.BASE.replace('lines:2,fp','lines:5,fp')
+base=base.replace("put('preferences',prefs);", "prefs.miniPlayerAction='lyrics';put('preferences',prefs);")
 base=base[:base.index("lines:[{id:'line-open'")]+"""lines:[
  {id:'verse-a',text:'Đèn ga còn thức',startSec:1,endSec:8,endEstimated:false},
  {id:'verse-b',text:'Giữ lại mùa mưa',startSec:12,endSec:29,endEstimated:false,agent:'a'},

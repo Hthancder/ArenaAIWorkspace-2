@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import { Track } from '../../types/music';
 import { isLocalTrack, LocalLibrary, localPathOf, taggedAlbumOf } from '../local/localLibrary';
 import { buildM3U, isRemoteLocation, M3UEntry, M3UPlaylist } from './m3u';
+import { restoreM3uTrack } from './m3uLiveStation';
 
 /**
  * Save the songs as "Playlists/<name>.m3u8" in the HolySic folder (Files app → HolySic →
@@ -68,7 +69,7 @@ export async function resolveM3U(
   out.forEach((r, i) => {
     const e = r.entry;
     if (e.track && !isLocalTrack(e.track)) {
-      r.options = [e.track];
+      r.options = [restoreM3uTrack(e.track, e.location)];
       r.how = 'holysic';
       return;
     }

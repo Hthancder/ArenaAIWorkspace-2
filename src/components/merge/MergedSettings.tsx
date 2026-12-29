@@ -112,10 +112,25 @@ export const MergedSettings: React.FC<{
     </View>
   );
   const run = async (key: string, fn: () => Promise<unknown>) => {
+    if (busy) return;
     setBusy(key);
     setErr(null);
     try {
       await fn();
+    } catch (e: any) {
+      setErr(String(e?.message || e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const restoreLibrary = async (mode: 'merge' | 'replace') => {
+    if (!pending || busy) return;
+    setBusy('restore');
+    setErr(null);
+    try {
+      const applied = await applyLibraryBackup(pending.backup, mode, withSettings);
+      if (applied) setPending(null);
+      else setErr(vi ? 'Không lưu được playlist; bản xem trước vẫn được giữ.' : 'Could not save playlists; the preview is still available.');
     } catch (e: any) {
       setErr(String(e?.message || e));
     } finally {
@@ -231,6 +246,31 @@ export const MergedSettings: React.FC<{
                 </Tap>
               ))}
             </View>
+
+            <Text style={[styles.rowTitle, { marginTop: 16 }]}>
+              {vi ? 'Nút bên trái trên MiniPlayer' : 'Mini player left button'}
+            </Text>
+            <View style={[styles.inline, { flexWrap: 'wrap', alignItems: 'stretch' }]}>
+              {([
+                ['previous', 'play-skip-back', vi ? 'Bài trước' : 'Previous'],
+                ['lyrics', 'musical-notes-outline', vi ? 'Lời' : 'Lyrics'],
+                ['like', 'heart-outline', vi ? 'Tim' : 'Like'],
+              ] as const).map(([action, icon, label]) => {
+                const selected = prefs.miniPlayerAction === action;
+                return <Tap key={action} accessibilityRole="button" accessibilityLabel={label}
+                  accessibilityState={{selected}} onPress={() => updatePrefs({miniPlayerAction: action})}
+                  style={{flexGrow:1, flexBasis:78, minHeight:60, padding:6, gap:4, borderRadius:14,
+                    alignItems:'center', justifyContent:'center', borderWidth:1,
+                    borderColor:selected ? palette.accent : UI.fg(.12),
+                    backgroundColor:selected ? palette.accent+'22' : UI.fg(.04)}}>
+                  <Ionicons name={icon} size={19} color={selected ? palette.accent : UI.text2}/>
+                  <Text style={{color:UI.text, textAlign:'center', fontWeight:selected?'700':'500'}}>{label}</Text>
+                </Tap>;
+              })}
+            </View>
+            <Text style={[styles.rowDesc,{marginTop:8}]}>{prefs.miniPlayerAction==='previous'
+              ? (vi?'Chạm để chuyển bài. Giữ Bài trước hoặc Bài tiếp để tua lùi hoặc tiến.':'Tap to skip. Hold Previous or Next to rewind or fast-forward.')
+              : (vi?'Giữ Bài tiếp để tua nhanh. Mở trình phát để tua lùi.':'Hold Next to fast-forward. Open the full player to rewind.')}</Text>
 
             <Text style={[styles.rowTitle, { marginTop: 16 }]}>
               {vi ? 'Mục trên Trang chủ' : 'Home sections'}
@@ -681,10 +721,8 @@ export const MergedSettings: React.FC<{
                   )}
                 <View style={[styles.inline, { marginTop: 8 }]}>
                   <Tap
-                    onPress={() => {
-                      applyLibraryBackup(pending.backup, 'merge', withSettings);
-                      setPending(null);
-                    }}
+                    disabled={busy !== null}
+                    onPress={() => void restoreLibrary('merge')}
                     style={[styles.btn, { backgroundColor: palette.accent, flex: 1 }]}
                   >
                     <Text style={{ color: palette.onAccent, fontWeight: '800' }}>
@@ -692,10 +730,8 @@ export const MergedSettings: React.FC<{
                     </Text>
                   </Tap>
                   <Tap
-                    onPress={() => {
-                      applyLibraryBackup(pending.backup, 'replace', withSettings);
-                      setPending(null);
-                    }}
+                    disabled={busy !== null}
+                    onPress={() => void restoreLibrary('replace')}
                     style={[styles.btn, { backgroundColor: 'rgba(248,113,113,0.2)', flex: 1 }]}
                   >
                     <Text style={{ color: '#FCA5A5', fontWeight: '800' }}>
@@ -704,6 +740,7 @@ export const MergedSettings: React.FC<{
                   </Tap>
                   <Tap
                     onPress={() => setPending(null)}
+                    accessibilityRole="button" accessibilityLabel={vi ? 'Huỷ khôi phục' : 'Cancel restore'}
                     style={[styles.btn, { backgroundColor: UI.fg(0.08) }]}
                   >
                     <Ionicons name="close" size={16} color={UI.text} />
@@ -843,16 +880,19 @@ export const MergedSettings: React.FC<{
               <TextInput
                 value={newBlock}
                 onChangeText={setNewBlock}
+                accessibilityLabel={vi ? 'Tên nghệ sĩ cần chặn' : 'Artist to block'}
                 placeholder={vi ? 'Tên nghệ sĩ cần chặn' : 'Artist to block'}
                 placeholderTextColor={UI.text3}
                 style={[styles.input, { flex: 1 }]}
               />
               <Tap
+                disabled={!newBlock.trim()} accessibilityRole="button"
+                accessibilityLabel={vi ? 'Chặn nghệ sĩ' : 'Block artist'}
                 onPress={() => {
                   if (newBlock.trim()) blockArtist(newBlock.trim());
                   setNewBlock('');
                 }}
-                style={[styles.btn, { backgroundColor: palette.accent }]}
+                style={[styles.btn, { minHeight: 44, backgroundColor: palette.accent, opacity: newBlock.trim() ? 1 : 0.45 }]}
               >
                 <Ionicons name="add" size={18} color={palette.onAccent} />
               </Tap>
@@ -861,7 +901,8 @@ export const MergedSettings: React.FC<{
               <View key={`a-${a}`} style={styles.blRow}>
                 <Ionicons name="person-outline" size={15} color={UI.text3} />
                 <Text style={styles.blText}>{a}</Text>
-                <Tap hitSlop={8} onPress={() => unblockArtist(a)}>
+                <Tap style={styles.unblock} onPress={() => unblockArtist(a)} accessibilityRole="button"
+                  accessibilityLabel={vi ? `Bỏ chặn nghệ sĩ ${a}` : `Unblock artist ${a}`}>
                   <Ionicons name="close-circle" size={18} color={UI.text3} />
                 </Tap>
               </View>
@@ -872,7 +913,8 @@ export const MergedSettings: React.FC<{
                 <Text style={styles.blText} numberOfLines={1}>
                   {tr.title} — {tr.artist}
                 </Text>
-                <Tap hitSlop={8} onPress={() => unblockTrack(tr.id)}>
+                <Tap style={styles.unblock} onPress={() => unblockTrack(tr.id)} accessibilityRole="button"
+                  accessibilityLabel={`${vi ? 'Bỏ chặn bài' : 'Unblock song'} ${tr.title}, ${tr.artist}`}>
                   <Ionicons name="close-circle" size={18} color={UI.text3} />
                 </Tap>
               </View>
@@ -1000,10 +1042,11 @@ const styles = themedSheet(() => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingVertical: 9,
+    paddingVertical: 2,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: UI.fg(0.1),
   },
+  unblock: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   blText: { color: UI.text, flex: 1, fontSize: 13.5 },
   homeEdit: {
     flexDirection: 'row',

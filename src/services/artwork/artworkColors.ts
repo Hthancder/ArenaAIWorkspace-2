@@ -69,7 +69,7 @@ const hueDist = (a: number, b: number) => {
   return d > 180 ? 360 - d : d;
 };
 
-/** Hue-bucket quantiser: favours vivid, mid-light colours, like Android's Palette "vibrant". */
+/** Area leads; saturation breaks close contests without drowning out pastels. */
 export function analysePixels(pixels: RGB[], gridWidth = 0, aspect?: number): ArtColors | null {
   if (pixels.length === 0) return null;
   const base = analyseCore(pixels);
@@ -106,10 +106,10 @@ function glowTone(px: RGB[], base: Omit<ArtColors, 'corners'>): string {
     all[1] += p[1];
     all[2] += p[2];
     const [h, s, l] = rgbToHsl(p);
-    if (s < 0.2 || l < 0.08 || l > 0.92) continue;
+    if (!hasColor(p, s)) continue;
     vivid++;
     const b = Math.floor(h / (360 / B)) % B;
-    w[b] += s * (1 - Math.abs(l - 0.5));
+    w[b] += colorWeight(s, l);
     acc[b][0] += p[0];
     acc[b][1] += p[1];
     acc[b][2] += p[2];
@@ -130,6 +130,15 @@ function glowTone(px: RGB[], base: Omit<ArtColors, 'corners'>): string {
   return hex(hslRgb(hh, ss, ll));
 }
 
+// Pale pink can exceed 90% lightness. Reject near-white noise by channel spread instead.
+function hasColor([r, g, b]: RGB, saturation: number) {
+  return saturation >= 0.2 && Math.max(r, g, b) - Math.min(r, g, b) >= 16;
+}
+
+function colorWeight(s: number, l: number) {
+  return 1 + 0.5 * s * (1 - Math.abs(l - 0.5));
+}
+
 function analyseCore(pixels: RGB[]): Omit<ArtColors, 'corners'> | null {
   const BUCKETS = 24;
   const w = new Array(BUCKETS).fill(0);
@@ -142,11 +151,10 @@ function analyseCore(pixels: RGB[]): Omit<ArtColors, 'corners'> | null {
     all[1] += p[1];
     all[2] += p[2];
     const [h, s, l] = rgbToHsl(p);
-    if (s < 0.2 || l < 0.1 || l > 0.9) continue;
+    if (!hasColor(p, s)) continue;
     vivid++;
     const b = Math.floor(h / (360 / BUCKETS)) % BUCKETS;
-    const weight = s * s * (1 - Math.abs(l - 0.5) * 1.4);
-    w[b] += weight;
+    w[b] += colorWeight(s, l);
     sum[b][0] += p[0];
     sum[b][1] += p[1];
     sum[b][2] += p[2];

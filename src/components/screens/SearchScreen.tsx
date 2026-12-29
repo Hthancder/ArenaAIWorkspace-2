@@ -358,11 +358,13 @@ export const SearchScreen:React.FC<{
   const [expandedSuggestions, setExpandedSuggestions] = useState(false);
   const [expandedHistory, setExpandedHistory] = useState(false);
   const [shown, setShown] = useState<Partial<Record<'import' | 'download' | 'tag', number>>>({});
-  const suggestionCount = availableHeight < 640 || compactRows ? 1 : 2;
-  const historyLimit = compactRows ? 2 : 3;
+  const compactBrowse = width < 520 || availableHeight < 640 || compactRows;
+  const suggestionCount = compactBrowse ? 1 : 2;
+  const historyLimit = compactBrowse ? 2 : 3;
   useEffect(() => {
     setExpandedSuggestions(false);
     setExpandedHistory(false);
+    setAllArtists(false);
     setShown({});
     scrollRef.current?.scrollTo({y: 0, animated: false});
   }, [browseKey, scrollRef]);
@@ -862,7 +864,7 @@ export const SearchScreen:React.FC<{
                   <Text style={{color:palette.accent,fontWeight:'600'}}>{allArtists?(vi?'Thu gọn':'Show less'):(vi?'Xem hết':'Show all')}</Text>
                 </Tap>
               </View>
-              {FEATURED_ARTISTS.slice(0,allArtists?undefined:4).map(art=>(
+              {FEATURED_ARTISTS.slice(0,allArtists?undefined:compactBrowse?2:4).map(art=>(
                 <Tap key={art.name} accessibilityRole="button" style={styles.artistRow}
                   onPress={()=>openCollection({kind:'artist',id:art.name,name:art.name})}>
                   <Text style={styles.artistName}>{art.name}</Text>
