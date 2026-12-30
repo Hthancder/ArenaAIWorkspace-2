@@ -1,5 +1,9 @@
-import { test, mock } from 'bun:test';
 import assert from 'node:assert/strict';
+import test from 'node:test';
+
+const { mock } = require('bun:test') as {
+  mock: { module(path: string, factory: () => object): void; restore(): void };
+};
 
 test('a small saturated violet detail cannot recolor a pastel pink sleeve', async () => {
   mock.module('react-native', () => ({ Platform: { OS: 'ios' }, Image: {} }));

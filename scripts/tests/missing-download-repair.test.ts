@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 
 const source = readFileSync(new URL('../../src/services/download/downloadFiles.ts', import.meta.url), 'utf8');
 

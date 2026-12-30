@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { URL } from 'node:url';
 import test from 'node:test';
 
-const source = readFileSync(join(import.meta.dir, '../../src/services/audio/audioEngine.ts'), 'utf8');
+const source = readFileSync(new URL('../../src/services/audio/audioEngine.ts', import.meta.url), 'utf8');
 
 test('failed native next/previous registration restores lock-screen seek controls', () => {
   const prefix = 'void sessionCommands.setTrackCommands(true).catch(()=>{';
